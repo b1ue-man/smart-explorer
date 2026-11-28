@@ -320,3 +320,79 @@ Schon angelegt (Commit des Plans): CLI-Befehle `Replace(replace::ReplaceArgs)`, 
   ganzen MCP-Sitzung nach einer Manipulation des Maskenspeichers, `elevated` im Schema von `exec`,
   Suite-Listen, 147 Register-Zeilen, Dokumente. Lock-Dateien auf CI aufgelöst (lock-refresh 46140564566,
   46140567172). Agent-Bundles für Protokoll 14: crates-task part agent-bundles 46140739416.
+- 2026-11-28: Task-Suite `crates-task` in fünf Läufen (46140984824, 46142237329, 46145098330, 46151315444,
+  46158938535); behoben in `110ee082` (Übersetzungsfehler Maskenschicht, `apply_patch`, Ignorier-Suche),
+  `dd39510d` (Shell-Prüfung `SE.EXE`, Härtungstext, Binär-Übersprünge, Rückgängig im Harness) und `fb6395c0`.
+  Lauf 46158938535 grün; sein Windows-Job scheiterte zuerst an
+  `speed_task_drive_write_back_publishes_newest_content` (Upload-Warteschlange, nicht aus diesem Auftrag) und
+  bestand in der Wiederholung. Release v0.5.209: `release.yml` Lauf 46171649029, Release-Commit `3315ff27`,
+  Tag `v0.5.209`, 28 Assets, Manifest und Signatur geprüft (`release-check`).
+
+## E — Restschluss nach v0.5.209
+
+Quelle: die offenen Punkte der Paketberichte P1 bis P6 und der Recherche sowie die Prüfung des Hauptagenten am
+2026-11-28 nach dem Release. Nutzerregel 2026-11-08: offene Punkte werden geschlossen, nicht nur dokumentiert.
+
+### Belegte Lücken (Code-Stellen geprüft am 2026-11-28, Stand `3315ff27`)
+
+1. Maskierung nur auf UTF-8-Bytes: `MaskSet::mask_bytes` (`engine/src/masks/core/mask_set.rs`) und der
+   Strom-Maskierer (`core/stream.rs`) suchen die Einträge nur in UTF-8. Eine ANSI-Datei (Windows-1252),
+   eine UTF-16-Datei oder eine Befehlsausgabe in der OEM- oder ANSI-Codepage von Windows enthält einen Eintrag
+   mit Nicht-ASCII-Zeichen in anderer Byteform; `read` mit `encoding: "base64"` (`mcp/mask_layer_read.rs`
+   Zeile 113) gibt ihn dann unmaskiert zurück, als Text erscheint er teilweise („M�ller“).
+2. JSON mit `\uXXXX`-Escapes (Python `json.dumps` mit `ensure_ascii`, PowerShell `ConvertTo-Json` für `<>&'`):
+   `written_forms` (`core/matcher.rs`) kennt nur die Schreibweise von serde_json; unscharfe Einträge mit
+   Zeilenende werden in JSON-Form nur exakt gefunden.
+3. Das Installationsverzeichnis von se (Programm `se`, das der Hook und der MCP-Start aufrufen) fehlt in
+   `guarded_paths()` (`masks/os/shared/guarded.rs`); se-Werkzeuge (`write`, `copy`, `move`, `remove`) und die
+   Wortprüfung der se-Shell weisen Zugriffe dorthin nicht ab.
+4. `replace`: die Vorschau `after` wird für sich maskiert (`mcp/replace_tool_run.rs` Zeile 69 bis 74); ein
+   mehrzeiliger Wert über die Vorschaugrenze bleibt teilweise unerkannt.
+5. Ersetzen in ANSI-Dateien: `\x80`–`\x9F` in der Ersetzung gilt als Unicode-Zeichen U+0080–U+009F, die Datei
+   wird als `NotAnsi` übersprungen (`storage/src/agent_proto/os/shared/content_replace.rs` Zeile 319);
+   Notepad++ schreibt das Byte. `$^N` ist genähert. Das Ersetzen-Journal wächst bis `--discard` ohne Grenze.
+6. Ignorierdateien: Backends ohne eigene Serversuche (FTP, WebDAV, Google Drive, SMB) lesen Ordner oberhalb
+   des Suchordners nicht; auf dem Share-Host gelten Ignorierdateien zwischen der exportierten Wurzel und dem
+   Suchordner nicht; ein `.git` als Datei (verknüpfter Arbeitsbaum) liest `info/exclude` nicht;
+   `core.excludesFile` wird nicht gelesen.
+7. Linux-Erhöhung: pkexec startet das nutzerbeschreibbare `se` ohne Bindung an seinen SHA-256 (AGENTS.md
+   „bind every staged executable to an expected SHA-256“); `Tree` (`engine/src/elevate/os/linux_os.rs`) sendet
+   Signale an die Prozessgruppe, auch wenn ihr erster Prozess schon abgeholt ist (Wiedergebrauch der ID);
+   dass pkexec die Standardströme weiterreicht, ist nicht durch einen Lauf belegt.
+8. Die MCP-Ende-zu-Ende-Suite `ai-plugin-task.yml` ist seit 2026-10-12 nicht gelaufen; ihre Erwartungen
+   (31 Werkzeuge, `alwaysLoad`, Anweisungslänge) wurden in diesem Auftrag geändert, aber nicht geprüft.
+
+### Verbleibende Grenzen mit Beleg (werden nicht geschlossen)
+
+- Absichtliche Umgehung durch einen Agenten über die se-Shell: Umkodieren (Base64, Hex), Hochladen und
+  öffentlicher Webabruf, Ersetzen von Programmen über Umwege, die die Wortprüfung nicht erkennt, und andere
+  Agentenprogramme, die über die se-Shell starten. Grund: ohne Isolation durch das Betriebssystem (Teil S1)
+  kann eine Shell jede Umformung ausführen; die Maskierung trifft die Bytes, nicht ihre Bedeutung.
+- Codex: Hooks lassen bei einem Absturz durch, und `write_stdin` in eine vor der Sperre geöffnete Shell
+  erreicht keinen Hook (Codex-Quelle, Ref. sperre).
+- Ein Regex-Eintrag ohne obere Länge, dessen Treffer im Strom über 64 KiB Fenster plus 4 MiB Rückhalt
+  hinausreicht, wird im Strom nicht erkannt; ein Strom lässt sich mit begrenztem Speicher nicht anders
+  entscheiden. `read` maskiert die ganze Datei und ist davon nicht betroffen.
+- `$^N` in Lookaround: die Regex-Engines melden die Schließreihenfolge nicht.
+
+### Meilensteine
+
+| Meilenstein | Ergebnis | Prüfbares Ergebnis |
+|---|---|---|
+| R1 Maskierung in allen Kodierungen | Einträge aller Arten (wörtlich, Regex, unscharf) werden in UTF-8, UTF-16LE/BE (BOM oder Nullbyte-Muster), Windows-1252 und unter Windows zusätzlich in der OEM- und ANSI-Codepage des Systems gefunden, ebenso in JSON-Escapes (`\uXXXX`, auch Surrogatpaare und doppelt maskiert); der Platzhalter steht in der Kodierung des Fundorts, wo sie ihn darstellen kann; `unmask_bytes` stellt die gefundenen Bytes genau wieder her | Tests je Kodierung für `mask_bytes`, Strom über Puffergrenzen, Rundlauf Bytes, keine Änderung an reinem UTF-8 ohne Treffer |
+| R2 MCP und Schutzpfade | `replace`-Vorschau aus dem ganz maskierten neuen Inhalt; Installationsverzeichnis von se in den Schutzpfaden (se-Werkzeuge, Wortprüfung der Shell) | Tests Vorschau mit mehrzeiligem Wert, Schreibzugriff auf das Installationsverzeichnis abgewiesen |
+| R3 Ersetzen-Rest | C1-Bytes in ANSI-Dateien wie Notepad++; `$^N` nach Endposition und Klammerstellung; Journal kann den Datenträger nicht füllen, Historie mit Größe, einzelne Läufe verwerfbar | Tests ANSI `\x80`, `$^N` verschachtelt/Geschwister, Journal-Platzprüfung |
+| R4 Ignorierdateien wie git | Elternordner über jedes Backend, Share-Host zwischen Wurzel und Suchordner, `.git`-Datei mit `gitdir`/`commondir`, `core.excludesFile` des Rechners, auf dem die Suche läuft | Tests je Fall |
+| R5 Linux-Erhöhung | geprüfte Kopie als root vor dem Start (SHA-256), Prozessgruppe erst nach dem Signal abgeholt, Standardströme über pkexec belegt | Tests; pkexec-Test mit polkit-Regel auf dem CI-Läufer |
+| R6 Suiten | `crates-task` und `ai-plugin-task` decken R1 bis R5 und die MCP-Werkzeuge ab | beide Suiten grün |
+
+### Pakete und Dateien (Restschluss)
+
+| Paket | Schreibt |
+|---|---|
+| R1 | `engine/src/masks/core/**` (außer Schutzpfade), `engine/src/masks/mod.rs`, `engine/src/masks/os/mod.rs`, neue Dateien unter `engine/src/masks/os/` für die Codepages; `engine/Cargo.toml` nur für Windows-Features |
+| R2 | `engine/src/masks/os/shared/guarded.rs`, `guarded_tests.rs`, `engine/src/masks/os/{linux_os,windows}.rs`, `cli/src/cli/mcp/replace_tool_run.rs`, neue Testdatei daneben, `cli/src/cli/mcp/shell_tool_guard.rs` |
+| R3 | `storage/src/agent_proto/os/shared/content_replace*.rs`, `storage/src/vfs/os/shared/content_replace*.rs`, `storage/src/vfs/os/shared/replace_journal*.rs`, `cli/src/cli/replace.rs`, `cli/src/cli/mcp/replace_tool.rs`, `replace_tool_tests.rs`, Historie auf Desktop (`gui/src/app/core/content_replace_*.rs`) und Android (`mobile/src/mobile/os/shared/content_search_undo.rs`, `content_search_replace*.rs`, Android `ReplaceApi.kt`, `ContentSearchReplace*.kt`) |
+| R4 | `storage/src/agent_proto/os/shared/content_ignore*.rs`, `content_walk.rs`, `cli/src/cli/search_ignore.rs`, `engine/src/share/os/shared/host_content_search_ignore.rs`, `host_content_search*.rs` |
+| R5 | `engine/src/elevate/**`, `cli/src/cli/elevated.rs` |
+| Hauptagent | Suiten, Register, Dokumente, Integration, Release |
