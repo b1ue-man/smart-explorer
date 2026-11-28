@@ -223,11 +223,36 @@ fn remove_owned_files(directory: &Path) -> Result<bool, String> {
     if names.iter().any(|name| !managed_relative(name)) {
         return Err("integration_conflict: unknown managed file path".into());
     }
-    for name in names {
+    for name in &names {
         std::fs::remove_file(directory.join(name)).map_err(|e| e.to_string())?;
     }
     std::fs::remove_file(directory.join(MARKER)).map_err(|e| e.to_string())?;
+    remove_emptied_folders(directory, &names);
     Ok(true)
+}
+/// Removes the folders the removed files leave empty, deepest first, then the
+/// generated folder itself. A folder that still holds the user's own files
+/// stays: `remove_dir` refuses a non-empty folder and never removes through
+/// a link.
+fn remove_emptied_folders(directory: &Path, names: &std::collections::BTreeSet<String>) {
+    let mut folders: Vec<PathBuf> = names
+        .iter()
+        .flat_map(|name| {
+            Path::new(name)
+                .ancestors()
+                .skip(1)
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .collect::<Vec<_>>()
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.components().count()));
+    for folder in folders {
+        let _ = std::fs::remove_dir(directory.join(folder));
+    }
+    let _ = std::fs::remove_dir(directory);
 }
 pub(super) fn generated_state(directory: Option<PathBuf>, executable: &Path) -> Value {
     let Some(directory) = directory else {

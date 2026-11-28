@@ -67,6 +67,20 @@ fn masks_lock_task_codex_trust_hash_follows_codex_normalization() {
     let (command, windows) = hook_install::codex_commands(Path::new("/opt/se/se"));
     assert_eq!(command, "'/opt/se/se' hook codex");
     assert_eq!(windows, "\"/opt/se/se\" hook codex");
+    // cmd.exe runs the drive path without `\\?\`; a path that needs the
+    // prefix keeps it.
+    for (registered, shown) in [
+        (r"\\?\D:\a\se\se.exe", r"D:\a\se\se.exe"),
+        (r"C:\Program Files\se\se.exe", r"C:\Program Files\se\se.exe"),
+        (r"\\?\UNC\srv\share\se.exe", r"\\?\UNC\srv\share\se.exe"),
+        (r"\\?\D:\odd.\se.exe", r"\\?\D:\odd.\se.exe"),
+    ] {
+        let (_, windows) = hook_install::codex_commands(Path::new(registered));
+        assert_eq!(windows, format!("\"{shown}\" hook codex"), "{registered}");
+    }
+    let long = format!(r"\\?\D:\{}\se.exe", "x".repeat(260));
+    let (_, windows) = hook_install::codex_commands(Path::new(&long));
+    assert_eq!(windows, format!("\"{long}\" hook codex"));
     assert_eq!(
         hook_install::codex_state_key(Path::new("/home/u/.codex/config.toml"), 2),
         "/home/u/.codex/config.toml:pre_tool_use:2:0"

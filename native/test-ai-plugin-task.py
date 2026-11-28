@@ -115,15 +115,18 @@ class Results:
 
 def run(command, *, cwd=None, env=None, timeout=1800, input_text=None, log=None):
     started = time.time()
+    # A str is one Windows command line passed as it is (a host that builds it with raw_arg).
     completed = subprocess.run(
-        [str(part) for part in command], cwd=cwd, env=env, timeout=timeout,
+        command if isinstance(command, str) else [str(part) for part in command],
+        cwd=cwd, env=env, timeout=timeout,
         input=input_text.encode() if input_text is not None else None,
         stdin=subprocess.DEVNULL if input_text is None else None,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if log is not None:
         with open(log, "ab") as handle:
-            handle.write(f"$ {' '.join(map(str, command))}  ({time.time() - started:.1f}s, exit {completed.returncode})\n".encode())
+            shown = command if isinstance(command, str) else ' '.join(map(str, command))
+            handle.write(f"$ {shown}  ({time.time() - started:.1f}s, exit {completed.returncode})\n".encode())
             handle.write(completed.stdout + b"\n--- stderr ---\n" + completed.stderr + b"\n")
     return completed
 
@@ -1317,7 +1320,13 @@ def check_registered_hooks(marketplace, client, log):
                 if hook.get("command", "").endswith(" hook codex")]
     ensure(len(commands) == 1, groups)
     if WINDOWS:
-        codex_argv = [os.environ.get("COMSPEC", "cmd.exe"), "/C", commands[0]["commandWindows"]]
+        # Codex: Command::new(%COMSPEC%).arg("/C").raw_arg("\"<commandWindows>\"") (CX-src
+        # hooks/src/engine/command_runner.rs build_command, rust-v0.166.0); cmd.exe drops the outer
+        # quotes. cmd.exe gets the drive path without `\\?\`.
+        command_windows = commands[0]["commandWindows"]
+        ensure(not command_windows.startswith('"\\\\?\\'), command_windows)
+        codex_argv = subprocess.list2cmdline([os.environ.get("COMSPEC", "cmd.exe"), "/C"]) \
+            + f' "{command_windows}"'
     else:
         codex_argv = [os.environ.get("SHELL") or "/bin/sh", "-lc", commands[0]["command"]]
     lockdown_state(client, False)

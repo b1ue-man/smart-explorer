@@ -136,6 +136,16 @@ fn batches_p13_legacy_release_profiles_uninstall_directly_and_keep_unowned_files
             generated_files_absent(root.path()).unwrap(),
             "unknown notes and empty generated directories do not block a later uninstall"
         );
+        // The user's notes keep the generated folder; the emptied subfolders go.
+        assert!(root.path().is_dir());
+        assert!(!root.path().join("smart-explorer").exists());
+        // Without files of the user nothing of the generated folder is left.
+        let bare = seed(claude);
+        assert!(remove_owned_files(bare.path()).unwrap());
+        assert!(
+            !bare.path().exists(),
+            "generated folder left after uninstall"
+        );
     }
 }
 

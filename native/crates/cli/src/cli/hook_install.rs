@@ -84,8 +84,31 @@ pub(in crate::cli) fn codex_commands(executable: &Path) -> (String, String) {
     let exe = executable.to_string_lossy();
     (
         format!("{} hook codex", sh_quote(&exe)),
-        format!("\"{exe}\" hook codex"),
+        format!("\"{}\" hook codex", cmd_program(&exe)),
     )
+}
+
+/// The program path as `cmd.exe /C` runs it. cmd.exe resolves the program
+/// itself and is not documented to take `\\?\` paths (Microsoft „Naming
+/// Files, Paths, and Namespaces“: the prefix is for the Unicode file APIs), so
+/// a drive path drops it. A path the prefix keeps meaningful stays as it is:
+/// MAX_PATH (260) or longer, or a component ending in a dot or a space,
+/// which the normal form would trim.
+fn cmd_program(exe: &str) -> &str {
+    let Some(rest) = exe.strip_prefix(r"\\?\") else {
+        return exe;
+    };
+    let drive = rest.as_bytes();
+    let disk =
+        drive.len() > 3 && drive[0].is_ascii_alphabetic() && drive[1] == b':' && drive[2] == b'\\';
+    let trimmed = rest
+        .split('\\')
+        .any(|part| part.ends_with('.') || part.ends_with(' '));
+    if disk && rest.encode_utf16().count() < 260 && !trimmed {
+        rest
+    } else {
+        exe
+    }
 }
 
 /// Matcher of the Codex group: every tool.
