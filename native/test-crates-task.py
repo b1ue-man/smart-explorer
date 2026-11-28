@@ -1906,6 +1906,8 @@ KOTLIN_BATCH_TESTS = {
         "replace_ui_task_confirmation_names_folder_filter_places_and_files",
         "replace_ui_task_outcome_counts_skips_and_offers_undo_from_poll_answers",
         "replace_ui_task_hit_json_carries_the_contract_fields",
+        # Part E R3: journal sizes, total and discarding one run.
+        "replace_rest_task_history_carries_sizes_total_and_discard",
     ],
     "app.smartexplorer.android.ui.viewer.TextViewTaskTest": [
         "textview_task_spans_become_annotated_string_styles",
