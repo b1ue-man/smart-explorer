@@ -5,7 +5,9 @@
 //! never entered or read. The tree is a trait, so the same walk searches a
 //! local folder (the app, the SSH agent) and any backend (`vfs::content_search`).
 //! With `ContentQuery::respect_ignore_files` every folder's ignore files
-//! (`content_ignore.rs`) leave out what they exclude, read through the tree.
+//! (`content_ignore.rs`) leave out what they exclude, read through the tree,
+//! with those of the folders above the root, the repository a `.git` file
+//! names and `core.excludesFile` where the tree reads them.
 use std::io::{self, Read};
 use std::sync::atomic::AtomicBool;
 
@@ -66,6 +68,17 @@ pub trait ContentTree: Sync {
     fn parent_ignores(&self) -> Vec<ParentIgnore> {
         Vec::new()
     }
+    /// `info/exclude` of the repository that the `.git` file `dot_git` of
+    /// the folder `rel` names (`gitdir:`, `commondir`), where the tree can
+    /// read outside itself. None by default.
+    fn git_file_exclude(&self, _rel: &str, _dot_git: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    /// `core.excludesFile` of the machine the walk runs on (by default
+    /// this process's machine: the app, the SSH agent).
+    fn excludes_file(&self) -> Option<Vec<u8>> {
+        IgnoreChain::machine_excludes()
+    }
 }
 
 enum Job {
@@ -125,6 +138,7 @@ pub fn search_tree(
     }
     let ignores = if query.respect_ignore_files {
         IgnoreChain::above_root(&tree.parent_ignores())
+            .with_excludes(tree.excludes_file().as_deref())
     } else {
         IgnoreChain::default()
     };
@@ -246,6 +260,11 @@ fn tree_folder_files(tree: &dyn ContentTree, rel: &str, entries: &[TreeEntry]) -
             )?;
             read(&join_rel(&info_rel, EXCLUDE_PARTS[1]), &entry)
         })(),
+        // A linked work tree or a submodule names its repository.
+        Some(entry) if entry.kind == TreeKind::File => {
+            let rel_git = join_rel(rel, GIT_ENTRY);
+            read(&rel_git, entry).and_then(|bytes| tree.git_file_exclude(rel, &bytes))
+        }
         _ => None,
     };
     IgnoreFiles {

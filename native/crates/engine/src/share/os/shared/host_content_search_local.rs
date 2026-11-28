@@ -6,7 +6,8 @@
 //! before anything below it is read; a file is opened relative to its held
 //! folder as a regular file only. Every thread builds its own matcher and
 //! path filter from the query. With `respect_ignore_files` every folder's
-//! ignore files are read the same way (`ignore_files::held_ignore_files`) and leave out
+//! ignore files are read the same way (`ignore_files::held_ignore_files`; a
+//! `.git` file's repository through the session's exports) and leave out
 //! what they exclude (`agent_proto::IgnoreChain`).
 use super::{child_rel, compiled, Shared, Sink, MAX_DEPTH};
 use crate::{
@@ -133,7 +134,7 @@ fn folder(
     let ignores = if shared.query.respect_ignore_files {
         ignores.child(
             &rel,
-            &super::ignore_files::held_ignore_files(shared, &directory),
+            &super::ignore_files::held_ignore_files(shared, &directory, &physical),
         )
     } else {
         ignores

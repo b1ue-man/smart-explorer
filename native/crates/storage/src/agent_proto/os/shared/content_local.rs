@@ -5,7 +5,9 @@
 //! elsewhere a leading dot), files opened without following a link, and the
 //! kernel's pseudo file systems (`/proc`, `/sys`, `/dev`, `/run`) left out.
 //! With `respect_ignore_files` the ignore files of the folders above the
-//! root apply as well, as ripgrep reads them (`content_ignore.rs`).
+//! root apply as well, as ripgrep reads them, a `.git` file leads to its
+//! repository's `info/exclude` and `core.excludesFile` of this machine
+//! applies, as git reads them (`content_ignore.rs`).
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -13,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use super::content_query::{ContentQuery, ContentSummary};
 use super::content_run::ContentEmit;
 use super::content_walk::{
-    local_parents, search_tree, ContentTree, ParentIgnore, TreeEntry, TreeKind,
+    local_parents, search_tree, ContentTree, IgnoreFiles, ParentIgnore, TreeEntry, TreeKind,
 };
 use super::fs::{is_pseudo_dir, systemtime_ms};
 use super::session::{emit, Sink};
@@ -90,6 +92,10 @@ impl ContentTree for LocalTree {
 
     fn parent_ignores(&self) -> Vec<ParentIgnore> {
         local_parents(&self.root)
+    }
+
+    fn git_file_exclude(&self, rel: &str, dot_git: &[u8]) -> Option<Vec<u8>> {
+        IgnoreFiles::local_git_file_exclude(&self.path(rel), dot_git)
     }
 }
 

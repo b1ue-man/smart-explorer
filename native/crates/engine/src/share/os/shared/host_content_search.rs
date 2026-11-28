@@ -18,7 +18,7 @@
 //! and closes with totals whose `hits` and `skipped` are exactly what the
 //! portions carried. `max_hits` holds over the whole search: the event that
 //! reaches it is cut there and ends its file (`last`), and every walker
-//! stops. Ignore files (`respect_ignore_files`): `host_content_search_ignore.rs`.
+//! stops. Ignore files: `host_content_search_ignore.rs`, `_tree.rs`.
 use crate::{
     agent_proto::{ContentEvent, ContentMatcher, ContentQuery, IgnoreChain, PathFilter},
     share::{
@@ -51,6 +51,8 @@ mod remote;
 #[cfg(test)]
 #[path = "host_content_search_task_tests.rs"]
 mod task_tests;
+#[path = "host_content_search_tree.rs"]
+mod tree;
 
 /// Searches deeper than this report the folder as unlistable.
 pub(super) const MAX_DEPTH: usize = 2048;
@@ -97,6 +99,7 @@ pub(super) struct Shared<'a> {
     pub(super) totals: &'a Totals,
     matched: AtomicU64,
     skipped: AtomicU64,
+    covers: ignore_files::Covers,
 }
 
 impl Shared<'_> {
@@ -367,11 +370,7 @@ pub(super) fn child_rel(rel: &str, name: &str) -> String {
 
 /// The query's pattern or filters the host cannot read answer the request.
 pub(super) fn compiled(query: &ContentQuery) -> io::Result<(ContentMatcher, PathFilter)> {
-    let invalid = |error: String| io::Error::new(io::ErrorKind::InvalidInput, error);
-    Ok((
-        ContentMatcher::new(query).map_err(invalid)?,
-        PathFilter::new(query).map_err(invalid)?,
-    ))
+    crate::agent_proto::prepare_content_search(query)
 }
 
 pub(in crate::share) fn run(
@@ -383,6 +382,7 @@ pub(in crate::share) fn run(
 ) -> io::Result<()> {
     let query = request.query.to_query()?;
     let (_, filter) = compiled(&query)?;
+    let covers = ignore_files::Covers::of(&query, &access, &request.path);
     let shared = Shared {
         query: &query,
         access: &access,
@@ -393,6 +393,7 @@ pub(in crate::share) fn run(
         totals: &totals,
         matched: AtomicU64::new(0),
         skipped: AtomicU64::new(0),
+        covers,
     };
     let mut sink = Sink::new(&shared);
     let ignores = ignore_files::parent_ignores(&shared, &request.path);
@@ -449,9 +450,9 @@ fn visit(
                 children.push((full, child));
             }
         }
-        let none = IgnoreChain::default(); // An export is an edge: no rules above it.
         for (full, child) in children {
-            visit(sink, filter, (&full, &none), &child, level + 1)?;
+            let above = ignore_files::parent_ignores(shared, &full);
+            visit(sink, filter, (&full, &above), &child, level + 1)?;
         }
         return Ok(());
     }
@@ -460,7 +461,9 @@ fn visit(
         Err(error) => return unlisted(sink, rel, error),
     };
     if target.backend.scheme() != Scheme::Local {
-        return remote::search(sink, filter, &*target.backend, &target.path, rel, level);
+        let ignores = ignore_files::remote_ignores(shared, path, rel, &target);
+        let at = (&*target.backend, target.path.as_str(), ignores.as_ref());
+        return remote::search(sink, filter, at, rel, level);
     }
     let physical = match storage_roots::local_path(&target) {
         Ok(physical) => physical,

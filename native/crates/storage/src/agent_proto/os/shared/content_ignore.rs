@@ -14,13 +14,30 @@
 //! files a folder holds), so the same chain serves the local walk, the walk
 //! over any backend and the Share host's handle-bound walk. Folders above
 //! the search root are read only where the tree can read them
-//! (`ContentTree::parent_ignores`; locally `local_parents`).
+//! (`ContentTree::parent_ignores`; locally `local_parents`, over a backend
+//! `ParentIgnore::walk_up`).
+//!
+//! As git: a `.git` file (linked work tree, submodule) leads through
+//! `gitdir:` and `commondir` to the `info/exclude` of the shared repository
+//! (`content_ignore_git.rs`), and `core.excludesFile` of the machine the
+//! search runs on (`content_ignore_global.rs`) applies after
+//! `info/exclude`, relative to the nearest work tree root, inside a work
+//! tree only (`IgnoreChain::with_excludes`).
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::Match;
+
+use super::TreeEntry;
+
+#[path = "content_ignore_git.rs"]
+mod git;
+#[path = "content_ignore_global.rs"]
+mod global;
+#[path = "content_ignore_paths.rs"]
+mod paths;
 
 /// The ignore file of every folder (ripgrep's `.ignore`).
 pub const IGNORE_FILE: &str = ".ignore";
@@ -107,11 +124,13 @@ impl Node {
 }
 
 /// The ignore rules that apply in one folder of a walk: its own and those of
-/// every folder above it. Cheap to clone; a folder without ignore files
-/// shares its parent's chain.
+/// every folder above it, and the machine's `core.excludesFile`. Cheap to
+/// clone; a folder without ignore files shares its parent's chain.
 #[derive(Clone, Debug, Default)]
 pub struct IgnoreChain {
     head: Option<Arc<Node>>,
+    /// `core.excludesFile`, relative to the nearest work tree root.
+    excludes: Option<Arc<Gitignore>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +179,31 @@ impl IgnoreChain {
         chain
     }
 
+    /// This chain with the patterns of `core.excludesFile` (`bytes`); they
+    /// apply after `.git/info/exclude`, inside a work tree only.
+    pub fn with_excludes(mut self, bytes: Option<&[u8]>) -> Self {
+        self.excludes = compile(&bytes.map(<[u8]>::to_vec)).map(Arc::new);
+        self
+    }
+
+    /// The path of `core.excludesFile` of the machine this process runs on
+    /// (git's config files and default; it may not exist).
+    pub fn machine_excludes_file() -> Option<PathBuf> {
+        global::machine_excludes_file()
+    }
+
+    /// The content of the machine's `core.excludesFile` (`None` = none, not
+    /// a regular file, unreadable or longer than `IGNORE_FILE_MAX`).
+    pub fn machine_excludes() -> Option<Vec<u8>> {
+        let path = Self::machine_excludes_file()?;
+        let metadata = std::fs::metadata(&path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let mut file = std::fs::File::open(&path).ok()?;
+        read_ignore_file(&mut file)
+    }
+
     /// The chain inside the folder `folder` (below the search root) that
     /// holds `files`.
     pub fn child(&self, folder: &str, files: &IgnoreFiles) -> Self {
@@ -172,6 +216,7 @@ impl IgnoreChain {
         }
         let any_git = files.has_git || self.head.as_ref().is_some_and(|head| head.any_git);
         Self {
+            excludes: self.excludes.clone(),
             head: Some(Arc::new(Node {
                 ignore: compile(&files.ignore),
                 gitignore: compile(&files.gitignore),
@@ -190,7 +235,7 @@ impl IgnoreChain {
 
     /// No rule applies anywhere in this chain.
     pub fn is_empty(&self) -> bool {
-        self.head.is_none()
+        self.head.is_none() && self.excludes.is_none()
     }
 
     /// Whether `rel` (below the search root; a folder with `is_dir`) is left
@@ -201,6 +246,7 @@ impl IgnoreChain {
         };
         let any_git = head.any_git;
         let (mut by_ignore, mut by_git, mut by_exclude) = (None, None, None);
+        let mut by_global = None;
         let mut saw_git = false;
         let mut node = Some(head);
         while let Some(current) = node {
@@ -215,11 +261,21 @@ impl IgnoreChain {
                 if by_exclude.is_none() {
                     by_exclude = verdict(&current.exclude, &path, is_dir);
                 }
+                // `core.excludesFile` is relative to the work tree root.
+                if current.has_git {
+                    by_global = self.excludes.as_ref().and_then(|excludes| {
+                        match excludes.matched(Path::new(&path), is_dir) {
+                            Match::None => None,
+                            Match::Ignore(_) => Some(Verdict::Ignore),
+                            Match::Whitelist(_) => Some(Verdict::Whitelist),
+                        }
+                    });
+                }
             }
             saw_git = saw_git || current.has_git;
             node = current.parent.as_ref();
         }
-        by_ignore.or(by_git).or(by_exclude) == Some(Verdict::Ignore)
+        by_ignore.or(by_git).or(by_exclude).or(by_global) == Some(Verdict::Ignore)
     }
 }
 
@@ -240,6 +296,10 @@ pub fn local_folder_files(folder: &Path) -> IgnoreFiles {
     let has_git = git_meta.is_some();
     let exclude = match git_meta {
         Some(meta) if meta.is_dir() => read(&git.join(EXCLUDE_PARTS[0]).join(EXCLUDE_PARTS[1])),
+        // A linked work tree or a submodule: `gitdir:` and `commondir`.
+        Some(meta) if meta.is_file() => {
+            read(&git).and_then(|bytes| git::local_exclude(folder, &bytes))
+        }
         _ => None,
     };
     IgnoreFiles {
@@ -247,6 +307,79 @@ pub fn local_folder_files(folder: &Path) -> IgnoreFiles {
         gitignore: read(&folder.join(GITIGNORE_FILE)),
         exclude,
         has_git,
+    }
+}
+
+impl IgnoreFiles {
+    /// The ignore files of the folder `folder` of a `/`-separated namespace
+    /// (a backend, a peer), read through `list` (a folder's entries) and
+    /// `open` (a listed regular file, at most `IGNORE_FILE_MAX` bytes); a
+    /// `.git` file leads to the shared repository's `info/exclude`. The
+    /// functions carry the caller's read limits.
+    pub fn read_folder(
+        folder: &str,
+        list: &dyn Fn(&str) -> Option<Vec<TreeEntry>>,
+        open: &dyn Fn(&str, &TreeEntry) -> Option<Vec<u8>>,
+    ) -> Self {
+        paths::folder_files(list, open, folder)
+    }
+
+    /// `info/exclude` of the repository the `.git` file `dot_git` inside the
+    /// folder `folder` names (git's `gitdir:` and `commondir`), read through
+    /// `read` (a regular file of a `/`-separated namespace). An absolute
+    /// `gitdir` of another machine's file system counts where the
+    /// repository's back link proves the mapping.
+    pub fn git_file_exclude(
+        folder: &str,
+        dot_git: &[u8],
+        read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        git::exclude(read, folder, dot_git)
+    }
+
+    /// `git_file_exclude` on the local file system.
+    pub fn local_git_file_exclude(folder: &Path, dot_git: &[u8]) -> Option<Vec<u8>> {
+        git::local_exclude(folder, dot_git)
+    }
+
+    /// `local_git_file_exclude` with every file read through `read` (a
+    /// regular file, at most `IGNORE_FILE_MAX` bytes): the caller's limits.
+    pub fn local_git_file_exclude_with(
+        folder: &Path,
+        dot_git: &[u8],
+        read: &dyn Fn(&Path) -> Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        git::local_exclude_with(folder, dot_git, read)
+    }
+
+    /// The path a `.git` file or a `commondir` names (`text`), relative to
+    /// the folder `base` unless absolute; `.` and `..` applied, `/`-separated.
+    pub fn locate_git_path(base: &str, text: &str) -> String {
+        git::locate(base, text)
+    }
+
+    /// The path of a `.git` file's `gitdir:` line.
+    pub fn gitdir_line(dot_git: &[u8]) -> Option<&str> {
+        git::gitdir_text(dot_git)
+    }
+}
+
+impl ParentIgnore {
+    /// The ignore files of the folders above `root` of a `/`-separated
+    /// namespace, nearest first, up to its top (`read_folder` for `list`
+    /// and `open`); above the nearest work tree root only `.ignore` files.
+    pub fn walk_up(
+        root: &str,
+        list: &dyn Fn(&str) -> Option<Vec<TreeEntry>>,
+        open: &dyn Fn(&str, &TreeEntry) -> Option<Vec<u8>>,
+    ) -> Vec<Self> {
+        paths::walk_up(list, open, root)
+    }
+
+    /// The folder above `path` and the name of `path` in it; `None` at a
+    /// root (`/`, `C:/`, a path without separator).
+    pub fn split_parent(path: &str) -> Option<(String, String)> {
+        paths::split_parent(path)
     }
 }
 
@@ -288,6 +421,9 @@ pub fn local_parents(root: &Path) -> Vec<ParentIgnore> {
     parents
 }
 
+#[cfg(test)]
+#[path = "content_ignore_rest_tests.rs"]
+mod rest_tests;
 #[cfg(test)]
 #[path = "content_ignore_tests.rs"]
 mod tests;

@@ -1,20 +1,20 @@
 //! Ignore files of a name search (`se search --gitignore`, MCP `search`
-//! `gitignore`): `.gitignore` in a Git work tree, `.ignore` and
-//! `.git/info/exclude`, as ripgrep and the content search read them
+//! `gitignore`): `.gitignore` in a Git work tree, `.ignore`,
+//! `.git/info/exclude` (for a `.git` file that of the repository it names)
+//! and `core.excludesFile`, as git, ripgrep and the content search read them
 //! (`agent_proto::IgnoreChain`). The files are read through the backend of
 //! the target, folder by folder as hits arrive, so a search next to the data
 //! (SSH agent, Share host), which knows no ignore files, keeps its speed: its
-//! hits are checked here, and a hit below an ignored folder is left out. On
-//! a local folder and over SFTP the folders above the searched one count as
-//! well, as in the content search.
+//! hits are checked here, and a hit below an ignored folder is left out. The
+//! folders above the searched one count on every backend, as in the content
+//! search; `core.excludesFile` is this machine's (the check runs here).
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::agent_proto::{
-    read_ignore_file, IgnoreChain, IgnoreFiles, ParentIgnore, EXCLUDE_PARTS, GITIGNORE_FILE,
-    GIT_ENTRY, IGNORE_FILE,
+    read_ignore_file, IgnoreChain, IgnoreFiles, ParentIgnore, TreeEntry, TreeKind,
 };
-use crate::vfs::{Backend, Scheme};
+use crate::vfs::{Backend, VfsMeta};
 
 pub(super) struct BackendIgnores<'b> {
     backend: &'b dyn Backend,
@@ -25,69 +25,57 @@ pub(super) struct BackendIgnores<'b> {
     folders: RefCell<HashMap<String, bool>>,
 }
 
-/// The ignore files of the backend folder `path`; unreadable = absent.
-fn folder_files(backend: &dyn Backend, path: &str) -> IgnoreFiles {
-    let read = |path: &str| {
-        let meta = backend.stat(path).ok()?;
-        if meta.is_dir || meta.is_symlink || meta.special {
-            return None;
-        }
-        let mut reader = backend.open_read(path).ok()?;
-        read_ignore_file(&mut reader)
+/// A listed entry as the ignore readers see it: links and special files
+/// are never read.
+fn tree_entry(meta: VfsMeta) -> TreeEntry {
+    let kind = if meta.is_symlink || meta.special {
+        TreeKind::Other
+    } else if meta.is_dir {
+        TreeKind::Folder
+    } else {
+        TreeKind::File
     };
-    let git = crate::cli::ops::join(path, GIT_ENTRY);
-    let git_meta = backend.stat(&git).ok();
-    let exclude = match &git_meta {
-        Some(meta) if meta.is_dir && !meta.is_symlink => {
-            let info = crate::cli::ops::join(&git, EXCLUDE_PARTS[0]);
-            read(&crate::cli::ops::join(&info, EXCLUDE_PARTS[1]))
-        }
-        _ => None,
-    };
-    IgnoreFiles {
-        ignore: read(&crate::cli::ops::join(path, IGNORE_FILE)),
-        gitignore: read(&crate::cli::ops::join(path, GITIGNORE_FILE)),
-        exclude,
-        has_git: git_meta.is_some(),
+    TreeEntry {
+        hidden: meta.hidden,
+        name: meta.name,
+        kind,
+        size: meta.size,
+        mtime_ms: meta.mtime_ms,
+        id: meta.id,
     }
 }
 
-/// The folder above `path` and the name of `path` in it; `None` at a root
-/// (`/`, `C:/`, or a path without separator).
-fn split_parent(path: &str) -> Option<(String, String)> {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    let cut = trimmed.rfind(['/', '\\'])?;
-    let name = trimmed[cut + 1..].to_string();
-    if name.is_empty() {
+fn list(backend: &dyn Backend, path: &str) -> Option<Vec<TreeEntry>> {
+    Some(
+        backend
+            .list_dir(path)
+            .ok()?
+            .into_iter()
+            .map(tree_entry)
+            .collect(),
+    )
+}
+
+fn open(backend: &dyn Backend, path: &str, listed: &TreeEntry) -> Option<Vec<u8>> {
+    if listed.kind != TreeKind::File {
         return None;
     }
-    let mut parent = trimmed[..cut].to_string();
-    if parent.is_empty() || parent.ends_with(':') {
-        parent.push('/');
-    }
-    Some((parent, name))
+    let mut reader = backend.open_read_id(path, listed.id.as_deref()).ok()?;
+    read_ignore_file(&mut reader)
+}
+
+/// The ignore files of the backend folder `path`; unreadable = absent.
+fn folder_files(backend: &dyn Backend, path: &str) -> IgnoreFiles {
+    IgnoreFiles::read_folder(path, &|path| list(backend, path), &|path, listed| {
+        open(backend, path, listed)
+    })
 }
 
 /// The ignore files of the folders above `root`, nearest first.
 fn parent_files(backend: &dyn Backend, root: &str) -> Vec<ParentIgnore> {
-    let mut parents = Vec::new();
-    let mut lead: Vec<String> = Vec::new();
-    let mut current = root.to_string();
-    while let Some((parent, name)) = split_parent(&current) {
-        if parent == current {
-            break;
-        }
-        lead.insert(0, name);
-        let files = folder_files(backend, &parent);
-        if !files.is_empty() {
-            parents.push(ParentIgnore {
-                lead: lead.join("/"),
-                files,
-            });
-        }
-        current = parent;
-    }
-    parents
+    ParentIgnore::walk_up(root, &|path| list(backend, path), &|path, listed| {
+        open(backend, path, listed)
+    })
 }
 
 fn parent_rel(rel: &str) -> &str {
@@ -96,14 +84,13 @@ fn parent_rel(rel: &str) -> &str {
 
 impl<'b> BackendIgnores<'b> {
     pub(super) fn new(backend: &'b dyn Backend, root: &str) -> Self {
-        let above = match backend.scheme() {
-            Scheme::Local | Scheme::Sftp => parent_files(backend, root),
-            _ => Vec::new(),
-        };
+        let above = parent_files(backend, root);
         let mut chains = HashMap::new();
         chains.insert(
             String::new(),
-            IgnoreChain::above_root(&above).child("", &folder_files(backend, root)),
+            IgnoreChain::above_root(&above)
+                .with_excludes(IgnoreChain::machine_excludes().as_deref())
+                .child("", &folder_files(backend, root)),
         );
         Self {
             backend,
@@ -156,10 +143,109 @@ impl<'b> BackendIgnores<'b> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_parent;
+    use std::collections::BTreeMap;
+    use std::io::{self, Read, Write};
+
+    use super::BackendIgnores;
+    use crate::agent_proto::ParentIgnore;
+    use crate::vfs::{Backend, Scheme, VfsMeta, VfsResult};
+
+    /// A WebDAV server in memory: `path → content`, folders implied.
+    struct Served(BTreeMap<&'static str, &'static str>);
+
+    fn unsupported<T>() -> VfsResult<T> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    impl Backend for Served {
+        fn scheme(&self) -> Scheme {
+            Scheme::Webdav
+        }
+        fn root_display(&self) -> String {
+            "/".into()
+        }
+        fn list_dir(&self, path: &str) -> VfsResult<Vec<VfsMeta>> {
+            let prefix = format!("{}/", path.trim_end_matches('/'));
+            let mut entries: BTreeMap<String, VfsMeta> = BTreeMap::new();
+            for file in self.0.keys() {
+                if let Some(rest) = file.strip_prefix(&prefix) {
+                    let (name, is_dir) = match rest.split_once('/') {
+                        Some((folder, _)) => (folder, true),
+                        None => (rest, false),
+                    };
+                    let meta = VfsMeta {
+                        name: name.to_string(),
+                        is_dir,
+                        ..VfsMeta::default()
+                    };
+                    entries.insert(name.to_string(), meta);
+                }
+            }
+            Ok(entries.into_values().collect())
+        }
+        fn stat(&self, path: &str) -> VfsResult<VfsMeta> {
+            Ok(VfsMeta {
+                is_dir: !self.0.contains_key(path),
+                ..VfsMeta::default()
+            })
+        }
+        fn open_read(&self, path: &str) -> VfsResult<Box<dyn Read + Send>> {
+            let text = self.0.get(path).ok_or(io::ErrorKind::NotFound)?;
+            Ok(Box::new(io::Cursor::new(text.as_bytes().to_vec())))
+        }
+        fn open_write(&self, _path: &str) -> VfsResult<Box<dyn Write + Send>> {
+            unsupported()
+        }
+        fn rename(&self, _src: &str, _dst: &str) -> VfsResult<()> {
+            unsupported()
+        }
+        fn remove_file(&self, _path: &str) -> VfsResult<()> {
+            unsupported()
+        }
+        fn remove_dir(&self, _path: &str) -> VfsResult<()> {
+            unsupported()
+        }
+        fn mkdir_all(&self, _path: &str) -> VfsResult<()> {
+            unsupported()
+        }
+    }
+
+    #[test]
+    fn ignore_rest_task_name_search_reads_parents_on_every_backend() {
+        let backend = Served(BTreeMap::from([
+            ("/.ignore", "*.bak\n"),
+            ("/www/.gitignore", "*.txt\n"),
+            ("/www/repo/.git/HEAD", "x\n"),
+            ("/www/repo/.git/info/exclude", "local.cfg\n"),
+            ("/www/repo/.gitignore", "*.log\n/src/gen/\n"),
+            ("/www/repo/src/a.txt", ""),
+            (
+                "/www/repo/src/wt/.git",
+                "gitdir: ../../../main/.git/worktrees/wt\n",
+            ),
+            ("/www/main/.git/worktrees/wt/HEAD", "x\n"),
+            ("/www/main/.git/worktrees/wt/commondir", "../..\n"),
+            ("/www/main/.git/info/exclude", "only-wt.txt\n"),
+        ]));
+        let ignores = BackendIgnores::new(&backend, "/www/repo/src");
+        assert!(
+            ignores.ignored("b.log", false),
+            "`.gitignore` above the root"
+        );
+        assert!(ignores.ignored("gen", true) && ignores.ignored("gen/e.txt", false));
+        assert!(ignores.ignored("local.cfg", false), "`info/exclude` above");
+        assert!(ignores.ignored("d.bak", false), "`.ignore` at the top");
+        assert!(!ignores.ignored("a.txt", false), "above the work tree root");
+        assert!(
+            ignores.ignored("wt/only-wt.txt", false),
+            "a linked work tree"
+        );
+        assert!(!ignores.ignored("wt/x.txt", false));
+    }
 
     #[test]
     fn mcp_coding_task_search_ignore_walks_up_backend_paths() {
+        let split_parent = ParentIgnore::split_parent;
         let pair = |parent: &str, name: &str| Some((parent.to_string(), name.to_string()));
         assert_eq!(split_parent("/srv/repo/src"), pair("/srv/repo", "src"));
         assert_eq!(split_parent("/srv/"), pair("/", "srv"));

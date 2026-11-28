@@ -4,7 +4,11 @@
 //! agent, a Share host); everywhere else (FTP/FTPS, WebDAV, SMB, Google Drive,
 //! SFTP without agent, older peers) the search reads the files through the
 //! backend (`list_dir` + `open_read`), several at once, with the same filters,
-//! matching and events. Links are never entered or read.
+//! matching and events. Links are never entered or read. With
+//! `respect_ignore_files` the ignore files of the folders above the root and
+//! the repository a `.git` file names are read through the backend as well
+//! (`ParentIgnore::walk_up`, `IgnoreFiles::git_file_exclude`), and
+//! `core.excludesFile` of this machine applies (the search runs here).
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -12,8 +16,8 @@ use std::sync::atomic::AtomicBool;
 use crossbeam_channel::Sender;
 
 use crate::agent_proto::{
-    search_local_tree, search_tree, ContentEvent, ContentQuery, ContentSummary, ContentTree,
-    TreeEntry, TreeKind,
+    read_ignore_file, search_local_tree, search_tree, ContentEvent, ContentQuery, ContentSummary,
+    ContentTree, IgnoreFiles, ParentIgnore, TreeEntry, TreeKind,
 };
 
 use super::{Backend, VfsMeta, VfsResult};
@@ -72,6 +76,27 @@ struct BackendTree<'b> {
 }
 
 impl BackendTree<'_> {
+    /// The entries of the backend folder `path` (`None` = not listable).
+    fn list_path(&self, path: &str) -> Option<Vec<TreeEntry>> {
+        Some(
+            self.backend
+                .list_dir(path)
+                .ok()?
+                .into_iter()
+                .map(entry)
+                .collect(),
+        )
+    }
+
+    /// The bytes of the listed regular file `path` (an ignore file).
+    fn read_path(&self, path: &str, listed: &TreeEntry) -> Option<Vec<u8>> {
+        if listed.kind != TreeKind::File {
+            return None;
+        }
+        let mut reader = self.backend.open_read_id(path, listed.id.as_deref()).ok()?;
+        read_ignore_file(&mut reader)
+    }
+
     fn path(&self, rel: &str) -> String {
         if rel.is_empty() {
             self.root.to_string()
@@ -121,6 +146,26 @@ impl ContentTree for BackendTree<'_> {
             .open_read_id(&self.path(rel), entry.id.as_deref())?;
         Ok(reader)
     }
+
+    /// The folders above the root up to the top of the backend's namespace
+    /// (FTP/FTPS, WebDAV, SMB, Google Drive, SFTP without agent alike).
+    fn parent_ignores(&self) -> Vec<ParentIgnore> {
+        ParentIgnore::walk_up(self.root, &|path| self.list_path(path), &|path, listed| {
+            self.read_path(path, listed)
+        })
+    }
+
+    fn git_file_exclude(&self, rel: &str, dot_git: &[u8]) -> Option<Vec<u8>> {
+        let read = |path: &str| {
+            let (folder, name) = ParentIgnore::split_parent(path)?;
+            let listed = self
+                .list_path(&folder)?
+                .into_iter()
+                .find(|listed| listed.name == name)?;
+            self.read_path(path, &listed)
+        };
+        IgnoreFiles::git_file_exclude(&self.path(rel), dot_git, &read)
+    }
 }
 
 /// A listed entry: links and special files are never entered or read; hidden
@@ -144,6 +189,9 @@ fn entry(meta: VfsMeta) -> TreeEntry {
     }
 }
 
+#[cfg(test)]
+#[path = "content_read_ignore_tests.rs"]
+mod ignore_tests;
 #[cfg(test)]
 #[path = "content_read_tests.rs"]
 mod tests;

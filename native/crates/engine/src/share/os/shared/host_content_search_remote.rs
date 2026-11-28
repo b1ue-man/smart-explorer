@@ -2,14 +2,15 @@
 //! backend the host reaches itself): the backend's own search
 //! (`vfs::content_search`: the agent next to the data, or reading through
 //! the backend), behind the export guard that keeps it out of the
-//! Share-private names. Its events are checked and forwarded.
+//! Share-private names; with ignore files `host_content_search_tree.rs`
+//! decides who walks. Its events are checked and forwarded.
 //!
 //! A connection below the search root (a search from the Share root or the
 //! connections folder) sees paths relative to itself: it gets the query
 //! without the parts that name folder paths or levels (`folder_include`,
 //! `folder_exclude`, first-level `!\` filters), and the host admits each of
 //! its events by the whole path below the search root instead.
-use super::{child_rel, Sink};
+use super::{child_rel, tree::RemoteIgnores, Sink};
 use crate::agent_proto::{ContentEvent, ContentQuery, PathFilter};
 use crate::share::fs_response::FsSkipKind;
 use crossbeam_channel::RecvTimeoutError;
@@ -24,8 +25,7 @@ const BACKLOG: usize = 64;
 pub(super) fn search(
     sink: &mut Sink<'_, '_>,
     filter: &PathFilter,
-    backend: &dyn crate::vfs::Backend,
-    path: &str,
+    (backend, path, ignores): (&dyn crate::vfs::Backend, &str, Option<&RemoteIgnores>),
     rel: &str,
     level: usize,
 ) -> io::Result<()> {
@@ -42,8 +42,12 @@ pub(super) fn search(
     let mut seen = (0u64, 0u64);
     let mut stop: Option<io::Error> = None;
     let outcome = std::thread::scope(|scope| {
-        let worker =
-            scope.spawn(|| crate::vfs::content_search(backend, path, &query, tx, &shared.halt));
+        let worker = scope.spawn(|| match ignores {
+            Some(ignores) => {
+                super::tree::search(shared, backend, path, &query, ignores, tx, &shared.halt)
+            }
+            None => crate::vfs::content_search(backend, path, &query, tx, &shared.halt),
+        });
         loop {
             if stop.is_none() {
                 if let Err(error) = shared.check().and_then(|()| sink.tick()) {
