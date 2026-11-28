@@ -2,7 +2,9 @@
 //! docs/plaene/2026-11-28-ersetzen-masken-shell, M3): the flow from the
 //! dialog or the results panel through the dry run and the confirmation to
 //! the run, whose record shows in the results panel with its totals, the
-//! skipped files with their reasons and „Rückgängig“.
+//! skipped files with their reasons and „Rückgängig“; the window
+//! „Ersetzen-Verlauf“ lists every run of the journal with its size, the
+//! total, „Rückgängig“ and „Verwerfen“ (`content_replace_history.rs`).
 use crate::agent_proto::{ContentQuery, ContentSummary};
 use crate::app::content_search_results::{FileHits, RecordState, SearchRecord};
 use crate::app::content_search_results_ui::PanelAction;
@@ -13,6 +15,9 @@ use super::content_replace_confirm::{ConfirmAction, PreviewState, PreviewTotals,
 use super::content_replace_results::{JobSelection, ReplaceJob, UndoState};
 use super::content_replace_run::{ReplaceRun, ReplaceUpdate, RunTotals, UndoRun};
 use super::{KeyOwner, TextPlace, TextTools};
+
+#[path = "content_replace_history.rs"]
+pub(in crate::app) mod history;
 
 /// The replacement state of the text tools.
 #[derive(Default)]
@@ -25,12 +30,17 @@ pub(in crate::app) struct ReplaceTools {
     /// Runs that write; each fills its record.
     pub(in crate::app) runs: Vec<ReplaceRun>,
     undos: Vec<UndoRun>,
+    /// „Ersetzen-Verlauf“: the runs of the journal.
+    pub(in crate::app) history: history::ReplaceHistory,
 }
 
 impl ReplaceTools {
     /// A dry run, a run or a restore is going on.
     pub(in crate::app) fn running(&self) -> bool {
-        self.preview.is_some() || !self.runs.is_empty() || !self.undos.is_empty()
+        self.preview.is_some()
+            || !self.runs.is_empty()
+            || !self.undos.is_empty()
+            || self.history.running()
     }
 
     /// Stops the writing runs after their current file (the backups of the
@@ -179,8 +189,14 @@ impl TextTools {
         true
     }
 
-    /// Draws the confirmation and acts on its answer.
+    /// „Ersetzen-Verlauf“ for the place `place` (the active tab's).
+    pub(in crate::app) fn open_replace_history(&mut self, place: TextPlace) {
+        self.replace.history.open(place);
+    }
+
+    /// Draws the confirmation and „Ersetzen-Verlauf“ and acts on their answers.
     pub(in crate::app) fn ui_replace_confirm(&mut self, ctx: &egui::Context) {
+        self.replace.history.show(ctx);
         let Some(confirm) = &mut self.replace.confirm else {
             return;
         };
@@ -195,6 +211,12 @@ impl TextTools {
             ConfirmAction::None => {}
             ConfirmAction::Preview(text) => self.start_preview(text),
             ConfirmAction::Apply => self.apply_replace(),
+            ConfirmAction::History => {
+                if let Some(confirm) = &self.replace.confirm {
+                    let place = confirm.job.place.clone();
+                    self.open_replace_history(place);
+                }
+            }
             ConfirmAction::Cancel => {
                 self.replace.close_confirm();
                 if self.owner == KeyOwner::Dialog && !self.dialog.open {
@@ -207,6 +229,7 @@ impl TextTools {
     /// Moves the updates of the dry run, the runs and the restores into the
     /// confirmation and the records.
     pub(in crate::app) fn pump_replace(&mut self) {
+        self.replace.history.poll();
         self.pump_preview();
         let mut runs = std::mem::take(&mut self.replace.runs);
         runs.retain_mut(|run| !self.pump_run(run));

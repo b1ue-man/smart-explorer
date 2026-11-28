@@ -186,6 +186,8 @@ pub(in crate::app) enum DialogAction {
     Replace(ContentQuery, String, TextPlace, String),
     /// „<<“: take the folder and place of the active tab.
     TakeActiveFolder,
+    /// „Ersetzen-Verlauf …“: the replace runs of the active tab's place.
+    History,
     Cancel,
 }
 
@@ -423,6 +425,15 @@ impl FindDialog {
                 .clicked()
             {
                 action = self.submit_replace();
+            }
+            if ui
+                .button("Ersetzen-Verlauf …")
+                .on_hover_text(
+                    "Frühere Ersetzungen mit ihrer Größe: rückgängig machen oder verwerfen.",
+                )
+                .clicked()
+            {
+                action = DialogAction::History;
             }
             if busy && ui.button("Abbrechen").clicked() {
                 action = DialogAction::Cancel;

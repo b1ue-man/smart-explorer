@@ -50,3 +50,6 @@ fn replace_task_sealed_journal_files_round_trip_and_refuse_tampering() {
     assert!(JournalKey::from_hex(&hex).is_ok());
     assert!(JournalKey::from_hex("zz").is_err());
 }
+
+#[path = "replace_journal_rest_tests.rs"]
+mod rest;

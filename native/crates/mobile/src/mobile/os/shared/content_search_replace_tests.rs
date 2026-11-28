@@ -259,3 +259,55 @@ fn replace_ui_task_bridge_run_keeps_a_journal_entry_that_undo_restores() {
         Err("invalid")
     );
 }
+
+/// `history` names each run's `bytes` and the journal's `totalBytes`;
+/// `discard` deletes the run with its copies and names the bytes freed; the
+/// run is gone from `history`, a second `discard` fails.
+#[test]
+fn replace_rest_task_bridge_history_sizes_and_discard() {
+    let fx = fixture();
+    let root = fx.dir.path().join("verwerfen");
+    write(&root, "a.txt", b"Hallo Welt\n");
+    let (_, end) = replace(
+        &fx,
+        json!({ "location": root.to_string_lossy(), "pattern": "Welt", "replacement": "Erde" }),
+    );
+    let undo_id = end["summary"]["undoId"]
+        .as_str()
+        .expect("undo id")
+        .to_string();
+    let history = dispatch(&fx.rt, "search.content.replace.history", &json!({})).expect("history");
+    let entry = history["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| entry["undoId"] == undo_id.as_str())
+        .cloned()
+        .expect("the run is listed");
+    let bytes = entry["bytes"].as_u64().expect("bytes");
+    assert!(bytes > 0, "{entry}");
+    assert!(
+        history["totalBytes"].as_u64().expect("totalBytes") >= bytes,
+        "{history}"
+    );
+    let gone = dispatch(
+        &fx.rt,
+        "search.content.replace.discard",
+        &json!({ "undoId": undo_id }),
+    )
+    .expect("discard");
+    assert_eq!(gone["bytes"].as_u64(), Some(bytes), "{gone}");
+    let history = dispatch(&fx.rt, "search.content.replace.history", &json!({})).expect("history");
+    assert!(!history["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .any(|entry| entry["undoId"] == undo_id.as_str()));
+    assert!(dispatch(
+        &fx.rt,
+        "search.content.replace.discard",
+        &json!({ "undoId": undo_id })
+    )
+    .is_err());
+    assert_eq!(read(&root, "a.txt"), "Hallo Erde\n");
+}

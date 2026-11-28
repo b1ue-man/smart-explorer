@@ -466,6 +466,10 @@ impl App {
                     self.text_tools.dialog.form.folder = self.root_path.clone();
                     self.text_tools.dialog.place = self.active_text_place();
                 }
+                DialogAction::History => {
+                    let place = self.active_text_place();
+                    self.text_tools.open_replace_history(place);
+                }
                 DialogAction::Cancel => self.text_tools.cancel_all(),
                 DialogAction::None => {}
             }

@@ -139,6 +139,15 @@ pub(super) fn seal_into(
     Ok(())
 }
 
+/// The length of `plain_len` bytes sealed by `seal_into`: magic, salt and
+/// per chunk of at most 1 MiB a flag, a length and the tag.
+pub(super) fn sealed_len(plain_len: u64) -> u64 {
+    let chunks = plain_len.div_ceil(CHUNK_BYTES as u64).max(1);
+    (MAGIC.len() + SALT_BYTES) as u64
+        + chunks.saturating_mul((1 + 4 + TAG_BYTES) as u64)
+        + plain_len
+}
+
 /// `plain` sealed as one byte vector.
 pub(super) fn seal_bytes(key: &JournalKey, label: &str, plain: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(plain.len() + 64);

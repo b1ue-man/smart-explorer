@@ -2,13 +2,19 @@
 //! (reference docs/refs/maskierung-fuzzy-ersetzen-2026-11-28.md §1.3): a BOM
 //! stays, UTF-8 stays UTF-8, UTF-16 (with BOM) is replaced in its UTF-8 text
 //! and written back as UTF-16, an ANSI file (no BOM, not valid UTF-8) is
-//! Windows-1252 and refuses a replacement with characters that code page
-//! lacks. Line ends are never touched: only the matched bytes change. A file
-//! with NUL bytes is no text file (the search's binary detection).
+//! Windows-1252 and refuses a replacement whose own characters that code
+//! page lacks (Notepad++ `isSearchUnicodeCharOnAnsi`); characters an escape
+//! of the replacement makes are written as Notepad++ writes them
+//! (`content_replace_out.rs`). Line ends are never touched: only the matched
+//! bytes change. A file with NUL bytes is no text file (the search's binary
+//! detection).
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use super::content_replace::ReplaceSkip;
+
+#[path = "content_replace_bestfit.rs"]
+mod bestfit;
 
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 
@@ -67,6 +73,11 @@ pub(super) fn read(content: &[u8]) -> Result<Text<'_>, ReplaceSkip> {
 }
 
 impl<'c> Text<'c> {
+    /// An ANSI file (Windows-1252), whichever haystack is searched.
+    pub(super) fn is_ansi(&self) -> bool {
+        self.encoding == Encoding::Ansi
+    }
+
     /// Line 1 of a UTF-8 file with BOM: a hit may count the BOM's 3 bytes.
     pub(super) fn bom_shift(&self) -> bool {
         self.encoding == Encoding::Utf8 { bom: true }
@@ -220,6 +231,21 @@ pub(super) fn ansi_byte(character: char) -> Option<u8> {
         .binary_search_by_key(&character, |(known, _)| *known)
         .ok()
         .map(|index| reverse[index].1)
+}
+
+/// The byte Windows' best-fit conversion into code page 1252 gives
+/// `character` (`WideCharToMultiByte(1252, 0, …)`): the code page's own byte,
+/// else the best-fit byte of `bestfit1252.txt`, else the default `?`.
+pub(super) fn best_fit_byte(character: char) -> u8 {
+    if let Some(byte) = ansi_byte(character) {
+        return byte;
+    }
+    let Ok(unit) = u16::try_from(u32::from(character)) else {
+        return b'?';
+    };
+    bestfit::BEST_FIT
+        .binary_search_by_key(&unit, |(known, _)| *known)
+        .map_or(b'?', |index| bestfit::BEST_FIT[index].1)
 }
 
 /// `bytes` of a haystack as text for display.

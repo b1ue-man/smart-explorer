@@ -57,7 +57,10 @@ data class ReplacePoll(
     val summary: ReplaceSummaryDto? = null,
 )
 
-/** One run of the replacement journal (newest first); [state] `running|applied|partly_undone|undone`. */
+/**
+ * One run of the replacement journal (newest first); [state] `running|applied|partly_undone|undone|unreadable`,
+ * [bytes] what its encrypted backups take.
+ */
 @Serializable
 data class ReplaceHistoryEntry(
     val undoId: String,
@@ -70,6 +73,7 @@ data class ReplaceHistoryEntry(
     val filesChanged: Long = 0,
     val replacements: Long = 0,
     val state: String = "",
+    val bytes: Long = 0,
 )
 
 /** A file "Rückgängig" left as it is (changed since the run), with the German reason. */
@@ -80,8 +84,13 @@ data class UndoSkipped(val rel: String, val reason: String = "")
 @Serializable
 data class UndoResult(val restored: List<String> = emptyList(), val skipped: List<UndoSkipped> = emptyList())
 
+/** The journal: its runs, newest first, and [totalBytes] it takes in all. */
 @Serializable
-internal data class ReplaceHistory(val entries: List<ReplaceHistoryEntry> = emptyList())
+data class ReplaceHistory(val entries: List<ReplaceHistoryEntry> = emptyList(), val totalBytes: Long = 0)
+
+/** What `search.content.replace.discard` freed. */
+@Serializable
+data class DiscardResult(val undoId: String = "", val bytes: Long = 0)
 
 object ReplaceApi {
     /**
@@ -124,6 +133,12 @@ object ReplaceApi {
     suspend fun undo(undoId: String): UndoResult =
         Core.request<UndoResult>("search.content.replace.undo", buildJsonObject { put("undoId", undoId) })
 
-    suspend fun history(): List<ReplaceHistoryEntry> =
-        Core.request<ReplaceHistory>("search.content.replace.history").entries
+    suspend fun history(): List<ReplaceHistoryEntry> = journal().entries
+
+    /** The runs of the journal with their sizes and the total. */
+    suspend fun journal(): ReplaceHistory = Core.request<ReplaceHistory>("search.content.replace.history")
+
+    /** Deletes the run [undoId] with its backups; there is no "Rückgängig" afterwards. */
+    suspend fun discard(undoId: String): DiscardResult =
+        Core.request<DiscardResult>("search.content.replace.discard", buildJsonObject { put("undoId", undoId) })
 }

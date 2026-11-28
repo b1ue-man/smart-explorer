@@ -7,7 +7,10 @@
 //! (`vfs::content_replace`). On a terminal it asks first, as Notepad++ does
 //! (folder, filter) and with the number of places and files, default No;
 //! without a terminal it needs `--yes` or `--dry-run`. `--history`, `--undo`
-//! and `--discard` work on the journal.
+//! and `--discard` work on the journal (`replace_history.rs`): the history
+//! names each run's size and the journal's total, `--discard` deletes one
+//! run. A file whose backup does not fit on the journal's volume beside the
+//! reserve stays unchanged and is named as skipped (`journal_full`).
 //!
 //! Output: per changed file `rel: N` (with `--dry-run` the lines before and
 //! after as `rel:line:-text` / `rel:line:+text`), skipped files with their
@@ -64,13 +67,13 @@ pub(super) struct ReplaceArgs {
     #[arg(
         long,
         conflicts_with = "discard",
-        help = "List earlier replacements, newest first"
+        help = "List earlier replacements, newest first, with the size each takes"
     )]
     history: bool,
     #[arg(
         long,
         value_name = "ID",
-        help = "Delete an earlier replacement with its encrypted originals"
+        help = "Delete an earlier replacement with its encrypted originals (frees its size)"
     )]
     discard: Option<String>,
     #[arg(long, help = "One JSON object per line")]
@@ -113,14 +116,11 @@ pub(super) fn run(args: ReplaceArgs) -> Result<i32, String> {
 
 fn run_with(args: &ReplaceArgs, io: &mut Io<'_>, cancel: &Arc<AtomicBool>) -> i32 {
     let result = if args.history {
-        history(args, io)
+        history::history(args, io)
     } else if let Some(id) = &args.discard {
-        with_journal(io, |journal| journal.discard(id)).map(|()| {
-            let _ = writeln!(io.err, "Ersetzungslauf {id} gelöscht");
-            0
-        })
+        history::discard(args, id, io)
     } else if let Some(id) = &args.undo {
-        undo(args, id, io)
+        history::undo(args, id, io)
     } else {
         replace(args, io, cancel)
     };
@@ -139,68 +139,6 @@ fn with_journal<T>(
         None => ReplaceJournal::open_default().and_then(|journal| act(&journal)),
     };
     result.map_err(|error| error.to_string())
-}
-
-fn history(args: &ReplaceArgs, io: &mut Io<'_>) -> Result<i32, String> {
-    for run in with_journal(io, ReplaceJournal::history)? {
-        let line = if args.json {
-            json!({
-                "id": run.id,
-                "created_ms": run.created_ms,
-                "state": run.state.key(),
-                "location": run.location,
-                "root": run.root,
-                "pattern": run.pattern,
-                "replacement": run.replacement,
-                "mode": run.mode.key(),
-                "files_changed": run.files_changed,
-                "replacements": run.replacements,
-            })
-            .to_string()
-        } else {
-            format!(
-                "{}\t{}\t{} in {}\t„{}“ → „{}“\t{}",
-                run.id,
-                run.state.key(),
-                counted(run.replacements, "Stelle", "Stellen"),
-                counted(run.files_changed, "Datei", "Dateien"),
-                clean(&run.pattern),
-                clean(&run.replacement),
-                run.location
-            )
-        };
-        let _ = writeln!(io.out, "{line}");
-    }
-    Ok(0)
-}
-
-fn undo(args: &ReplaceArgs, id: &str, io: &mut Io<'_>) -> Result<i32, String> {
-    // The targets stay open until the undo ends (a mapped share's connection).
-    let opened = std::cell::RefCell::new(Vec::new());
-    let resolve = |location: &str| -> io::Result<BackendHandle> {
-        let target = target::resolve(location, OperationOrigin::User).map_err(io::Error::other)?;
-        let backend = target.backend.clone();
-        opened.borrow_mut().push(target);
-        Ok(backend)
-    };
-    let undone = with_journal(io, |journal| journal.undo(id, &resolve))?;
-    let restored = undone.restored.iter().map(|rel| (rel, None));
-    let skipped = undone.skipped.iter().map(|(rel, why)| (rel, Some(why)));
-    for (rel, why) in restored.chain(skipped) {
-        let _ = match (args.json, why) {
-            (true, None) => writeln!(io.out, "{}", json!({ "rel": rel, "restored": true })),
-            (true, Some(why)) => writeln!(io.out, "{}", json!({ "rel": rel, "skipped": why })),
-            (false, None) => writeln!(io.out, "{}: wiederhergestellt", clean(rel)),
-            (false, Some(why)) => writeln!(io.err, "se replace: {}: {why}", clean(rel)),
-        };
-    }
-    let _ = writeln!(
-        io.err,
-        "Rückgängig {id}: {} wiederhergestellt, {} unverändert gelassen",
-        undone.restored.len(),
-        undone.skipped.len()
-    );
-    Ok(if undone.skipped.is_empty() { 0 } else { 1 })
 }
 
 fn replace(args: &ReplaceArgs, io: &mut Io<'_>, cancel: &Arc<AtomicBool>) -> Result<i32, String> {
@@ -400,100 +338,9 @@ fn counted(count: u64, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+#[path = "replace_history.rs"]
+mod history;
+
 #[cfg(test)]
-mod tests {
-    use super::{run_with, Io, ReplaceArgs};
-    use crate::agent_proto::TextMode;
-    use crate::vfs::ReplaceJournal;
-    use clap::Parser;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
-    fn parse(args: &[&str]) -> Result<ReplaceArgs, String> {
-        let argv = ["se", "replace"].iter().chain(args).copied();
-        match super::super::Cli::try_parse_from(argv).map_err(|error| error.to_string())? {
-            super::super::Cli {
-                command: super::super::Command::Replace(args),
-            } => Ok(args),
-            _ => Err("not replace".into()),
-        }
-    }
-
-    /// The arguments, the exit status, the question on a terminal (default
-    /// No), `--yes`, the journal's history, undo and discard.
-    #[test]
-    fn replace_task_cli_arguments_exit_codes_question_and_journal() {
-        let args = parse(&["/srv", "(a)", "-$1-", "--regex", "--gitignore", "--dry-run"]).unwrap();
-        let query = args.search.query(args.pattern.as_deref().unwrap());
-        assert_eq!(
-            (query.mode, query.respect_ignore_files),
-            (TextMode::Regex, true)
-        );
-        assert_eq!(args.replacement.as_deref(), Some("-$1-"));
-        assert!(args.dry_run && !args.yes && parse(&["/srv", "a", ""]).is_ok());
-        assert!(parse(&["--history"]).unwrap().history);
-        assert!(parse(&["/srv", "a"]).is_err() && parse(&["--undo", "x", "--history"]).is_err());
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.txt");
-        std::fs::write(&file, "Hallo Welt\n").unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let journal = ReplaceJournal::open_at(dir.path().join(".journal"), [3u8; 32]);
-        let call = |args: &[&str], terminal: bool, answer: &str| {
-            let args = parse(args).unwrap();
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let mut input = answer.as_bytes();
-            let mut io = Io {
-                out: &mut out,
-                err: &mut err,
-                input: &mut input,
-                terminal,
-                journal: Some(&journal),
-            };
-            let code = run_with(&args, &mut io, &Arc::new(AtomicBool::new(false)));
-            (
-                code,
-                String::from_utf8(out).unwrap(),
-                String::from_utf8(err).unwrap(),
-            )
-        };
-        let (code, _, err) = call(&[&root, "Welt", "Erde"], false, "");
-        assert_eq!(code, 2);
-        assert!(err.contains("--yes oder --dry-run"), "{err}");
-        let (code, out, _) = call(&[&root, "Welt", "Erde", "--dry-run"], false, "");
-        assert_eq!(
-            (code, out.as_str()),
-            (0, "a.txt:1:-Hallo Welt\na.txt:1:+Hallo Erde\na.txt: 1\n")
-        );
-        let (code, _, err) = call(&[&root, "Welt", "Erde"], true, "\n");
-        assert_eq!(code, 1);
-        assert!(
-            err.contains("1 Stelle in 1 Datei. Ersetzen? [j/N]") && err.contains("*.*"),
-            "{err}"
-        );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Hallo Welt\n");
-        let (code, out, err) = call(&[&root, "Welt", "Erde"], true, "j\n");
-        assert_eq!((code, out.as_str()), (0, "a.txt: 1\n"), "{err}");
-        assert!(err.contains("Rückgängig: se replace --undo "), "{err}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Hallo Erde\n");
-        assert_eq!(call(&[&root, "Welt", "Erde", "--yes"], false, "").0, 1);
-        assert_eq!(call(&[&root, "(", "x", "--regex", "--yes"], false, "").0, 2);
-        let (code, out, _) = call(&["--history", "--json"], false, "");
-        assert_eq!(code, 0);
-        let run: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
-        assert_eq!(
-            (run["files_changed"].as_u64(), run["state"].as_str()),
-            (Some(1), Some("applied"))
-        );
-        let id = run["id"].as_str().unwrap().to_string();
-        let (code, out, err) = call(&["--undo", &id], false, "");
-        assert_eq!(
-            (code, out.as_str()),
-            (0, "a.txt: wiederhergestellt\n"),
-            "{err}"
-        );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Hallo Welt\n");
-        assert_eq!(call(&["--discard", &id], false, "").0, 0);
-        assert_eq!(call(&["--history"], false, "").1, "");
-        assert_eq!(call(&["--undo", &id], false, "").0, 2);
-    }
-}
+#[path = "replace_tests.rs"]
+mod tests;

@@ -684,7 +684,8 @@ an; scheitert sie, bleibt die Datei unverändert und kommt als `skipped`.
   - `Event` `{type:"file", rel, location, replacements:Long}` – eine geänderte (bei `dryRun`: zu ändernde) Datei.
   - `Event` `{type:"skipped", rel, location, reason:String, reasonKey}` – unverändert gelassen; `reason` ist der deutsche
     Grund des Kerns, `reasonKey` einer von `binary|read_only|too_large|unreadable|unlistable_folder|changed|not_ansi|
-    not_regular|backup_failed|write_failed`.
+    not_regular|backup_failed|journal_full|write_failed`; `journal_full`: der freie Platz des Journal-Datenträgers reicht
+    für die Sicherung samt Reserve (5 %, höchstens 500 MiB) nicht, die Datei bleibt unverändert.
   - `Summary` `{filesSearched, filesChanged, replacements, skipped, undoId:String?, canceled:Boolean}`; `undoId` fehlt bei
     `dryRun` und wenn nichts geändert wurde.
 - `search.content.replace.cancel {taskId}` → `{}`: der Lauf endet nach der aktuellen Datei; die Antwort von `poll` trägt
@@ -693,8 +694,11 @@ an; scheitert sie, bleibt die Datei unverändert und kommt als `skipped`.
   des Laufs über das Backend des aufgezeichneten Ortes wieder her; eine seitdem geänderte Datei bleibt, wie sie ist, und
   steht mit Grund in `skipped`. Fehlende `undoId` → `invalid`.
 - `search.content.replace.history {}` → `{entries:[{undoId, createdMs, location, root, pattern, replacement,
-  mode:"normal|extended|regex", filesChanged, replacements, state:"running|applied|partly_undone|undone"}]}`, neueste
-  zuerst.
+  mode:"normal|extended|regex", filesChanged, replacements, state:"running|applied|partly_undone|undone|unreadable",
+  bytes:Long}], totalBytes:Long}`, neueste zuerst; `bytes` ist der Platz des Laufs im Journal, `totalBytes` der des ganzen
+  Journals; `unreadable`: das Protokoll des Laufs ist nicht lesbar, er lässt sich nur verwerfen.
+- `search.content.replace.discard {undoId}` → `{undoId, bytes}` (synchron): löscht den Lauf mit seinen Sicherungen;
+  `bytes` ist der freigegebene Platz, danach gibt es für ihn kein Rückgängig. Unbekannte `undoId` → `not_found`.
 - Die letzten vier beendeten Läufe bleiben über `poll` abfragbar; laufende bleiben immer. Unbekannte `taskId` →
   `not_found`.
 

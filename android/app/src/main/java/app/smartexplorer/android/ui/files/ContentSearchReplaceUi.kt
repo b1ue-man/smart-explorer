@@ -112,6 +112,7 @@ internal fun ReplaceOutcomeCard(flow: ContentReplaceFlow) {
                 if (undo is UndoStage.Available && !flow.running) {
                     OutlinedButton(onClick = { flow.undo() }) { Text("Rückgängig") }
                 }
+                TextButton(onClick = { flow.history.open() }) { Text("Verlauf…") }
             }
         }
     }
@@ -131,4 +132,44 @@ internal fun SelectionBar(state: ContentSearchState) {
         TextButton(onClick = { state.dismissSelected() }) { Text("Entfernen") }
         TextButton(onClick = { state.clearSelection() }) { Text("Aufheben") }
     }
+}
+
+/**
+ * "Ersetzen-Verlauf": the journal's total, then per run what it replaced, its state and size with
+ * "Rückgängig" and "Verwerfen" (deletes the run with its backups; no "Rückgängig" afterwards).
+ */
+@Composable
+internal fun ReplaceHistoryDialog(history: ReplaceHistoryFlow) {
+    val stage = history.stage ?: return
+    AlertDialog(
+        onDismissRequest = { history.close() },
+        title = { Text("Ersetzen-Verlauf") },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                when (stage) {
+                    HistoryStage.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.padding(end = 12.dp))
+                        Text("Ersetzungsjournal wird gelesen …")
+                    }
+                    is HistoryStage.Failed -> Text(stage.message, color = MaterialTheme.colorScheme.error)
+                    is HistoryStage.Ready -> {
+                        Text(totalLine(stage.history), style = MaterialTheme.typography.titleSmall)
+                        if (stage.history.entries.isEmpty()) Text("Keine gesicherten Ersetzungen.")
+                        stage.history.entries.forEach { entry ->
+                            Text(historyLine(entry), style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { history.undo(entry) }, enabled = !history.busy && undoable(entry)) { Text("Rückgängig") }
+                                OutlinedButton(onClick = { history.discard(entry) }, enabled = !history.busy) { Text("Verwerfen") }
+                            }
+                        }
+                    }
+                }
+                history.notice?.let { (text, error) ->
+                    Text(text, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { Button(onClick = { history.close() }) { Text("Schließen") } },
+    )
 }

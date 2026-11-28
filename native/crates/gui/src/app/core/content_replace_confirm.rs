@@ -49,6 +49,8 @@ pub(in crate::app) enum ConfirmAction {
     Preview(String),
     Apply,
     Cancel,
+    /// „Ersetzen-Verlauf …“: the runs of the journal with their sizes.
+    History,
 }
 
 /// Key of the window (its layer id).
@@ -201,9 +203,14 @@ impl ReplaceConfirm {
             }
             PreviewState::Failed(error) => {
                 ui.colored_label(crate::app::theme::danger(ui), error.as_str());
-                if ui.button("Schließen").clicked() {
-                    action = ConfirmAction::Cancel;
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Schließen").clicked() {
+                        action = ConfirmAction::Cancel;
+                    }
+                    if ui.button("Ersetzen-Verlauf …").clicked() {
+                        action = ConfirmAction::History;
+                    }
+                });
             }
             PreviewState::Ready(totals) => {
                 let totals = totals.clone();
@@ -256,6 +263,9 @@ impl ReplaceConfirm {
                 if ui.button("Schließen").clicked() {
                     action = ConfirmAction::Cancel;
                 }
+                if ui.button("Ersetzen-Verlauf …").clicked() {
+                    action = ConfirmAction::History;
+                }
                 return;
             }
             if ui.button("Ersetzen").clicked() {
@@ -269,6 +279,13 @@ impl ReplaceConfirm {
             }
             if cancel.clicked() {
                 action = ConfirmAction::Cancel;
+            }
+            if ui
+                .button("Ersetzen-Verlauf …")
+                .on_hover_text("Frühere Läufe mit ihrer Größe: Rückgängig oder Verwerfen.")
+                .clicked()
+            {
+                action = ConfirmAction::History;
             }
         });
         action

@@ -120,6 +120,10 @@ internal fun ContentSearchPage(
                                 menu = false
                                 state.dismissSelected()
                             })
+                            DropdownMenuItem(text = { Text("Ersetzen-Verlauf…") }, onClick = {
+                                menu = false
+                                state.replace.history.open()
+                            })
                         }
                     }
                 },
@@ -223,6 +227,7 @@ internal fun ContentSearchPage(
         }
     }
     state.replace.confirm?.let { ReplaceConfirmDialog(it, state.replace) }
+    ReplaceHistoryDialog(state.replace.history)
 }
 
 @Composable

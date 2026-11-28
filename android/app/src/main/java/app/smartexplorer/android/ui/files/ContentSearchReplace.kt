@@ -23,7 +23,8 @@ import kotlinx.coroutines.withContext
 // "In Dateien ersetzen" (api.md §4.14, plan docs/plaene/2026-11-28-ersetzen-masken-shell, part C):
 // a dry run counts the places, the confirmation names folder, filter, places and files with
 // "Abbrechen" as the emphasized choice (Notepad++ preselects it), the run's outcome shows its totals,
-// the skipped files with their reasons and "Rückgängig".
+// the skipped files with their reasons and "Rückgängig"; "Ersetzen-Verlauf" lists every run of the
+// journal with its size (ContentSearchReplaceHistory.kt).
 
 /** One replacement: every match below [location] ([hits] null) or the chosen hit lines. */
 internal data class ReplaceJob(
@@ -174,6 +175,9 @@ internal class ContentReplaceFlow(
 
     val running: Boolean
         get() = taskId != null
+
+    /** "Ersetzen-Verlauf": every run of the journal with its size, "Rückgängig" and "Verwerfen". */
+    val history = ReplaceHistoryFlow(scope)
 
     private var previewTask: String? = null
     private var previewJob: Job? = null

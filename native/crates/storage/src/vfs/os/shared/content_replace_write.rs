@@ -5,6 +5,8 @@
 //! content written to a stage next to it and published with
 //! `promote_staged` only if the file is still in the state it was read in
 //! (checked right before). The stage carries the file's permission bits.
+//! Without room for the backup on the journal's volume the file stays
+//! unchanged and is skipped (`ReplaceSkip::JournalFull`).
 use std::io::{self, Read, Write};
 
 use crate::agent_proto::{HitRef, Pick, ReplaceEvent, ReplaceSkip};
@@ -118,8 +120,10 @@ pub(super) fn process(run: &Run<'_>, candidate: Candidate) {
         replaced.replacements,
     ) {
         Ok(entry) => entry,
-        Err(error) => {
-            run.skip(rel, ReplaceSkip::BackupFailed(error.to_string()));
+        // No backup (no room on the journal's volume, a failed write): the
+        // file stays unchanged.
+        Err(reason) => {
+            run.skip(rel, reason);
             return;
         }
     };

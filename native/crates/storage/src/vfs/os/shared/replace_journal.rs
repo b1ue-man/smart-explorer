@@ -5,18 +5,27 @@
 //! files; `undo` restores a run's files that are unchanged since the
 //! replacement (others are named with the reason), `discard` deletes a run.
 //! The original survives a crash between backup and publication: a file's
-//! record is written before its new content is published.
+//! record is written before its new content is published. The journal
+//! cannot fill its volume: each backup first holds its room there and a
+//! file without room stays unchanged (`replace_journal_space.rs`); the
+//! history names the size of every run and of the whole journal.
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::replace_journal_seal::{open_file, seal_new_file, seal_replace_file, JournalKey};
+use super::replace_journal_seal::{open_file, seal_replace_file, JournalKey};
 use super::{BackendHandle, VfsResult};
 use crate::agent_proto::{ContentQuery, TextMode};
+
+#[path = "replace_journal_run.rs"]
+mod run;
+#[path = "replace_journal_space.rs"]
+pub(super) mod space;
+
+pub(super) use run::RunWriter;
+use space::{check_start, record_need, Ledger, SpaceProbe};
 
 /// The secret-store account of the journal key.
 const KEY_ACCOUNT: &str = "replace:journal:key";
@@ -33,6 +42,9 @@ pub enum RunState {
     /// `undo` restored some files; others had changed since.
     PartlyUndone,
     Undone,
+    /// The run's record cannot be read (another key, damaged); listed so
+    /// that it can be discarded.
+    Unreadable,
 }
 
 impl RunState {
@@ -42,6 +54,7 @@ impl RunState {
             Self::Applied => "applied",
             Self::PartlyUndone => "partly_undone",
             Self::Undone => "undone",
+            Self::Unreadable => "unreadable",
         }
     }
 
@@ -71,6 +84,8 @@ pub struct ReplaceRun {
     pub files_changed: u64,
     pub replacements: u64,
     pub state: RunState,
+    /// Bytes the run's folder takes (encrypted originals and records).
+    pub bytes: u64,
 }
 
 /// What `undo` did: restored files and files left as they are, with the reason.
@@ -129,6 +144,7 @@ fn io_error(message: String) -> io::Error {
 pub struct ReplaceJournal {
     dir: PathBuf,
     key: JournalKey,
+    space: SpaceProbe,
 }
 
 impl std::fmt::Debug for ReplaceJournal {
@@ -149,6 +165,7 @@ impl ReplaceJournal {
         Ok(Self {
             dir,
             key: default_key()?,
+            space: space::system_probe(),
         })
     }
 
@@ -157,7 +174,15 @@ impl ReplaceJournal {
         Self {
             dir: dir.into(),
             key: JournalKey::from_bytes(key),
+            space: space::system_probe(),
         }
+    }
+
+    /// The journal with another reading of its volume's room (tests).
+    #[cfg(test)]
+    pub(crate) fn with_space_probe(mut self, probe: SpaceProbe) -> Self {
+        self.space = probe;
+        self
     }
 
     pub(super) fn key(&self) -> &JournalKey {
@@ -200,7 +225,8 @@ impl ReplaceJournal {
         )
     }
 
-    /// The runs, newest first; a run whose record cannot be read is left out.
+    /// The runs, newest first, each with the bytes it takes; a run whose
+    /// record cannot be read is listed as `Unreadable` (it can be discarded).
     pub fn history(&self) -> VfsResult<Vec<ReplaceRun>> {
         let listing = match std::fs::read_dir(&self.dir) {
             Ok(listing) => listing,
@@ -216,8 +242,12 @@ impl ReplaceJournal {
             let Ok(dir) = self.run_dir(&id) else {
                 continue;
             };
-            if let Ok(record) = self.read_record(&dir, &id) {
-                runs.push(ReplaceRun {
+            if !item.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let bytes = tree_bytes(&dir);
+            runs.push(match self.read_record(&dir, &id) {
+                Ok(record) => ReplaceRun {
                     mode: TextMode::parse(&record.mode).unwrap_or_default(),
                     state: RunState::parse(&record.state),
                     id: record.id,
@@ -228,8 +258,28 @@ impl ReplaceJournal {
                     replacement: record.replacement,
                     files_changed: record.files_changed,
                     replacements: record.replacements,
-                });
-            }
+                    bytes,
+                },
+                Err(_) => ReplaceRun {
+                    created_ms: item
+                        .metadata()
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .map_or(0, |time| {
+                            chrono::DateTime::<chrono::Utc>::from(time).timestamp_millis()
+                        }),
+                    id,
+                    location: String::new(),
+                    root: String::new(),
+                    pattern: String::new(),
+                    replacement: String::new(),
+                    mode: TextMode::default(),
+                    files_changed: 0,
+                    replacements: 0,
+                    state: RunState::Unreadable,
+                    bytes,
+                },
+            });
         }
         runs.sort_by(|left, right| {
             right
@@ -238,6 +288,12 @@ impl ReplaceJournal {
                 .then_with(|| right.id.cmp(&left.id))
         });
         Ok(runs)
+    }
+
+    /// Bytes the whole journal takes (every run, also unreadable ones, and
+    /// anything else in its folder).
+    pub fn total_bytes(&self) -> u64 {
+        tree_bytes(&self.dir)
     }
 
     /// Restores the files of run `id` that are unchanged since it replaced
@@ -250,15 +306,17 @@ impl ReplaceJournal {
         super::replace_journal_undo::undo(self, id, resolve)
     }
 
-    /// Deletes run `id` with its encrypted originals.
-    pub fn discard(&self, id: &str) -> VfsResult<()> {
+    /// Deletes run `id` with its encrypted originals; returns the bytes it
+    /// took.
+    pub fn discard(&self, id: &str) -> VfsResult<u64> {
         let dir = self.run_dir(id)?;
+        let bytes = tree_bytes(&dir);
         match std::fs::remove_dir_all(&dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("kein Ersetzungslauf {id}"),
             )),
-            other => other,
+            other => other.map(|()| bytes),
         }
     }
 
@@ -271,6 +329,10 @@ impl ReplaceJournal {
         replacement: &str,
     ) -> VfsResult<RunWriter> {
         crate::support_dirs::ensure_private_dir(&self.dir)?;
+        // Room for the run's own record, written now and once more at the end.
+        let texts = [location, root, query.pattern.as_str(), replacement];
+        let base = 2 * record_need(&texts);
+        check_start(&self.space, &self.dir, base)?;
         let mut suffix = [0u8; 4];
         getrandom::getrandom(&mut suffix).map_err(|error| io_error(error.to_string()))?;
         let id = format!(
@@ -293,14 +355,28 @@ impl ReplaceJournal {
             replacements: 0,
         };
         self.write_record(&dir, &record)?;
-        Ok(RunWriter {
-            key: self.key.clone(),
-            dir,
-            record: Mutex::new(record),
-            next: AtomicU64::new(0),
-            applied: AtomicU64::new(0),
-        })
+        let space = Ledger::new(self.space.clone(), dir.clone(), base);
+        Ok(RunWriter::new(self.key.clone(), dir, record, space))
     }
+}
+
+/// Bytes of the files below `dir` (links are not followed); 0 where it
+/// cannot be read.
+fn tree_bytes(dir: &Path) -> u64 {
+    let Ok(listing) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut bytes = 0u64;
+    for item in listing.flatten() {
+        let Ok(kind) = item.file_type() else { continue };
+        if kind.is_dir() {
+            bytes = bytes.saturating_add(tree_bytes(&item.path()));
+        } else if kind.is_file() {
+            let length = item.metadata().map_or(0, |meta| meta.len());
+            bytes = bytes.saturating_add(length);
+        }
+    }
+    bytes
 }
 
 /// Writes the record of one file of run `id` (in `dir`).
@@ -365,99 +441,5 @@ fn default_key() -> VfsResult<JournalKey> {
         None => Err(io_error(
             "der Schlüssel des Ersetzungsjournals wurde nicht gespeichert".to_string(),
         )),
-    }
-}
-
-/// The record of one running replacement; shared by its threads.
-pub(super) struct RunWriter {
-    key: JournalKey,
-    dir: PathBuf,
-    record: Mutex<RunRecord>,
-    next: AtomicU64,
-    applied: AtomicU64,
-}
-
-/// A file whose original is kept, before and after its publication.
-pub(super) struct JournalEntry {
-    record: EntryRecord,
-}
-
-impl RunWriter {
-    pub(super) fn id(&self) -> String {
-        self.record
-            .lock()
-            .map(|record| record.id.clone())
-            .unwrap_or_default()
-    }
-
-    /// Keeps `original` of `rel` (at `path`) encrypted and records the file
-    /// as pending; `Err`: nothing is kept, the file must stay unchanged.
-    pub(super) fn backup(
-        &self,
-        (rel, path): (&str, &str),
-        original: &[u8],
-        new: &[u8],
-        replacements: u64,
-    ) -> io::Result<JournalEntry> {
-        let id = self.id();
-        let index = self.next.fetch_add(1, Ordering::Relaxed);
-        let record = EntryRecord {
-            index,
-            rel: rel.to_string(),
-            path: path.to_string(),
-            original_size: original.len() as u64,
-            original_sha256: sha256_hex(original),
-            new_sha256: sha256_hex(new),
-            replacements,
-            status: "pending".to_string(),
-        };
-        let backup = self.dir.join(backup_name(index));
-        seal_new_file(&self.key, &backup_label(&id, index), original, &backup)?;
-        let entry = JournalEntry { record };
-        if let Err(error) = self.write_entry(&id, &entry.record) {
-            let _ = std::fs::remove_file(&backup);
-            return Err(error);
-        }
-        Ok(entry)
-    }
-
-    fn write_entry(&self, id: &str, record: &EntryRecord) -> io::Result<()> {
-        store_entry(&self.key, &self.dir, id, record)
-    }
-
-    /// The file's new content is published.
-    pub(super) fn applied(&self, mut entry: JournalEntry) {
-        self.applied.fetch_add(1, Ordering::Relaxed);
-        entry.record.status = "applied".to_string();
-        // A record left `pending` is restored all the same (by its hashes).
-        let _ = self.write_entry(&self.id(), &entry.record);
-    }
-
-    /// The file stayed unchanged: its backup and record go.
-    pub(super) fn abandon(&self, entry: JournalEntry) {
-        let _ = std::fs::remove_file(self.dir.join(entry_name(entry.record.index)));
-        let _ = std::fs::remove_file(self.dir.join(backup_name(entry.record.index)));
-    }
-
-    /// Ends the run: its totals and state, or (nothing published) no run at
-    /// all. Returns the run's id when it stays.
-    pub(super) fn finish(&self, files_changed: u64, replacements: u64) -> Option<String> {
-        let id = self.id();
-        if self.applied.load(Ordering::Relaxed) == 0 {
-            let _ = std::fs::remove_dir_all(&self.dir);
-            return None;
-        }
-        let record = self.record.lock().ok().map(|mut record| {
-            record.files_changed = files_changed;
-            record.replacements = replacements;
-            record.state = RunState::Applied.key().to_string();
-            record.clone()
-        });
-        if let Some(record) = record {
-            let plain = serde_json::to_vec(&record).unwrap_or_default();
-            let path = self.dir.join(HEADER_NAME);
-            let _ = seal_replace_file(&self.key, &header_label(&id), &plain, &path);
-        }
-        Some(id)
     }
 }

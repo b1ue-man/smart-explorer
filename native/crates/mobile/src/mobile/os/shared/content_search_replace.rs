@@ -5,7 +5,8 @@
 //! checked unchanged first, an encrypted backup of the original kept in the
 //! replace journal); a dry run only counts. As the search, a run lives on a
 //! task thread and its events wait in the session until `poll` fetches them.
-//! `undo` restores a run from the journal, `history` lists the journal.
+//! `undo` restores a run from the journal, `history` lists the journal with
+//! the size of each run and the total, `discard` deletes one run.
 use super::super::args::{opt_str, str_arg, u64_or};
 use super::super::crumbs;
 use super::super::error::ApiError;
@@ -158,6 +159,7 @@ pub(crate) fn handle(rt: &Runtime, method: &str, args: &Value) -> Option<Result<
         "search.content.replace.cancel" => cancel(rt, args),
         "search.content.replace.undo" => super::content_search_undo::undo(rt, args),
         "search.content.replace.history" => super::content_search_undo::history(),
+        "search.content.replace.discard" => super::content_search_undo::discard(args),
         _ => return None,
     })
 }

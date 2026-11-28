@@ -8,8 +8,14 @@
 //! escapes `\a \e \f \n \r \t \v \xDD \x{DDDD} \cX \0ooo \1`…`\9`, the case
 //! switches `\l \u \L \U \E`, the conditionals `?n…:…`, `?{n}`, `?{name}` and
 //! grouping with `( )`. Everything else is literal; an unmatched `)` ends
-//! the text, as in Boost.
+//! the text, as in Boost. A character code (`\xDD`, `\x{…}`, `\0ooo`,
+//! `\cX`) goes to `Out::code`, which writes a byte into an ANSI file as
+//! Notepad++ does; `$^N` is the group that closed last
+//! (`content_replace_groups.rs`).
 use super::content_replace_out::{Out, State};
+
+#[path = "content_replace_groups.rs"]
+pub(super) mod groups;
 
 /// Nesting of groups and conditionals the formatter follows; deeper text is
 /// written literally (the recursion stays within any thread's stack).
@@ -24,6 +30,9 @@ pub(super) struct View<'v> {
     pub(super) prefix_start: usize,
     /// The number of a named group.
     pub(super) names: &'v dyn Fn(&str) -> Option<usize>,
+    /// Where the `)` of each group stands in the pattern (index 0 = group
+    /// 1; empty where the pattern was not read, `groups::closes`).
+    pub(super) closes: &'v [usize],
 }
 
 /// Writes the replacement `pattern` for the match `view` into `out`.
@@ -63,11 +72,7 @@ impl Formatter<'_, '_> {
     }
 
     fn put_code(&mut self, code: i64) {
-        let character = u32::try_from(code)
-            .ok()
-            .and_then(char::from_u32)
-            .unwrap_or(char::REPLACEMENT_CHARACTER);
-        self.put(character);
+        self.out.code(code);
     }
 
     fn group(&self, index: i64) -> Option<(usize, usize)> {
@@ -94,22 +99,9 @@ impl Formatter<'_, '_> {
         }
     }
 
-    /// `$^N`: the group that closed last. Without the matcher's own record:
-    /// the participating group that ends last, of those the one that starts
-    /// last, of nested groups with the same span the outer one.
+    /// `$^N`: the group that closed last (`groups::last_closed`).
     fn last_closed(&self) -> i64 {
-        let mut best: Option<(usize, (usize, usize))> = None;
-        for (index, span) in self.view.groups.iter().enumerate().skip(1) {
-            let Some(span) = *span else { continue };
-            let better = match best {
-                None => true,
-                Some((_, (start, end))) => span.1 > end || (span.1 == end && span.0 > start),
-            };
-            if better {
-                best = Some((index, span));
-            }
-        }
-        best.map_or(-1, |(index, _)| index as i64)
+        groups::last_closed(self.view.groups, self.view.closes)
     }
 
     /// Boost's `toi`: up to `max` digits of `radix` from the position; -1

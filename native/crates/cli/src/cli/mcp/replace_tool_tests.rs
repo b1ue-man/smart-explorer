@@ -213,3 +213,64 @@ fn mcp_coding_task_replace_streams_are_masked() {
         "{previews}"
     );
 }
+
+/// `history` names each run's `bytes` and the journal's `total_bytes`;
+/// `discard` deletes one run with its backups and names the bytes freed;
+/// a second `discard` of it fails.
+#[test]
+fn replace_rest_task_mcp_history_sizes_and_discard() {
+    assert!(
+        matches!(parse(json!({"discard": "r1"}), false), Ok((Call::Discard(id), false)) if id == "r1")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("tree");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.txt"), "foo\n").unwrap();
+    let journal = ReplaceJournal::open_at(dir.path().join("journal"), [8u8; 32]);
+    let root_text = root.to_string_lossy().into_owned();
+    let first = run(
+        &root_text,
+        json!({"pattern": "foo", "replacement": "bar"}),
+        None,
+        &journal,
+    )
+    .2;
+    let second = run(
+        &root_text,
+        json!({"pattern": "bar", "replacement": "baz"}),
+        None,
+        &journal,
+    )
+    .2;
+    let ids = [
+        first["undo_id"].as_str().unwrap(),
+        second["undo_id"].as_str().unwrap(),
+    ];
+    let listed = super::journal::history(Some(&journal));
+    assert_eq!(listed.status, JobStatus::Completed, "{:?}", listed.error);
+    let runs = listed.result["runs"].as_array().unwrap().clone();
+    assert_eq!(runs.len(), 2);
+    let sizes: Vec<u64> = runs
+        .iter()
+        .map(|run| run["bytes"].as_u64().unwrap())
+        .collect();
+    assert!(sizes.iter().all(|size| *size > 0), "{runs:?}");
+    assert_eq!(
+        listed.result["total_bytes"].as_u64(),
+        Some(sizes.iter().sum::<u64>())
+    );
+    let gone = super::journal::discard(ids[0], Some(&journal));
+    assert_eq!(gone.status, JobStatus::Completed, "{:?}", gone.error);
+    let freed = runs
+        .iter()
+        .find(|run| run["undo_id"] == ids[0])
+        .and_then(|run| run["bytes"].as_u64());
+    assert_eq!(gone.result["bytes_freed"].as_u64(), freed);
+    assert_eq!(gone.result["discarded"], true);
+    let left = super::journal::history(Some(&journal)).result;
+    assert_eq!(left["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        super::journal::discard(ids[0], Some(&journal)).status,
+        JobStatus::Failed
+    );
+}

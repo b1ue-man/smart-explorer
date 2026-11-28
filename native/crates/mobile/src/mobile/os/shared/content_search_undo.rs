@@ -1,8 +1,10 @@
-//! `search.content.replace.undo` and `search.content.replace.history`
-//! (api.md §4.14): the replace journal of the core keeps an encrypted copy
-//! of every file a run overwrote; `undo` puts the copies of one run back
-//! through the pooled backend of the location the run recorded, `history`
-//! lists the runs, newest first.
+//! `search.content.replace.undo`, `.history` and `.discard` (api.md
+//! §4.14): the replace journal of the core keeps an encrypted copy of every
+//! file a run overwrote; `undo` puts the copies of one run back through the
+//! pooled backend of the location the run recorded, `history` lists the
+//! runs, newest first, each with the `bytes` it takes, and `totalBytes` of
+//! the whole journal, `discard` deletes one run with its copies and names
+//! the bytes freed.
 use super::super::args::str_arg;
 use super::super::error::ApiError;
 use super::super::location::Loc;
@@ -55,8 +57,19 @@ pub(crate) fn history() -> Result<Value, ApiError> {
                 "filesChanged": entry.files_changed,
                 "replacements": entry.replacements,
                 "state": entry.state.key(),
+                "bytes": entry.bytes,
             })
         })
         .collect();
-    Ok(json!({ "entries": entries }))
+    Ok(json!({ "entries": entries, "totalBytes": journal.total_bytes() }))
+}
+
+/// Deletes the run `undoId` with its encrypted copies; `bytes` it freed.
+pub(crate) fn discard(args: &Value) -> Result<Value, ApiError> {
+    let id = str_arg(args, "undoId")?;
+    let journal = ReplaceJournal::open_default().map_err(ApiError::from)?;
+    let bytes = journal
+        .discard(id)
+        .map_err(|error| ApiError::from(error).context("Verwerfen"))?;
+    Ok(json!({ "undoId": id, "bytes": bytes }))
 }

@@ -4,6 +4,8 @@ import app.smartexplorer.android.api.ContentEvent
 import app.smartexplorer.android.api.ContentLine
 import app.smartexplorer.android.api.ContentPoll
 import app.smartexplorer.android.api.ContentSearchQuery
+import app.smartexplorer.android.api.DiscardResult
+import app.smartexplorer.android.api.ReplaceHistory
 import app.smartexplorer.android.api.ReplaceHit
 import app.smartexplorer.android.api.ReplacePoll
 import app.smartexplorer.android.api.UndoResult
@@ -162,5 +164,32 @@ class ContentReplaceTaskTest {
         )
         assertEquals(listOf("a.txt"), undo.restored)
         assertEquals(UndoSkipped("b.txt", "seit dem Ersetzen geändert"), undo.skipped.single())
+    }
+
+    @Test
+    fun replace_rest_task_history_carries_sizes_total_and_discard() {
+        val raw = """
+            {"entries":[
+              {"undoId":"r-2","createdMs":0,"location":"/P","root":"/P","pattern":"foo","replacement":"bar","mode":"normal",
+               "filesChanged":2,"replacements":3,"state":"applied","bytes":1572864},
+              {"undoId":"r-1","createdMs":0,"location":"","root":"","pattern":"","replacement":"","mode":"normal",
+               "filesChanged":0,"replacements":0,"state":"unreadable","bytes":12}
+            ],"totalBytes":1572876}
+        """.trimIndent()
+        val history = Core.json.decodeFromString(ReplaceHistory.serializer(), raw)
+        assertEquals(listOf(1_572_864L, 12L), history.entries.map { it.bytes })
+        assertEquals(1_572_876L, history.totalBytes)
+        assertEquals("2 Läufe, 1,5 MB insgesamt", totalLine(history))
+        assertEquals("– – „foo“ → „bar“ in /P: 3 Stellen in 2 Dateien, angewendet, 1,5 MB", historyLine(history.entries[0]))
+        assertEquals("r-1 – nicht lesbar (anderer Schlüssel oder beschädigt), 12 B", historyLine(history.entries[1]))
+        assertTrue(undoable(history.entries[0]))
+        assertFalse(undoable(history.entries[1]))
+        assertFalse(undoable(history.entries[0].copy(state = "undone")))
+        // An older core without sizes still decodes.
+        val old = Core.json.decodeFromString(ReplaceHistory.serializer(), """{"entries":[{"undoId":"r-0"}]}""")
+        assertEquals(0L, old.entries.single().bytes)
+        assertEquals("1 Lauf, 0 B insgesamt", totalLine(old))
+        val freed = Core.json.decodeFromString(DiscardResult.serializer(), """{"undoId":"r-2","bytes":1572864}""")
+        assertEquals(DiscardResult("r-2", 1_572_864L), freed)
     }
 }

@@ -6,7 +6,9 @@
 //! but not directly after a match), the replacement text is read as Notepad++
 //! reads it (Normal literal, Extended with its escapes, Regex with the Boost
 //! `format_all` syntax, `content_replace_format.rs`), the encoding and the
-//! line ends of the file stay (`content_replace_text.rs`). Plain data without
+//! line ends of the file stay (`content_replace_text.rs`); in an ANSI file
+//! the replacement writes the bytes Notepad++ writes there
+//! (`content_replace_out.rs`). Plain data without
 //! serde: this source is part of the se-agent as well. Reading and writing
 //! the files is `vfs::content_replace`.
 use std::borrow::Cow;
@@ -15,10 +17,10 @@ use super::content_extended::unescape_extended;
 use super::content_match::ContentMatcher;
 use super::content_query::{ContentQuery, TextMode};
 use super::content_replace_captures::{Captor, Found};
-use super::content_replace_format::{format, View};
+use super::content_replace_format::{format, groups, View};
 use super::content_replace_out::Out;
 use super::content_replace_select::{previews, selected, Lines};
-use super::content_replace_text::{read, Haystack};
+use super::content_replace_text::{ansi_byte, read, Haystack};
 
 /// One "Replace in Files" below a root folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +78,8 @@ pub enum ReplaceSkip {
     UnlistableFolder(String),
     /// The file changed since the search, or while it was replaced.
     Changed,
-    /// An ANSI file and a replacement with characters Windows-1252 lacks.
+    /// An ANSI file and a replacement whose own text has characters
+    /// Windows-1252 lacks (Notepad++ refuses it there as well).
     NotAnsi,
     /// Not a regular file (folder, link, special file) or not present.
     NotRegular,
@@ -85,6 +88,14 @@ pub enum ReplaceSkip {
     BackupFailed(String),
     /// The new content could not be published; the file stays unchanged.
     WriteFailed(String),
+    /// The volume of the replace journal lacks the room for the encrypted
+    /// copy of the original (bytes it needs, bytes free, bytes kept free for
+    /// the system); the file stays unchanged.
+    JournalFull {
+        needed: u64,
+        available: u64,
+        reserve: u64,
+    },
 }
 
 impl ReplaceSkip {
@@ -101,7 +112,14 @@ impl ReplaceSkip {
             Self::NotRegular => "not_regular",
             Self::BackupFailed(_) => "backup_failed",
             Self::WriteFailed(_) => "write_failed",
+            Self::JournalFull { .. } => "journal_full",
         }
+    }
+
+    /// A size as the reasons and the surfaces' journal history write it:
+    /// `512 B`, `3,5 KiB`, `1,2 GiB`.
+    pub fn size_text(bytes: u64) -> String {
+        byte_text(bytes)
     }
 
     /// The reason in German, for the user.
@@ -123,8 +141,34 @@ impl ReplaceSkip {
             Self::WriteFailed(cause) => {
                 format!("Schreiben fehlgeschlagen, Datei unverändert: {cause}")
             }
+            Self::JournalFull {
+                needed,
+                available,
+                reserve,
+            } => format!(
+                "nicht ersetzt, Datei unverändert: zu wenig freier Platz für die Sicherung im \
+                 Ersetzungsjournal (nötig {}, frei {}, davon für das System freigehalten {})",
+                byte_text(*needed),
+                byte_text(*available),
+                byte_text(*reserve)
+            ),
         }
     }
+}
+
+/// `512 B`, `3,5 KiB`, `1,2 GiB` (binary units, one decimal, German comma).
+fn byte_text(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit]).replace('.', ",")
 }
 
 impl std::fmt::Display for ReplaceSkip {
@@ -215,8 +259,9 @@ pub struct Replaced {
 /// How the replacement text is read.
 #[derive(Debug)]
 enum Form {
-    /// Normal and Extended: the text (Extended after its escapes).
-    Literal(String),
+    /// Normal and Extended: the text (Extended after its escapes, which an
+    /// ANSI file gets in Windows' best fit: `best_fit`).
+    Literal { text: String, best_fit: bool },
     /// Regex: Boost's `format_all` syntax.
     Boost(Vec<char>),
 }
@@ -227,6 +272,11 @@ pub struct ReplaceProgram {
     matcher: ContentMatcher,
     captor: Captor,
     form: Form,
+    /// The replacement's own text lies in Windows-1252 (else an ANSI file
+    /// is refused, as Notepad++'s `isSearchUnicodeCharOnAnsi` refuses it).
+    ansi_text: bool,
+    /// Where each group's `)` stands in a regex pattern (`$^N`).
+    closes: Vec<usize>,
     line_bytes: usize,
 }
 
@@ -236,15 +286,32 @@ impl ReplaceProgram {
     pub fn new(query: &ContentQuery, replacement: &str) -> Result<Self, String> {
         let matcher = ContentMatcher::new(query)?;
         let captor = Captor::new(&matcher, query)?;
-        let form = match query.mode {
-            TextMode::Normal => Form::Literal(replacement.to_string()),
-            TextMode::Extended => Form::Literal(unescape_extended(replacement)),
-            TextMode::Regex => Form::Boost(replacement.chars().collect()),
+        let (form, closes) = match query.mode {
+            TextMode::Normal => (
+                Form::Literal {
+                    text: replacement.to_string(),
+                    best_fit: false,
+                },
+                Vec::new(),
+            ),
+            TextMode::Extended => (
+                Form::Literal {
+                    text: unescape_extended(replacement),
+                    best_fit: true,
+                },
+                Vec::new(),
+            ),
+            TextMode::Regex => (
+                Form::Boost(replacement.chars().collect()),
+                groups::closes(&query.pattern).unwrap_or_default(),
+            ),
         };
         Ok(Self {
             matcher,
             captor,
             form,
+            ansi_text: replacement.chars().all(|c| ansi_byte(c).is_some()),
+            closes,
             line_bytes: query.line_bytes(),
         })
     }
@@ -283,7 +350,10 @@ impl ReplaceProgram {
             }
             _ => vec![true; found.len()],
         };
-        let mut out = Out::new(haystack.domain);
+        if text.is_ansi() && !self.ansi_text && chosen.iter().any(|chosen| *chosen) {
+            return Err(ReplaceSkip::NotAnsi);
+        }
+        let mut out = Out::new(haystack.domain, text.is_ansi());
         out.bytes
             .try_reserve(bytes.len())
             .map_err(|_| ReplaceSkip::TooLarge)?;
@@ -297,13 +367,14 @@ impl ReplaceProgram {
             out.raw(&bytes[cursor..start]);
             out.begin_match();
             match &self.form {
-                Form::Literal(text) => out.literal(text),
+                Form::Literal { text, best_fit } => out.literal(text, *best_fit),
                 Form::Boost(pattern) => {
                     let view = View {
                         haystack: bytes,
                         groups: &item.groups,
                         prefix_start: item.prefix_start,
                         names: &names,
+                        closes: &self.closes,
                     };
                     format(pattern, &view, &mut out);
                 }

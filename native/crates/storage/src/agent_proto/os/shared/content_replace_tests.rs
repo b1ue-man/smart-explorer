@@ -239,3 +239,6 @@ fn replace_task_previews_show_lines_before_and_after() {
     assert!(preview.before.len() <= 16 && preview.before.contains("needle"));
     assert!(preview.after.contains('N'));
 }
+
+#[path = "content_replace_rest_tests.rs"]
+mod rest;
