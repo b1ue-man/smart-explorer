@@ -396,3 +396,23 @@ Quelle: die offenen Punkte der Paketberichte P1 bis P6 und der Recherche sowie d
 | R4 | `storage/src/agent_proto/os/shared/content_ignore*.rs`, `content_walk.rs`, `cli/src/cli/search_ignore.rs`, `engine/src/share/os/shared/host_content_search_ignore.rs`, `host_content_search*.rs` |
 | R5 | `engine/src/elevate/**`, `cli/src/cli/elevated.rs` |
 | Hauptagent | Suiten, Register, Dokumente, Integration, Release |
+
+### Fortschritt (Restschluss)
+
+- 2026-11-28: R1 bis R5 umgesetzt und zusammengeführt (Claude Code, `claude-opus-5-5`, Effort `high`; Commits
+  `19f11fd7` R5, `39bee683` R3, `5a812ac4` R4, `5f5877ea` R2, `f8236ba8` R1), dazu `87e9d19f` (`\d`/`\o` über 255
+  wie Notepad++, Beifund aus R3), `77d55da3` (Hilfetexte nennen `core.excludesFile`), `e0bf68c8` (Doku), Register
+  `779fa0b4`, Agent-Programme `b0c72722` (crates-task part agent-bundles 46184020457).
+- Erster Lauf von `ai-plugin-task` seit 2026-10-12 (46178374975, Stand v0.5.209) fand: (a) Claude Code 2.1.332 listet
+  einen Ordner-Marketplace als `{"source":"directory","path":…}`, se las nur `source.path` und hielt den eigenen
+  Marketplace beim Deinstallieren für fremd (behoben `f2883110`); (b) Codex 0.166 findet sein Home über
+  `dirs::home_dir()`, unter Windows den Profilordner des Systems statt `USERPROFILE` (codex-rs `utils/home-dir`,
+  `rust-v0.166.0`): die Suite setzt `CODEX_HOME`; (c) unter Windows registriert se seinen Pfad seit 2026-10-25 mit
+  `\\?\` (Claude Code verbindet sich damit); die Suite vergleicht beide Schreibweisen und führt die eingetragenen
+  Hook-Befehle in den Shells der Hosts aus; (d) `job_cancel` eines Share-Exec-Jobs endete seit `fb5d06ec`
+  (2026-10-25) als `input_closed` statt `cancelled` (R6, behoben `07960ac9`).
+- Lokale Prüfung (AGENTS.md, Ausnahme 2026-11-28): `cargo check` Linux und `x86_64-pc-windows-gnu` fehlerfrei; die
+  Tests von R1 bis R6 und die Regressionstests von Maskenkern, Ersetzen, MCP-Masken, MCP-Coding, Shell und
+  Share-Exec-Client bestehen (als eigenes Konto mit eigenem `HOME`). Zwei Testfehler von R2 lagen am Test (Speicher
+  zu früh geschlossen; „Schweins“ allein liegt mit `mittel` im Budget von „Schweinsbraten“).
+- Suiten für `07960ac9`: `crates-task` 46185702400, `ai-plugin-task` 46185713895.
