@@ -1,8 +1,10 @@
-//! Finding the spans to mask in bytes: literal and regex entries on the
-//! bytes (`regex::bytes`), fuzzy entries on every valid UTF-8 section
-//! (candidates of `fuzzy`, plus exact folded occurrences inside compounds
-//! with one Aho-Corasick automaton). Overlapping hits of any entries merge
-//! into their union, so no part of a value stays visible.
+//! Finding the spans to mask in one reading of the bytes: literal and regex
+//! entries on the bytes (`regex::bytes`), fuzzy entries on every valid UTF-8
+//! section (candidates of `fuzzy`, plus exact folded occurrences inside
+//! compounds with one Aho-Corasick automaton). Overlapping hits of any
+//! entries merge into their union, so no part of a value stays visible.
+//! Other encodings and JSON escapes are decoded into further readings by
+//! `scan` (plan E, R1); this matcher sees UTF-8 there too.
 use aho_corasick::{AhoCorasick, MatchKind};
 
 use super::admin::REGEX_SIZE_LIMIT;
@@ -13,6 +15,9 @@ use super::model::{EntryId, EntryKind, ListId, MaskError};
 
 /// Window a stream holds for regex entries (their matches have no bound).
 pub(crate) const REGEX_STREAM_WINDOW: usize = 64 * 1024;
+/// Bytes one UTF-8 byte of a value can take in another reading: `<` as the
+/// doubly escaped `\\u003c` (7 bytes) in UTF-16 (twice that).
+const EXPANSION: usize = 14;
 
 pub(crate) struct CompiledEntry {
     pub list: ListId,
@@ -72,9 +77,8 @@ impl Matcher {
             };
             match entry.kind {
                 EntryKind::Literal => {
-                    let forms = written_forms(&entry.value, true);
-                    item.regex = Some(literal_regex(&forms, entry.case_sensitive, entry.id)?);
-                    hold = hold.max(forms_hold(&forms));
+                    item.regex = Some(literal_regex(&entry.value, entry.case_sensitive, entry.id)?);
+                    hold = hold.max(entry.value.len() * EXPANSION + 16);
                 }
                 EntryKind::Regex => {
                     let regex = regex::bytes::RegexBuilder::new(&entry.value)
@@ -92,15 +96,10 @@ impl Matcher {
                     };
                     exact_patterns.push(pattern.folded());
                     exact_owner.push(compiled.len());
-                    hold = hold.max(pattern.max_len() * (8 + 4 * MAX_GAP_CHARS) + 64);
+                    // Per folded character: the character (up to 28 bytes as
+                    // a doubly escaped surrogate pair in UTF-16) and its gap.
+                    hold = hold.max(pattern.max_len() * (28 + 14 * MAX_GAP_CHARS) + 64);
                     item.fuzzy = Some(pattern);
-                    // The JSON-escaped spellings exactly (Groß/Klein ignored);
-                    // the folding cannot see through `\\n` or `\\"`.
-                    let forms = written_forms(&entry.value, false);
-                    if !forms.is_empty() {
-                        item.regex = Some(literal_regex(&forms, false, entry.id)?);
-                        hold = hold.max(forms_hold(&forms));
-                    }
                 }
             }
             compiled.push(item);
@@ -187,57 +186,16 @@ impl Matcher {
     }
 }
 
-/// The spellings of a value in outputs: the value itself (with `plain`)
-/// and, when JSON escaping changes it, its escaped form once and twice
-/// (`se … --json` writes `C:\\Users`, JSON inside JSON `C:\\\\Users`).
-/// A found escaped form differs from the value and is therefore kept as a
-/// variant: unmasking restores the escaped spelling unchanged.
-pub(crate) fn written_forms(value: &str, plain: bool) -> Vec<String> {
-    let mut forms = Vec::new();
-    if plain {
-        forms.push(value.to_string());
-    }
-    let once = json_escaped(value);
-    if once != value {
-        let twice = json_escaped(&once);
-        forms.push(once);
-        forms.push(twice);
-    }
-    // Longest first: the alternation of `regex` prefers earlier branches.
-    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-    forms.dedup();
-    forms
-}
-
-/// The body of a JSON string as serde_json writes it.
-fn json_escaped(value: &str) -> String {
-    let quoted = serde_json::to_string(value).unwrap_or_default();
-    quoted
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(value)
-        .to_string()
-}
-
 fn literal_regex(
-    forms: &[String],
+    value: &str,
     case_sensitive: bool,
     entry: EntryId,
 ) -> Result<regex::bytes::Regex, MaskError> {
-    let pattern = forms
-        .iter()
-        .map(|form| regex::escape(form))
-        .collect::<Vec<_>>()
-        .join("|");
-    regex::bytes::RegexBuilder::new(&format!("(?:{pattern})"))
+    regex::bytes::RegexBuilder::new(&regex::escape(value))
         .case_insensitive(!case_sensitive)
         .size_limit(REGEX_SIZE_LIMIT)
         .build()
         .map_err(|e| MaskError::Unreadable(format!("Eintrag {}: {e}", entry.0)))
-}
-
-fn forms_hold(forms: &[String]) -> usize {
-    forms.iter().map(String::len).max().unwrap_or(0) * 3 + 8
 }
 
 /// Exact folded occurrences inside runs of words joined by separators. A

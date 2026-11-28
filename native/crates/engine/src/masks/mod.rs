@@ -17,6 +17,13 @@
 //!   integrity guard, the guarded paths (se app data, agent host
 //!   configuration).
 //!
+//! Bytes (`MaskSet::mask_bytes`, the stream masker) are read in every
+//! encoding the agent could see a value in (plan E, R1): UTF-8, UTF-16LE/BE
+//! (BOM or NUL pattern), Windows-1252, the ANSI and OEM code pages the OS
+//! adapter reports, and JSON escapes (`\uXXXX`, also escaped twice) of each.
+//! A placeholder in UTF-16 text is written in UTF-16; `unmask_bytes`
+//! restores the found bytes exactly.
+//!
 //! Without an enabled entry the masking set is empty and leaves every text
 //! byte-identical, so surfaces without mask lists behave as before.
 // The CLI, the MCP layer and the GUI consume this API (packages P4a, P5, P6);

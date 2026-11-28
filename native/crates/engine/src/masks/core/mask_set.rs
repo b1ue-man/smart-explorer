@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use super::doc::StoreDoc;
-use super::matcher::{Matcher, Span};
+use super::encodings::Encodings;
+use super::matcher::Matcher;
 use super::model::{EntryKind, MaskError, UnmaskError};
-use super::placeholder::{self, OPEN};
+use super::placeholder;
+use super::scan::{self, Form, Hit, Mode, Scan};
 use super::scope::Scope;
 use super::stream::StreamMasker;
 use super::tables::{allocate, Assignment, Need, Tables};
@@ -114,7 +116,8 @@ impl MaskedText {
 
 /// The masking set; `MaskStore::active` hands it out.
 pub struct MaskSet {
-    matcher: Matcher,
+    pub(super) matcher: Matcher,
+    encodings: Arc<Encodings>,
     tables: RwLock<Tables>,
     allocator: Option<Arc<dyn Allocate>>,
     lockdown: bool,
@@ -137,6 +140,7 @@ impl MaskSet {
     pub fn empty() -> Self {
         Self {
             matcher: Matcher::empty(),
+            encodings: Arc::new(Encodings::default()),
             tables: RwLock::new(Tables::default()),
             allocator: None,
             lockdown: false,
@@ -145,10 +149,12 @@ impl MaskSet {
         }
     }
 
-    /// The set of the enabled lists of `doc`.
-    pub(crate) fn build(
+    /// The set of the enabled lists of `doc` reading `encodings` (the OS
+    /// adapter's `MaskSet::build` passes those of the system).
+    pub(crate) fn build_with(
         doc: &StoreDoc,
         allocator: Option<Arc<dyn Allocate>>,
+        encodings: Arc<Encodings>,
     ) -> Result<Self, MaskError> {
         let enabled = doc.lists.iter().filter(|list| list.enabled);
         let matcher = Matcher::compile(
@@ -158,6 +164,7 @@ impl MaskSet {
         )?;
         Ok(Self {
             matcher,
+            encodings,
             tables: RwLock::new(Tables::from_doc(doc)),
             allocator,
             lockdown: doc.lockdown(),
@@ -194,7 +201,7 @@ impl MaskSet {
         self.config_generation
     }
 
-    /// Masks a text for the agent.
+    /// Masks a text for the agent (UTF-8 and its JSON escapes).
     pub fn mask(&self, text: &str) -> MaskedText {
         if self.is_empty() {
             return MaskedText {
@@ -203,8 +210,14 @@ impl MaskSet {
                 complete: true,
             };
         }
-        let spans = char_aligned(text, self.matcher.find(text.as_bytes()));
-        let (bytes, edits, complete) = self.render(text.as_bytes(), &spans);
+        let found = scan::scan(
+            &self.matcher,
+            &self.encodings,
+            text.as_bytes(),
+            Mode::text(),
+        );
+        let hits = char_aligned(text, found.hits);
+        let (bytes, edits, complete) = self.render_text(text.as_bytes(), &hits);
         let text = String::from_utf8(bytes)
             .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
         MaskedText {
@@ -219,26 +232,31 @@ impl MaskSet {
         self.mask(path).into_string()
     }
 
-    /// Masks bytes (content sent as Base64): literal and regex entries on
-    /// the bytes, fuzzy entries on the valid UTF-8 sections.
+    /// Masks bytes (file content, content sent as Base64): every entry in
+    /// UTF-8, UTF-16LE/BE (BOM or NUL pattern), Windows-1252, the code pages
+    /// of the system and JSON escapes of each. Placeholders stand in UTF-16
+    /// inside UTF-16 text, in UTF-8 elsewhere; [`MaskSet::unmask_bytes`]
+    /// restores the found bytes exactly.
     pub fn mask_bytes(&self, bytes: &[u8]) -> Vec<u8> {
         if self.is_empty() {
             return bytes.to_vec();
         }
-        let spans = self.matcher.find(bytes);
-        self.render(bytes, &spans).0
+        let found = self.scan_bytes(bytes, Mode::bytes(bytes));
+        self.render_bytes(bytes, &found.hits, &found.layout)
     }
 
     /// Restores the real values of every placeholder in an input. `⟦⟦` is a
     /// real `⟦`; an unknown placeholder or a lone `⟦` refuses the input.
     pub fn unmask(&self, text: &str) -> Result<String, UnmaskError> {
-        let bytes = self.unmask_inner(text.as_bytes(), true)?;
+        let bytes = self.unmask_text(text.as_bytes())?;
         String::from_utf8(bytes).map_err(|_| UnmaskError::NotText(String::new()))
     }
 
-    /// [`MaskSet::unmask`] for bytes (content written as Base64).
+    /// [`MaskSet::unmask`] for bytes (content written as Base64), with the
+    /// UTF-16 placeholders of [`MaskSet::mask_bytes`]: a value is written
+    /// back in the encoding of its placeholder.
     pub fn unmask_bytes(&self, bytes: &[u8]) -> Result<Vec<u8>, UnmaskError> {
-        self.unmask_inner(bytes, false)
+        self.unmask_any(bytes)
     }
 
     /// A stream masker over this set (command output).
@@ -246,46 +264,31 @@ impl MaskSet {
         StreamMasker::new(Arc::clone(self))
     }
 
+    /// Numbers of the code pages this set reads besides UTF-8 and UTF-16.
+    pub fn codepage_ids(&self) -> Vec<u32> {
+        self.encodings.ids()
+    }
+
     pub(crate) fn hold(&self) -> usize {
         self.matcher.hold()
     }
 
-    pub(crate) fn find_spans(&self, bytes: &[u8]) -> Vec<Span> {
-        self.matcher.find(bytes)
+    pub(crate) fn encodings(&self) -> &Encodings {
+        &self.encodings
     }
 
-    /// Writes `bytes` with every span replaced by its placeholder and every
-    /// other `⟦` doubled.
-    pub(crate) fn render(&self, bytes: &[u8], spans: &[Span]) -> (Vec<u8>, Vec<Edit>, bool) {
-        let needs: Vec<Need> = spans.iter().map(|span| self.need(bytes, span)).collect();
-        let assignments = self.assign(&needs);
-        let mut out = Vec::with_capacity(bytes.len() + spans.len() * 16);
-        let mut edits = Vec::new();
-        let mut complete = true;
-        let mut pos = 0;
-        for (span, assignment) in spans.iter().zip(assignments) {
-            escape_into(&bytes[pos..span.start], pos, &mut out, &mut edits);
-            let start = out.len();
-            let (number, variant) = assignment.unwrap_or_else(|| {
-                complete = false;
-                (0, None)
-            });
-            let label = &self.matcher.entry(span.owner).label;
-            let endings = placeholder::line_endings(&bytes[span.start..span.end]);
-            placeholder::write(label, number, variant, &endings, &mut out);
-            edits.push(Edit {
-                orig: span.start..span.end,
-                masked: start..out.len(),
-            });
-            pos = span.end;
-        }
-        escape_into(&bytes[pos..], pos, &mut out, &mut edits);
-        (out, edits, complete)
+    pub(crate) fn scan_bytes(&self, bytes: &[u8], mode: Mode) -> Scan {
+        scan::scan(&self.matcher, &self.encodings, bytes, mode)
     }
 
-    fn need(&self, bytes: &[u8], span: &Span) -> Need {
-        let entry = self.matcher.entry(span.owner);
-        let found = bytes[span.start..span.end].to_vec();
+    /// What the placeholder of `hit` stands for: the list value, a found
+    /// variant (in a UTF-16 hit its decoded text) or a regex match.
+    pub(super) fn need(&self, bytes: &[u8], hit: &Hit, form: &Form) -> Need {
+        let entry = self.matcher.entry(hit.owner);
+        let found = match form {
+            Form::Plain => bytes[hit.start..hit.end].to_vec(),
+            Form::Utf16 { text, .. } => text.as_bytes().to_vec(),
+        };
         let (canonical, variant) = match entry.kind {
             EntryKind::Regex => (found, None),
             EntryKind::Literal | EntryKind::Fuzzy if found == entry.value => (found, None),
@@ -300,7 +303,7 @@ impl MaskSet {
         }
     }
 
-    fn assign(&self, needs: &[Need]) -> Vec<Option<Assignment>> {
+    pub(super) fn assign(&self, needs: &[Need]) -> Vec<Option<Assignment>> {
         let mut result: Vec<Option<Assignment>> = {
             let tables = self.read_tables();
             needs.iter().map(|need| tables.resolve(need)).collect()
@@ -329,36 +332,7 @@ impl MaskSet {
         result
     }
 
-    fn unmask_inner(&self, bytes: &[u8], text_only: bool) -> Result<Vec<u8>, UnmaskError> {
-        if self.is_empty() {
-            return Ok(bytes.to_vec());
-        }
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut pos = 0;
-        let mut reloaded = false;
-        while let Some(found) = memchr::memmem::find(&bytes[pos..], OPEN) {
-            let at = pos + found;
-            out.extend_from_slice(&bytes[pos..at]);
-            if bytes[at + OPEN.len()..].starts_with(OPEN) {
-                out.extend_from_slice(OPEN);
-                pos = at + 2 * OPEN.len();
-                continue;
-            }
-            let parsed =
-                placeholder::parse_at(bytes, at).ok_or(UnmaskError::Malformed { offset: at })?;
-            let shown = String::from_utf8_lossy(&bytes[at..at + parsed.len]).into_owned();
-            let value = self.value_of(&parsed, &shown, &mut reloaded)?;
-            if text_only && std::str::from_utf8(&value).is_err() {
-                return Err(UnmaskError::NotText(shown));
-            }
-            out.extend_from_slice(&value);
-            pos = at + parsed.len;
-        }
-        out.extend_from_slice(&bytes[pos..]);
-        Ok(out)
-    }
-
-    fn value_of(
+    pub(super) fn value_of(
         &self,
         parsed: &placeholder::Parsed,
         shown: &str,
@@ -391,36 +365,19 @@ impl MaskSet {
     }
 }
 
-/// Doubles every `⟦` of an unmasked segment that starts at `offset`.
-fn escape_into(segment: &[u8], offset: usize, out: &mut Vec<u8>, edits: &mut Vec<Edit>) {
-    let mut last = 0;
-    for found in memchr::memmem::find_iter(segment, OPEN) {
-        out.extend_from_slice(&segment[last..found]);
-        let start = out.len();
-        out.extend_from_slice(OPEN);
-        out.extend_from_slice(OPEN);
-        edits.push(Edit {
-            orig: offset + found..offset + found + OPEN.len(),
-            masked: start..out.len(),
-        });
-        last = found + OPEN.len();
-    }
-    out.extend_from_slice(&segment[last..]);
-}
-
-/// Spans widened to character boundaries of `text`, merged again.
-fn char_aligned(text: &str, spans: Vec<Span>) -> Vec<Span> {
-    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
-    for mut span in spans {
-        while span.start > 0 && !text.is_char_boundary(span.start) {
-            span.start -= 1;
+/// Hits widened to character boundaries of `text`, merged again.
+fn char_aligned(text: &str, hits: Vec<Hit>) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::with_capacity(hits.len());
+    for mut hit in hits {
+        while hit.start > 0 && !text.is_char_boundary(hit.start) {
+            hit.start -= 1;
         }
-        while span.end < text.len() && !text.is_char_boundary(span.end) {
-            span.end += 1;
+        while hit.end < text.len() && !text.is_char_boundary(hit.end) {
+            hit.end += 1;
         }
         match out.last_mut() {
-            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
-            _ => out.push(span),
+            Some(last) if hit.start < last.end => last.end = last.end.max(hit.end),
+            _ => out.push(hit),
         }
     }
     out

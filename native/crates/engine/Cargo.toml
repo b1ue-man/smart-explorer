@@ -100,7 +100,10 @@ ashpd.workspace = true
 rcgen.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+# Win32_Globalization: the ANSI and OEM code pages of the system as tables for
+# the mask lists (GetACP, GetOEMCP, GetCPInfo, MultiByteToWideChar; masks/os/
+# codepages_windows.rs).
+windows-sys = { workspace = true, features = ["Win32_Globalization"] }
 winreg.workspace = true
 windows.workspace = true
 # #[implement] (screen::os::windows::mf_buffer_lease) expands to ::windows_core paths.

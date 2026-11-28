@@ -12,13 +12,16 @@ use crate::masks::{Actor, MaskSet, MaskStore, NewEntry, Tolerance};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// An enabled list with `entries` in a temporary store.
-fn set(entries: Vec<NewEntry>) -> (tempfile::TempDir, Arc<MaskSet>) {
+/// An enabled list with `entries` in a temporary store. The store stays
+/// open with the folder: the set assigns placeholder numbers through it
+/// (a weak reference, `StoreAllocator`), as the session's store does.
+fn set(entries: Vec<NewEntry>) -> ((tempfile::TempDir, MaskStore), Arc<MaskSet>) {
     let dir = tempfile::tempdir().unwrap();
     let store = MaskStore::open_at(dir.path(), [7u8; 32]).unwrap();
     let list = store.create_list(Actor::Gui, "Kunden").unwrap();
     store.add_entries(Actor::Gui, list, entries).unwrap();
-    (dir, store.active().unwrap())
+    let active = store.active().unwrap();
+    ((dir, store), active)
 }
 
 fn request(pattern: &str, replacement: &str) -> ReplaceRequest {
@@ -99,9 +102,12 @@ fn replace_preview_task_regex_and_fuzzy_matches_over_the_preview_edge_are_masked
         NewEntry::fuzzy("Schweinsbraten", Tolerance::Medium).with_label("Speise"),
     ]);
     let content = b"a\nKunde GEHEIM-12\n34 b\nKunde isst Schweins-\nbraten heute\n";
-    for alone in ["Kunde GEHEIM-12", "Kunde isst Schweins-"] {
-        assert!(!set.mask(alone).is_changed(), "{alone}");
-    }
+    // Alone the regex line shows its value, and the fuzzy line masks only the
+    // word before the hyphen („Schweins“ is within the two budgets of
+    // `mittel`), so the hyphen and the value's second line stay outside.
+    assert!(!set.mask("Kunde GEHEIM-12").is_changed());
+    let alone = set.mask("Kunde isst Schweins-").text;
+    assert!(alone.ends_with("⟧-"), "{alone}");
     let records = masked_records(&set, &request("Kunde", "Gast"), content);
     assert_eq!(records.len(), 2);
     assert_eq!(records[0]["line"], 2);
@@ -116,6 +122,9 @@ fn replace_preview_task_regex_and_fuzzy_matches_over_the_preview_edge_are_masked
             assert!(text.contains('⟦'), "{text}");
         }
     }
+    // From the whole file the hyphenated value is one placeholder.
+    let (before, _) = texts(&records[1]);
+    assert!(!before.contains("⟧-"), "{before}");
 }
 
 #[test]

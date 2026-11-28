@@ -6,14 +6,25 @@
 //! (`release_idle`) it releases the rest, so a prompt without a line ending
 //! still reaches the agent.
 //!
+//! Every encoding of `MaskSet::mask_bytes` applies (plan E, R1): a byte
+//! order mark at the start of the stream makes the whole stream UTF-16, and
+//! UTF-16 regions without one are found in each scanned piece. Cuts fall on
+//! code unit boundaries of UTF-16 regions and never after a byte that a code
+//! page reads as part of a word, so a piece never splits a character or a
+//! word of any reading; mixed sections (UTF-8, UTF-16, OEM output) in one
+//! stream are masked each in its encoding.
+//!
 //! Limit: a regex entry's match longer than the regex window (64 KiB) that
 //! is still growing at the cut is emitted in two parts.
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::encodings::Encodings;
 use super::fold::is_word_char;
+use super::layout::{bom_at_start, Endian, Layout};
 use super::mask_set::MaskSet;
 use super::matcher::char_before;
+use super::scan::Mode;
 
 /// Silence after which held output is released.
 pub const STREAM_IDLE_RELEASE: Duration = Duration::from_millis(400);
@@ -28,6 +39,12 @@ pub struct StreamMasker {
     set: Arc<MaskSet>,
     pending: Vec<u8>,
     last_push: Option<Instant>,
+    /// Whether the stream start was checked for a byte order mark.
+    started: bool,
+    /// UTF-16 throughout (BOM at the start of the stream).
+    whole: Option<Endian>,
+    /// Byte order of the last UTF-16 region seen (ties of the detection).
+    prefer: Endian,
 }
 
 impl StreamMasker {
@@ -36,6 +53,27 @@ impl StreamMasker {
             set,
             pending: Vec::new(),
             last_push: None,
+            started: false,
+            whole: None,
+            prefer: Endian::Le,
+        }
+    }
+
+    fn mode(&mut self) -> Mode {
+        if !self.started && self.pending.len() >= 2 {
+            self.started = true;
+            self.whole = bom_at_start(&self.pending);
+        }
+        Mode {
+            bytes: true,
+            whole: self.whole,
+            prefer: self.prefer,
+        }
+    }
+
+    fn remember(&mut self, layout: &Layout) {
+        if let Some(region) = layout.regions.last() {
+            self.prefer = region.endian;
         }
     }
 
@@ -52,15 +90,23 @@ impl StreamMasker {
         if self.pending.len() < hold + (hold / 4).max(MIN_BATCH) {
             return Vec::new();
         }
-        let spans = self.set.find_spans(&self.pending);
-        let mut cut = word_cut(&self.pending, self.pending.len() - hold);
+        let mode = self.mode();
+        let scan = self.set.scan_bytes(&self.pending, mode);
+        self.remember(&scan.layout);
+        let cuts = Cuts {
+            bytes: &self.pending,
+            layout: &scan.layout,
+            encodings: self.set.encodings(),
+        };
+        let mut cut = cuts.word(self.pending.len() - hold);
         loop {
-            let inside = spans
+            let inside = scan
+                .hits
                 .iter()
-                .find(|span| span.start < cut && cut < span.end)
-                .map(|span| span.start);
+                .find(|hit| hit.start < cut && cut < hit.end)
+                .map(|hit| hit.start);
             match inside {
-                Some(start) => cut = word_cut(&self.pending, start),
+                Some(start) => cut = cuts.word(start),
                 None => break,
             }
         }
@@ -68,22 +114,32 @@ impl StreamMasker {
             if self.pending.len() <= hold + MAX_EXTRA_PENDING {
                 return Vec::new();
             }
-            cut = char_cut(&self.pending, self.pending.len() - hold);
+            cut = cuts.char(self.pending.len() - hold);
         }
-        let before: Vec<_> = spans.into_iter().filter(|span| span.end <= cut).collect();
-        let out = self.set.render(&self.pending[..cut], &before).0;
+        let before: Vec<_> = scan
+            .hits
+            .iter()
+            .filter(|hit| hit.end <= cut)
+            .cloned()
+            .collect();
+        let out = self
+            .set
+            .render_bytes(&self.pending[..cut], &before, &scan.layout);
         self.pending.drain(..cut);
         out
     }
 
     /// End of the stream: masks and returns everything held.
     pub fn flush(&mut self) -> Vec<u8> {
-        let pending = std::mem::take(&mut self.pending);
-        if pending.is_empty() {
-            return pending;
+        if self.pending.is_empty() {
+            return Vec::new();
         }
-        let spans = self.set.find_spans(&pending);
-        self.set.render(&pending, &spans).0
+        let mode = self.mode();
+        self.started = true;
+        let pending = std::mem::take(&mut self.pending);
+        let scan = self.set.scan_bytes(&pending, mode);
+        self.remember(&scan.layout);
+        self.set.render_bytes(&pending, &scan.hits, &scan.layout)
     }
 
     /// Releases the held rest once the stream was silent for
@@ -116,27 +172,63 @@ impl StreamMasker {
     }
 }
 
-/// The last position at or before `pos` that starts a new word: a
-/// character boundary whose preceding character is not a word character.
-fn word_cut(bytes: &[u8], pos: usize) -> usize {
-    let mut pos = pos.min(bytes.len());
-    while pos > 0 {
-        let boundary = pos == bytes.len() || !is_continuation(bytes[pos]);
-        if boundary && !char_before(bytes, pos).is_some_and(is_word_char) {
-            return pos;
-        }
-        pos -= 1;
-    }
-    0
+/// Where a piece of the pending bytes may end.
+struct Cuts<'a> {
+    bytes: &'a [u8],
+    layout: &'a Layout,
+    encodings: &'a Encodings,
 }
 
-/// The last character boundary at or before `pos`.
-fn char_cut(bytes: &[u8], pos: usize) -> usize {
-    let mut pos = pos.min(bytes.len());
-    while pos > 0 && pos < bytes.len() && is_continuation(bytes[pos]) {
-        pos -= 1;
+impl Cuts<'_> {
+    /// The last position at or before `pos` that starts a new word: in a
+    /// UTF-16 region a code unit boundary after a non-word character,
+    /// elsewhere a character boundary whose preceding character (or byte
+    /// of a code page) is not part of a word.
+    fn word(&self, pos: usize) -> usize {
+        let bytes = self.bytes;
+        let mut pos = pos.min(bytes.len());
+        while pos > 0 {
+            if let Some(region) = self.layout.region_before(pos) {
+                if (pos - region.start) % 2 != 0 {
+                    pos -= 1;
+                    continue;
+                }
+                let before = region.endian.unit(bytes, pos - 2).unwrap_or(0);
+                let word = (0xD800..0xE000).contains(&before)
+                    || char::from_u32(before as u32).is_some_and(is_word_char);
+                if !word {
+                    return pos;
+                }
+                pos -= 2;
+                continue;
+            }
+            let boundary = pos == bytes.len() || !is_continuation(bytes[pos]);
+            let word = match char_before(bytes, pos) {
+                Some(c) => is_word_char(c),
+                None => self.encodings.is_word_byte(bytes[pos - 1]),
+            };
+            if boundary && !word {
+                return pos;
+            }
+            pos -= 1;
+        }
+        0
     }
-    pos
+
+    /// The last character boundary at or before `pos` (a code unit boundary
+    /// in a UTF-16 region).
+    fn char(&self, pos: usize) -> usize {
+        let bytes = self.bytes;
+        let pos = pos.min(bytes.len());
+        if self.layout.region_at(pos).is_some() {
+            return self.layout.align_down(pos);
+        }
+        let mut pos = pos;
+        while pos > 0 && pos < bytes.len() && is_continuation(bytes[pos]) {
+            pos -= 1;
+        }
+        pos
+    }
 }
 
 fn is_continuation(byte: u8) -> bool {
