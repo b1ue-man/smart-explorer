@@ -15,12 +15,16 @@ pub(super) fn set_of(entries: Vec<NewEntry>) -> Arc<MaskSet> {
     Arc::new(MaskSet::build(&doc, Some(allocator)).unwrap())
 }
 
-fn names() -> Arc<MaskSet> {
-    set_of(vec![
+fn name_entries() -> Vec<NewEntry> {
+    vec![
         NewEntry::literal("Mustermann").with_label("Name"),
         NewEntry::regex(r"\b\d{3}-\d{4}\b").with_label("Akte"),
         NewEntry::fuzzy("Schweinsbraten", Tolerance::Medium).with_label("Speise"),
-    ])
+    ]
+}
+
+fn names() -> Arc<MaskSet> {
+    set_of(name_entries())
 }
 
 #[test]
@@ -146,7 +150,10 @@ fn masks_task_empty_set_leaves_every_text_unchanged() {
 
 #[test]
 fn masks_task_bytes_mask_literals_regex_and_fuzzy_in_utf8_sections() {
-    let set = names();
+    // UTF-8 and Windows-1252 only (0x80 is „€“ there): an OEM code page of
+    // the system (437 and 850 read 0x80 as the letter „Ç“) joins the byte
+    // to the word, which mask_encoding_task_* cover with their own tables.
+    let set = super::encoding_tests::set_with(name_entries(), Vec::new());
     let bytes = b"\xff\xfeMustermann\x00Weinbraten\x80 123-4567";
     let masked = set.mask_bytes(bytes);
     let expected: Vec<u8> = [
