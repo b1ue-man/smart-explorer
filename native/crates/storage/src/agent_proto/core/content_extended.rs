@@ -52,17 +52,13 @@ pub(super) fn unescape_extended(text: &str) -> String {
             'b' => Some((2, 8)),
             _ => None,
         };
+        // Every complete group of digits is one character, as in Notepad++
+        // (`Searching::convertExtendedToString` and `readBase`, v8.9.9.1:
+        // `static_cast<wchar_t>`): `\d300` is U+012C, `\o777` U+01FF.
         let value = digits.and_then(|(radix, count)| {
             let digits: String = chars.get(index + 2..index + 2 + count)?.iter().collect();
             let value = u32::from_str_radix(&digits, radix).ok()?;
-            let limit = if radix == 16 && count == 4 {
-                0xFFFF
-            } else {
-                0xFF
-            };
-            char::from_u32(value)
-                .filter(|_| value <= limit || radix == 8)
-                .map(|character| (character, count))
+            char::from_u32(value).map(|character| (character, count))
         });
         match value {
             Some((character, count)) => {

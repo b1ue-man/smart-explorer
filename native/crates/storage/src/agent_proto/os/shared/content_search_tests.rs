@@ -80,6 +80,11 @@ fn content_search_task_extended_escapes_and_boost_spellings() {
         "a\tbA\u{e4}AAA\\\\q\n\r\0"
     );
     assert_eq!(unescape_extended(r"\x4"), r"\x4");
+    // Decimal and octal groups above 255 are characters, as in Notepad++.
+    assert_eq!(
+        unescape_extended(r"\d300\o777\d999"),
+        "\u{12C}\u{1FF}\u{3E7}"
+    );
     assert_eq!(unescape_extended(r"end\"), r"end\");
     assert_eq!(
         translate_boost(r"\<foo\>", Target::Regex),
