@@ -23,7 +23,7 @@ pub(super) fn properties(target: &str, wait: &str, max_bytes: &str) -> Value {
         "query": {"type": "string", "description": "Text or glob; empty matches everything."},
         "glob": {"type": "boolean", "description": "Treat `query` as a glob (with `/` or `**`: a path glob)."},
         "directories": {"type": "boolean", "description": "Also return matching directories."},
-        "gitignore": {"type": "boolean", "description": "Leave out what .gitignore, .ignore and .git/info/exclude exclude (default false)."},
+        "gitignore": {"type": "boolean", "description": "Leave out what .gitignore, .ignore, .git/info/exclude and Git's global excludes file (core.excludesFile) exclude (default false)."},
         "sort": {"type": "string", "enum": ["none", "name", "mtime"], "description": "none (default, as found), name (relative path) or mtime (newest first)."},
         "max_results": {"type": "integer", "minimum": 0, "description": "Stop after this many hits; 0 or absent = all."},
         "wait_seconds": {"type": "integer", "minimum": 0, "description": wait},
@@ -89,7 +89,10 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     let targets = session.targets.clone();
     let job = session.jobs.create(
         JobKind::Search,
-        format!("search {target_spec} for {:?}", options.query),
+        format!(
+            "search {target_spec} for {}",
+            super::mask_layer::quoted(&masks, &options.query)
+        ),
         &["hits"],
     )?;
     let cancel = Arc::new(AtomicBool::new(false));

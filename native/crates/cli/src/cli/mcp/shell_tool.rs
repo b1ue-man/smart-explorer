@@ -144,11 +144,12 @@ fn local_command(
     guard: Option<crate::masks::IntegrityGuard>,
 ) -> Result<Arc<Job>, String> {
     let (command, shell) = shells::one_shot(host, request.shell, &request.command)?;
-    let summary = shorten(format!(
+    // Cut when shown (`Job::shown_summary`), after the masking.
+    let summary = format!(
         "shell{}: {}",
         if request.elevated { " (elevated)" } else { "" },
         request.command_text()
-    ));
+    );
     super::shell_tool_local::start(
         session,
         LocalRun {
@@ -220,9 +221,9 @@ fn local_session(
     Ok(job)
 }
 
-/// The store check after a session command: on its own thread, once the
-/// job ended.
-fn watch_store(job: Arc<Job>, guard: Option<crate::masks::IntegrityGuard>) {
+/// The store check after a session command (`shell`, `exec` in a session
+/// on this device): on its own thread, once the job ended.
+pub(super) fn watch_store(job: Arc<Job>, guard: Option<crate::masks::IntegrityGuard>) {
     let Some(mut guard) = guard else {
         return;
     };
@@ -275,13 +276,6 @@ fn local_place(root: &WorkRoot, cwd: Option<String>) -> Result<Place, String> {
         None => base,
     };
     Ok(Place::Local { cwd: Some(cwd) })
-}
-
-fn shorten(mut text: String) -> String {
-    if text.chars().count() > 160 {
-        text = text.chars().take(159).chain(std::iter::once('…')).collect();
-    }
-    text
 }
 
 #[cfg(test)]

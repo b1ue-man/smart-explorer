@@ -67,13 +67,22 @@ pub(super) async fn wait_for(
     }
 }
 
-fn progress_message(job: &Job) -> String {
+/// The notice's text, masked with the session's active lists like every
+/// answer (it carries the command or pattern after its placeholders were
+/// restored, and progress fields); without readable lists only the job id.
+pub(super) fn progress_message(job: &Job) -> String {
     let progress = job
         .control()
         .map(|control| control.progress())
         .filter(|value| !value.is_null());
-    match progress {
-        Some(progress) => format!("{} ({}): {progress}", job.summary, job.id),
-        None => format!("{} ({}) is running", job.summary, job.id),
+    let summary = job.shown_summary();
+    let message = match progress {
+        Some(progress) => format!("{summary} ({}): {progress}", job.id),
+        None => format!("{summary} ({}) is running", job.id),
+    };
+    match job.masks().map(|layer| layer.set()) {
+        None => message,
+        Some(Ok(set)) => super::mask_layer::mask_text(&set, &message),
+        Some(Err(_)) => format!("job {} is running", job.id),
     }
 }

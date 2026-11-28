@@ -1,12 +1,14 @@
 //! Guarded paths (plan S1, K3): the se app data (with the mask store and
-//! the secret store) and the configuration of the agent hosts that carries
+//! the secret store), the configuration of the agent hosts that carries
 //! the lockdown hooks (Claude Code settings, plugins and managed settings,
-//! Codex `config.toml`, `requirements.toml` and hooks). se tools refuse
-//! them for agents; the se shell refuses commands that name them.
-//! `refers_to_guarded` reads command text: it is a best-effort word check
-//! (quotes removed, separators unified), the integrity guard stays the
-//! enforcement for the mask store.
+//! Codex `config.toml`, `requirements.toml` and hooks) and se's own
+//! installation (plan part E, gap 3: the programs the hooks and the MCP
+//! start run). se tools refuse them for agents; the se shell refuses
+//! commands that name them. `refers_to_guarded` reads command text: it is a
+//! best-effort word check (quotes removed, separators unified), the
+//! integrity guard stays the enforcement for the mask store.
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::platform;
 
@@ -62,9 +64,75 @@ pub fn guarded_paths() -> Vec<PathBuf> {
         }
     }
     paths.extend(platform::system_agent_config_dirs());
+    paths.extend(installation_places());
     paths.sort();
     paths.dedup();
     paths
+}
+
+/// se's own installation as seen from the running program, decided once
+/// per process (the image of a process does not move).
+fn installation_places() -> Vec<PathBuf> {
+    static PLACES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    PLACES
+        .get_or_init(|| match std::env::current_exe() {
+            Ok(image) => installation_places_for(&image),
+            Err(_) => Vec::new(),
+        })
+        .clone()
+}
+
+/// The places of the installation `image` belongs to:
+///
+/// - a managed installation (`mcp_launcher::Installation`, made by the
+///   Windows installer, `install-linux.sh` and the updater): its whole
+///   root, which holds `se`, the desktop app, the updater, the MCP
+///   launchers and runtimes and the installation's state under `mcp/`; the
+///   root is also taken when the manifest cannot be read (an installation
+///   being removed or repaired), from the layout alone;
+/// - otherwise (a copy of `se` beside the app, a build folder): the image
+///   itself and the program names of an installation beside it, existing or
+///   not, because the updater decides from these names what it replaces.
+///   The folder itself stays usable (it may be `/usr/local/bin`).
+pub(crate) fn installation_places_for(image: &Path) -> Vec<PathBuf> {
+    let image = std::fs::canonicalize(image).unwrap_or_else(|_| image.to_path_buf());
+    if let Some(root) = managed_root(&image) {
+        return vec![platform::plain_path(root)];
+    }
+    let mut places = vec![platform::plain_path(image.clone())];
+    if let Some(dir) = image.parent() {
+        places.extend(
+            platform::INSTALLED_PROGRAMS
+                .iter()
+                .map(|name| platform::plain_path(dir.join(name))),
+        );
+    }
+    places.sort();
+    places.dedup();
+    places
+}
+
+/// The root of the managed installation `image` lies in.
+fn managed_root(image: &Path) -> Option<PathBuf> {
+    if let Ok(Some(installation)) = crate::mcp_launcher::Installation::for_image(image) {
+        return Some(installation.root);
+    }
+    let parent = image.parent()?;
+    // A generation's image: `<root>/mcp/{runtimes,launchers}/<sha256>/<program>`.
+    let category = parent.parent();
+    let mcp = category.and_then(Path::parent);
+    if named(category, &["runtimes", "launchers"]) && named(mcp, &["mcp"]) {
+        return mcp.and_then(Path::parent).map(Path::to_path_buf);
+    }
+    // The installed `se` (or app, updater) beside the installation's `mcp/`.
+    parent.join("mcp").is_dir().then(|| parent.to_path_buf())
+}
+
+/// Whether the last component of `path` is one of `names`.
+fn named(path: Option<&Path>, names: &[&str]) -> bool {
+    path.and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| names.contains(&name))
 }
 
 /// The guarded path a command line or path text names, if any: absolute

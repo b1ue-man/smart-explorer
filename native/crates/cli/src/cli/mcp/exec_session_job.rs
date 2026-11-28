@@ -58,10 +58,8 @@ pub(super) fn start_with(
                 .into(),
         );
     }
-    let summary = shorten(format!(
-        "exec in session {name}: {}",
-        request.command_text()
-    ));
+    // Cut when shown (`Job::shown_summary`), after the masking.
+    let summary = format!("exec in session {name}: {}", request.command_text());
     let job = session
         .jobs
         .create(JobKind::Exec, summary, &["stdout", "stderr"])?;
@@ -316,17 +314,6 @@ fn failed(error: String) -> JobEnd {
         result: json!({ "cli_exit_code": 125 }),
         error: Some(error),
     }
-}
-
-fn shorten(summary: String) -> String {
-    if summary.chars().count() <= 160 {
-        return summary;
-    }
-    summary
-        .chars()
-        .take(159)
-        .chain(std::iter::once('…'))
-        .collect()
 }
 
 #[cfg(test)]

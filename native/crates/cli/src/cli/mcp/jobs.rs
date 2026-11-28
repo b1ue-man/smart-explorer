@@ -35,7 +35,16 @@ pub(super) enum JobKind {
     Replace,
 }
 
+/// Characters a command's summary shows; longer ones are cut with `…`.
+const SUMMARY_CHARS: usize = 160;
+
 impl JobKind {
+    /// How many characters of the summary a job of this kind shows: the
+    /// command lines of `exec` and `shell` are cut, other summaries not.
+    fn summary_chars(self) -> Option<usize> {
+        matches!(self, Self::Exec | Self::Shell).then_some(SUMMARY_CHARS)
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Copy => "copy",
@@ -137,6 +146,22 @@ impl Job {
         self.control.lock().ok().and_then(|slot| slot.clone())
     }
 
+    /// The summary as it is shown (`job_status`, progress notices): cut
+    /// for commands, never inside a value of the active mask lists
+    /// (`mask_layer::cut_summary`), so the masking of the answer sees whole
+    /// values only. The summary is kept whole, so lists changed later cut
+    /// it right as well. Unreadable lists withhold it.
+    pub(super) fn shown_summary(&self) -> String {
+        let Some(limit) = self.kind.summary_chars() else {
+            return self.summary.clone();
+        };
+        match self.masks.as_ref().map(|layer| layer.set()) {
+            None => super::mask_layer::cut_summary(&self.summary, limit, None),
+            Some(Ok(set)) => super::mask_layer::cut_summary(&self.summary, limit, Some(&*set)),
+            Some(Err(_)) => format!("{} …", self.kind.label()),
+        }
+    }
+
     pub(super) fn stream(&self, name: &str) -> Option<&Spool> {
         self.streams
             .iter()
@@ -229,7 +254,7 @@ impl Job {
         let mut value = json!({
             "job_id": self.id,
             "kind": self.kind.label(),
-            "summary": self.summary,
+            "summary": self.shown_summary(),
             "started_ms": self.started_ms,
         });
         let object = value.as_object_mut().expect("json object literal");

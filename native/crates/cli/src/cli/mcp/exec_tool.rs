@@ -8,6 +8,7 @@
 use super::args::Args;
 use super::jobs::Job;
 use super::session::Session;
+use super::shell_tool_guard::{self as guard, CallTexts};
 use crate::share::{ExecCommand, ExecShell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,16 +44,10 @@ impl ExecRequest {
         }
     }
 
+    /// The job's summary; the job cuts it when it is shown
+    /// (`Job::shown_summary`), after the mask lists found their values.
     pub(super) fn summary(&self) -> String {
-        let mut summary = format!("exec on {}: {}", self.selector, self.command_text());
-        if summary.chars().count() > 160 {
-            summary = summary
-                .chars()
-                .take(159)
-                .chain(std::iter::once('…'))
-                .collect();
-        }
-        summary
+        format!("exec on {}: {}", self.selector, self.command_text())
     }
 }
 
@@ -105,6 +100,13 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         .map(|target| target.trim().to_string())
         .filter(|target| !target.is_empty());
     let cwd = args.opt_string("cwd")?.filter(|cwd| !cwd.is_empty());
+    // A command for an open session without `target` runs where that
+    // session runs: on this device for a `shell` session, unknown for one
+    // of another process.
+    let here = match (&explicit, &session_name) {
+        (None, Some(name)) if session.shells.is_open(name) => session.shells.runs_here(name),
+        _ => Some(false),
+    };
     // An open session needs no target; opening one does. Without a target
     // the command runs on the working root's SSH remote or Share peer.
     let home = match (explicit, &session_name) {
@@ -138,7 +140,29 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         share_cwd: home.share_cwd,
         elevated: args.flag("elevated")?,
     };
-    run_remote(session, request, session_name, attachable_of(args)?)
+    let attachable = attachable_of(args)?;
+    if here == Some(false) {
+        return run_remote(session, request, session_name, attachable);
+    }
+    // On this device (or possibly): what `shell` refuses is refused here,
+    // and the mask store is checked after the command as after `shell`.
+    let set = session.masks.set()?;
+    let texts = CallTexts {
+        command: &request.command,
+        cwd: request.cwd.as_deref().filter(|_| here == Some(true)),
+        env: &request.env,
+        stdin: request.stdin.as_deref(),
+    };
+    if let Some(reason) = guard::refusal(&set, &texts) {
+        return Err(reason);
+    }
+    let store = match here {
+        Some(true) => guard::take_guard(&session.masks, &set)?,
+        _ => None,
+    };
+    let job = run_remote(session, request, session_name, attachable)?;
+    super::shell_tool::watch_store(job.clone(), store);
+    Ok(job)
 }
 
 /// `attachable` (default true) of a call that may open a session.

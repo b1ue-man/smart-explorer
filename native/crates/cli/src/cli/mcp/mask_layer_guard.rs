@@ -44,7 +44,7 @@ pub(super) fn guard(set: &MaskSet, target: &Resolved, reach: Reach) -> Result<()
     guard_local(&crate::masks::guarded_paths(), Path::new(&target.path), reach).map_err(
         |place| {
             format!(
-                "{} {} Smart Explorer's own data or an agent host's configuration ({}); se tools leave these alone while a mask list is active",
+                "{} {} Smart Explorer's own data or programs or an agent host's configuration ({}); se tools leave these alone while a mask list is active",
                 target.spec,
                 if place.within { "is inside" } else { "contains" },
                 place.path.display()
@@ -155,6 +155,6 @@ pub(super) fn cli_refusal(set: &MaskSet, arguments: &[String]) -> Option<String>
         .iter()
         .any(|argument| crate::masks::refers_to_guarded(argument).is_some())
         .then(|| {
-            "this command names Smart Explorer's own data or an agent host's configuration, which se tools leave alone while a mask list is active".into()
+            "this command names Smart Explorer's own data or programs or an agent host's configuration, which se tools leave alone while a mask list is active".into()
         })
 }

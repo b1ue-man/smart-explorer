@@ -103,6 +103,20 @@ impl ShellRegistry {
             .any(|(open, port)| open == name && port.client.ended().is_none())
     }
 
+    /// Where the live session `name` runs: `Some(true)` for a session this
+    /// server opened on this device (`shell`), `Some(false)` for one it
+    /// opened on an SSH remote or a Share peer, `None` for a session of
+    /// another process (its place is not known here) or no live session.
+    pub(super) fn runs_here(&self, name: &str) -> Option<bool> {
+        let (_, port) = self
+            .ports()
+            .into_iter()
+            .find(|(open, port)| open == name && port.client.ended().is_none())?;
+        let key = port.target_key.as_deref()?;
+        // `TargetSpec::key` of a session on this device: `local[ elevated]`.
+        Some(key == "local" || key.starts_with("local "))
+    }
+
     /// Joins an attachable command session of another process by name or id.
     pub(super) fn attach(&self, selector: &str) -> Result<Arc<Port>, String> {
         let entry = shell_session::find_attachable(selector)?;

@@ -1,5 +1,6 @@
-//! Hits of `grep` (and the previews of `replace`) while a mask list is active
-//! (plan docs/plaene/2026-11-28-ersetzen-masken-shell, contract 4): the hit
+//! Hits of `grep` while a mask list is active (plan
+//! docs/plaene/2026-11-28-ersetzen-masken-shell, contract 4; the previews of
+//! `replace` are masked in `replace_tool_preview.rs`): the hit
 //! lines and context lines come from the masked whole file, so a value that
 //! runs over several lines (a multi-line regex entry, „Schweins-⏎braten“) is
 //! found as it is in `read`. A placeholder carries the line ends of its value,
@@ -128,32 +129,6 @@ impl MaskedFile {
     }
 }
 
-impl MaskedFile {
-    /// The lines `text` (one or more, `\n`-separated) from line `line` of
-    /// the masked file; `None` when they differ from the file.
-    fn block(&self, line: u64, text: &str, truncated: bool) -> Option<String> {
-        let first = usize::try_from(line.checked_sub(1)?).ok()?;
-        let last = first + text.matches('\n').count();
-        let (start, _) = *self.lines.get(first)?;
-        let (_, end) = *self.lines.get(last)?;
-        let block = self.original.get(start..end)?;
-        let cut = if truncated {
-            block.find(text)?
-        } else if block == text {
-            0
-        } else {
-            return None;
-        };
-        let bounds = (
-            self.masked_lines.get(first)?.0,
-            self.masked_lines.get(last)?.1,
-        );
-        let from = start + cut;
-        let window = clamp(self.masked.map_range(from..from + text.len()), bounds);
-        self.masked.text.get(window).map(str::to_string)
-    }
-}
-
 /// `hit` masked on its own: its text and its ranges.
 fn alone(set: &MaskSet, hit: &LineHit) -> LineHit {
     let masked = set.mask(&hit.text);
@@ -232,26 +207,6 @@ impl HitMasker {
         bytes.try_reserve(usize::try_from(size).ok()?).ok()?;
         reader.read_to_end(&mut bytes).ok()?;
         MaskedFile::new(&self.set, decode(&bytes)?)
-    }
-
-    /// `text` (lines from `line` of the file `rel`, as a replace preview
-    /// shows them before the change) masked from the masked file.
-    pub(in crate::cli::mcp) fn block(
-        &mut self,
-        (rel, size): (&str, u64),
-        line: u64,
-        text: &str,
-        truncated: bool,
-    ) -> String {
-        if !self.files.contains_key(rel) {
-            let file = self.load(rel, size);
-            self.files.insert(rel.to_string(), file);
-        }
-        self.files
-            .get(rel)
-            .and_then(Option::as_ref)
-            .and_then(|file| file.block(line, text, truncated))
-            .unwrap_or_else(|| self.set.mask(text).text)
     }
 
     /// Forgets the masked file `rel` (its last event came).

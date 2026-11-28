@@ -25,7 +25,7 @@ use mask::HitMasker;
 /// Skipped files and folders the result names one by one.
 const SKIPPED_LISTED: usize = 50;
 
-pub(super) const DESCRIPTION: &str = "Searches file contents below the folder `target` (default: the working root), as Notepad++'s Find in Files: `mode` normal (the text), extended (Notepad++ escapes \\n, \\t, \\xHH) or regex (Rust regex plus lookaround, back references, \\R, \\< \\>); `match_case`, `whole_word`, `dot_matches_newline`; `filters` is Notepad++'s filter field (`*.rs *.toml`, `!*.min.js` leaves files out, `!\\target` a first-level folder, `!+\\node_modules` folders on every level); `folders`/`exclude_folders` are regexes on the folder path relative to `target`; `subfolders` (default true), `hidden` folders; `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore` and `.git/info/exclude` exclude, as ripgrep does. Binary files are skipped, links never entered. It runs where the files are: locally, in the SSH agent, on the Share peer, otherwise by reading through the connection (`searched_at`). `output` content (default: `rel:line:text`, context lines `rel-line-text` with `context_lines`), files (names only) or count (`rel:count`); `format` json gives JSON lines with `rel`, `line`, `text`, byte `ranges`. Results page via `hits_offset`; the totals (`files_searched`, `files_matched`, `hits`, `skipped`, `limited`) come with the end of the job. An invalid pattern or folder regex fails at once. Use it instead of Grep, `grep` or `rg`.";
+pub(super) const DESCRIPTION: &str = "Searches file contents below the folder `target` (default: the working root), as Notepad++'s Find in Files: `mode` normal (the text), extended (Notepad++ escapes \\n, \\t, \\xHH) or regex (Rust regex plus lookaround, back references, \\R, \\< \\>); `match_case`, `whole_word`, `dot_matches_newline`; `filters` is Notepad++'s filter field (`*.rs *.toml`, `!*.min.js` leaves files out, `!\\target` a first-level folder, `!+\\node_modules` folders on every level); `folders`/`exclude_folders` are regexes on the folder path relative to `target`; `subfolders` (default true), `hidden` folders; `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore`, `.git/info/exclude` and `core.excludesFile` exclude, as ripgrep does. Binary files are skipped, links never entered. It runs where the files are: locally, in the SSH agent, on the Share peer, otherwise by reading through the connection (`searched_at`). `output` content (default: `rel:line:text`, context lines `rel-line-text` with `context_lines`), files (names only) or count (`rel:count`); `format` json gives JSON lines with `rel`, `line`, `text`, byte `ranges`. Results page via `hits_offset`; the totals (`files_searched`, `files_matched`, `hits`, `skipped`, `limited`) come with the end of the job. An invalid pattern or folder regex fails at once. Use it instead of Grep, `grep` or `rg`.";
 
 pub(super) fn properties(target: &str, wait: &str, max_bytes: &str) -> Value {
     json!({
@@ -40,7 +40,7 @@ pub(super) fn properties(target: &str, wait: &str, max_bytes: &str) -> Value {
         "exclude_folders": {"type": "string", "description": "Regex: leave out matching folders with everything below."},
         "subfolders": {"type": "boolean", "description": "Also search below the folder (default true)."},
         "hidden": {"type": "boolean", "description": "Also enter hidden folders (default false)."},
-        "gitignore": {"type": "boolean", "description": "Leave out what .gitignore, .ignore and .git/info/exclude exclude (default false)."},
+        "gitignore": {"type": "boolean", "description": "Leave out what .gitignore, .ignore, .git/info/exclude and Git's global excludes file (core.excludesFile) exclude (default false)."},
         "context_lines": {"type": "integer", "minimum": 0, "description": "Lines before and after each hit (output content)."},
         "output": {"type": "string", "enum": ["content", "files", "count"], "description": "content (default), files or count."},
         "format": {"type": "string", "enum": ["text", "json"], "description": "text (default, compact lines) or json (JSON lines with ranges)."},
@@ -142,14 +142,15 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     let target = session.targets.resolve(&spec)?;
     let masks = session.masks.set()?;
     super::mask_layer_guard::guard(&masks, &target, super::mask_layer_guard::Reach::Tree)?;
+    let masker_set = masks.clone();
     let masker = HitMasker::new(masks, target.backend.clone(), &target.path);
     let stream = if request.json { "hits" } else { "matches" };
     let job = session.jobs.create(
         JobKind::Grep,
         format!(
-            "grep {} for {:?}",
+            "grep {} for {}",
             if spec.is_empty() { "." } else { spec.as_str() },
-            request.query.pattern
+            super::mask_layer::quoted(&masker_set, &request.query.pattern)
         ),
         &[stream],
     )?;

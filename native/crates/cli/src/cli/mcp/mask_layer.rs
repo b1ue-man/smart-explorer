@@ -181,6 +181,49 @@ pub(super) fn mask_text(set: &MaskSet, text: &str) -> String {
     set.mask(text).text
 }
 
+/// `text` cut to `limit` characters plus `…` (as it is when not longer).
+/// With an active `set` the cut never falls inside a value the set finds in
+/// the whole text: it moves back to the value's start, so the masking that
+/// follows sees whole values only and no part of one is shown.
+pub(super) fn cut_summary(text: &str, limit: usize, set: Option<&MaskSet>) -> String {
+    let Some((mut cut, _)) = text.char_indices().nth(limit.saturating_sub(1)) else {
+        return text.to_string();
+    };
+    if text[cut..].chars().nth(1).is_none() {
+        // Exactly `limit` characters: nothing is cut.
+        return text.to_string();
+    }
+    if let Some(set) = set.filter(|set| !set.is_empty()) {
+        let masked = set.mask(text);
+        loop {
+            let mapped = masked.map_range(cut..cut);
+            if mapped.start == mapped.end || cut == 0 {
+                break;
+            }
+            cut -= 1;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+        }
+    }
+    let mut out = String::with_capacity(cut + '…'.len_utf8());
+    out.push_str(&text[..cut]);
+    out.push('…');
+    out
+}
+
+/// An input of the agent quoted in a job summary: `{:?}` without an active
+/// list, as before; with one between `"` as it is, so the masking of the
+/// summary finds a value as the restored input holds it (Rust's escapes
+/// such as `\u{308}` for a combining mark would hide it from the lists).
+pub(super) fn quoted(set: &MaskSet, text: &str) -> String {
+    if set.is_empty() {
+        format!("{text:?}")
+    } else {
+        format!("\"{text}\"")
+    }
+}
+
 /// Masks every string of `value` in place (not the field names).
 pub(super) fn mask_value(set: &MaskSet, value: &mut Value) {
     if set.is_empty() {

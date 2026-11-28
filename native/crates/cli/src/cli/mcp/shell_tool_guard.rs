@@ -9,8 +9,13 @@
 //!   them at a terminal or in the desktop app.
 //! - While a mask list is active: a command, argument, input, environment
 //!   value or working directory that names a guarded place (se's app data,
-//!   the agent hosts' configuration; `engine::masks::refers_to_guarded`,
-//!   `guarded_overlap`).
+//!   the agent hosts' configuration, se's own installation with the
+//!   programs the hooks and the MCP start run; `engine::masks::
+//!   refers_to_guarded`, `guarded_overlap`). The shell line is read as a
+//!   whole as well as word by word, so a path with a blank (`Smart
+//!   Explorer` under `%LOCALAPPDATA%\Programs`) is found. This holds for
+//!   `shell` and for `exec` in a session on this device or of another
+//!   process (`ShellRegistry::runs_here`).
 //! - After every command on this device the integrity guard of the mask
 //!   store compares the store with its snapshot; a change from outside is
 //!   undone, and this server's `shell` refuses every further command with
@@ -56,6 +61,9 @@ pub(super) fn refusal(set: &MaskSet, call: &CallTexts<'_>) -> Option<String> {
         return None;
     }
     let mut texts: Vec<&str> = words.iter().map(String::as_str).collect();
+    if let ExecCommand::Shell { command } = call.command {
+        texts.push(command);
+    }
     texts.extend(call.cwd);
     texts.extend(call.stdin);
     texts.extend(
@@ -66,7 +74,7 @@ pub(super) fn refusal(set: &MaskSet, call: &CallTexts<'_>) -> Option<String> {
     for text in texts {
         if let Some(place) = crate::masks::refers_to_guarded(text) {
             return Some(format!(
-                "this command names Smart Explorer's own data or an agent host's configuration ({}), which se leaves alone while a mask list is active",
+                "this command names Smart Explorer's own data or programs or an agent host's configuration ({}), which se leaves alone while a mask list is active",
                 place.display()
             ));
         }
@@ -74,7 +82,7 @@ pub(super) fn refusal(set: &MaskSet, call: &CallTexts<'_>) -> Option<String> {
     if let Some(cwd) = call.cwd {
         if let Some(place) = crate::masks::guarded_overlap(std::path::Path::new(cwd)) {
             return Some(format!(
-                "the working directory {cwd} touches Smart Explorer's own data or an agent host's configuration ({})",
+                "the working directory {cwd} touches Smart Explorer's own data or programs or an agent host's configuration ({})",
                 place.display()
             ));
         }
@@ -177,6 +185,10 @@ pub(super) fn check_after(guard: Option<&mut IntegrityGuard>) -> Option<String> 
         }
     }
 }
+
+#[cfg(test)]
+#[path = "mask_guard_task_tests.rs"]
+mod mask_guard_task_tests;
 
 #[cfg(test)]
 mod tests {

@@ -254,7 +254,11 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         (Call::Undo(id), _) => format!("replace undo {id}"),
         (Call::Discard(id), _) => format!("replace discard {id}"),
         (Call::Replace { query, .. }, Some(target)) => {
-            format!("replace {:?} in {}", query.pattern, target.spec)
+            format!(
+                "replace {} in {}",
+                super::mask_layer::quoted(&masks, &query.pattern),
+                target.spec
+            )
         }
         (Call::Replace { .. }, None) => "replace".to_string(),
     };
