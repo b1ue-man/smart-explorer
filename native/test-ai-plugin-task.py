@@ -1255,6 +1255,22 @@ def host_cli(name):
     return shutil.which(name)
 
 
+def strict_validate(claude, plugin, client, log):
+    """Claude Code's own schema check of the generated plugin (`--strict`: warnings fail too); the
+    mask-list lockdown hooks must be the two events se writes (plan 2026-11-28, P6)."""
+    validated = run([claude, "plugin", "validate", "--strict", "--json", plugin],
+                    env=client.env, log=log, timeout=180)
+    text = validated.stdout.decode(errors="replace") + validated.stderr.decode(errors="replace")
+    ensure(validated.returncode == 0, text[:2000])
+    report = json.loads(validated.stdout)
+    ensure(report.get("success") is True and not report["manifest"]["errors"]
+           and not report["manifest"]["warnings"], text[:2000])
+    events = sorted(hook["event"] for hook in report["provides"]["hooks"])
+    ensure(events == ["PreSkillShellCommand", "PreToolUse"], events)
+    ensure(all(hook["matcher"] == "*" and "hook claude" in hook["command"]
+               for hook in report["provides"]["hooks"]), report["provides"]["hooks"])
+
+
 def stage_plugin(results, se_binary, work, log_root):
     stage = "plugin"
     logs = log_root / "plugin"
@@ -1283,8 +1299,7 @@ def stage_plugin(results, se_binary, work, log_root):
     def host_view():
         listed = run([claude, "plugin", "list", "--json"], env=client.env, log=log, timeout=180)
         ensure(listed.returncode == 0 and b"smart-explorer" in listed.stdout, listed.stdout.decode()[:800])
-        validated = run([claude, "plugin", "validate", marketplace / "smart-explorer"], env=client.env, log=log)
-        ensure(validated.returncode == 0, validated.stdout.decode() + validated.stderr.decode())
+        strict_validate(claude, marketplace / "smart-explorer", client, log)
         entry = run([codex, "mcp", "get", "smart-explorer", "--json"], env=client.env, log=log, timeout=120)
         ensure(entry.returncode == 0 and json.dumps(executable)[1:-1].encode() in entry.stdout,
                entry.stdout.decode()[:800])
@@ -1343,8 +1358,7 @@ def stage_plugin(results, se_binary, work, log_root):
         ensure((plugin / ".claude-plugin" / "plugin.json").is_file() and (plugin / ".mcp.json").is_file(),
                "plugin files missing")
         ensure(not skill.exists(), "installing claude wrote the Codex skill")
-        validated = run([claude, "plugin", "validate", plugin], env=client.env, log=log, timeout=180)
-        ensure(validated.returncode == 0, validated.stdout.decode() + validated.stderr.decode())
+        strict_validate(claude, plugin, client, log)
         removed = client.se(se_binary, "plugin", "uninstall", "claude", "--json", timeout=600, log=log)
         ensure(removed.returncode == 0, removed.stdout.decode() + removed.stderr.decode())
         ensure(not plugin.exists(), "generated files left")

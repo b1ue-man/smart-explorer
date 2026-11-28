@@ -73,7 +73,7 @@ jobs:
 
       - name: Install the agent hosts whose plugin contracts the suite checks
         shell: bash
-        run: npm install -g @anthropic-ai/claude-code@2.1.296 @openai/codex@0.162.1
+        run: npm install -g @anthropic-ai/claude-code@2.1.332 @openai/codex@0.166.0
 
       - name: Run the one task entrypoint
         shell: bash
