@@ -35,18 +35,18 @@ fn folder_files(backend: &dyn Backend, path: &str) -> IgnoreFiles {
         let mut reader = backend.open_read(path).ok()?;
         read_ignore_file(&mut reader)
     };
-    let git = super::ops::join(path, GIT_ENTRY);
+    let git = crate::cli::ops::join(path, GIT_ENTRY);
     let git_meta = backend.stat(&git).ok();
     let exclude = match &git_meta {
         Some(meta) if meta.is_dir && !meta.is_symlink => {
-            let info = super::ops::join(&git, EXCLUDE_PARTS[0]);
-            read(&super::ops::join(&info, EXCLUDE_PARTS[1]))
+            let info = crate::cli::ops::join(&git, EXCLUDE_PARTS[0]);
+            read(&crate::cli::ops::join(&info, EXCLUDE_PARTS[1]))
         }
         _ => None,
     };
     IgnoreFiles {
-        ignore: read(&super::ops::join(path, IGNORE_FILE)),
-        gitignore: read(&super::ops::join(path, GITIGNORE_FILE)),
+        ignore: read(&crate::cli::ops::join(path, IGNORE_FILE)),
+        gitignore: read(&crate::cli::ops::join(path, GITIGNORE_FILE)),
         exclude,
         has_git: git_meta.is_some(),
     }
@@ -119,7 +119,7 @@ impl<'b> BackendIgnores<'b> {
             return chain.clone();
         }
         let above = self.chain(parent_rel(folder));
-        let files = folder_files(self.backend, &super::ops::join(&self.root, folder));
+        let files = folder_files(self.backend, &crate::cli::ops::join(&self.root, folder));
         let chain = above.child(folder, &files);
         self.chains
             .borrow_mut()

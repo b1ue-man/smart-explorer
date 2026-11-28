@@ -36,7 +36,7 @@ pub(super) fn write(session: &Session, args: &Args<'_>) -> Result<CallToolResult
                 .map_err(|error| format!("`content` is not valid base64: {error}"))?;
             // `read` masks base64 content in its bytes; its placeholders
             // are restored here the same way.
-            super::mask_layer_read::restore_bytes(&session.masks.set()?, bytes)
+            super::mask_layer_read::restore_bytes(&*session.masks.set()?, bytes)
                 .map_err(|error| format!("argument `content`: {error}"))?
         }
         Some(other) => return Err(format!("unknown encoding `{other}`; use text or base64")),

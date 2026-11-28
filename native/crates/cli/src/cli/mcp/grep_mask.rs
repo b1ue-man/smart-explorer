@@ -180,7 +180,7 @@ fn alone(set: &MaskSet, hit: &LineHit) -> LineHit {
 }
 
 /// Masks the hits of one search, file by file.
-pub(super) struct HitMasker {
+pub(in crate::cli::mcp) struct HitMasker {
     set: Arc<MaskSet>,
     backend: BackendHandle,
     root: String,
@@ -191,7 +191,11 @@ pub(super) struct HitMasker {
 
 impl HitMasker {
     /// `None` without an active list: the hits stay as they are.
-    pub(super) fn new(set: Arc<MaskSet>, backend: BackendHandle, root: &str) -> Option<Self> {
+    pub(in crate::cli::mcp) fn new(
+        set: Arc<MaskSet>,
+        backend: BackendHandle,
+        root: &str,
+    ) -> Option<Self> {
         (!set.is_empty()).then(|| Self {
             set,
             backend,
@@ -200,7 +204,7 @@ impl HitMasker {
         })
     }
 
-    pub(super) fn set(&self) -> &MaskSet {
+    pub(in crate::cli::mcp) fn set(&self) -> &MaskSet {
         &self.set
     }
 
@@ -232,7 +236,7 @@ impl HitMasker {
 
     /// `text` (lines from `line` of the file `rel`, as a replace preview
     /// shows them before the change) masked from the masked file.
-    pub(super) fn block(
+    pub(in crate::cli::mcp) fn block(
         &mut self,
         (rel, size): (&str, u64),
         line: u64,
@@ -251,12 +255,12 @@ impl HitMasker {
     }
 
     /// Forgets the masked file `rel` (its last event came).
-    pub(super) fn forget(&mut self, rel: &str) {
+    pub(in crate::cli::mcp) fn forget(&mut self, rel: &str) {
         self.files.remove(rel);
     }
 
     /// The masked path and hits of one `Hits` event of `rel`.
-    pub(super) fn hits(
+    pub(in crate::cli::mcp) fn hits(
         &mut self,
         rel: &str,
         size: u64,

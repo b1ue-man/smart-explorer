@@ -33,7 +33,7 @@ pub(super) enum Reach {
 
 /// [`guard`] with the session's active lists.
 pub(super) fn check(session: &Session, target: &Resolved, reach: Reach) -> Result<(), String> {
-    guard(&session.masks.set()?, target, reach)
+    guard(&*session.masks.set()?, target, reach)
 }
 
 /// Refuses `target` when it touches a guarded place while `set` is active.

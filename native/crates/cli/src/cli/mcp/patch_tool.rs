@@ -202,7 +202,7 @@ pub(super) fn apply_patch(session: &Session, args: &Args<'_>) -> Result<CallTool
         .opt_string("patch")?
         .ok_or_else(|| "missing required argument `patch`".to_string())?;
     let base = super::file_tools::target_spec(args)?;
-    apply_with(&session.targets, &session.masks.set()?, &patch, &base)
+    apply_with(&session.targets, &*session.masks.set()?, &patch, &base)
 }
 
 /// `patch` applied relative to `base` with the session's `targets`; `masks`
@@ -230,7 +230,7 @@ pub(super) fn apply_with(
     let mut done = Vec::new();
     let mut summary = String::from("Success. Updated the following files:");
     for (position, file) in plan.files.iter().enumerate() {
-        let Some(action) = action(file) else {
+        let Some(kind) = action(file) else {
             continue;
         };
         let expect = match &file.original {
@@ -246,13 +246,13 @@ pub(super) fn apply_with(
         };
         match outcome {
             Ok(etag) => {
-                let letter = match action {
+                let letter = match kind {
                     "added" => 'A',
                     "deleted" => 'D',
                     _ => 'M',
                 };
                 summary.push_str(&format!("\n{letter} {}", file.named));
-                done.push(entry(file, action, etag));
+                done.push(entry(file, kind, etag));
             }
             Err(error) => {
                 targets.after_failure(&file.target);
@@ -268,7 +268,7 @@ pub(super) fn apply_with(
                     ),
                     json!({
                         "applied": done,
-                        "failed": entry(file, action, None),
+                        "failed": entry(file, kind, None),
                         "not_applied": pending,
                     }),
                 ));

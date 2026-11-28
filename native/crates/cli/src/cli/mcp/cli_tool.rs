@@ -41,7 +41,8 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         return Err(refusal);
     }
     // The mask lists and se's own data (plan 2026-11-28, S1).
-    if let Some(refusal) = super::mask_layer_guard::cli_refusal(&session.masks.set()?, &arguments) {
+    if let Some(refusal) = super::mask_layer_guard::cli_refusal(&*session.masks.set()?, &arguments)
+    {
         return Err(refusal);
     }
     let stdin = args.opt_string("stdin")?;

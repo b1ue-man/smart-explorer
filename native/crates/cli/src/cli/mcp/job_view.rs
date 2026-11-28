@@ -49,7 +49,7 @@ pub(super) async fn started_job_answer(
 /// `text` masked with the lists active now (unchanged without lists).
 fn mask_text(job: &Job, text: &str) -> Result<String, String> {
     Ok(match job.masks() {
-        Some(layer) => super::mask_layer::mask_text(&layer.set()?, text),
+        Some(layer) => super::mask_layer::mask_text(&*layer.set()?, text),
         None => text.to_string(),
     })
 }
@@ -158,7 +158,7 @@ pub(super) fn job_value(job: &Job, offsets: &Offsets, budget: usize) -> Result<V
     job.release_idle()?;
     let mut value = job.summary_value();
     if let Some(layer) = job.masks() {
-        super::mask_layer::mask_value(&layer.set()?, &mut value);
+        super::mask_layer::mask_value(&*layer.set()?, &mut value);
     }
     let ended = job.end().is_some();
     let names = job.stream_names().collect::<Vec<_>>();
