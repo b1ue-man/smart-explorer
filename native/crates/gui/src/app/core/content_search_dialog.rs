@@ -29,7 +29,8 @@ Bedingungen ?1ja:nein (wie Notepad++). Leer löscht die Treffer.";
 /// Tooltip of „Ignorierdateien beachten“.
 pub(in crate::app) const IGNORE_TIP: &str =
     "Überspringt, was .gitignore (in einem Git-Arbeitsbaum), \
-.ignore und .git/info/exclude ausschließen, wie ripgrep. Aus = wie Notepad++.";
+.ignore, .git/info/exclude und die globale Ignorierdatei von Git (core.excludesFile) \
+ausschließen, wie ripgrep. Aus = wie Notepad++.";
 const HISTORY_FILE: &str = "find_in_files_history.json";
 const HISTORY_LEN: usize = 20;
 

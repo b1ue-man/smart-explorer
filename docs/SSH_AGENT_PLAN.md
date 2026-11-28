@@ -446,7 +446,7 @@ SFTP and searches locally. The payloads grow from about 1.0/0.9 MB to 3.0/2.5 MB
 `PROTO_VERSION` change they come from the suite's part `agent-bundles` (artifact
 `crates-task-agent-bin`), since no cargo runs on the workstation.
 
-## Ignore files in the content search (source state 2026-11-28, not released)
+## Ignore files in the content search (released in v0.5.209; part E in source state 2026-11-28)
 
 Plan `docs/plaene/2026-11-28-ersetzen-masken-shell` part C. `PROTO_VERSION` 13 → 14,
 capability label `content_search_ignore_v1`: flag bit 64 of the `ContentSearch` frame
@@ -456,6 +456,14 @@ agent then skips what `.ignore`, `.gitignore` (inside a Git work tree) and
 crate `ignore`, also in `se-agent/Cargo.toml`), reading folders above the root too. A client
 never sends the flag to an agent without the label; the search then reads the files through
 SFTP and filters itself. New payloads come from the suite's part `agent-bundles`.
+
+Part E of the plan (same protocol and label): the agent also resolves a `.git` file (linked work
+tree, submodule) through `gitdir:` and `commondir` to the shared `info/exclude`, and applies the
+`core.excludesFile` of the server it runs on (git's config order: system, `$GIT_CONFIG_GLOBAL` or
+XDG then `~/.gitconfig`, `[include] path`; default `$XDG_CONFIG_HOME/git/ignore`), after
+`info/exclude` and only inside a work tree (`agent_proto/os/shared/content_ignore_git.rs`,
+`content_ignore_global.rs`). Agents of v0.5.209 announce the same label without these two and so
+leave out less, never more.
 
 ## Phase 5 — Server-side search / filter — ✅ done (0.5.72)
 - **Capability:** `Search{root, spec}` (case-insensitive substring or `*?`-glob,

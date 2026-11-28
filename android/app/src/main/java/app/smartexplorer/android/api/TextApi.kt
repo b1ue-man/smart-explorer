@@ -27,7 +27,7 @@ data class ContentSearchQuery(
     val contextLines: Int = 0,
     val maxHits: Long = 0,
     val filesOnly: Boolean = false,
-    /** Skip what `.gitignore` (in a Git work tree), `.ignore` and `.git/info/exclude` exclude. */
+    /** Skip what `.gitignore` (in a Git work tree), `.ignore`, `.git/info/exclude` and Git's `core.excludesFile` exclude. */
     val respectIgnoreFiles: Boolean = false,
 )
 

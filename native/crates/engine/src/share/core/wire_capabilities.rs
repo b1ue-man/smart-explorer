@@ -100,8 +100,10 @@ pub struct FsHostFeatures {
     #[serde(default, skip_serializing_if = "is_false")]
     pub content_search_v1: bool,
     /// `ContentSearch { respect_ignore_files }`: the host leaves out what
-    /// `.gitignore` (in a Git work tree), `.ignore` and `.git/info/exclude`
-    /// exclude, as ripgrep does (plan 2026-11-28 part C). A client sends the
+    /// `.gitignore` (in a Git work tree), `.ignore`, `.git/info/exclude` and
+    /// the host's `core.excludesFile` exclude, as git does (plan 2026-11-28
+    /// parts C and E; hosts of v0.5.209 apply neither `.git` files nor
+    /// `core.excludesFile` and so leave out less, never more). A client sends the
     /// flag only to a host that offers this; otherwise it reads the files
     /// through the backend and applies the ignore files itself.
     #[serde(default, skip_serializing_if = "is_false")]

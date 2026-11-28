@@ -57,7 +57,7 @@ pub(super) fn properties() -> Value {
         "exclude_folders": {"type": "string", "description": "Regex: leave out matching folders with everything below."},
         "subfolders": flag("Also below the folder (default true)."),
         "hidden": flag("Also enter hidden folders (default false)."),
-        "gitignore": flag("Leave out what .gitignore, .ignore and .git/info/exclude exclude (default false)."),
+        "gitignore": flag("Leave out what .gitignore, .ignore, .git/info/exclude and Git's global excludes file (core.excludesFile) exclude (default false)."),
         "files": {"type": "array", "items": {"type": "string"}, "description": "Only these files (paths relative to `target`)."},
         "hits": {"type": "array", "items": {"type": "object", "properties": {
             "rel": {"type": "string"},

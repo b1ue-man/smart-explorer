@@ -63,7 +63,7 @@ pub(super) struct SearchOptions {
     hidden: bool,
     #[arg(
         long,
-        help = "Skip what .gitignore (in a Git work tree), .ignore and .git/info/exclude leave out, as ripgrep does"
+        help = "Skip what .gitignore (in a Git work tree), .ignore, .git/info/exclude and Git's global excludes file (core.excludesFile) leave out, as ripgrep does"
     )]
     gitignore: bool,
 }
