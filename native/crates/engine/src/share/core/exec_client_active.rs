@@ -71,6 +71,10 @@ where
     let mut server_state = ClientServerState::default();
     let mut stdin_closed = false;
     let mut cancelling = false;
+    // The input forwarders (`exec_client_input::forward`, `forward_v3`) end
+    // with one `Cancel` and then drop their sender: once a Cancel went out, a
+    // closed input is the expected end of input, not a local failure.
+    let mut input_open = true;
     let mut next_sequence = 0u64;
     let mut outstanding_ping: Option<u64> = None;
     let mut peer_deadline = super::route_protocol::active_now() + heartbeat_policy.peer_timeout;
@@ -169,7 +173,7 @@ where
             _ = super::route_protocol::sleep_until_active(peer_deadline) => {
                 return Err(peer_unresponsive());
             }
-            command = input.recv() => {
+            command = input.recv(), if input_open => {
                 match command {
                     Some(ExecClientInput::Stdin(data)) if !stdin_closed && !cancelling => {
                         if data.len() > super::exec_types::MAX_EXEC_DATA_BYTES {
@@ -215,6 +219,12 @@ where
                         }
                     }
                     Some(_) => return Err(protocol("stdin arrived after EOF or Cancel", true, "input_order")),
+                    // The Cancel frame is already written; the host answers
+                    // with its `Cancelled` terminal, which ends this loop like
+                    // every terminal. A second Cancel would be out of order
+                    // for the host (`ServerProtocolState::accept`). Heartbeats
+                    // keep bounding an unresponsive host.
+                    None if cancelling => input_open = false,
                     None => {
                         let _ = write_frame_with_timeout(
                             &mut send,
@@ -415,3 +425,7 @@ impl ClientServerState {
 #[cfg(test)]
 #[path = "exec_client_active_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exec_client_share_cancel_task_tests.rs"]
+mod share_cancel_task_tests;
