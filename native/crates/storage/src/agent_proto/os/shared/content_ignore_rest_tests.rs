@@ -127,6 +127,7 @@ fn ignore_rest_task_git_file_maps_a_foreign_absolute_gitdir_by_its_back_link() {
         None
     );
     // An absolute `commondir` maps with the same dropped prefix.
+    drop(read);
     files.insert("/main/.git/worktrees/wt/commondir", "/home/u/main/.git\n");
     let read = reader(&files);
     assert!(IgnoreFiles::git_file_exclude("/wt", dot_git, &read).is_some());
