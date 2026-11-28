@@ -5,7 +5,7 @@ Generator: cargo-about 0.9.2 via native/rust-licenses.ps1 and third-party/rust-c
 Generated: 2026-11-28
 Targets: aarch64-linux-android, x86_64-linux-android, x86_64-pc-windows-gnu, x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu
 Programs: desktop app and se (native/Cargo.toml), Android library (its workspace member native/android-bridge), context-menu DLL (native/explorer-command/Cargo.toml), share server (share-server/Cargo.toml)
-Crates: 807; license texts: 343; NOTICE files: 3
+Crates: 808; license texts: 343; NOTICE files: 3
 Source code: every crate is published at https://crates.io/crates/<name>/<version> unless it is listed under "Other sources".
 
 Other sources (name version source)
@@ -307,6 +307,7 @@ idna_adapter 1.2.2 Apache-2.0 OR MIT
 if-addrs 0.13.4 MIT OR BSD-3-Clause
 if-addrs 0.15.0 MIT OR BSD-3-Clause
 igd-next 0.17.1 MIT
+ignore 0.4.32 Unlicense OR MIT
 image 0.25.10 MIT OR Apache-2.0
 image-webp 0.2.4 MIT OR Apache-2.0
 imagesize 0.15.0 MIT
@@ -11591,6 +11592,7 @@ Used by:
   grep-matcher 0.1.10
   grep-regex 0.1.15
   grep-searcher 0.1.18
+  ignore 0.4.32
   memchr 2.8.0
   termcolor 1.4.1
   walkdir 2.5.0
