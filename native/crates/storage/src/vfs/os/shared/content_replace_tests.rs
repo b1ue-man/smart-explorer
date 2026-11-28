@@ -310,7 +310,11 @@ fn replace_task_dry_run_cancel_and_failed_backup_change_nothing() {
     );
     assert_eq!((summary.files_changed, summary.undo_id), (0, None));
     assert_eq!(read(&fixture, "a.txt"), "Hallo Welt\nWelt!\n");
-    let reasons = skips(&events);
+    // The binary file is named as skipped too, as the search names it.
+    let reasons: Vec<_> = skips(&events)
+        .into_iter()
+        .filter(|(_, reason)| *reason != ReplaceSkip::Binary)
+        .collect();
     assert_eq!(reasons.len(), 2, "{reasons:?}");
     assert!(reasons
         .iter()

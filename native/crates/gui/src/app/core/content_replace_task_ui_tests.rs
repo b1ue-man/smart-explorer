@@ -236,6 +236,10 @@ fn replace_ui_task_dialog_preview_confirm_run_undo_and_dismiss() {
         assert_eq!(record.files[0].rel, "Bericht.md");
         h.save(&format!("replace-result-{mode}"));
         h.assert_visible("Rückgängig");
+        // The open dialog may lie over the results panel and take the click,
+        // as for a person: close it for „Rückgängig“, open it again after.
+        h.app.text_tools.dialog.open = false;
+        h.settle();
         h.click("Rückgängig");
         // The click is handled in a later frame: wait for the undo's end,
         // not merely for "not running" (still `Available` before it starts).
@@ -255,6 +259,8 @@ fn replace_ui_task_dialog_preview_confirm_run_undo_and_dismiss() {
             .undo;
         assert_eq!(undo, &UndoState::Done);
         assert_eq!(read(&h.root, "Bericht.md"), ORIGINAL);
+        h.app.text_tools.dialog.open = true;
+        h.settle();
 
         // A search, Entf on its first hit, then „Alle verbleibenden ersetzen…“.
         h.click("Alle suchen");
