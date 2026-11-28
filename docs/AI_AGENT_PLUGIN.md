@@ -27,7 +27,7 @@ allen Remotes, Übertragungen, Namenssuche, Befehle auf entfernten Rechnern und 
 | `se plugin install claude` | nur Claude Code |
 | `se plugin install codex` | nur Codex |
 | `se plugin status [--json]` | gefundene Host-CLIs, installierter Stand, ob die erzeugten Dateien zu diesem `se` passen |
-| `se plugin uninstall [claude\|codex]` | Plugin/Servereintrag entfernen und nur die von `se` erzeugten Dateien löschen |
+| `se plugin uninstall [claude\|codex]` | Plugin/Servereintrag entfernen und nur die von `se` erzeugten Dateien löschen; Ordner, die dadurch leer werden, entfernt `se` mit, Ordner mit eigenen Dateien des Nutzers bleiben |
 | `se plugin config <claude\|codex\|generic\|vscode\|opencode>` | Konfiguration für weitere MCP-Clients mit absolutem Pfad ausgeben |
 
 Danach eine neue Agent-Sitzung starten.
