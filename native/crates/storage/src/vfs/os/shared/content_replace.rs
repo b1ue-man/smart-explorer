@@ -390,8 +390,10 @@ fn forward(
             }
         }
         ContentEvent::Skipped { rel, reason } => match reason {
-            // Binary files hold no text to replace; Notepad++ passes them silently.
-            SkipReason::Binary => {}
+            // Binary files hold no text to replace. Notepad++ passes them silently;
+            // se names them with their reason, as its search does on every surface
+            // (docs/oberflaechen/dateisuche.md, "Verhalten, das alle Oberflächen gleich halten").
+            SkipReason::Binary => run.skip(&rel, ReplaceSkip::Binary),
             SkipReason::Unreadable(cause) => run.skip(&rel, ReplaceSkip::Unreadable(cause)),
             SkipReason::UnlistableFolder(cause) => {
                 run.skip(&rel, ReplaceSkip::UnlistableFolder(cause))

@@ -104,7 +104,15 @@ fn command_words(command: &ExecCommand) -> Vec<String> {
 fn administration(words: &[String]) -> Option<String> {
     for (at, word) in words.iter().enumerate() {
         let program = word.rsplit(['/', '\\']).next().unwrap_or(word);
-        let program = program.strip_suffix(".exe").unwrap_or(program);
+        // Windows names are case-insensitive: `SE.EXE` is se as well.
+        let program = match program.len().checked_sub(4) {
+            Some(cut)
+                if program.is_char_boundary(cut) && program[cut..].eq_ignore_ascii_case(".exe") =>
+            {
+                &program[..cut]
+            }
+            _ => program,
+        };
         if !program.eq_ignore_ascii_case("se") {
             continue;
         }

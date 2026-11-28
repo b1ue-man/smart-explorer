@@ -236,7 +236,11 @@ pub(in crate::app) fn run(op: Op, list_name: String) -> Done {
 /// Short text of a `se masks … --json` result for the page.
 pub(in crate::app) fn summary(value: &Value) -> String {
     let hardening = &value["hardening"];
-    if let Some(error) = hardening["error"].as_str() {
+    // A failed hardening names what did not happen; any other error stands alone.
+    if let (Some(error), false) = (
+        hardening["error"].as_str(),
+        hardening["state"].as_str() == Some("failed"),
+    ) {
         return format!("Härtung: {error}");
     }
     match hardening["state"].as_str() {

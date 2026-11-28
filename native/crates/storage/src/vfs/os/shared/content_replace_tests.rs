@@ -121,7 +121,10 @@ fn replace_task_replaces_found_files_and_undoes_them() {
     assert_eq!(read(&fixture, "geschützt.txt"), "Welt\n");
     assert_eq!(
         skips(&events),
-        [("geschützt.txt".to_string(), ReplaceSkip::ReadOnly)]
+        [
+            ("bild.bin".to_string(), ReplaceSkip::Binary),
+            ("geschützt.txt".to_string(), ReplaceSkip::ReadOnly)
+        ]
     );
     assert_eq!(
         std::fs::read(Path::new(&fixture.root).join("bild.bin")).unwrap(),

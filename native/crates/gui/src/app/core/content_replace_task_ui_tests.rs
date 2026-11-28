@@ -237,13 +237,15 @@ fn replace_ui_task_dialog_preview_confirm_run_undo_and_dismiss() {
         h.save(&format!("replace-result-{mode}"));
         h.assert_visible("Rückgängig");
         h.click("Rückgängig");
+        // The click is handled in a later frame: wait for the undo's end,
+        // not merely for "not running" (still `Available` before it starts).
         h.until("the undo", |app| {
             !matches!(
                 app.text_tools.results.records[0]
                     .replace
                     .as_ref()
                     .map(|i| &i.undo),
-                Some(UndoState::Running)
+                Some(UndoState::Running | UndoState::Available(_))
             )
         });
         let undo = &h.app.text_tools.results.records[0]
