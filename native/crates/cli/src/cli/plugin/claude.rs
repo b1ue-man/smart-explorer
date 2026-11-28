@@ -131,21 +131,79 @@ fn marketplace_is_ours(cli: &std::path::Path, root: &Path) -> Result<bool, Strin
     }
     let value: Value = serde_json::from_str(&listed.stdout)
         .map_err(|_| "integration_conflict: Claude marketplace listing schema unsupported")?;
+    Ok(listing_names(&value, root))
+}
+
+/// Whether a `claude plugin marketplace list --json` listing has the
+/// marketplace `MARKETPLACE` on the folder `root`.
+fn listing_names(value: &Value, root: &Path) -> bool {
     fn matches(value: &Value, root: &Path) -> bool {
         match value {
             Value::Array(values) => values.iter().any(|value| matches(value, root)),
             Value::Object(map) => {
                 let name = map.get("name").and_then(Value::as_str);
-                let source = map.get("source").and_then(Value::as_str).or_else(|| {
-                    map.get("source")
-                        .and_then(|s| s.get("path"))
-                        .and_then(Value::as_str)
-                });
-                (name == Some(MARKETPLACE) && source.is_some_and(|s| Path::new(s) == root))
+                // The folder of a directory marketplace: `source.path` (older
+                // listings), `path` next to `"source": "directory"` (Claude
+                // Code 2.1.332), or `source` itself when it is a path.
+                let source = map
+                    .get("source")
+                    .and_then(|s| s.get("path"))
+                    .and_then(Value::as_str)
+                    .or_else(|| map.get("path").and_then(Value::as_str))
+                    .or_else(|| {
+                        map.get("source")
+                            .and_then(Value::as_str)
+                            .filter(|s| Path::new(s).is_absolute())
+                    });
+                (name == Some(MARKETPLACE)
+                    && source.is_some_and(|s| same_folder(Path::new(s), root)))
                     || map.values().any(|value| matches(value, root))
             }
             _ => false,
         }
     }
-    Ok(matches(&value, root))
+    matches(value, root)
+}
+
+/// `listed` names the folder `root`: equal, or equal once both are resolved
+/// (Windows writes `\\?\` prefixes and 8.3 names, symlinked homes elsewhere).
+fn same_folder(listed: &Path, root: &Path) -> bool {
+    listed == root
+        || match (std::fs::canonicalize(listed), std::fs::canonicalize(root)) {
+            (Ok(listed), Ok(root)) => listed == root,
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_plugin_task_marketplace_listing_old_and_new_forms_name_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ai-plugins").join("claude");
+        std::fs::create_dir_all(&root).unwrap();
+        let text = root.to_string_lossy().to_string();
+        // Before Claude Code 2.1.332: the folder below `source`.
+        let old = json!([{"name": MARKETPLACE, "source": {"source": "directory", "path": text}}]);
+        // Claude Code 2.1.332: `"source": "directory"` with `path` beside it.
+        let new = json!([{"name": MARKETPLACE, "source": "directory", "path": text,
+                          "installLocation": text}]);
+        assert!(listing_names(&old, &root));
+        assert!(listing_names(&new, &root));
+        let other = json!([{"name": MARKETPLACE, "source": "directory", "path": "/elsewhere"}]);
+        assert!(!listing_names(&other, &root));
+        let foreign = json!([{"name": "other", "source": "directory", "path": text}]);
+        assert!(!listing_names(&foreign, &root));
+        // The same folder through another spelling (a link to it).
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            let linked = json!([{"name": MARKETPLACE, "source": "directory",
+                                 "path": link.to_string_lossy()}]);
+            assert!(listing_names(&linked, &root));
+        }
+    }
 }

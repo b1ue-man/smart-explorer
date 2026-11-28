@@ -47,6 +47,7 @@ Every stage runs even when an earlier one failed; the summary lists them all.
 import argparse
 import base64
 import json
+import tomllib
 import os
 from pathlib import Path
 import queue
@@ -175,13 +176,17 @@ class Client:
 
     def __init__(self, root, name, extra=None):
         self.root = Path(root) / name
-        for directory in ("home", "data", "config", "runtime"):
+        for directory in ("home", "data", "config", "runtime", "home/.codex"):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
             if not WINDOWS:
                 os.chmod(self.root / directory, 0o700)
         self.env = dict(os.environ)
         self.env.update({
             "HOME": str(self.root / "home"), "USERPROFILE": str(self.root / "home"),
+            # Codex finds its home through CODEX_HOME, else dirs::home_dir(), which on Windows asks
+            # the system for the profile folder and ignores USERPROFILE (codex-rs utils/home-dir,
+            # rust-v0.166.0); se honours CODEX_HOME as well.
+            "CODEX_HOME": str(self.root / "home" / ".codex"),
             "XDG_DATA_HOME": str(self.root / "data"), "XDG_CONFIG_HOME": str(self.root / "config"),
             "XDG_RUNTIME_DIR": str(self.root / "runtime"),
             "APPDATA": str(self.root / "data"), "LOCALAPPDATA": str(self.root / "data"),
@@ -1255,6 +1260,82 @@ def host_cli(name):
     return shutil.which(name)
 
 
+def path_forms(path):
+    """The spellings se may register for `path`: on Windows also with the verbatim prefix `\\\\?\\`
+    that `std::fs::canonicalize` writes (mcp_launcher since 2026-10-25)."""
+    plain = str(path)
+    return [plain, "\\\\?\\" + plain] if WINDOWS else [plain]
+
+
+def same_path(registered, path):
+    text = str(registered)
+    if WINDOWS:
+        if text.startswith("\\\\?\\"):
+            text = text[4:]
+        return os.path.normcase(text) == os.path.normcase(str(path))
+    return text == str(path)
+
+
+HOOK_INPUT = {
+    "claude": {"hook_event_name": "PreToolUse", "tool_name": "Read",
+               "tool_input": {"file_path": "/protected/notes.txt"}},
+    "codex": {"hook_event_name": "PreToolUse", "tool_name": "exec_command",
+              "tool_input": {"cmd": "cat /protected/notes.txt"}},
+}
+
+
+def run_hook(argv, host, client, log):
+    return run(argv, env=client.env, log=log, timeout=120, input_text=json.dumps(HOOK_INPUT[host]))
+
+
+def lockdown_state(client, on):
+    """The lockdown state the hook reads first (`masks/state.json`, engine::masks
+    `lockdown_state_in`); `on` False removes it again."""
+    state = client.app_data / "masks" / "state.json"
+    if on:
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"format": 1, "generation": 1, "config_generation": 1, "lockdown": True}))
+    elif state.exists():
+        state.unlink()
+
+
+def check_registered_hooks(marketplace, client, log):
+    """Runs the hook commands se registered the way each host runs them (Claude Code: `sh -c`, on
+    Windows `powershell -Command`; Codex: `$SHELL -lc`, on Windows `%COMSPEC% /C`), without and with
+    the lockdown: without it every call passes silently, with it `se hook` denies a native Read and a
+    native shell, which shows the command reached se."""
+    hooks = json.loads((marketplace / "smart-explorer" / "hooks" / "hooks.json").read_text())
+    handler = hooks["hooks"]["PreToolUse"][0]["hooks"][0]
+    if WINDOWS:
+        ensure(handler.get("shell") == "powershell", handler)
+        claude_argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", handler["command"]]
+    else:
+        claude_argv = ["sh", "-c", handler["command"]]
+    config = tomllib.loads((Path(client.env["CODEX_HOME"]) / "config.toml").read_text(encoding="utf-8"))
+    groups = config.get("hooks", {}).get("PreToolUse", [])
+    commands = [hook for group in groups for hook in group.get("hooks", [])
+                if hook.get("command", "").endswith(" hook codex")]
+    ensure(len(commands) == 1, groups)
+    if WINDOWS:
+        codex_argv = [os.environ.get("COMSPEC", "cmd.exe"), "/C", commands[0]["commandWindows"]]
+    else:
+        codex_argv = [os.environ.get("SHELL") or "/bin/sh", "-lc", commands[0]["command"]]
+    lockdown_state(client, False)
+    for host, argv in (("claude", claude_argv), ("codex", codex_argv)):
+        passed = run_hook(argv, host, client, log)
+        ensure(passed.returncode == 0 and not passed.stdout.strip(),
+               f"{host} without lockdown: {passed.returncode} {passed.stdout!r} {passed.stderr!r}")
+    lockdown_state(client, True)
+    try:
+        for host, argv in (("claude", claude_argv), ("codex", codex_argv)):
+            denied = run_hook(argv, host, client, log)
+            decision = json.loads(denied.stdout or b"{}").get("hookSpecificOutput", {})
+            ensure(denied.returncode == 0 and decision.get("permissionDecision") == "deny",
+                   f"{host} with lockdown: {denied.returncode} {denied.stdout!r} {denied.stderr!r}")
+    finally:
+        lockdown_state(client, False)
+
+
 def strict_validate(claude, plugin, client, log):
     """Claude Code's own schema check of the generated plugin (`--strict`: warnings fail too); the
     mask-list lockdown hooks must be the two events se writes (plan 2026-11-28, P6)."""
@@ -1292,7 +1373,9 @@ def stage_plugin(results, se_binary, work, log_root):
         ensure(reports["claude"]["installed"] and reports["codex"]["installed"], reports)
         ensure(reports["codex"]["verified"], reports["codex"])
         mcp = json.loads((marketplace / "smart-explorer" / ".mcp.json").read_text())
-        ensure(mcp["mcpServers"]["se"] == {"command": executable, "args": ["mcp"]}, mcp)
+        server = mcp["mcpServers"]["se"]
+        ensure(set(server) == {"command", "args"} and server["args"] == ["mcp"]
+               and same_path(server["command"], executable), mcp)
         ensure((skill / "SKILL.md").read_text().startswith("---\nname: smart-explorer\n"), "codex skill")
     results.check(stage, "se plugin install: Claude marketplace plugin and Codex entry", install)
 
@@ -1301,13 +1384,16 @@ def stage_plugin(results, se_binary, work, log_root):
         ensure(listed.returncode == 0 and b"smart-explorer" in listed.stdout, listed.stdout.decode()[:800])
         strict_validate(claude, marketplace / "smart-explorer", client, log)
         entry = run([codex, "mcp", "get", "smart-explorer", "--json"], env=client.env, log=log, timeout=120)
-        ensure(entry.returncode == 0 and json.dumps(executable)[1:-1].encode() in entry.stdout,
-               entry.stdout.decode()[:800])
+        ensure(entry.returncode == 0 and any(json.dumps(form)[1:-1].encode() in entry.stdout
+                                             for form in path_forms(executable)),
+               entry.stdout.decode()[:800] + entry.stderr.decode(errors="replace")[:800])
         status = json.loads(client.se(se_binary, "plugin", "status", "--json", log=log).stdout)
         hosts = {report["host"]: report for report in status}
         ensure(hosts["claude"]["plugin_listed"] and hosts["claude"]["files"]["current"], hosts["claude"])
         ensure(hosts["codex"]["server"]["current"] and hosts["codex"]["skill"]["current"], hosts["codex"])
     results.check(stage, "hosts list, validate and report the installation", host_view)
+    results.check(stage, "the registered Claude and Codex hooks run se hook and deny under the lockdown",
+                  lambda: check_registered_hooks(marketplace, client, log))
 
     def health():
         checked = run([claude, "mcp", "list"], env=client.env, log=log, timeout=240)
@@ -1334,7 +1420,7 @@ def stage_plugin(results, se_binary, work, log_root):
 
     def config():
         generic = json.loads(client.se(se_binary, "plugin", "config", "generic").stdout)
-        ensure(generic["mcpServers"]["smart-explorer"]["command"] == executable, generic)
+        ensure(same_path(generic["mcpServers"]["smart-explorer"]["command"], executable), generic)
         codex_toml = client.se(se_binary, "plugin", "config", "codex").stdout.decode()
         ensure("[mcp_servers.smart-explorer]" in codex_toml, codex_toml)
     results.check(stage, "se plugin config prints client entries", config)
