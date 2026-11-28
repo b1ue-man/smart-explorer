@@ -27,6 +27,17 @@ Architecture overview and entry points: `docs/ARCHITEKTUR.md` (read it before br
 
 ## no local builds or test execution
 
+- Exception since 2026-11-28 (owner, after the server upgrade: „kannst mal schauen ob du lokal schneller
+  bauen kannst für n release und tests“; measured the same day on the server's 12 vCPUs/47 GiB: `cargo
+  check --workspace --all-targets` 3 min cold and 5 s after a change for Linux and for
+  `x86_64-pc-windows-gnu`, the workspace test build 10.5 min locally against 23 min on the CI runner): the
+  main agent may run `cargo check` (Linux and the Windows target, all targets) and targeted test builds on
+  the server, at low priority (`nice -n 15 ionice -c3`) into a target directory outside the repository
+  (`/var/tmp/se-local-*`), to find compile errors before a push. The task suite and the release stay on
+  remote CI: the release needs the Windows runners (MSVC, NSIS installer, the `se.exe` check) and the
+  signing secret that exists only on GitHub, and the suite's Windows jobs set its length. Local test runs
+  must not touch the production services on the server (their ports, data and accounts). The rules below
+  hold for everything else.
 - Codex must not run builds, compilers, linkers, test suites, packaging, release builds, or
   publication workflows on this workstation. This applies to the main agent and every subagent.
 - In particular, do not invoke `cargo build`, `cargo check`, `cargo test`, `rustc`, native task-suite
