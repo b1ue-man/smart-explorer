@@ -1,19 +1,36 @@
 //! Linux: root through pkexec (the polkit agent of the session asks the user)
 //! or, without an agent, `sudo -n`; the helper `se elevated exec` talks over
-//! its standard input and output. Process trees are process groups.
+//! its standard input and output. Process trees are process groups
+//! (`linux_os/tree.rs`).
+//!
+//! Neither launcher starts the se file itself: both run the checked start
+//! (`linux_os/checked_start.rs`), which as root copies the se program,
+//! compares the copy's SHA-256 with the one of the program that asked and
+//! starts only that copy.
 //!
 //! pkexec runs with `--disable-internal-agent`, so it never asks on a
 //! terminal the agent host owns; its minimal environment and its working
 //! directory (root's home) do not matter, because the helper sets both from
-//! its arguments. The caller may signal pkexec until it started the helper
-//! (pkexec keeps the caller's real uid until then); afterwards only the
-//! cancel frame or the end of the helper's input stops the command.
+//! its arguments. pkexec hands its standard input, output and error to the
+//! program unchanged and marks every other descriptor close-on-exec (polkit
+//! 124, `src/programs/pkexec.c` lines 952-953 and 1038). The caller may
+//! signal pkexec until it started the helper (pkexec keeps the caller's
+//! real uid until then), and only while the launcher is not reaped;
+//! afterwards only the cancel frame or the end of the helper's input stops
+//! the command.
+#[path = "linux_os/checked_start.rs"]
+mod checked_start;
+#[cfg(test)]
+#[path = "linux_os/checked_start_tests.rs"]
+mod checked_start_tests;
+#[path = "linux_os/tree.rs"]
+mod tree;
+
 use std::io::{self, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::child::ElevatedChild;
 use super::framed::{self, Launched};
@@ -21,10 +38,11 @@ use super::helper_args::{self, HelperCall};
 use super::outcome::{self, Launcher, Verdict};
 use super::types::{ElevateError, ElevatedCommand, ElevatedSpec, Elevation};
 
+pub use checked_start::discard_checked_copy;
+pub use tree::Tree;
+
 const PKEXEC: &str = "/usr/bin/pkexec";
 const SUDO_CANDIDATES: [&str; 2] = ["/usr/bin/sudo", "/bin/sudo"];
-/// Time between TERM and KILL when a tree is cancelled.
-const KILL_AFTER: Duration = Duration::from_secs(10);
 /// Error output of a launcher kept for its message.
 const MAX_LAUNCHER_ERROR: usize = 16 * 1024;
 
@@ -33,42 +51,24 @@ pub fn is_elevated() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-/// The se program that runs the helper: this program when it is `se`, else
-/// the `se` beside it (the desktop app and the updater have no `se elevated`).
-fn se_program() -> Result<PathBuf, ElevateError> {
-    let current = std::env::current_exe()
-        .map_err(|error| ElevateError::Failed(format!("cannot find this program: {error}")))?;
-    let se = if current.file_name().is_some_and(|name| name == "se") {
-        current
-    } else {
-        current.with_file_name("se")
-    };
-    if !se.is_file() {
-        return Err(ElevateError::Failed(format!(
-            "{} is missing; the elevated helper is part of the se program",
-            se.display()
-        )));
-    }
-    Ok(se)
+/// `pkexec --disable-internal-agent /bin/sh -c <checked start> …`.
+fn pkexec_command(requested: &checked_start::Requested, helper: &[String]) -> Command {
+    let mut command = Command::new(PKEXEC);
+    command
+        .arg("--disable-internal-agent")
+        .arg(checked_start::SH)
+        .args(checked_start::shell_args(requested, helper));
+    command
 }
 
-fn image_hash(path: &Path) -> Result<String, ElevateError> {
-    use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(path).map_err(|error| {
-        ElevateError::Failed(format!("cannot read {}: {error}", path.display()))
-    })?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| ElevateError::Failed(error.to_string()))?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hash.finalize()))
+/// `sudo -n -- /bin/sh -c <checked start> …`.
+fn sudo_command(sudo: &str, requested: &checked_start::Requested, helper: &[String]) -> Command {
+    let mut command = Command::new(sudo);
+    command
+        .args(["-n", "--"])
+        .arg(checked_start::SH)
+        .args(checked_start::shell_args(requested, helper));
+    command
 }
 
 pub fn spawn_elevated(spec: ElevatedSpec) -> Result<ElevatedChild, ElevateError> {
@@ -77,22 +77,20 @@ pub fn spawn_elevated(spec: ElevatedSpec) -> Result<ElevatedChild, ElevateError>
             "cmd.exe lines run only on Windows".into(),
         ));
     }
-    let se = se_program()?;
+    let requested = checked_start::requested_program()?;
     let call = HelperCall {
         spec,
         pipe: None,
-        image_hash: Some(image_hash(&se)?),
+        image_hash: Some(requested.sha256.clone()),
     };
     let args = helper_args::build("exec", &call);
     let mut why_not_polkit = format!("{PKEXEC} is not installed");
     if Path::new(PKEXEC).is_file() {
-        let mut command = Command::new(PKEXEC);
-        command
-            .arg("--disable-internal-agent")
-            .arg(&se)
-            .arg("elevated")
-            .args(&args);
-        match launch(command, Launcher::Pkexec, Elevation::Polkit)? {
+        match launch(
+            pkexec_command(&requested, &args),
+            Launcher::Pkexec,
+            Elevation::Polkit,
+        )? {
             Ok(child) => return Ok(child),
             Err(why) => why_not_polkit = why,
         }
@@ -105,14 +103,8 @@ pub fn spawn_elevated(spec: ElevatedSpec) -> Result<ElevatedChild, ElevateError>
             "{why_not_polkit}, and sudo is not installed"
         )));
     };
-    let mut command = Command::new(sudo);
-    command
-        .args(["-n", "--"])
-        .arg(&se)
-        .arg("elevated")
-        .args(&args);
     match launch(
-        command,
+        sudo_command(sudo, &requested, &args),
         Launcher::SudoNonInteractive,
         Elevation::SudoNoPassword,
     )? {
@@ -151,25 +143,33 @@ fn launch(
         };
     }
     let pid = child.id();
-    let child = Arc::new(Mutex::new(Some(child)));
-    let reaped = child.clone();
+    // The launcher stays in the slot until it is reaped: a signal goes to
+    // its pid only while the slot holds it, so never to a reused pid.
+    let slot = Arc::new(Mutex::new(Some(child)));
+    let for_abort = slot.clone();
     Ok(Ok(framed::start(
         Launched {
             reader: Box::new(stdout),
             writer: Box::new(stdin),
             abort: Box::new(move || {
-                // Allowed only while the launcher still has our real uid;
-                // refused (EPERM) once the helper runs as root.
-                // SAFETY: kill with a positive pid signals that one process.
-                unsafe {
-                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                let held = for_abort.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(launcher) = held.as_ref() {
+                    // Allowed only while the launcher still has our real
+                    // uid; refused (EPERM) once the helper runs as root.
+                    // SAFETY: kill with a positive pid signals that one
+                    // process, unreaped while the lock is held.
+                    unsafe {
+                        libc::kill(launcher.id() as libc::pid_t, libc::SIGTERM);
+                    }
                 }
             }),
             reap: Box::new(move || {
-                if let Ok(mut slot) = reaped.lock() {
-                    if let Some(mut child) = slot.take() {
-                        let _ = child.wait();
-                    }
+                // Wait without reaping first, so an abort meanwhile still
+                // addresses the launcher; then take it out and reap it.
+                let _ = tree::wait_exited(pid);
+                let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some(mut launcher) = taken {
+                    let _ = launcher.wait();
                 }
             }),
         },
@@ -217,11 +217,9 @@ pub fn confirm_user_presence(reason: &str) -> Result<(), ElevateError> {
             "{PKEXEC} is not installed; the confirmation needs the polkit dialog"
         )));
     }
-    let se = se_program()?;
-    let output = Command::new(PKEXEC)
-        .arg("--disable-internal-agent")
-        .arg(&se)
-        .args(["elevated", "confirm", "--reason", reason])
+    let requested = checked_start::requested_program()?;
+    let helper = ["confirm", "--reason", reason].map(String::from);
+    let output = pkexec_command(&requested, &helper)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| ElevateError::Failed(format!("pkexec: {error}")))?;
@@ -245,7 +243,7 @@ pub fn ask_password(
 }
 
 /// Linux helper channel: standard input and output (pkexec and sudo hand
-/// them on). The program's hash is compared with the requested one.
+/// them on). The running image's hash is compared with the requested one.
 #[allow(clippy::type_complexity)]
 pub fn helper_transport(
     call: &HelperCall,
@@ -254,8 +252,8 @@ pub fn helper_transport(
         return Err("se elevated: named pipes are Windows-only".into());
     }
     if let Some(expected) = &call.image_hash {
-        let own = std::env::current_exe().map_err(|error| error.to_string())?;
-        let actual = image_hash(&own).map_err(|error| error.to_string())?;
+        let actual = checked_start::sha256_of(Path::new("/proc/self/exe"))
+            .map_err(|error| error.to_string())?;
         if &actual != expected {
             return Err("se elevated: this program is not the one the caller asked for".into());
         }
@@ -279,46 +277,6 @@ pub fn direct_command(command: &ElevatedCommand) -> io::Result<Command> {
 
 pub fn exit_signal(status: &ExitStatus) -> Option<i32> {
     status.signal()
-}
-
-/// The process group of a started command (`process_group(0)`: its id is
-/// the first process's pid).
-pub struct Tree {
-    group: libc::pid_t,
-}
-
-impl Tree {
-    pub fn adopt(child: &Child) -> io::Result<Self> {
-        let group = libc::pid_t::try_from(child.id())
-            .map_err(|_| io::Error::other("process id out of range"))?;
-        Ok(Self { group })
-    }
-
-    /// TERM to the group, KILL after `KILL_AFTER`.
-    pub fn terminate(&self) {
-        signal_group(self.group, libc::SIGTERM);
-        let group = self.group;
-        let _ = std::thread::Builder::new()
-            .name("se-elevate-kill".into())
-            .spawn(move || {
-                std::thread::sleep(KILL_AFTER);
-                signal_group(group, libc::SIGKILL);
-            });
-    }
-
-    pub fn kill(&self) {
-        signal_group(self.group, libc::SIGKILL);
-    }
-}
-
-fn signal_group(group: libc::pid_t, signal: libc::c_int) {
-    if group > 0 {
-        // SAFETY: a negative pid addresses the process group `group`; an
-        // ended group answers ESRCH, which is ignored.
-        unsafe {
-            libc::kill(-group, signal);
-        }
-    }
 }
 
 #[cfg(test)]

@@ -4,7 +4,9 @@
 //! and the elevated helper use it. When the first process ends, its output
 //! gets a short grace, then the rest of the tree is ended, so a background
 //! process cannot hold the command open (the Share host ends the tree the
-//! same way, `share/core/exec_job.rs`).
+//! same way, `share/core/exec_job.rs`). The first process is reaped only
+//! after the tree's last signal, so a signal never reaches a process group
+//! that took over a reused id (`platform::Tree`).
 use std::io::{self, Read, Write};
 use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -100,11 +102,15 @@ pub(super) fn spawn(spec: &ElevatedSpec, via: Elevation) -> Result<ElevatedChild
     let waiter = std::thread::Builder::new()
         .name("se-elevate-wait".into())
         .spawn(move || {
-            let status = child.wait();
+            // The first process ended but is not reaped yet (Linux: its id,
+            // the group's id, stays reserved), so the signals below reach
+            // only its own tree (`Tree::wait_first`, `Tree::reap`).
+            let waited = tree.wait_first(&mut child);
             settle(&open, OUTPUT_GRACE);
             // The first process ended: the rest of its tree goes too.
             tree.kill();
             settle(&open, TREE_STOP_WAIT);
+            let status = waited.and_then(|()| tree.reap(&mut child));
             for pump in pumps.into_iter().flatten() {
                 if open.load(Ordering::SeqCst) == 0 {
                     let _ = pump.join();

@@ -1319,6 +1319,13 @@ NETEM_MODULE = ["sudo", "-n", "sh", "-c",
                 "modprobe sch_netem 2>/dev/null || "
                 "{ DEBIAN_FRONTEND=noninteractive apt-get install -y \"linux-modules-extra-$(uname -r)\" "
                 "&& modprobe sch_netem; }"]
+# pkexec and the polkit daemon for the pkexec group (Ubuntu 24.04 ships pkexec as its own package).
+PKEXEC_PACKAGES = ["sudo", "-n", "sh", "-c",
+                   "command -v pkexec >/dev/null && systemctl is-active --quiet polkit.service || "
+                   "{ DEBIAN_FRONTEND=noninteractive apt-get install -y pkexec polkitd || "
+                   "{ apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y pkexec polkitd; }; }"]
+# The polkit rule of that group.
+PKEXEC_RULE = "/etc/polkit-1/rules.d/49-se-ci-pkexec.rules"
 # Seconds one host command of an ignored group may take (the package installation of NETEM_MODULE).
 HOST_COMMAND_TIMEOUT = 900
 # Two VHDX files with FAT32 (V:) and exFAT (W:) for the removable-media group (plan 2026-11-27): diskpart
@@ -1456,6 +1463,25 @@ IGNORED_GROUPS = [
         "windows_short_names": True,
         "tests": [
             "fs_tresor_task_windows_short_name_is_private",
+        ],
+    },
+    {   # pkexec hands standard input, output and error and the exit status to the checked copy of se it
+        # starts as root (plan 2026-11-28 part E, R5). The group installs pkexec and polkitd and a polkit
+        # rule that grants the runner's account org.freedesktop.policykit.exec without asking, so pkexec
+        # needs no authentication agent (polkit 124 src/programs/pkexec.c, branch is_authorized); `after`
+        # removes the rule again. Linux only.
+        "title": "pkexec with a polkit rule (ignored test)",
+        "os": ("Linux",),
+        "before": [PKEXEC_PACKAGES,
+                   ["sh", "-c", "printf '%s\\n' 'polkit.addRule(function(action, subject) {' "
+                    "\"    if (action.id == \\\"org.freedesktop.policykit.exec\\\" && subject.user == \\\"$(id -un)\\\") {\" "
+                    "'        return polkit.Result.YES;' '    }' '});' "
+                    "| sudo -n tee " + PKEXEC_RULE + " >/dev/null"],
+                   ["sudo", "-n", "systemctl", "restart", "polkit.service"]],
+        "after": [["sudo", "-n", "rm", "-f", PKEXEC_RULE],
+                  ["sudo", "-n", "systemctl", "restart", "polkit.service"]],
+        "tests": [
+            "elevate_rest_task_pkexec_passes_the_standard_streams",
         ],
     },
     {   # Retiring generations are announced over mDNS (E52, L9): the test's two daemons find each other on

@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::windows::io::AsRawHandle;
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::ptr::null;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
@@ -86,6 +86,17 @@ impl Tree {
         unsafe {
             TerminateJobObject(self.job.0, CANCEL_EXIT);
         }
+    }
+
+    /// Blocks until the first process ended. The job handle, not a reusable
+    /// number, addresses the tree, so there is nothing to reserve.
+    pub fn wait_first(&self, child: &mut Child) -> io::Result<()> {
+        child.wait().map(drop)
+    }
+
+    /// The first process's status (it ended already).
+    pub fn reap(&self, child: &mut Child) -> io::Result<ExitStatus> {
+        child.wait()
     }
 }
 

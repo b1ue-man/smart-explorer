@@ -1,10 +1,12 @@
 //! The hidden helper `se elevated exec|confirm|run` (`core/helper_args.rs`).
 //!
-//! - `exec` runs elevated: it checks its channel to the caller (Windows: the
-//!   pipes and their creator, the program's SHA-256), sends the ready frame,
-//!   starts the command directly and relays its streams as frames until it
-//!   ended. When the caller's frames end without an end-of-input frame, the
-//!   caller is gone and the command is cancelled.
+//! - `exec` runs elevated: it removes its checked copy (Linux,
+//!   `platform::discard_checked_copy`), checks its channel to the caller
+//!   (Windows: the pipes and their creator; both: the program's SHA-256),
+//!   sends the ready frame, starts the command directly and relays its
+//!   streams as frames until it ended. When the caller's frames end
+//!   without an end-of-input frame, the caller is gone and the command is
+//!   cancelled.
 //! - `confirm` only exits 0 when it runs elevated.
 //! - `run` asks for the elevation on this device and passes its own standard
 //!   streams through (the Share host wraps an elevated start into it).
@@ -30,6 +32,7 @@ pub fn run_helper(args: &[String]) -> Result<i32, String> {
 }
 
 fn exec(args: &[String]) -> Result<i32, String> {
+    super::platform::discard_checked_copy();
     let call = helper_args::parse(args)?;
     if !super::platform::is_elevated() {
         return Err("se elevated exec runs only with administrator or root rights".into());
@@ -92,6 +95,7 @@ fn feed(mut reader: Box<dyn Read + Send>, input: &super::ElevatedInput) {
 }
 
 fn confirm(args: &[String]) -> Result<i32, String> {
+    super::platform::discard_checked_copy();
     if !matches!(args.first().map(String::as_str), Some("--reason")) {
         return Err("se elevated confirm needs --reason TEXT".into());
     }

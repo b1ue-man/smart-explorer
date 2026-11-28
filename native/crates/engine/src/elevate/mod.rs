@@ -14,18 +14,24 @@
 //!   the program is held open against changes from the request to the
 //!   helper's start and the helper compares its own SHA-256 with the one
 //!   requested.
-//! - Linux: `pkexec --disable-internal-agent <se> elevated exec …` with the
-//!   polkit agent of the session (126 dismissed, 127 not authorized); with
-//!   no agent registered `sudo -n` instead; otherwise an error naming the
-//!   cause. The helper talks over its standard streams, which pkexec and
-//!   sudo hand on.
+//! - Linux: `pkexec --disable-internal-agent /bin/sh -c <checked start> …`
+//!   with the polkit agent of the session (126 dismissed, 127 not
+//!   authorized); with no agent registered `sudo -n` instead; otherwise an
+//!   error naming the cause. The checked start (`os/linux_os/
+//!   checked_start.sh`) copies the se program as root into a root-only
+//!   directory and starts that copy as `se elevated exec …` only when its
+//!   SHA-256 is the one of the program that asked, so a se file swapped in
+//!   between never runs as root. The helper talks over its standard
+//!   streams, which pkexec and sudo hand on.
 //!
 //! Every elevated start asks once; a persistent shell that runs elevated is
 //! one start. The command, its directory and its environment are plain
 //! arguments of the helper, so the dialog's command line shows what runs.
 //! A command started here runs in its own process group (Linux) or job
 //! object (Windows): cancelling, and the end of its first process, end the
-//! whole tree, as the Share Exec host does.
+//! whole tree, as the Share Exec host does. On Linux the first process is
+//! reaped only after the group's last signal, so the group's id cannot be
+//! reused by another group while it is signalled.
 #[path = "core/helper_args.rs"]
 pub mod helper_args;
 // pkexec and sudo exist on Linux; the rules are tested on every system.

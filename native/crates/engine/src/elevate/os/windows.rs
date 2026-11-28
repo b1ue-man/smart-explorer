@@ -266,3 +266,7 @@ pub fn direct_command(command: &ElevatedCommand) -> io::Result<Command> {
 pub fn exit_signal(_status: &ExitStatus) -> Option<i32> {
     None
 }
+
+/// The Linux helper runs from a checked copy it removes; on Windows the
+/// helper is the held se program itself, so there is nothing to remove.
+pub fn discard_checked_copy() {}
