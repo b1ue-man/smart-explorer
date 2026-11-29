@@ -104,7 +104,7 @@ pub(in crate::app) fn chunk_ranges(chars: usize, per_row: usize) -> Vec<(usize, 
 fn indent(kind: RowKind) -> &'static str {
     match kind {
         RowKind::Header => "",
-        RowKind::File(_) | RowKind::SkippedHeader => "  ",
+        RowKind::File(_) | RowKind::SkippedHeader | RowKind::Renamed(_) => "  ",
         RowKind::Line(..) | RowKind::Skipped(_) => "      ",
     }
 }
@@ -419,6 +419,7 @@ impl ResultsPanel {
             RowKind::File(_) => colors.accent,
             RowKind::SkippedHeader => colors.warning,
             RowKind::Skipped(_) => colors.muted,
+            RowKind::Renamed(_) => colors.accent,
             RowKind::Line(..) if context => colors.muted,
             RowKind::Line(..) => colors.text,
         };

@@ -11,14 +11,23 @@ use super::content_search_replace::{parse_hit, parse_request};
 use crate::agent_proto::ReplaceSelection;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+/// The runtimes of one test process share the user's replace journal, whose
+/// history and sizes these tests check: one test at a time uses it.
+static JOURNAL: Mutex<()> = Mutex::new(());
 
 struct Fixture {
     dir: tempfile::TempDir,
     rt: Runtime,
+    _journal: MutexGuard<'static, ()>,
 }
 
 fn fixture() -> Fixture {
+    let journal = JOURNAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().expect("temp dir");
     let files = dir.path().join("files");
     let cache = dir.path().join("cache");
@@ -30,6 +39,7 @@ fn fixture() -> Fixture {
     Fixture {
         dir,
         rt: Runtime::detached(settings),
+        _journal: journal,
     }
 }
 
@@ -310,4 +320,150 @@ fn replace_rest_task_bridge_history_sizes_and_discard() {
     )
     .is_err());
     assert_eq!(read(&root, "a.txt"), "Hallo Erde\n");
+}
+
+/// `content`, `fileNames` and `folderNames` of `start` (plan
+/// docs/plaene/2026-11-29-namen-sperre-mcp, D2): only the content by
+/// default; nothing chosen and names with chosen hits or files fail at once.
+#[test]
+fn replace_names_task_bridge_start_reads_the_targets_and_refuses_mistakes() {
+    let plain = parse_request(&json!({ "pattern": "x", "replacement": "y" })).expect("request");
+    assert!(plain.targets.content && !plain.targets.file_names && !plain.targets.folder_names);
+    let names = parse_request(&json!({
+        "pattern": "x", "replacement": "y", "content": false, "fileNames": true, "folder_names": true,
+    }))
+    .expect("names request");
+    assert!(!names.targets.content && names.targets.file_names && names.targets.folder_names);
+    for args in [
+        json!({ "pattern": "x", "replacement": "y", "content": false }),
+        json!({ "pattern": "x", "replacement": "y", "fileNames": true, "selection": "files", "files": ["a.txt"] }),
+        json!({ "pattern": "x", "replacement": "y", "folderNames": true, "selection": "hits",
+                "hits": [{ "rel": "a.txt", "line": 1, "text": "x", "ranges": [[0, 1]] }] }),
+    ] {
+        assert_eq!(
+            parse_request(&args).map(|_| ()).map_err(|error| error.kind),
+            Err("invalid"),
+            "{args}"
+        );
+    }
+}
+
+/// The renames of a run as `poll` delivers them, sorted by `relBefore`.
+fn renames(events: &[Value]) -> Vec<(String, String, bool)> {
+    let mut out: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "renamed")
+        .map(|e| {
+            assert!(e["replacements"].as_u64().unwrap_or(0) >= 1, "{e}");
+            let text = |key: &str| e[key].as_str().expect(key).to_string();
+            (text("relBefore"), text("relAfter"), e["folder"] == true)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn name_tree(root: &Path) {
+    write(root, "foo.txt", b"foo eins\n");
+    write(root, "foo_dir/foo2.md", b"foo foo\n");
+    write(root, "foo_dir/rest.txt", b"kein Treffer\n");
+}
+
+fn expected_renames() -> Vec<(String, String, bool)> {
+    let entry = |before: &str, after: &str, folder| (before.to_string(), after.to_string(), folder);
+    vec![
+        entry("foo.txt", "bar.txt", false),
+        entry("foo_dir", "bar_dir", true),
+        entry("foo_dir/foo2.md", "foo_dir/bar2.md", false),
+    ]
+}
+
+/// A dry run with names reports every rename and renames nothing.
+#[test]
+fn replace_names_task_bridge_dry_run_reports_renames_and_renames_nothing() {
+    let fx = fixture();
+    let root = fx.dir.path().join("namen_vorschau");
+    name_tree(&root);
+    let (events, end) = replace(
+        &fx,
+        json!({ "location": root.to_string_lossy(), "pattern": "foo", "replacement": "bar",
+                "fileNames": true, "folderNames": true, "dryRun": true }),
+    );
+    assert_eq!(renames(&events), expected_renames(), "{events:?}");
+    assert_eq!(end["summary"]["namesChanged"], 3, "{end}");
+    assert_eq!(end["namesChanged"], 3);
+    assert!(end["summary"]["undoId"].is_null());
+    assert!(root.join("foo.txt").is_file() && root.join("foo_dir/foo2.md").is_file());
+    assert_eq!(read(&root, "foo.txt"), "foo eins\n");
+}
+
+/// A run replaces the content first, then the names; `poll` lists the
+/// renames, `history` counts them, `undo` turns them back with the content.
+#[test]
+fn replace_names_task_bridge_run_renames_and_undo_turns_them_back() {
+    let fx = fixture();
+    let root = fx.dir.path().join("namen_lauf");
+    name_tree(&root);
+    let (events, end) = replace(
+        &fx,
+        json!({ "location": root.to_string_lossy(), "pattern": "foo", "replacement": "bar",
+                "fileNames": true, "folderNames": true }),
+    );
+    let summary = &end["summary"];
+    assert_eq!(renames(&events), expected_renames(), "{events:?}");
+    assert_eq!(summary["namesChanged"], 3, "{end}");
+    assert_eq!(summary["replacements"], 3);
+    assert_eq!(read(&root, "bar.txt"), "bar eins\n");
+    assert_eq!(read(&root, "bar_dir/bar2.md"), "bar bar\n");
+    assert_eq!(read(&root, "bar_dir/rest.txt"), "kein Treffer\n");
+    assert!(!root.join("foo.txt").exists() && !root.join("foo_dir").exists());
+    let undo_id = summary["undoId"].as_str().expect("undo id").to_string();
+    let history = dispatch(&fx.rt, "search.content.replace.history", &json!({})).expect("history");
+    let entry = history["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| entry["undoId"] == undo_id.as_str())
+        .cloned()
+        .expect("the run is listed");
+    assert_eq!(entry["namesChanged"], 3, "{entry}");
+    let undone = dispatch(
+        &fx.rt,
+        "search.content.replace.undo",
+        &json!({ "undoId": undo_id }),
+    )
+    .expect("undo");
+    assert_eq!(
+        undone["renamesUndone"].as_array().map(Vec::len),
+        Some(3),
+        "{undone}"
+    );
+    assert!(undone["renamesUndone"]
+        .as_array()
+        .expect("renames")
+        .iter()
+        .all(|pair| pair["relAfter"].is_string() && pair["relBefore"].is_string()));
+    assert_eq!(read(&root, "foo.txt"), "foo eins\n");
+    assert_eq!(read(&root, "foo_dir/foo2.md"), "foo foo\n");
+    assert!(!root.join("bar.txt").exists() && !root.join("bar_dir").exists());
+}
+
+/// Only the names: the content stays, the file is renamed.
+#[test]
+fn replace_names_task_bridge_names_only_keep_the_content() {
+    let fx = fixture();
+    let root = fx.dir.path().join("nur_namen");
+    write(&root, "foo.txt", b"foo bleibt\n");
+    let (events, end) = replace(
+        &fx,
+        json!({ "location": root.to_string_lossy(), "pattern": "foo", "replacement": "bar",
+                "content": false, "fileNames": true }),
+    );
+    assert_eq!(
+        renames(&events),
+        vec![("foo.txt".to_string(), "bar.txt".to_string(), false)],
+        "{events:?}"
+    );
+    assert_eq!(end["summary"]["replacements"], 0, "{end}");
+    assert_eq!(read(&root, "bar.txt"), "foo bleibt\n");
 }

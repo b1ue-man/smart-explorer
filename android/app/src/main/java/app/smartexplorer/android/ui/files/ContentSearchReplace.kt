@@ -10,6 +10,7 @@ import app.smartexplorer.android.api.ReplaceApi
 import app.smartexplorer.android.api.ReplaceHit
 import app.smartexplorer.android.api.ReplacePoll
 import app.smartexplorer.android.api.ReplaceSummaryDto
+import app.smartexplorer.android.api.ReplaceTargets
 import app.smartexplorer.android.core.CoreException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,14 +25,21 @@ import kotlinx.coroutines.withContext
 // a dry run counts the places, the confirmation names folder, filter, places and files with
 // "Abbrechen" as the emphasized choice (Notepad++ preselects it), the run's outcome shows its totals,
 // the skipped files with their reasons and "Rückgängig"; "Ersetzen-Verlauf" lists every run of the
-// journal with its size (ContentSearchReplaceHistory.kt).
+// journal with its size (ContentSearchReplaceHistory.kt). Names of files and folders (plan
+// docs/plaene/2026-11-29-namen-sperre-mcp, D2): only "In Dateien ersetzen" of every match renames;
+// the core replaces the content first (each file read back), then the names (deepest first, each
+// folder listed again), and "Rückgängig" turns the renames back before the content.
 
-/** One replacement: every match below [location] ([hits] null) or the chosen hit lines. */
+/**
+ * One replacement: every match below [location] ([hits] null) or the chosen hit lines; [targets]
+ * names only with every match (chosen hits replace only the content).
+ */
 internal data class ReplaceJob(
     val location: String,
     val query: ContentSearchQuery,
     val replacement: String,
     val hits: List<ReplaceHit>?,
+    val targets: ReplaceTargets = ReplaceTargets.CONTENT,
 ) {
     /** Places the chosen hit lines name (a cut line counts once); null for every match. */
     val chosenPlaces: Int?
@@ -44,14 +52,32 @@ internal sealed interface ReplaceStage {
     data class Asking(val text: String) : ReplaceStage
 
     /** The dry run counts. */
-    data class Counting(val files: Long, val replacements: Long) : ReplaceStage
+    data class Counting(val files: Long, val replacements: Long, val names: Long = 0) : ReplaceStage
 
-    data class Ready(val filesChanged: Long, val replacements: Long, val skipped: List<SkippedFile>) : ReplaceStage
+    data class Ready(
+        val filesChanged: Long,
+        val replacements: Long,
+        val skipped: List<SkippedFile>,
+        /** Files and folders that would be renamed, and which. */
+        val names: Long = 0,
+        val renames: List<RenamedEntry> = emptyList(),
+    ) : ReplaceStage {
+        /** Something to replace or rename: "Ersetzen" is offered. */
+        val changes: Boolean
+            get() = replacements > 0 || names > 0
+    }
 
     data class Failed(val message: String) : ReplaceStage
 }
 
 internal data class ReplaceConfirm(val job: ReplaceJob, val stage: ReplaceStage)
+
+/** A file or [folder] renamed (or, in a dry run, to be renamed) from [relBefore] to [relAfter]. */
+internal data class RenamedEntry(val relBefore: String, val relAfter: String, val folder: Boolean) {
+    /** `Ordner foo_dir → bar_dir` (the paths as they were at the rename). */
+    val line: String
+        get() = "${if (folder) "Ordner" else "Datei"} $relBefore → ${relAfter.substringAfterLast('/')}"
+}
 
 private fun places(count: Long) = if (count == 1L) "Stelle" else "Stellen"
 
@@ -59,16 +85,45 @@ private fun filesWord(count: Long) = if (count == 1L) "Datei" else "Dateien"
 
 private fun replacementsWord(count: Long) = if (count == 1L) "Ersetzung" else "Ersetzungen"
 
+private fun renamesWord(count: Long) = if (count == 1L) "Umbenennung" else "Umbenennungen"
+
+/** `Dateien und Ordnern`, `Dateien` or `Ordnern` (whose names a run changes). */
+private fun namesOf(targets: ReplaceTargets) = when {
+    targets.fileNames && targets.folderNames -> "Dateien und Ordnern"
+    targets.fileNames -> "Dateien"
+    else -> "Ordnern"
+}
+
 /** The text of the confirmation, one line each (as on the desktop). */
 internal fun confirmLines(job: ReplaceJob, ready: ReplaceStage.Ready): List<String> = buildList {
     add(if (job.hits == null) "Wirklich alle Vorkommen ersetzen in:" else "Wirklich die ausgewählten Treffer ersetzen in:")
     add(job.location)
     add("Für Dateitypen: ${job.query.filters.trim().ifEmpty { "*.*" }}")
     if (job.query.respectIgnoreFiles) add("Ignorierdateien (.gitignore) werden beachtet.")
-    val counts = "${ready.replacements} ${places(ready.replacements)} in ${ready.filesChanged} ${filesWord(ready.filesChanged)}"
-    add(if (job.replacement.isEmpty()) "$counts löschen (Ersetzen durch nichts)?" else "$counts durch „${job.replacement}“ ersetzen?")
+    val targets = job.targets
+    if (targets.content) {
+        val counts = "${ready.replacements} ${places(ready.replacements)} in ${ready.filesChanged} ${filesWord(ready.filesChanged)}"
+        add(if (job.replacement.isEmpty()) "$counts löschen (Ersetzen durch nichts)?" else "$counts durch „${job.replacement}“ ersetzen?")
+    }
+    if (targets.names) {
+        val names = "${ready.names} ${if (ready.names == 1L) "Name" else "Namen"} von ${namesOf(targets)}"
+        add(if (job.replacement.isEmpty()) "$names kürzen (Treffer im Namen löschen)?" else "$names ändern (Treffer durch „${job.replacement}“)?")
+        add(
+            if (targets.content) {
+                "Reihenfolge: zuerst Inhalte (jede Datei gespeichert und neu gelesen), dann Namen (tiefste zuerst, jeder Ordner neu gelistet)."
+            } else {
+                "Nur Namen: die Dateiinhalte bleiben unverändert."
+            },
+        )
+    }
     if (ready.skipped.isNotEmpty()) add("${ready.skipped.size} übersprungen (Gründe unten).")
-    add("Vor dem Überschreiben wird jede Datei gesichert; „Rückgängig“ stellt sie wieder her.")
+    add(
+        if (targets.names) {
+            "Vor dem Überschreiben wird jede Datei gesichert und jede Umbenennung vermerkt; „Rückgängig“ nimmt zuerst die Umbenennungen, dann die Inhalte zurück."
+        } else {
+            "Vor dem Überschreiben wird jede Datei gesichert; „Rückgängig“ stellt sie wieder her."
+        },
+    )
 }
 
 /** "Rückgängig" of a run. */
@@ -87,6 +142,7 @@ internal sealed interface UndoStage {
 internal class ReplaceOutcome(val job: ReplaceJob) {
     private val files = LinkedHashMap<String, Long>()
     private val skippedFiles = ArrayList<SkippedFile>()
+    private val renamed = ArrayList<RenamedEntry>()
 
     var summary: ReplaceSummaryDto? = null
         private set
@@ -108,6 +164,13 @@ internal class ReplaceOutcome(val job: ReplaceJob) {
     val skipped: List<SkippedFile>
         get() = skippedFiles
 
+    /** The renames in arrival order (deeper entries first). */
+    val renames: List<RenamedEntry>
+        get() = renamed
+
+    val names: Long
+        get() = summary?.namesChanged ?: renamed.size.toLong()
+
     val replacements: Long
         get() = summary?.replacements ?: files.values.sum()
 
@@ -116,6 +179,7 @@ internal class ReplaceOutcome(val job: ReplaceJob) {
             when (event.type) {
                 "file" -> files[event.rel] = (files[event.rel] ?: 0L) + event.replacements
                 "skipped" -> skippedFiles += SkippedFile(event.rel, event.location, event.reason ?: "übersprungen")
+                "renamed" -> renamed += RenamedEntry(event.relBefore, event.relAfter, event.folder)
             }
         }
         searched = maxOf(searched, poll.summary?.filesSearched ?: poll.files)
@@ -128,18 +192,22 @@ internal class ReplaceOutcome(val job: ReplaceJob) {
         if (poll.error != null) error = poll.error
     }
 
-    /** `Ersetzen „foo“ durch „bar“ (3 Ersetzungen in 2 Dateien von 10 durchsuchten, 1 übersprungen)`. */
+    /**
+     * `Ersetzen „foo“ durch „bar“ (3 Ersetzungen in 2 Dateien von 10 durchsuchten, 1 übersprungen)`;
+     * with names `…, 2 Umbenennungen, 1 übersprungen)`.
+     */
     fun header(): String {
         val what = if (job.hits == null) "Ersetzen" else "Ersetzen (Auswahl)"
         val head = "$what „${job.query.pattern}“ durch „${job.replacement}“"
         val count = files.size.toLong()
         val counts = "$replacements ${replacementsWord(replacements)} in $count ${filesWord(count)}"
-        val skippedText = "${skippedFiles.size} übersprungen"
+        val renameText = if (job.targets.names) "$names ${renamesWord(names)}, " else ""
+        val skippedText = "$renameText${skippedFiles.size} übersprungen"
         val body = when {
             error != null -> "fehlgeschlagen nach $counts, $skippedText: $error"
             canceled -> "(abgebrochen: $counts, $skippedText)"
             done -> "($counts von $searched durchsuchten, $skippedText)"
-            else -> "(läuft: $counts, $searched durchsucht)"
+            else -> "(läuft: $counts, $renameText$searched durchsucht)"
         }
         val undoText = when (val stage = undo) {
             UndoStage.Running -> " – wird rückgängig gemacht …"
@@ -158,7 +226,7 @@ internal class ReplaceOutcome(val job: ReplaceJob) {
  */
 internal class ContentReplaceFlow(
     private val scope: CoroutineScope,
-    private val onChanged: (Collection<String>) -> Unit,
+    private val onChanged: (files: Collection<String>, folders: Collection<String>) -> Unit,
 ) {
     var confirm by mutableStateOf<ReplaceConfirm?>(null)
         private set
@@ -213,7 +281,7 @@ internal class ContentReplaceFlow(
         confirm = ReplaceConfirm(job, ReplaceStage.Counting(0, 0))
         previewJob = scope.launch {
             val id = try {
-                ReplaceApi.start(job.location, job.query, job.replacement, job.hits, dryRun = true)
+                ReplaceApi.start(job.location, job.query, job.replacement, job.hits, dryRun = true, targets = job.targets)
             } catch (e: CoreException) {
                 confirm = ReplaceConfirm(job, ReplaceStage.Failed(e.message ?: e.kind))
                 return@launch
@@ -227,13 +295,15 @@ internal class ContentReplaceFlow(
                     confirm = ReplaceConfirm(
                         job,
                         when {
-                            !poll.done -> ReplaceStage.Counting(found.changed.size.toLong(), found.replacements)
+                            !poll.done -> ReplaceStage.Counting(found.changed.size.toLong(), found.replacements, found.names)
                             poll.error != null -> ReplaceStage.Failed(poll.error)
                             poll.canceled -> ReplaceStage.Failed("Die Vorschau wurde abgebrochen.")
                             else -> ReplaceStage.Ready(
                                 poll.summary?.filesChanged ?: found.changed.size.toLong(),
                                 found.replacements,
-                                found.skipped,
+                                found.skipped.toList(),
+                                found.names,
+                                found.renames.toList(),
                             )
                         },
                     )
@@ -255,7 +325,7 @@ internal class ContentReplaceFlow(
         val job = current.job
         scope.launch {
             val id = try {
-                ReplaceApi.start(job.location, job.query, job.replacement, job.hits, dryRun = false)
+                ReplaceApi.start(job.location, job.query, job.replacement, job.hits, dryRun = false, targets = job.targets)
             } catch (e: CoreException) {
                 message = e.message ?: e.kind
                 return@launch
@@ -268,7 +338,11 @@ internal class ContentReplaceFlow(
                     fresh.apply(poll)
                     version++
                 }
-                onChanged(fresh.changed.map { it.first })
+                // Changed and renamed files, and everything below a renamed folder, leave the result.
+                onChanged(
+                    fresh.changed.map { it.first } + fresh.renames.filterNot { it.folder }.map { it.relBefore },
+                    fresh.renames.filter { it.folder }.map { it.relBefore },
+                )
             } catch (e: CoreException) {
                 message = e.message ?: e.kind
             } finally {

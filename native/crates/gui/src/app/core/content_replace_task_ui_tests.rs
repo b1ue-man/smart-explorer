@@ -8,7 +8,9 @@
 use crate::app::content_search_results::{Row, RowKind};
 use crate::app::content_search_results_ui::PanelAction;
 use crate::app::gui_design_task_capture::Capture;
-use crate::app::text_tools::content_replace_confirm::PreviewState;
+use crate::app::text_tools::content_replace_confirm::{
+    confirm_lines, PreviewState, NAMES_ONLY_ALL,
+};
 use crate::app::text_tools::content_replace_results::UndoState;
 use crate::app::text_tools::KeyOwner;
 use crate::app::ui_preferences::{Appearance, ColorMode};
@@ -302,5 +304,121 @@ fn replace_ui_task_dialog_preview_confirm_run_undo_and_dismiss() {
                 .is_empty(),
             "replaced files leave their search"
         );
+    }
+}
+
+/// The names of „In Dateien ersetzen“ (plan
+/// docs/plaene/2026-11-29-namen-sperre-mcp, D2) in real frames: the two
+/// switches of the dialog, the dry run counting the renames, the
+/// confirmation naming the order with „Abbrechen“ preselected, the run
+/// renaming after the content with the renames in its record, „Rückgängig“
+/// turning them back, and a selection from the results whose confirmation
+/// shows the name switches locked with the reason.
+#[test]
+#[ignore = "run only through the isolated remote GUI task entrypoint; Suite crates-task"]
+fn replace_names_task_dialog_switches_confirm_run_and_undo() {
+    for dark in [false, true] {
+        let mode = if dark { "dark" } else { "light" };
+        let mut h = Harness::new(dark);
+        std::fs::write(h.root.join("Bericht.md"), ORIGINAL).unwrap();
+        std::fs::create_dir_all(h.root.join("Bericht-Ordner")).unwrap();
+        std::fs::write(h.root.join("Bericht-Ordner/Bericht2.txt"), "x\n").unwrap();
+        h.settle();
+        h.key(
+            egui::Key::H,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        );
+        {
+            let form = &mut h.app.text_tools.dialog.form;
+            form.pattern = "Bericht".into();
+            form.replacement = "Report".into();
+        }
+        h.settle();
+        h.assert_visible("Inhalte ersetzen");
+        h.click("Dateinamen ersetzen");
+        h.click("Ordnernamen ersetzen");
+        let form = &h.app.text_tools.dialog.form;
+        assert!(form.replace_content && form.replace_file_names && form.replace_folder_names);
+        h.save(&format!("replace-names-dialog-{mode}"));
+
+        // The dry run counts places and renames; Enter cancels.
+        h.click("In Dateien ersetzen");
+        assert_eq!(h.preview_ready(), (2, 1));
+        let confirm = h.app.text_tools.replace.confirm.as_ref().unwrap();
+        let PreviewState::Ready(totals) = &confirm.state else {
+            panic!("ready");
+        };
+        assert_eq!(totals.names_changed, 3);
+        let lines = confirm_lines(&confirm.job, totals);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Reihenfolge: zuerst Inhalte")),
+            "{lines:?}"
+        );
+        h.save(&format!("replace-names-confirm-{mode}"));
+        h.assert_visible("Abbrechen");
+        h.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(h.app.text_tools.replace.confirm.is_none());
+        assert!(h.root.join("Bericht-Ordner/Bericht2.txt").is_file());
+
+        // „Ersetzen“: content first, then the names, shown in the record.
+        h.click("In Dateien ersetzen");
+        assert_eq!(h.preview_ready(), (2, 1));
+        h.click("Ersetzen");
+        h.until("the run", |app| app.text_tools.replace.runs.is_empty());
+        assert_eq!(read(&h.root, "Report.md"), "Report alt\nnoch ein Report\n");
+        assert!(h.root.join("Report-Ordner/Report2.txt").is_file());
+        let record = &h.app.text_tools.results.records[0];
+        let info = record.replace.as_ref().expect("replacement record");
+        assert_eq!(info.renames.len(), 3, "{}", record.header());
+        assert!(
+            record.header().contains(", 3 Umbenennungen "),
+            "{}",
+            record.header()
+        );
+        assert_eq!(record.files[0].rel, "Report.md", "the row follows the name");
+        assert!(info.renames.iter().any(
+            |entry| entry.folder && entry.label(&record.root).starts_with("Ordner umbenannt: ")
+        ));
+        h.save(&format!("replace-names-result-{mode}"));
+        h.app.text_tools.dialog.open = false;
+        h.settle();
+        h.click("Rückgängig");
+        h.until("the undo", |app| {
+            !matches!(
+                app.text_tools.results.records[0]
+                    .replace
+                    .as_ref()
+                    .map(|i| &i.undo),
+                Some(UndoState::Running | UndoState::Available(_))
+            )
+        });
+        let info = h.app.text_tools.results.records[0]
+            .replace
+            .as_ref()
+            .unwrap();
+        assert_eq!((&info.undo, info.renames_undone), (&UndoState::Done, 3));
+        assert_eq!(read(&h.root, "Bericht.md"), ORIGINAL);
+        assert!(h.root.join("Bericht-Ordner/Bericht2.txt").is_file());
+
+        // A selection from the results replaces only content: the switches
+        // are locked there, with the reason, though the dialog's are on.
+        h.app.text_tools.dialog.open = true;
+        h.settle();
+        h.click("Alle suchen");
+        h.until("the search", |app| app.text_tools.runs.is_empty());
+        let search = h.app.text_tools.results.records[0].id;
+        assert!(h
+            .app
+            .text_tools
+            .apply_replace_action(&PanelAction::ReplaceRemaining(search)));
+        h.settle();
+        h.assert_visible(NAMES_ONLY_ALL);
+        let confirm = h.app.text_tools.replace.confirm.as_ref().unwrap();
+        assert!(!confirm.job.effective_parts().names());
+        h.save(&format!("replace-names-selection-{mode}"));
+        h.click("Abbrechen");
+        assert!(h.app.text_tools.replace.confirm.is_none());
     }
 }

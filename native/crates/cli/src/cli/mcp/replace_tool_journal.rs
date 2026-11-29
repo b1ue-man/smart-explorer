@@ -1,6 +1,8 @@
 //! The journal calls of the MCP `replace` tool: `history` (the runs, newest
 //! first, each with the `bytes` it takes, and `total_bytes` of the whole
-//! journal), `undo` (restores the files of a run that are unchanged since)
+//! journal, and each run's `names_changed`), `undo` (turns the run's
+//! renames back, `renames_undone`, and restores its files that are unchanged
+//! since)
 //! and `discard` (deletes a run with its encrypted backups and names the
 //! bytes freed). Each works on the user's journal; the tests pass their own.
 use super::super::jobs::{JobEnd, JobStatus};
@@ -50,6 +52,7 @@ pub(super) fn history(journal: Option<&ReplaceJournal>) -> JobEnd {
                         "mode": run.mode.key(),
                         "files_changed": run.files_changed,
                         "replacements": run.replacements,
+                        "names_changed": run.names_changed,
                         "state": run.state.key(),
                         "bytes": run.bytes,
                     }))
@@ -96,6 +99,11 @@ pub(super) fn undo(
             result: json!({
                 "undo_id": id,
                 "restored": summary.restored,
+                "renames_undone": summary
+                    .renames_undone
+                    .iter()
+                    .map(|(after, before)| json!({ "rel_before": before, "rel_after": after }))
+                    .collect::<Vec<_>>(),
                 "skipped_items": summary
                     .skipped
                     .iter()

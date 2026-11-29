@@ -114,6 +114,15 @@ impl SearchResults {
                         push(join_path(&record.root, rel));
                     }
                 }
+                RowKind::Renamed(index) => {
+                    let now = record
+                        .replace
+                        .as_ref()
+                        .and_then(|info| info.rename_current(index));
+                    if let Some(rel) = now {
+                        push(join_path(&record.root, &rel));
+                    }
+                }
                 RowKind::SkippedHeader => {}
             }
         }

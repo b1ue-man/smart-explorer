@@ -197,6 +197,7 @@ fn job(selection: JobSelection, replacement: &str) -> ReplaceJob {
         replacement: replacement.into(),
         selection,
         source: None,
+        parts: Default::default(),
     }
 }
 
@@ -207,6 +208,7 @@ fn replace_ui_task_confirmation_and_run_header_with_undo_states() {
         files_changed: 2,
         replacements: 1_234,
         skipped: vec![("c.txt".into(), "schreibgeschützt".into())],
+        ..PreviewTotals::default()
     };
     assert_eq!(
         confirm_lines(&job(JobSelection::All, "bar"), &totals),
@@ -322,3 +324,6 @@ fn replace_ui_task_dialog_form_history_and_place_location() {
 
 #[path = "content_replace_task_ui_tests.rs"]
 mod ui;
+
+#[path = "content_replace_names_task_tests.rs"]
+mod names;

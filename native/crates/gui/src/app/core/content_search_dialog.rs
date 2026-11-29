@@ -4,11 +4,16 @@
 //! durch“ with „In Dateien ersetzen“ (Strg+Umschalt+H; plan
 //! docs/plaene/2026-11-28-ersetzen-masken-shell, part C). The form turns
 //! into a `ContentQuery`; an invalid pattern, filter or regex is reported in
-//! the dialog and starts no search.
+//! the dialog and starts no search. The switches (`content_search_dialog_options.rs`)
+//! also choose what „In Dateien ersetzen“ replaces: content, file names,
+//! folder names (plan docs/plaene/2026-11-29-namen-sperre-mcp, D2).
 use super::prelude::*;
 use crate::agent_proto::{ContentQuery, TextMode};
 
 use super::text_tools::TextPlace;
+
+#[path = "content_search_dialog_options.rs"]
+mod options;
 
 /// Tooltip of the filter field: Notepad++'s syntax with its examples.
 pub(in crate::app) const FILTER_TIP: &str = "Muster durch Leerzeichen getrennt, ohne \
@@ -52,6 +57,11 @@ pub(in crate::app) struct FindForm {
     pub(in crate::app) context_lines: u32,
     /// `ContentQuery::respect_ignore_files` (off as in Notepad++).
     pub(in crate::app) respect_ignore_files: bool,
+    /// „Inhalte ersetzen“ (on), „Dateinamen ersetzen“, „Ordnernamen
+    /// ersetzen“ (off): what „In Dateien ersetzen“ replaces.
+    pub(in crate::app) replace_content: bool,
+    pub(in crate::app) replace_file_names: bool,
+    pub(in crate::app) replace_folder_names: bool,
 }
 
 impl Default for FindForm {
@@ -71,6 +81,9 @@ impl Default for FindForm {
             dot_matches_newline: false,
             context_lines: 0,
             respect_ignore_files: false,
+            replace_content: true,
+            replace_file_names: false,
+            replace_folder_names: false,
         }
     }
 }
@@ -255,7 +268,12 @@ impl FindDialog {
     }
 
     fn checked(&mut self, replace: bool) -> DialogAction {
-        match self.form.validate() {
+        let parts = if replace {
+            self.form.check_parts().map(|_| ())
+        } else {
+            Ok(())
+        };
+        match parts.and_then(|()| self.form.validate()) {
             Ok((query, folder)) => {
                 self.error = None;
                 let history = self.history.get_or_insert_with(FindHistory::default);
@@ -293,7 +311,7 @@ impl FindDialog {
         let mut action = DialogAction::None;
         super::dialog_geometry::window(ctx, DIALOG_KEY, "In Dateien suchen")
             .open(&mut open)
-            .default_size([560.0, 470.0])
+            .default_size([560.0, 500.0])
             .show(ctx, |ui| action = self.ui(ui, progress, replacing));
         self.open = open && self.open;
         action
@@ -444,45 +462,6 @@ impl FindDialog {
             }
         });
         action
-    }
-
-    fn ui_options(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.form.subfolders, "In allen Unterordnern");
-            ui.checkbox(&mut self.form.hidden, "In versteckten Ordnern")
-                .on_hover_text("Versteckte Dateien werden immer durchsucht, wie in Notepad++.");
-            let word_enabled = self.form.whole_word_enabled();
-            ui.add_enabled(
-                word_enabled,
-                egui::Checkbox::new(&mut self.form.whole_word, "Nur ganze Wörter"),
-            )
-            .on_disabled_hover_text("Bei regulären Ausdrücken gesperrt (wie in Notepad++).");
-            ui.checkbox(&mut self.form.match_case, "Groß-/Kleinschreibung beachten");
-            ui.checkbox(
-                &mut self.form.respect_ignore_files,
-                "Ignorierdateien beachten (.gitignore)",
-            )
-            .on_hover_text(IGNORE_TIP);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Kontextzeilen:");
-            ui.add(egui::DragValue::new(&mut self.form.context_lines).range(0..=50));
-        });
-        ui.label("Suchmodus:");
-        ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut self.form.mode, TextMode::Normal, "Normal");
-            ui.radio_value(
-                &mut self.form.mode,
-                TextMode::Extended,
-                "Erweitert (\\n, \\r, \\t, \\0, \\x…)",
-            );
-            ui.radio_value(&mut self.form.mode, TextMode::Regex, "Regulärer Ausdruck");
-            let dot_enabled = self.form.dot_enabled();
-            ui.add_enabled(
-                dot_enabled,
-                egui::Checkbox::new(&mut self.form.dot_matches_newline, ". findet Zeilenumbruch"),
-            );
-        });
     }
 }
 

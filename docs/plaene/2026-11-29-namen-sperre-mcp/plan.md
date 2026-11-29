@@ -24,6 +24,16 @@ Stand 2026-11-29. Folgt auf Release v0.5.211 (Plan `docs/plaene/2026-11-28-erset
 - K2: „das hab ich nie gesagt dass er solche unverändert lassen soll. es kann ja auch sein dass er sie entfernen soll,
   anonymisieren. und scheinbar gibt es noch wege wie er an den inhalt der platzhalter kommt. also was sie sein sollen.“
 
+- K3: „lücke erkannt, wenn, z.B. es nachvollziebar ist was wo sein sollte, also C://User und user ersetzt wird mit ner
+  maske, ist dem agenten ja absolut klar was da stehen sollte und somit auch überall wo die selbe maske verwendet wird. ich
+  habe hier also zwei konfliktierende probleme. der agent muss in der lage sein ne maske zu verwenden zum suchen,
+  gleichzeitig darf er nicht wissen was da steht wenn er beim lesen ein wort maskiert bekommt, auch nicht durch
+  herleitung. daher denke ich brauchen wir volgendes: es muss per wort sowie generell einstellbar sein ob die maske die er
+  bekommt randomized ist. die wird dann beim lesen generiert, und nirgends gespeichert. standard ist das an. dennoch kann
+  er eine liste an maskenworten bekommen und diese nutzen. die kann der nutzer weiterhin selbst setzen.“
+- K4: „aso nicht zuordenbare sollen beim lesen generiert und nicht gespeichert werden. auch nicht im arbeitsspeicher, selbe
+  datei selber read neu generierte maske“
+
 ## B — Bestand und Befund
 
 ### M1/M2: se-Server in der Claude-Desktop-App nicht erreichbar (belegt am 2026-11-29)
@@ -191,6 +201,23 @@ Offen: Entscheidung des Nutzers zwischen eigenem lokalem Konto für Agenten und 
   steht für seinen Wert; wer ihn stehen lässt, schreibt den Wert, wer ihn löscht oder durch anderen Text ersetzt,
   entfernt oder anonymisiert den Wert; Schreibweise `⟦` U+27E6 und `⟧` U+27E7; die Liste der Platzhalter und die
   Suche nach Einträgen (D7).
+
+### D10 Zufällige Platzhalter beim Lesen (K3)
+
+- Einstellung je Eintrag (an, aus, wie allgemein) und allgemein (Vorgabe an). An: jede Fundstelle jeder Ausgabe bekommt
+  einen frischen Platzhalter `⟦#` + 8 Hex-Zeichen + `⟧` ohne Bezeichnung und Nummer, auch zwei Fundstellen desselben
+  Werts verschieden; eine Herleitung an einer Stelle überträgt sich nicht auf andere.
+- Jede Ausgabe erzeugt frische Platzhalter, auch erneutes Lesen derselben Datei (K4: „nicht zuordenbare sollen beim
+  lesen generiert und nicht gespeichert werden. auch nicht im arbeitsspeicher, selbe datei selber read neu generierte
+  maske“; K5: „ok, im ram speichern ist ok, wird aber nicht für widerholte reads der selben datei verwendet. und ram
+  dafür wird limitert und alte masken expiren.“). Die laufende MCP-Sitzung hält die Zuordnung nur im Arbeitsspeicher,
+  um Eingaben zurückzuführen: höchstens 64 MiB Werte (älteste fallen zuerst heraus), Verfall 60 Minuten nach der
+  Erzeugung (beide Zahlen eigene Wahl); nie auf Platte, im Maskenspeicher, Journal oder Protokoll. Unbekannte oder
+  verfallene `⟦#…⟧` lehnen den Aufruf ab (Hinweis: neu lesen).
+- Aus: festes `⟦Bezeichnung-N⟧` wie bisher. Maskenwörter (Bezeichnungen) nennt `masks` `list`; Suche mit
+  `⟦Bezeichnung⟧` (D7). Einschalten stärkend, ausschalten schwächend.
+- Oberflächen: CLI `se masks add|update --random on|off|default`, `se masks random on|off`; Desktop allgemeiner Schalter
+  und Auswahl je Eintrag; MCP `masks` `list`.
 
 ### D6 Prüfung und Auslieferung
 

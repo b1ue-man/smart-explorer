@@ -3,11 +3,17 @@
 //! dry run counts the places first, then the window names the folder, the
 //! filter and the number of places and files, as Notepad++ („Are you
 //! sure?“, Abbrechen preselected) and VS Code („Replace N occurrences across
-//! M files with 'X'?“) do. Nothing is written before „Ersetzen“.
+//! M files with 'X'?“) do. Nothing is written before „Ersetzen“. With names
+//! (plan docs/plaene/2026-11-29-namen-sperre-mcp, D2) the dry run counts
+//! the renames as well and the window names the order: content first, then
+//! the names.
 use crate::app::content_search_results::group_thousands;
 use crate::app::prelude::*;
 
-use super::content_replace_results::{JobSelection, ReplaceJob};
+use super::content_replace_results::{renames_word, JobSelection, RenamedEntry, ReplaceJob};
+
+/// Why the selection of the results panel replaces no names.
+pub(in crate::app) const NAMES_ONLY_ALL: &str = "Namen nur beim Ersetzen über den ganzen Ordner.";
 
 /// What the dry run found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -15,8 +21,19 @@ pub(in crate::app) struct PreviewTotals {
     pub(in crate::app) files_searched: u64,
     pub(in crate::app) files_changed: u64,
     pub(in crate::app) replacements: u64,
-    /// (relative path, German reason) of the files a run would skip.
+    /// (relative path, German reason) of the files a run would skip and of
+    /// the names it would keep.
     pub(in crate::app) skipped: Vec<(String, String)>,
+    /// Files and folders a run would rename.
+    pub(in crate::app) names_changed: u64,
+    pub(in crate::app) renames: Vec<RenamedEntry>,
+}
+
+impl PreviewTotals {
+    /// Neither a place nor a name to replace.
+    pub(in crate::app) fn nothing(&self) -> bool {
+        self.replacements == 0 && self.names_changed == 0
+    }
 }
 
 /// Where the dry run stands.
@@ -28,6 +45,7 @@ pub(in crate::app) enum PreviewState {
     Running {
         files: u64,
         replacements: u64,
+        names: u64,
     },
     Ready(PreviewTotals),
     Failed(String),
@@ -81,29 +99,61 @@ pub(in crate::app) fn confirm_lines(job: &ReplaceJob, totals: &PreviewTotals) ->
     if job.query.respect_ignore_files {
         lines.push("Ignorierdateien (.gitignore) werden beachtet.".to_string());
     }
-    let places = format!(
-        "{} {} in {} {}",
-        group_thousands(totals.replacements),
-        places_word(totals.replacements),
-        group_thousands(totals.files_changed),
-        crate::app::content_search_results::files_word(totals.files_changed)
-    );
-    lines.push(if job.replacement.is_empty() {
-        format!("{places} löschen (Ersetzen durch nichts)?")
-    } else {
-        format!("{places} durch „{}“ ersetzen?", job.replacement)
-    });
+    let parts = job.effective_parts();
+    if parts.content {
+        let places = format!(
+            "{} {} in {} {}",
+            group_thousands(totals.replacements),
+            places_word(totals.replacements),
+            group_thousands(totals.files_changed),
+            crate::app::content_search_results::files_word(totals.files_changed)
+        );
+        lines.push(if job.replacement.is_empty() {
+            format!("{places} löschen (Ersetzen durch nichts)?")
+        } else {
+            format!("{places} durch „{}“ ersetzen?", job.replacement)
+        });
+    }
+    if parts.names() {
+        let names = format!(
+            "{} {} der {}",
+            group_thousands(totals.names_changed),
+            renames_word(totals.names_changed),
+            parts.names_text()
+        );
+        lines.push(if job.replacement.is_empty() {
+            format!("{names}: Treffer aus den Namen löschen?")
+        } else {
+            format!("{names} mit „{}“?", job.replacement)
+        });
+        lines.push(if parts.content {
+            "Reihenfolge: zuerst Inhalte (gespeichert und neu gelesen geprüft), dann Namen \
+             (tiefste zuerst, danach neu gelistet geprüft)."
+                .to_string()
+        } else {
+            "Nur Namen: die Inhalte bleiben unverändert (tiefste zuerst, danach neu gelistet \
+             geprüft)."
+                .to_string()
+        });
+    }
     if !totals.skipped.is_empty() {
         lines.push(format!(
             "{} übersprungen (Gründe unten).",
             group_thousands(totals.skipped.len() as u64)
         ));
     }
-    lines.push(
-        "Vor dem Überschreiben wird jede Datei gesichert; „Rückgängig“ im Ergebnis stellt sie \
-         wieder her."
-            .to_string(),
-    );
+    if parts.content {
+        lines.push(
+            "Vor dem Überschreiben wird jede Datei gesichert; „Rückgängig“ im Ergebnis stellt sie \
+             wieder her."
+                .to_string(),
+        );
+    }
+    if parts.names() {
+        lines.push(
+            "Jede Umbenennung steht vorher im Journal; „Rückgängig“ benennt zurück.".to_string(),
+        );
+    }
     lines
 }
 
@@ -130,6 +180,7 @@ impl ReplaceConfirm {
         self.state = PreviewState::Running {
             files: 0,
             replacements: 0,
+            names: 0,
         };
         self.focused = false;
     }
@@ -174,6 +225,7 @@ impl ReplaceConfirm {
                         action = ConfirmAction::Preview(text.clone());
                     }
                 });
+                ui_selection_parts(ui);
                 ui.horizontal(|ui| {
                     if ui.button("Weiter …").clicked() {
                         action = ConfirmAction::Preview(text.clone());
@@ -186,11 +238,17 @@ impl ReplaceConfirm {
             PreviewState::Running {
                 files,
                 replacements,
+                names,
             } => {
+                let names = if self.job.effective_parts().names() {
+                    format!(", {} {}", group_thousands(*names), renames_word(*names))
+                } else {
+                    String::new()
+                };
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(format!(
-                        "Vorschau läuft: {} {} in {} {} …",
+                        "Vorschau läuft: {} {} in {} {}{names} …",
                         group_thousands(*replacements),
                         places_word(*replacements),
                         group_thousands(*files),
@@ -222,8 +280,12 @@ impl ReplaceConfirm {
 
     fn ui_ready(&mut self, ui: &mut egui::Ui, totals: &PreviewTotals) -> ConfirmAction {
         let mut action = ConfirmAction::None;
-        if totals.replacements == 0 {
-            ui.label("Keine Stelle zu ersetzen.");
+        if totals.nothing() {
+            ui.label(if self.job.effective_parts().names() {
+                "Keine Stelle und kein Name zu ersetzen."
+            } else {
+                "Keine Stelle zu ersetzen."
+            });
         } else {
             for (index, line) in confirm_lines(&self.job, totals).iter().enumerate() {
                 if index == 1 {
@@ -241,6 +303,23 @@ impl ReplaceConfirm {
             ))
             .color(crate::app::theme::muted(ui)),
         );
+        if !totals.renames.is_empty() {
+            egui::CollapsingHeader::new(format!(
+                "Umbenennungen ({})",
+                group_thousands(totals.renames.len() as u64)
+            ))
+            .id_salt("replace_confirm_renames")
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("replace_confirm_renames_list")
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for entry in &totals.renames {
+                            ui.label(entry.label(&self.job.root));
+                        }
+                    });
+            });
+        }
         if !totals.skipped.is_empty() {
             egui::CollapsingHeader::new(format!(
                 "Übersprungen ({})",
@@ -259,7 +338,7 @@ impl ReplaceConfirm {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            if totals.replacements == 0 {
+            if totals.nothing() {
                 if ui.button("Schließen").clicked() {
                     action = ConfirmAction::Cancel;
                 }
@@ -290,4 +369,32 @@ impl ReplaceConfirm {
         });
         action
     }
+}
+
+/// The parts of a selection from the results panel: only content; the
+/// switches for names are shown off and locked, with the reason beside.
+fn ui_selection_parts(ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        let (mut content, mut files, mut folders) = (true, false, false);
+        ui.add_enabled(false, egui::Checkbox::new(&mut content, "Inhalte ersetzen"));
+        ui.add_enabled(
+            false,
+            egui::Checkbox::new(&mut files, "Dateinamen ersetzen"),
+        )
+        .on_disabled_hover_text(NAMES_ONLY_ALL);
+        ui.add_enabled(
+            false,
+            egui::Checkbox::new(&mut folders, "Ordnernamen ersetzen"),
+        )
+        .on_disabled_hover_text(NAMES_ONLY_ALL);
+    });
+    let muted = crate::app::theme::muted(ui);
+    ui.label(RichText::new(NAMES_ONLY_ALL).color(muted));
+    ui.label(
+        RichText::new(
+            "Ausgewählte Treffer ersetzen nur Inhalte; für Namen „In Dateien ersetzen“ im \
+             Dialog „In Dateien suchen“ nutzen.",
+        )
+        .color(muted),
+    );
 }

@@ -2,13 +2,18 @@
 //! docs/plaene/2026-11-28-ersetzen-masken-shell, part C „Auswahl“): which
 //! hits a replacement takes (the selected rows, or all that remain after
 //! „Aus dem Ergebnis entfernen“, as VS Code's „Replace“/„Dismiss“), the
-//! record of a finished run with its totals and its „Rückgängig“ state.
+//! record of a finished run with its totals, its renames (plan
+//! docs/plaene/2026-11-29-namen-sperre-mcp, D2) and its „Rückgängig“ state.
 //! Free of `egui`.
 use crate::agent_proto::ContentQuery;
 use crate::app::content_search_results::{
     files_word, group_thousands, RecordState, Row, RowKind, SearchRecord, SearchResults,
 };
 use crate::app::text_tools::TextPlace;
+
+#[path = "content_replace_names.rs"]
+mod names;
+pub(in crate::app) use names::{remap, renames_word, RenamedEntry, ReplaceParts};
 
 /// One hit line a replacement takes, with what the search saw of its file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,9 +49,19 @@ pub(in crate::app) struct ReplaceJob {
     pub(in crate::app) selection: JobSelection,
     /// The search record the hits come from.
     pub(in crate::app) source: Option<u64>,
+    /// Content and names; names count only with `JobSelection::All`.
+    pub(in crate::app) parts: ReplaceParts,
 }
 
 impl ReplaceJob {
+    /// The parts the core is asked for: names only over the whole folder.
+    pub(in crate::app) fn effective_parts(&self) -> ReplaceParts {
+        match self.selection {
+            JobSelection::All => self.parts,
+            JobSelection::Hits(_) => ReplaceParts::default(),
+        }
+    }
+
     /// Stellen the selection names (for a cut line: at least one).
     pub(in crate::app) fn chosen_count(&self) -> Option<u64> {
         match &self.selection {
@@ -67,8 +82,8 @@ pub(in crate::app) enum UndoState {
     Available(String),
     Running,
     Done,
-    /// Restored, except these many files changed since the run (they are
-    /// listed with the skipped files).
+    /// Restored, except these many files or names changed since the run
+    /// (they are listed with the skipped files).
     Partly(u64),
     Failed(String),
 }
@@ -86,9 +101,15 @@ pub(in crate::app) struct ReplaceInfo {
     pub(in crate::app) undo: UndoState,
     /// The search record the hits came from.
     pub(in crate::app) source: Option<u64>,
+    /// What the run replaces.
+    pub(in crate::app) parts: ReplaceParts,
+    /// Renames so far, in the order the core made them.
+    pub(in crate::app) renames: Vec<RenamedEntry>,
+    /// Renames „Rückgängig“ turned back.
+    pub(in crate::app) renames_undone: u64,
 }
 
-fn replacements_word(count: u64) -> &'static str {
+pub(in crate::app) fn replacements_word(count: u64) -> &'static str {
     if count == 1 {
         "Ersetzung"
     } else {
@@ -114,6 +135,16 @@ impl ReplaceInfo {
             group_thousands(files),
             files_word(files)
         );
+        let counts = if self.parts.names() {
+            let names = self.renames.len() as u64;
+            format!(
+                "{counts}, {} {}",
+                group_thousands(names),
+                renames_word(names)
+            )
+        } else {
+            counts
+        };
         let skipped = record.skipped.len() as u64;
         let skipped = format!("{} übersprungen", group_thousands(skipped));
         let searched = group_thousands(self.files_searched.max(record.progress.0));
@@ -128,14 +159,45 @@ impl ReplaceInfo {
         let undo = match &self.undo {
             UndoState::Unavailable | UndoState::Available(_) => String::new(),
             UndoState::Running => " – wird rückgängig gemacht …".to_string(),
-            UndoState::Done => " – rückgängig gemacht".to_string(),
+            UndoState::Done => format!(" – rückgängig gemacht{}", self.undone_names()),
             UndoState::Partly(left) => format!(
-                " – teilweise rückgängig gemacht, {} nicht zurückgesetzt",
+                " – teilweise rückgängig gemacht{}, {} nicht zurückgesetzt",
+                self.undone_names(),
                 group_thousands(*left)
             ),
             UndoState::Failed(error) => format!(" – Rückgängig fehlgeschlagen: {error}"),
         };
         format!("{head} {body} {}{undo}", record.options)
+    }
+
+    /// ` (2 Umbenennungen zurückgenommen)`, empty without any.
+    fn undone_names(&self) -> String {
+        if self.renames_undone == 0 {
+            return String::new();
+        }
+        format!(
+            " ({} {} zurückgenommen)",
+            group_thousands(self.renames_undone),
+            renames_word(self.renames_undone)
+        )
+    }
+
+    /// The label of the rename `index` (for the rows of the result tree).
+    pub(in crate::app) fn rename_label(&self, index: usize, root: &str) -> Option<String> {
+        self.renames.get(index).map(|entry| entry.label(root))
+    }
+
+    /// Where the entry of rename `index` is now: its new path with the
+    /// renames of the folders above it (made after it) applied.
+    pub(in crate::app) fn rename_current(&self, index: usize) -> Option<String> {
+        let entry = self.renames.get(index)?;
+        let mut rel = entry.rel_after.clone();
+        for later in &self.renames[index + 1..] {
+            if let Some(moved) = remap(&rel, &later.rel_before, &later.rel_after) {
+                rel = moved;
+            }
+        }
+        Some(rel)
     }
 }
 
@@ -150,6 +212,9 @@ impl SearchRecord {
             files_searched: 0,
             undo: UndoState::Unavailable,
             source: job.source,
+            parts: job.effective_parts(),
+            renames: Vec::new(),
+            renames_undone: 0,
         });
         record
     }
@@ -228,7 +293,8 @@ impl SearchResults {
                 }
                 RowKind::File(file) => record.selected_hits(file, None, &mut hits),
                 RowKind::Line(file, line) => record.selected_hits(file, Some(line), &mut hits),
-                RowKind::SkippedHeader | RowKind::Skipped(_) => {}
+                // Skipped rows (and any row without hit lines) name no hit.
+                _ => {}
             }
         }
         if hits.is_empty() {
@@ -241,6 +307,7 @@ impl SearchResults {
             replacement: replacement.to_string(),
             selection: JobSelection::Hits(hits),
             source: Some(record.id),
+            parts: ReplaceParts::default(),
         })
     }
 

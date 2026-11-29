@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import app.smartexplorer.android.api.ReplaceApi
 import app.smartexplorer.android.api.ReplaceHistory
 import app.smartexplorer.android.api.ReplaceHistoryEntry
+import app.smartexplorer.android.api.UndoResult
 import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.ui.common.Format
 import kotlinx.coroutines.CoroutineScope
@@ -33,19 +34,36 @@ private fun stateText(state: String) = when (state) {
     else -> "unvollständig (läuft oder abgebrochen)"
 }
 
-/** `12.09.2026 14:03 – „foo“ → „bar“ in /P: 3 Stellen in 2 Dateien, angewendet, 1,5 MB`. */
+/** `12.09.2026 14:03 – „foo“ → „bar“ in /P: 3 Stellen in 2 Dateien, 2 Umbenennungen, angewendet, 1,5 MB`. */
 internal fun historyLine(entry: ReplaceHistoryEntry): String {
     if (entry.state == "unreadable") return "${entry.undoId} – nicht lesbar (anderer Schlüssel oder beschädigt), ${Format.size(entry.bytes)}"
     val places = if (entry.replacements == 1L) "Stelle" else "Stellen"
     val files = if (entry.filesChanged == 1L) "Datei" else "Dateien"
+    val names = when (entry.namesChanged) {
+        0L -> ""
+        1L -> ", 1 Umbenennung"
+        else -> ", ${entry.namesChanged} Umbenennungen"
+    }
     return "${Format.dateTime(entry.createdMs)} – „${entry.pattern}“ → „${entry.replacement}“ in ${entry.location}: " +
-        "${entry.replacements} $places in ${entry.filesChanged} $files, ${stateText(entry.state)}, ${Format.size(entry.bytes)}"
+        "${entry.replacements} $places in ${entry.filesChanged} $files$names, ${stateText(entry.state)}, ${Format.size(entry.bytes)}"
 }
 
 /** `3 Läufe, 4,5 MB insgesamt`. */
 internal fun totalLine(history: ReplaceHistory): String {
     val runs = history.entries.size
     return "$runs ${if (runs == 1) "Lauf" else "Läufe"}, ${Format.size(history.totalBytes)} insgesamt"
+}
+
+/** `Rückgängig: 2 Umbenennungen zurückgenommen, 3 wiederhergestellt, 1 unverändert gelassen.` and the reasons. */
+internal fun undoNotice(result: UndoResult): String {
+    val left = result.skipped.take(20).joinToString("") { "\n${it.rel}: ${it.reason}" }
+    val renames = result.renamesUndone.size
+    val renameText = when (renames) {
+        0 -> ""
+        1 -> "1 Umbenennung zurückgenommen, "
+        else -> "$renames Umbenennungen zurückgenommen, "
+    }
+    return "Rückgängig: $renameText${result.restored.size} wiederhergestellt, ${result.skipped.size} unverändert gelassen.$left"
 }
 
 /** "Rückgängig" makes sense for a run that changed files and is not fully undone. */
@@ -85,8 +103,7 @@ internal class ReplaceHistoryFlow(private val scope: CoroutineScope) {
 
     fun undo(entry: ReplaceHistoryEntry) = act {
         val result = ReplaceApi.undo(entry.undoId)
-        val left = result.skipped.take(20).joinToString("") { "\n${it.rel}: ${it.reason}" }
-        "Rückgängig: ${result.restored.size} wiederhergestellt, ${result.skipped.size} unverändert gelassen.$left"
+        undoNotice(result)
     }
 
     fun discard(entry: ReplaceHistoryEntry) = act {

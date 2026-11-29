@@ -3,14 +3,18 @@
 //! (masked with the active lists), the totals into the job result. With an
 //! active list the previews of a file come from its whole masked old and new
 //! content once the file is reported (`replace_tool_preview.rs`); without
-//! one every record is written as it comes, as before.
+//! one every record is written as it comes, as before. A renamed entry goes
+//! into `renames` (and with `dry_run` also into `previews`), both of its
+//! paths masked as paths with the active lists. The etag of a changed or
+//! renamed file is read on the core's thread when it reports the file,
+//! before a later rename can move it.
 use super::{event_rel, listed, selection, skipped_value, totals, Choice, ReplaceControl};
 use crate::agent_proto::{ReplaceEvent, ReplacePreview, ReplaceRequest};
 use crate::cli::mcp::file_tools::etag;
 use crate::cli::mcp::grep_tool::mask::HitMasker;
 use crate::cli::mcp::jobs::{Job, JobEnd, JobStatus};
 use crate::cli::mcp::targets::{Resolved, Targets};
-use crate::vfs::ReplaceJournal;
+use crate::vfs::{BackendHandle, ReplaceJournal};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -23,15 +27,42 @@ use preview::PreviewMasker;
 const BACKLOG: usize = 1_024;
 
 /// The etag of the changed file `rel` (the root itself for a one-file run).
-fn changed_etag(target: &Resolved, rel: &str) -> Option<String> {
-    let joined = crate::cli::ops::join(&target.path, rel);
-    target
-        .backend
+fn changed_etag(backend: &BackendHandle, root: &str, rel: &str) -> Option<String> {
+    let joined = crate::cli::ops::join(root, rel);
+    backend
         .stat(&joined)
-        .or_else(|_| target.backend.stat(&target.path))
+        .or_else(|_| backend.stat(root))
         .ok()
         .filter(|meta| !meta.is_dir)
         .map(|meta| etag(&meta))
+}
+
+/// The etag of the file an event reports as changed or renamed (none in a
+/// dry run and for a folder). Read on the core's thread, while the file is
+/// still where the event names it.
+fn event_etag(
+    backend: &BackendHandle,
+    root: &str,
+    event: &ReplaceEvent,
+    dry_run: bool,
+) -> Option<String> {
+    match event {
+        _ if dry_run => None,
+        ReplaceEvent::File { rel, .. } => changed_etag(backend, root, rel),
+        ReplaceEvent::Renamed {
+            rel_after,
+            folder: false,
+            ..
+        } => backend
+            .stat(&crate::cli::ops::join(root, rel_after))
+            .ok()
+            .filter(|meta| !meta.is_dir)
+            .map(|meta| etag(&meta)),
+        ReplaceEvent::Renamed { .. }
+        | ReplaceEvent::Skipped { .. }
+        | ReplaceEvent::Progress { .. }
+        | ReplaceEvent::Preview { .. } => None,
+    }
 }
 
 /// A record as its JSON line.
@@ -48,10 +79,24 @@ fn records(
     target: &Resolved,
     masker: Option<&HitMasker>,
     previews: Option<&mut PreviewMasker>,
-    event: &ReplaceEvent,
+    (event, tag): (&ReplaceEvent, Option<String>),
     dry_run: bool,
 ) -> Vec<(&'static str, Vec<u8>)> {
     let mut out = Vec::new();
+    if let ReplaceEvent::Renamed {
+        rel_before,
+        rel_after,
+        folder,
+        replacements,
+    } = event
+    {
+        let rename = Rename {
+            rels: (rel_before, rel_after),
+            folder: *folder,
+            replacements: *replacements,
+        };
+        return rename_records(masker, &rename, tag, dry_run);
+    }
     if let (Some(masker), Some(previews)) = (masker, previews) {
         match event {
             ReplaceEvent::Preview {
@@ -81,18 +126,62 @@ fn records(
             | ReplaceEvent::Renamed { .. } => {}
         }
     }
-    out.extend(record(target, masker, event, dry_run));
+    out.extend(record(masker, event, tag));
+    out
+}
+
+/// One renamed (dry run: to be renamed) entry.
+struct Rename<'a> {
+    /// The path before and after, relative to the root.
+    rels: (&'a str, &'a str),
+    folder: bool,
+    replacements: u64,
+}
+
+/// The lines of one rename: its `renames` record (with the etag of a renamed
+/// file) and, in a dry run, its `previews` record; both paths masked as
+/// paths with `masker`'s lists.
+fn rename_records(
+    masker: Option<&HitMasker>,
+    rename: &Rename<'_>,
+    tag: Option<String>,
+    dry_run: bool,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let path = |rel: &str| match masker {
+        Some(masker) => masker.set().mask_path(rel),
+        None => rel.to_string(),
+    };
+    let (before, after) = (path(rename.rels.0), path(rename.rels.1));
+    let mut value = json!({
+        "rel_before": before,
+        "rel_after": after,
+        "folder": rename.folder,
+        "replacements": rename.replacements,
+    });
+    if let (Some(tag), Value::Object(fields)) = (tag, &mut value) {
+        fields.insert("etag".into(), json!(tag));
+    }
+    let mut out = vec![("renames", json_line(&value))];
+    if dry_run {
+        let preview = json!({
+            "rel": before,
+            "rename": true,
+            "folder": rename.folder,
+            "before": before,
+            "after": after,
+        });
+        out.push(("previews", json_line(&preview)));
+    }
     out
 }
 
 /// The JSON line of one event for its stream, its path masked with
-/// `masker`; a preview only without an active list (else `records` holds
-/// it).
+/// `masker` and a changed file with its etag `tag`; a preview only without
+/// an active list (else `records` holds it).
 fn record(
-    target: &Resolved,
     masker: Option<&HitMasker>,
     event: &ReplaceEvent,
-    dry_run: bool,
+    tag: Option<String>,
 ) -> Option<(&'static str, Vec<u8>)> {
     let path = |rel: &str| match masker {
         Some(masker) => masker.set().mask_path(rel),
@@ -111,11 +200,8 @@ fn record(
                 "size_before": size_before,
                 "size_after": size_after,
             });
-            if !dry_run {
-                if let (Some(tag), Value::Object(fields)) = (changed_etag(target, rel), &mut value)
-                {
-                    fields.insert("etag".into(), json!(tag));
-                }
+            if let (Some(tag), Value::Object(fields)) = (tag, &mut value) {
+                fields.insert("etag".into(), json!(tag));
             }
             ("changes", value)
         }
@@ -168,14 +254,17 @@ pub(super) fn replace(
     });
     let mut skipped = Vec::new();
     let mut write_error = None;
-    let (tx, rx) = crossbeam_channel::bounded::<ReplaceEvent>(BACKLOG);
+    let (tx, rx) = crossbeam_channel::bounded::<(ReplaceEvent, Option<String>)>(BACKLOG);
     let backend = target.backend.clone();
     let (root, location) = (target.path.clone(), target.spec.clone());
     let cancel = control.cancel.clone();
     let outcome = std::thread::scope(|scope| {
         let request = &request;
         let worker = scope.spawn(move || {
-            let emit = |event| tx.send(event).is_ok();
+            let emit = |event: ReplaceEvent| {
+                let tag = event_etag(&backend, &root, &event, request.dry_run);
+                tx.send((event, tag)).is_ok()
+            };
             match journal {
                 Some(journal) => crate::vfs::content_replace_with(
                     journal, &*backend, &root, request, &location, &emit, &cancel,
@@ -185,7 +274,7 @@ pub(super) fn replace(
                 ),
             }
         });
-        for event in rx.iter() {
+        for (event, tag) in rx.iter() {
             if let ReplaceEvent::Progress {
                 files_searched,
                 files_changed,
@@ -208,7 +297,7 @@ pub(super) fn replace(
                     target,
                     masker.as_ref(),
                     previews.as_mut(),
-                    &event,
+                    (&event, tag),
                     request.dry_run,
                 );
                 write_error = append_all(job, lines, control);

@@ -226,7 +226,7 @@ fn replace_preview_task_without_a_list_previews_pass_as_before() {
         after: "Client Geheim".into(),
         truncated: false,
     };
-    let lines = super::super::records(&target, None, None, &event, true);
+    let lines = super::super::records(&target, None, None, (&event, None), true);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].0, "previews");
     let expected = json!({

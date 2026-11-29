@@ -662,10 +662,16 @@ Quelle: `native/crates/mobile/src/mobile/os/shared/content_search.rs`; Kotlin `a
 `docs/plaene/2026-11-28-ersetzen-masken-shell/plan.md`, Teil C). Gesucht wird wie bei `search.content.start` dort, wo die
 Dateien liegen; geschrieben wird jede Datei über das Backend des Ortes (Stufe neben dem Ziel, vorher geprüft, dass die
 Datei unverändert ist). Vor dem Überschreiben legt der Kern eine verschlüsselte Kopie des Originals im Ersetzungsjournal
-an; scheitert sie, bleibt die Datei unverändert und kommt als `skipped`.
+an; scheitert sie, bleibt die Datei unverändert und kommt als `skipped`. Namen von Dateien und Ordnern (Plan
+`docs/plaene/2026-11-29-namen-sperre-mcp/plan.md`, D2): ein Lauf ersetzt zuerst die Inhalte (jede geschriebene Datei wird
+neu gelesen und verglichen), dann die Namen; der Baum wird mit denselben Filtern wie die Suche gelesen, Dateien ohne
+Inhaltsprüfung (auch binäre), umbenannt wird tiefste zuerst, danach wird der Elternordner neu gelistet; der Wurzelordner
+behält seinen Namen. Jede Umbenennung wird vorher im Journal vermerkt.
 
 - `search.content.replace.start {location, <Felder von search.content.start>, replacement:String,
-  selection:"all|hits|files"="all", hits:[Hit], files:[String], dryRun=false}` → `{taskId}`. `replacement` ist Pflicht
+  selection:"all|hits|files"="all", hits:[Hit], files:[String], dryRun=false, content=true, fileNames=false,
+  folderNames=false}` → `{taskId}` (auch `file_names`, `folder_names`, `dry_run`). `content` ersetzt die Inhalte,
+  `fileNames` die Namen der Dateien, `folderNames` die Namen der Ordner; Namen nur mit `selection="all"`. `replacement` ist Pflicht
   (leer löscht die Treffer) und wird im Modus der Suche gelesen wie in Notepad++: Normal wörtlich, Erweitert mit den
   Escapes des Suchtexts, Regex mit der Boost-Formatsyntax (`$0`/`$&`, `$1`/`${1}`, `$+{name}`, `\U…\E`, `\L`, `\u`, `\l`,
   Bedingungen `?1ja:nein`). `all`: jeder Treffer unter dem Ordner (neuer Durchlauf); `hits`: nur diese Trefferzeilen einer
@@ -676,25 +682,35 @@ an; scheitert sie, bleibt die Datei unverändert und kommt als `skipped`.
     `mtimeMs`, wird sie mit Grund „seit der Suche geändert“ übersprungen.
   - Sofort `invalid`, ohne Task: fehlendes `replacement`, Ersatztext, den der Modus nicht lesen kann, leeres oder
     ungültiges Muster, unbekannte Auswahl, `hits`/`files` leer, `rel` absolut, mit `\`, `.` oder `..`, Zeile 0,
-    `trash://`. Task-Art `contentReplace`, Titel „Ersetzen in Dateien: …“ (`dryRun`: „Vorschau Ersetzen: …“);
+    `trash://`, `content`, `fileNames` und `folderNames` alle `false`, `fileNames`/`folderNames` mit `selection`
+    `hits` oder `files`. Task-Art `contentReplace`, Titel „Ersetzen in Dateien: …“ (`dryRun`: „Vorschau Ersetzen: …“);
     Fortschritt `doneItems` = durchsuchte Dateien, `totalItems` = Ersetzungen. Ein Tresorort macht die Aufgabe privat.
-- `search.content.replace.poll {taskId, since:Long=0}` → `{events:[Event], next:Long, files, replacements, done:Boolean,
+- `search.content.replace.poll {taskId, since:Long=0}` → `{events:[Event], next:Long, files, replacements, namesChanged,
+  done:Boolean,
   canceled:Boolean, error:String?, summary:Summary?}`; Freigabe, Höchstzahl (2000) und Warten (4096) wie bei
   `search.content.poll`.
   - `Event` `{type:"file", rel, location, replacements:Long}` – eine geänderte (bei `dryRun`: zu ändernde) Datei.
   - `Event` `{type:"skipped", rel, location, reason:String, reasonKey}` – unverändert gelassen; `reason` ist der deutsche
     Grund des Kerns, `reasonKey` einer von `binary|read_only|too_large|unreadable|unlistable_folder|changed|not_ansi|
-    not_regular|backup_failed|journal_full|write_failed`; `journal_full`: der freie Platz des Journal-Datenträgers reicht
+    not_regular|backup_failed|journal_full|write_failed|name_invalid|name_exists|name_collision|rename_unsupported|
+    rename_failed|verify_failed`; die Namensgründe betreffen Dateien und Ordner, `verify_failed` auch eine Datei, deren
+    neu gelesener Inhalt vom geschriebenen abweicht; `journal_full`: der freie Platz des Journal-Datenträgers reicht
     für die Sicherung samt Reserve (5 %, höchstens 500 MiB) nicht, die Datei bleibt unverändert.
-  - `Summary` `{filesSearched, filesChanged, replacements, skipped, undoId:String?, canceled:Boolean}`; `undoId` fehlt bei
+  - `Event` `{type:"renamed", location, relBefore, relAfter, folder:Boolean, replacements:Long}` – eine umbenannte (bei
+    `dryRun`: umzubenennende) Datei oder ein Ordner; die Pfade relativ zum Ordner, wie sie bei der Umbenennung waren
+    (tiefere Einträge kommen zuerst, ihre Ordner tragen dann noch die alten Namen); `location` ist der Ort von
+    `relAfter` zu diesem Zeitpunkt. `namesChanged` zählt die bisher gemeldeten Umbenennungen.
+  - `Summary` `{filesSearched, filesChanged, replacements, skipped, namesChanged, undoId:String?, canceled:Boolean}`; `undoId` fehlt bei
     `dryRun` und wenn nichts geändert wurde.
 - `search.content.replace.cancel {taskId}` → `{}`: der Lauf endet nach der aktuellen Datei; die Antwort von `poll` trägt
   `canceled=true` und die Summen samt `undoId` der bis dahin geschriebenen Dateien; die Aufgabe endet als `canceled`.
-- `search.content.replace.undo {undoId}` → `{restored:[rel], skipped:[{rel, reason}]}` (synchron): stellt die Originale
+- `search.content.replace.undo {undoId}` → `{restored:[rel], renamesUndone:[{relAfter, relBefore}], skipped:[{rel,
+  reason}]}` (synchron): nimmt zuerst die Umbenennungen in umgekehrter Reihenfolge zurück (nur wenn der neue Pfad noch da
+  und der alte frei ist; `renamesUndone` in der Reihenfolge des Zurücknehmens), stellt dann die Originale
   des Laufs über das Backend des aufgezeichneten Ortes wieder her; eine seitdem geänderte Datei bleibt, wie sie ist, und
   steht mit Grund in `skipped`. Fehlende `undoId` → `invalid`.
 - `search.content.replace.history {}` → `{entries:[{undoId, createdMs, location, root, pattern, replacement,
-  mode:"normal|extended|regex", filesChanged, replacements, state:"running|applied|partly_undone|undone|unreadable",
+  mode:"normal|extended|regex", filesChanged, replacements, namesChanged, state:"running|applied|partly_undone|undone|unreadable",
   bytes:Long}], totalBytes:Long}`, neueste zuerst; `bytes` ist der Platz des Laufs im Journal, `totalBytes` der des ganzen
   Journals; `unreadable`: das Protokoll des Laufs ist nicht lesbar, er lässt sich nur verwerfen.
 - `search.content.replace.discard {undoId}` → `{undoId, bytes}` (synchron): löscht den Lauf mit seinen Sicherungen;

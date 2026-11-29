@@ -7,6 +7,9 @@
 //! task thread and its events wait in the session until `poll` fetches them.
 //! `undo` restores a run from the journal, `history` lists the journal with
 //! the size of each run and the total, `discard` deletes one run.
+//! `content`, `fileNames` and `folderNames` choose what a run replaces (plan
+//! docs/plaene/2026-11-29-namen-sperre-mcp, D2): the content first, then the
+//! names, deepest first; names only with every match (`selection` `all`).
 use super::super::args::{opt_str, str_arg, u64_or};
 use super::super::crumbs;
 use super::super::error::ApiError;
@@ -16,7 +19,9 @@ use super::super::runtime::{lock, Runtime, TaskCtx};
 use super::super::text_json::byte_at_utf16;
 use super::super::text_view::pick_bool;
 use super::parse_query;
-use crate::agent_proto::{HitRef, ReplaceEvent, ReplaceRequest, ReplaceSelection, ReplaceSummary};
+use crate::agent_proto::{
+    HitRef, ReplaceEvent, ReplaceRequest, ReplaceSelection, ReplaceSummary, ReplaceTargets,
+};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -72,6 +77,7 @@ struct ReplaceData {
     first: u64,
     files: u64,
     replacements: u64,
+    names_changed: u64,
     summary: Option<ReplaceSummary>,
     error: Option<String>,
     canceled: bool,
@@ -109,6 +115,7 @@ impl ReplaceSession {
             Ok(summary) => {
                 data.files = summary.files_searched;
                 data.replacements = summary.replacements;
+                data.names_changed = summary.names_changed;
                 data.canceled = summary.canceled;
                 data.summary = Some(summary.clone());
             }
@@ -142,6 +149,7 @@ impl ReplaceSession {
             "next": next,
             "files": data.files,
             "replacements": data.replacements,
+            "namesChanged": data.names_changed,
             "done": data.done && all_fetched,
             "canceled": data.canceled,
             "error": data.error,
@@ -264,6 +272,21 @@ pub(crate) fn parse_request(args: &Value) -> Result<ReplaceRequest, ApiError> {
         }
         other => return Err(ApiError::invalid(format!("Unbekannte Auswahl: {other}"))),
     };
+    let targets = ReplaceTargets {
+        content: pick_bool(args, "content", "content", true),
+        file_names: pick_bool(args, "fileNames", "file_names", false),
+        folder_names: pick_bool(args, "folderNames", "folder_names", false),
+    };
+    if !targets.content && !targets.names() {
+        return Err(ApiError::invalid(
+            "Nichts zu ersetzen: Inhalte, Dateinamen oder Ordnernamen wählen",
+        ));
+    }
+    if targets.names() && selection != ReplaceSelection::All {
+        return Err(ApiError::invalid(
+            "Datei- und Ordnernamen werden nur beim Ersetzen aller Treffer geändert, nicht bei ausgewählten Treffern oder Dateien",
+        ));
+    }
     // A replacement text the mode cannot read fails here, before any task.
     crate::agent_proto::ReplaceProgram::new(&query, &replacement).map_err(ApiError::invalid)?;
     Ok(ReplaceRequest {
@@ -271,7 +294,7 @@ pub(crate) fn parse_request(args: &Value) -> Result<ReplaceRequest, ApiError> {
         replacement,
         selection,
         dry_run: pick_bool(args, "dryRun", "dry_run", false),
-        targets: Default::default(),
+        targets,
     })
 }
 
@@ -341,10 +364,14 @@ fn run(
     match replaced {
         Ok(summary) => {
             ctx.progress(0, 0, summary.files_searched, summary.replacements);
-            ctx.message(&format!(
+            let mut text = format!(
                 "{} Ersetzungen in {} von {} Dateien",
                 summary.replacements, summary.files_changed, summary.files_searched
-            ));
+            );
+            if summary.names_changed > 0 {
+                text.push_str(&format!(", {} Namen geändert", summary.names_changed));
+            }
+            ctx.message(&text);
             Ok(summary)
         }
         Err(_) if ctx.cancelled() => Err(ApiError::canceled()),
@@ -388,6 +415,9 @@ fn collect(
             ctx.progress(0, 0, files_searched, replacements);
             continue;
         }
+        if matches!(event, ReplaceEvent::Renamed { .. }) {
+            lock(&session.data).names_changed += 1;
+        }
         if let Some(value) = event_json(&session.base, event) {
             if !session.push(value, cancel) {
                 return;
@@ -423,9 +453,22 @@ pub(crate) fn event_json(base: &Loc, event: ReplaceEvent) -> Option<Value> {
             "reason": reason.message(),
             "reasonKey": reason.key(),
         }),
-        ReplaceEvent::Progress { .. }
-        | ReplaceEvent::Preview { .. }
-        | ReplaceEvent::Renamed { .. } => return None,
+        // The paths as they were at the rename: deeper entries come first,
+        // so an entry's folders still have their old names then.
+        ReplaceEvent::Renamed {
+            rel_before,
+            rel_after,
+            folder,
+            replacements,
+        } => json!({
+            "type": "renamed",
+            "location": location_of(base, &rel_after),
+            "relBefore": rel_before,
+            "relAfter": rel_after,
+            "folder": folder,
+            "replacements": replacements,
+        }),
+        ReplaceEvent::Progress { .. } | ReplaceEvent::Preview { .. } => return None,
     })
 }
 
@@ -435,6 +478,7 @@ pub(crate) fn summary_json(summary: &ReplaceSummary) -> Value {
         "filesChanged": summary.files_changed,
         "replacements": summary.replacements,
         "skipped": summary.skipped,
+        "namesChanged": summary.names_changed,
         "undoId": summary.undo_id,
         "canceled": summary.canceled,
     })

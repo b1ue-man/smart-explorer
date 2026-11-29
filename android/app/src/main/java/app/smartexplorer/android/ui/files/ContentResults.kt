@@ -191,6 +191,12 @@ internal class ContentResults(val query: ContentSearchQuery, val location: Strin
         rels.forEach(::dropFile)
     }
 
+    /** Files below renamed folders (their paths as the search named them) leave the result too. */
+    fun dropBelow(folders: Collection<String>) {
+        if (folders.isEmpty()) return
+        order.filter { rel -> folders.any { rel.startsWith("$it/") } }.forEach(::dropFile)
+    }
+
     private fun dropFile(rel: String) {
         order.remove(rel)
         lines.remove(rel)

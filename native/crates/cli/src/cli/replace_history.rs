@@ -1,12 +1,17 @@
 //! The journal actions of `se replace`: `--history` lists the runs, newest
 //! first, each with the bytes it takes, and the journal's total; `--undo`
-//! restores the files of a run that are unchanged since; `--discard`
-//! deletes one run with its encrypted originals and names the bytes freed.
+//! restores the files of a run that are unchanged since and turns its
+//! renames back (newest first, only where the new name is still there and
+//! the old one free); `--discard` deletes one run with its encrypted
+//! originals and names the bytes freed.
 //!
-//! Text output: one line per run (`id`, state, places and files, pattern and
-//! replacement, place, size), the total on standard error. `--json`: one
-//! object per run with `bytes`, then `{"summary": true, "runs", "total_bytes"}`;
-//! `--discard --json` gives `{"discarded", "bytes"}`.
+//! Text output: one line per run (`id`, state, places and files with the
+//! renamed names, pattern and replacement, place, size), the total on
+//! standard error; `--undo` prints `rel_after -> rel_before: zurückbenannt`
+//! per rename turned back. `--json`: one object per run with `bytes` and
+//! `names_changed`, then `{"summary": true, "runs", "total_bytes"}`;
+//! `--undo --json` gives `{"rel_before", "rel_after", "rename_undone": true}`
+//! per rename turned back; `--discard --json` gives `{"discarded", "bytes"}`.
 use super::super::grep::clean;
 use super::super::target;
 use super::{counted, with_journal, Io, ReplaceArgs};
@@ -14,7 +19,7 @@ use crate::agent_proto::ReplaceSkip;
 use crate::share::OperationOrigin;
 use crate::vfs::{BackendHandle, ReplaceJournal};
 use serde_json::json;
-use std::io::{self, Write};
+use std::io;
 
 pub(super) fn history(args: &ReplaceArgs, io: &mut Io<'_>) -> Result<i32, String> {
     let (runs, total) = with_journal(io, |journal| {
@@ -34,16 +39,18 @@ pub(super) fn history(args: &ReplaceArgs, io: &mut Io<'_>) -> Result<i32, String
                 "mode": run.mode.key(),
                 "files_changed": run.files_changed,
                 "replacements": run.replacements,
+                "names_changed": run.names_changed,
                 "bytes": run.bytes,
             })
             .to_string()
         } else {
             format!(
-                "{}\t{}\t{} in {}\t„{}“ → „{}“\t{}\t{}",
+                "{}\t{}\t{} in {}, {} umbenannt\t„{}“ → „{}“\t{}\t{}",
                 run.id,
                 run.state.key(),
                 counted(run.replacements, "Stelle", "Stellen"),
                 counted(run.files_changed, "Datei", "Dateien"),
+                counted(run.names_changed, "Name", "Namen"),
                 clean(&run.pattern),
                 clean(&run.replacement),
                 run.location,
@@ -89,6 +96,19 @@ pub(super) fn undo(args: &ReplaceArgs, id: &str, io: &mut Io<'_>) -> Result<i32,
         Ok(backend)
     };
     let undone = with_journal(io, |journal| journal.undo(id, &resolve))?;
+    for (after, before) in &undone.renames_undone {
+        let _ = if args.json {
+            let value = json!({ "rel_before": before, "rel_after": after, "rename_undone": true });
+            writeln!(io.out, "{value}")
+        } else {
+            writeln!(
+                io.out,
+                "{} -> {}: zurückbenannt",
+                clean(after),
+                clean(before)
+            )
+        };
+    }
     let restored = undone.restored.iter().map(|rel| (rel, None));
     let skipped = undone.skipped.iter().map(|(rel, why)| (rel, Some(why)));
     for (rel, why) in restored.chain(skipped) {
@@ -101,8 +121,9 @@ pub(super) fn undo(args: &ReplaceArgs, id: &str, io: &mut Io<'_>) -> Result<i32,
     }
     let _ = writeln!(
         io.err,
-        "Rückgängig {id}: {} wiederhergestellt, {} unverändert gelassen",
+        "Rückgängig {id}: {} wiederhergestellt, {} zurückbenannt, {} unverändert gelassen",
         undone.restored.len(),
+        counted(undone.renames_undone.len() as u64, "Name", "Namen"),
         undone.skipped.len()
     );
     Ok(if undone.skipped.is_empty() { 0 } else { 1 })

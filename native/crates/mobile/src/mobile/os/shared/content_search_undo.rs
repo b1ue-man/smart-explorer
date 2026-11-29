@@ -22,7 +22,8 @@ fn resolve(rt: &Runtime, location: &str) -> io::Result<crate::vfs::BackendHandle
 }
 
 /// Restores the run `undoId`; returns once every file is handled: the
-/// restored files and those left (changed since the run), with the reason.
+/// renames turned back (first, newest first), the restored files and those
+/// left (changed since the run), with the reason.
 pub(crate) fn undo(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let id = str_arg(args, "undoId")?;
     let journal = ReplaceJournal::open_default().map_err(ApiError::from)?;
@@ -35,7 +36,17 @@ pub(crate) fn undo(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         .iter()
         .map(|(rel, reason)| json!({ "rel": rel, "reason": reason }))
         .collect();
-    Ok(json!({ "restored": summary.restored, "skipped": skipped }))
+    // (path after the rename, path before it), in the order turned back.
+    let renames: Vec<Value> = summary
+        .renames_undone
+        .iter()
+        .map(|(after, before)| json!({ "relAfter": after, "relBefore": before }))
+        .collect();
+    Ok(json!({
+        "restored": summary.restored,
+        "renamesUndone": renames,
+        "skipped": skipped,
+    }))
 }
 
 /// The runs of the journal, newest first.
@@ -56,6 +67,7 @@ pub(crate) fn history() -> Result<Value, ApiError> {
                 "mode": entry.mode.key(),
                 "filesChanged": entry.files_changed,
                 "replacements": entry.replacements,
+                "namesChanged": entry.names_changed,
                 "state": entry.state.key(),
                 "bytes": entry.bytes,
             })

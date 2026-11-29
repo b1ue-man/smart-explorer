@@ -6,7 +6,9 @@
 //! „Verwerfen“ (the run and its backups are deleted). Reading and changing
 //! the journal run on background threads. A run of this computer restores
 //! through a local backend; a run of a remote place only while this window
-//! is connected to that place.
+//! is connected to that place. A run with renames (plan
+//! docs/plaene/2026-11-29-namen-sperre-mcp, D2) names their number, and
+//! „Rückgängig“ reports the renames it turned back.
 use crossbeam_channel::TryRecvError;
 
 use crate::agent_proto::ReplaceSkip;
@@ -48,7 +50,8 @@ pub(in crate::app) struct ReplaceHistory {
 }
 
 /// `2026-11-28 14:03 – „foo“ → „bar“: 3 Stellen in 2 Dateien, angewendet,
-/// 1,2 MiB` (the state in German).
+/// 1,2 MiB` (the state in German); a run with renames adds `, 2
+/// Umbenennungen` after the files.
 pub(in crate::app) fn history_line(run: &ReplaceRun) -> String {
     if run.state == ReplaceRunState::Unreadable {
         return format!(
@@ -62,8 +65,17 @@ pub(in crate::app) fn history_line(run: &ReplaceRun) -> String {
     } else {
         "Stellen"
     };
+    let names = if run.names_changed == 0 {
+        String::new()
+    } else {
+        format!(
+            ", {} {}",
+            group_thousands(run.names_changed),
+            renames_word(run.names_changed)
+        )
+    };
     format!(
-        "{} – „{}“ → „{}“ in {}: {} {places} in {} {}, {}, {}",
+        "{} – „{}“ → „{}“ in {}: {} {places} in {} {}{names}, {}, {}",
         format_date(run.created_ms),
         run.pattern,
         run.replacement,
@@ -74,6 +86,37 @@ pub(in crate::app) fn history_line(run: &ReplaceRun) -> String {
         state_text(run.state),
         ReplaceSkip::size_text(run.bytes)
     )
+}
+
+fn renames_word(count: u64) -> &'static str {
+    crate::app::text_tools::content_replace_results::renames_word(count)
+}
+
+/// The notice after „Rückgängig“ of the run `id`: restored files, renames
+/// turned back (each `neu → alt`), and what it left with the reason (at
+/// most 20 lines each).
+pub(in crate::app) fn undo_text(id: &str, summary: &crate::vfs::UndoSummary) -> String {
+    let renamed = if summary.renames_undone.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {} {} zurückgenommen,",
+            summary.renames_undone.len(),
+            renames_word(summary.renames_undone.len() as u64)
+        )
+    };
+    let mut text = format!(
+        "Rückgängig {id}: {} wiederhergestellt,{renamed} {} unverändert gelassen.",
+        summary.restored.len(),
+        summary.skipped.len()
+    );
+    for (after, before) in summary.renames_undone.iter().take(20) {
+        text.push_str(&format!("\n{after} → {before}"));
+    }
+    for (rel, reason) in summary.skipped.iter().take(20) {
+        text.push_str(&format!("\n{rel} – {reason}"));
+    }
+    text
 }
 
 fn group_thousands(value: u64) -> String {
@@ -231,15 +274,7 @@ impl ReplaceHistory {
                     let summary = ReplaceJournal::open_default()
                         .and_then(|journal| journal.undo(&id, &resolve))
                         .map_err(|error| format!("Rückgängig {id}: {error}"))?;
-                    let mut text = format!(
-                        "Rückgängig {id}: {} wiederhergestellt, {} unverändert gelassen.",
-                        summary.restored.len(),
-                        summary.skipped.len()
-                    );
-                    for (rel, reason) in summary.skipped.iter().take(20) {
-                        text.push_str(&format!("\n{rel} – {reason}"));
-                    }
-                    Ok(text)
+                    Ok(undo_text(&id, &summary))
                 }));
             }
         }

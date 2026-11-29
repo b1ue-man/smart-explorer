@@ -169,3 +169,136 @@ fn replace_rest_task_cli_history_names_sizes_and_discards_one_run() {
     assert_eq!(out.lines().count(), 2, "{out}");
     assert_eq!(call(&journal, &["--discard", &id]).0, 2);
 }
+
+/// `--names files|folders|both` chooses the names, `--names-only` turns the
+/// contents off and needs `--names`; without them only the contents.
+#[test]
+fn replace_names_task_cli_parses_names_and_names_only() {
+    let targets = |args: &[&str]| parse(args).map(|args| args.targets());
+    let plain = targets(&["/srv", "a", "b"]).unwrap();
+    assert!(plain.content && !plain.names());
+    let both = targets(&["/srv", "a", "b", "--names", "both"]).unwrap();
+    assert!(both.content && both.file_names && both.folder_names);
+    let files = targets(&["/srv", "a", "b", "--names", "files", "--names-only"]).unwrap();
+    assert!(!files.content && files.file_names && !files.folder_names);
+    let folders = targets(&["/srv", "a", "b", "--names", "folders"]).unwrap();
+    assert!(!folders.file_names && folders.folder_names);
+    assert!(parse(&["/srv", "a", "b", "--names-only"]).is_err());
+    assert!(parse(&["/srv", "a", "b", "--names", "all"]).is_err());
+}
+
+/// Names on a local folder: the question names the renames; a dry run prints
+/// `rel_before -> rel_after` after the contents and renames nothing; a
+/// names-only run renames the folder, exits 0 without replaced places,
+/// gives `renamed` objects and `names_changed` with `--json`; the history
+/// counts the renames and `--undo` turns them back.
+#[test]
+fn replace_names_task_cli_output_question_history_and_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join("alt-ordner")).unwrap();
+    let file = tree.join("alt-ordner").join("alt.txt");
+    std::fs::write(&file, "alt\n").unwrap();
+    let root = tree.to_string_lossy().into_owned();
+    let journal = ReplaceJournal::open_at(dir.path().join("journal"), [5u8; 32]);
+
+    let args = parse(&[&root, "alt", "neu", "--names", "files"]).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut input: &[u8] = b"\n";
+    let mut io = Io {
+        out: &mut out,
+        err: &mut err,
+        input: &mut input,
+        terminal: true,
+        journal: Some(&journal),
+    };
+    assert_eq!(
+        run_with(&args, &mut io, &Arc::new(AtomicBool::new(false))),
+        1
+    );
+    let err = String::from_utf8(err).unwrap();
+    assert!(
+        err.contains("1 Stelle in 1 Datei, außerdem 1 Dateiname umbenennen. Ersetzen? [j/N]"),
+        "{err}"
+    );
+
+    let (code, out, err) = call(
+        &journal,
+        &[&root, "alt", "neu", "--names", "both", "--dry-run"],
+    );
+    assert_eq!(code, 0, "{err}");
+    let content = out.find("alt-ordner/alt.txt: 1").expect("the content line");
+    let file_rename = out
+        .find("alt-ordner/alt.txt -> alt-ordner/neu.txt\n")
+        .expect("the file rename");
+    let folder_rename = out
+        .find("alt-ordner -> neu-ordner\n")
+        .expect("the folder rename");
+    assert!(
+        content < file_rename && file_rename < folder_rename,
+        "{out}"
+    );
+    assert!(
+        err.contains("2 Datei- und Ordnernamen umzubenennen"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "alt\n");
+
+    let (code, out, err) = call(
+        &journal,
+        &[
+            &root,
+            "alt",
+            "neu",
+            "--names",
+            "folders",
+            "--names-only",
+            "--yes",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<serde_json::Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert_eq!(
+        (
+            lines[0]["renamed"].as_bool(),
+            lines[0]["rel_before"].as_str(),
+            lines[0]["rel_after"].as_str(),
+            lines[0]["folder"].as_bool(),
+            lines[0]["replacements"].as_u64()
+        ),
+        (
+            Some(true),
+            Some("alt-ordner"),
+            Some("neu-ordner"),
+            Some(true),
+            Some(1)
+        )
+    );
+    assert_eq!(
+        (
+            lines[1]["names_changed"].as_u64(),
+            lines[1]["replacements"].as_u64()
+        ),
+        (Some(1), Some(0))
+    );
+    assert!(err.contains("1 Ordnername umbenannt"), "{err}");
+    let moved = tree.join("neu-ordner").join("alt.txt");
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "alt\n");
+
+    let (_, out, _) = call(&journal, &["--history", "--json"]);
+    let run: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(run["names_changed"].as_u64(), Some(1), "{out}");
+    let (_, out, _) = call(&journal, &["--history"]);
+    assert!(out.contains("1 Name umbenannt"), "{out}");
+    let id = run["id"].as_str().unwrap().to_string();
+    let (code, out, err) = call(&journal, &["--undo", &id]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "neu-ordner -> alt-ordner: zurückbenannt\n");
+    assert!(err.contains("1 Name zurückbenannt"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "alt\n");
+}

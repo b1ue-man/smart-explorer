@@ -15,12 +15,25 @@
 //! Output: per changed file `rel: N` (with `--dry-run` the lines before and
 //! after as `rel:line:-text` / `rel:line:+text`), skipped files with their
 //! reason and the totals on standard error; `--json` gives one object per
-//! line. Exit status: 0 with replacements, 1 without (or answered No), 2 on
-//! an error, 130 after Ctrl+C; `--undo`: 0 when every file has its original
-//! again, 1 when files stayed as they were, 2 on an error.
+//! line. Exit status: 0 with replacements or renamed names, 1 without (or
+//! answered No), 2 on an error, 130 after Ctrl+C; `--undo`: 0 when every
+//! file has its original and every renamed entry its old name again, 1 when
+//! files or names stayed as they were, 2 on an error.
+//!
+//! Names (plan docs/plaene/2026-11-29-namen-sperre-mcp, D2): `--names
+//! files|folders|both` also replaces in the names of the files and folders
+//! the search's filters admit, after the contents (the core writes and reads
+//! back the contents first, then renames deepest first and lists each folder
+//! again); `--names-only` leaves the contents alone. Each rename prints
+//! `rel_before -> rel_after` (with `--dry-run`: the rename that would
+//! happen), `--json` one object with `renamed`, `rel_before`, `rel_after`,
+//! `folder` and `replacements`; the totals and the summary name
+//! `names_changed`.
 use super::grep::{clean, SearchOptions};
 use super::target;
-use crate::agent_proto::{ReplaceEvent, ReplaceRequest, ReplaceSelection, ReplaceSummary};
+use crate::agent_proto::{
+    ReplaceEvent, ReplaceRequest, ReplaceSelection, ReplaceSummary, ReplaceTargets,
+};
 use crate::share::OperationOrigin;
 use crate::vfs::{BackendHandle, ReplaceJournal};
 use serde_json::json;
@@ -59,6 +72,19 @@ pub(super) struct ReplaceArgs {
     yes: bool,
     #[arg(
         long,
+        value_enum,
+        value_name = "WHICH",
+        help = "Also replace in the names of files, folders or both, after the contents (default: no names; the target folder keeps its name)"
+    )]
+    names: Option<NameTargets>,
+    #[arg(
+        long = "names-only",
+        requires = "names",
+        help = "Replace only in the names chosen with --names, not in the contents"
+    )]
+    names_only: bool,
+    #[arg(
+        long,
         value_name = "ID",
         conflicts_with_all = ["history", "discard"],
         help = "Restore the files of an earlier replacement that are unchanged since"
@@ -78,6 +104,27 @@ pub(super) struct ReplaceArgs {
     discard: Option<String>,
     #[arg(long, help = "One JSON object per line")]
     json: bool,
+}
+
+/// The names `--names` replaces in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum NameTargets {
+    Files,
+    Folders,
+    Both,
+}
+
+impl ReplaceArgs {
+    /// What the run changes: the contents unless `--names-only`, the names
+    /// `--names` chose.
+    fn targets(&self) -> ReplaceTargets {
+        let names = self.names;
+        ReplaceTargets {
+            content: !self.names_only,
+            file_names: matches!(names, Some(NameTargets::Files | NameTargets::Both)),
+            folder_names: matches!(names, Some(NameTargets::Folders | NameTargets::Both)),
+        }
+    }
 }
 
 /// Where the command writes and reads, and the journal it uses.
@@ -157,7 +204,7 @@ fn replace(args: &ReplaceArgs, io: &mut Io<'_>, cancel: &Arc<AtomicBool>) -> Res
         replacement: replacement.clone(),
         selection: ReplaceSelection::All,
         dry_run: true,
-        targets: Default::default(),
+        targets: args.targets(),
     };
     let place = (target.backend.clone(), target.path.clone(), location);
     if !args.dry_run && !args.yes {
@@ -170,16 +217,19 @@ fn replace(args: &ReplaceArgs, io: &mut Io<'_>, cancel: &Arc<AtomicBool>) -> Res
             let _ = writeln!(io.err, "se replace: abgebrochen, nichts geändert");
             return Ok(130);
         }
-        if counts.replacements == 0 {
-            let _ = writeln!(io.err, "{}", totals(pattern, replacement, &counts, true));
+        if counts.replacements == 0 && counts.names_changed == 0 {
+            let _ = writeln!(
+                io.err,
+                "{}",
+                totals(pattern, replacement, &counts, &request)
+            );
             return Ok(1);
         }
         let _ = write!(
             io.err,
-            "Sollen wirklich alle Vorkommen ersetzt werden in:\n  {spec}\nFür Dateityp: {}\n{} in {}. Ersetzen? [j/N] ",
+            "Sollen wirklich alle Vorkommen ersetzt werden in:\n  {spec}\nFür Dateityp: {}\n{}. Ersetzen? [j/N] ",
             args.search.filter_text(),
-            counted(counts.replacements, "Stelle", "Stellen"),
-            counted(counts.files_changed, "Datei", "Dateien")
+            question_counts(&counts, request.targets)
         );
         let _ = io.err.flush();
         let mut answer = String::new();
@@ -202,7 +252,8 @@ fn replace(args: &ReplaceArgs, io: &mut Io<'_>, cancel: &Arc<AtomicBool>) -> Res
         let value = json!({
             "summary": true, "files_searched": summary.files_searched,
             "files_changed": summary.files_changed, "replacements": summary.replacements,
-            "skipped": summary.skipped, "dry_run": args.dry_run,
+            "skipped": summary.skipped, "names_changed": summary.names_changed,
+            "dry_run": args.dry_run,
             "canceled": summary.canceled, "undo_id": summary.undo_id,
         });
         let _ = writeln!(io.out, "{value}");
@@ -210,16 +261,22 @@ fn replace(args: &ReplaceArgs, io: &mut Io<'_>, cancel: &Arc<AtomicBool>) -> Res
     let _ = writeln!(
         io.err,
         "{}",
-        totals(pattern, replacement, &summary, args.dry_run)
+        totals(pattern, replacement, &summary, &request)
     );
     if let Some(id) = &summary.undo_id {
         let _ = writeln!(io.err, "Rückgängig: se replace --undo {id}");
     }
-    Ok(match (summary.canceled, summary.replacements) {
-        (true, _) => 130,
-        (false, 0) => 1,
-        _ => 0,
-    })
+    Ok(
+        match (
+            summary.canceled,
+            summary.replacements,
+            summary.names_changed,
+        ) {
+            (true, _, _) => 130,
+            (false, 0, 0) => 1,
+            _ => 0,
+        },
+    )
 }
 
 /// The place in the journal: the target as written, a relative local path
@@ -267,7 +324,26 @@ fn execute(
 
 fn print_event(event: &ReplaceEvent, json: bool, out: &mut dyn Write, err: &mut dyn Write) {
     let value = match event {
-        ReplaceEvent::Progress { .. } | ReplaceEvent::Renamed { .. } => return,
+        ReplaceEvent::Progress { .. } => return,
+        ReplaceEvent::Renamed {
+            rel_before,
+            rel_after,
+            ..
+        } if !json => {
+            let _ = writeln!(out, "{} -> {}", clean(rel_before), clean(rel_after));
+            return;
+        }
+        ReplaceEvent::Renamed {
+            rel_before,
+            rel_after,
+            folder,
+            replacements,
+        } => {
+            json!({
+                "renamed": true, "rel_before": rel_before, "rel_after": rel_after,
+                "folder": folder, "replacements": replacements,
+            })
+        }
         ReplaceEvent::Skipped { rel, reason } if !json => {
             let _ = writeln!(err, "se replace: {}: {reason}", clean(rel));
             return;
@@ -313,24 +389,81 @@ fn print_event(event: &ReplaceEvent, json: bool, out: &mut dyn Write, err: &mut 
     let _ = writeln!(out, "{value}");
 }
 
-/// Notepad++'s totals, worded as the other surfaces word them.
-fn totals(pattern: &str, replacement: &str, summary: &ReplaceSummary, dry_run: bool) -> String {
-    let verb = if dry_run { "zu ersetzen" } else { "ersetzt" };
-    let mut line = format!(
-        "Ersetzen „{}“ → „{}“: {} in {} {verb} ({} durchsucht",
-        clean(pattern),
-        clean(replacement),
-        counted(summary.replacements, "Stelle", "Stellen"),
-        counted(summary.files_changed, "Datei", "Dateien"),
-        summary.files_searched
-    );
+/// The counts of the question before a run: the places and files of the
+/// contents, the entries whose names would be renamed.
+fn question_counts(counts: &ReplaceSummary, targets: ReplaceTargets) -> String {
+    let mut parts = Vec::new();
+    if targets.content {
+        parts.push(format!(
+            "{} in {}",
+            counted(counts.replacements, "Stelle", "Stellen"),
+            counted(counts.files_changed, "Datei", "Dateien")
+        ));
+    }
+    if targets.names() {
+        let (one, many) = which_names(targets);
+        let names = counted(counts.names_changed, one, many);
+        parts.push(if targets.content {
+            format!("außerdem {names} umbenennen")
+        } else {
+            format!("{names} umbenennen")
+        });
+    }
+    parts.join(", ")
+}
+
+/// The names a run renames, as one name and as several.
+fn which_names(targets: ReplaceTargets) -> (&'static str, &'static str) {
+    match (targets.file_names, targets.folder_names) {
+        (true, true) => ("Datei- oder Ordnername", "Datei- und Ordnernamen"),
+        (true, false) => ("Dateiname", "Dateinamen"),
+        _ => ("Ordnername", "Ordnernamen"),
+    }
+}
+
+/// Notepad++'s totals, worded as the other surfaces word them, with the
+/// renamed names when the run replaces in names.
+fn totals(
+    pattern: &str,
+    replacement: &str,
+    summary: &ReplaceSummary,
+    request: &ReplaceRequest,
+) -> String {
+    let (dry_run, targets) = (request.dry_run, request.targets);
+    let mut parts = Vec::new();
+    let mut notes = Vec::new();
+    if targets.content {
+        parts.push(format!(
+            "{} in {} {}",
+            counted(summary.replacements, "Stelle", "Stellen"),
+            counted(summary.files_changed, "Datei", "Dateien"),
+            if dry_run { "zu ersetzen" } else { "ersetzt" }
+        ));
+        notes.push(format!("{} durchsucht", summary.files_searched));
+    }
+    if targets.names() {
+        let (one, many) = which_names(targets);
+        parts.push(format!(
+            "{} {}",
+            counted(summary.names_changed, one, many),
+            if dry_run { "umzubenennen" } else { "umbenannt" }
+        ));
+    }
     if summary.skipped > 0 {
-        line.push_str(&format!("; {} übersprungen", summary.skipped));
+        notes.push(format!("{} übersprungen", summary.skipped));
     }
     if summary.canceled {
-        line.push_str("; abgebrochen");
+        notes.push("abgebrochen".to_string());
     }
-    line.push(')');
+    let mut line = format!(
+        "Ersetzen „{}“ → „{}“: {}",
+        clean(pattern),
+        clean(replacement),
+        parts.join(", ")
+    );
+    if !notes.is_empty() {
+        line.push_str(&format!(" ({})", notes.join("; ")));
+    }
     line
 }
 

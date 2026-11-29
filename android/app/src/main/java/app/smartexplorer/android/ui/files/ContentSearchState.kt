@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import app.smartexplorer.android.api.ContentSearchQuery
 import app.smartexplorer.android.api.FilesApi
 import app.smartexplorer.android.api.ReplaceHit
+import app.smartexplorer.android.api.ReplaceTargets
 import app.smartexplorer.android.api.TextApi
 import app.smartexplorer.android.core.CoreException
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,11 @@ internal class ContentSearchState(private val scope: CoroutineScope) {
     var filesOnly by mutableStateOf(false)
     /** "Ignorierdateien beachten (.gitignore)"; off as in Notepad++. */
     var respectIgnoreFiles by mutableStateOf(false)
+    /**
+     * "Inhalte ersetzen", "Dateinamen ersetzen", "Ordnernamen ersetzen" of "In Dateien ersetzen"
+     * (plan docs/plaene/2026-11-29-namen-sperre-mcp, D2); chosen hits replace only the content.
+     */
+    var replaceTargets by mutableStateOf(ReplaceTargets.CONTENT)
     var contextLines by mutableStateOf("0")
     var maxHits by mutableStateOf("")
 
@@ -69,8 +75,9 @@ internal class ContentSearchState(private val scope: CoroutineScope) {
         private set
 
     /** Files a finished replacement changed leave the result they came from. */
-    val replace = ContentReplaceFlow(scope) { changed ->
+    val replace = ContentReplaceFlow(scope) { changed, renamedFolders ->
         results?.dropFiles(changed)
+        results?.dropBelow(renamedFolders)
         selected = emptySet()
         version++
     }
@@ -183,15 +190,23 @@ internal class ContentSearchState(private val scope: CoroutineScope) {
         replace.closed()
     }
 
-    /** [In Dateien ersetzen]: every match below the folder, after the dry run and the confirmation. */
+    /**
+     * [In Dateien ersetzen]: every match below the folder, after the dry run and the confirmation;
+     * [replaceTargets] chooses content, file names and folder names.
+     */
     fun replaceAll() {
         val folder = location ?: return
         if (pattern.isEmpty()) {
             replaceError = "Bitte einen Suchtext eingeben."
             return
         }
+        val targets = replaceTargets
+        if (!targets.content && !targets.names) {
+            replaceError = "Bitte mindestens eines wählen: Inhalte, Dateinamen oder Ordnernamen."
+            return
+        }
         replaceError = null
-        replace.request(ReplaceJob(folder, query(), replacement, hits = null))
+        replace.request(ReplaceJob(folder, query(), replacement, hits = null, targets = targets))
     }
 
     /** "Ersetzen…" for the selected rows (the confirmation asks "Ersetzen durch" first). */

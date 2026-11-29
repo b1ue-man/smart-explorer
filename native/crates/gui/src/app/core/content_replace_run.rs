@@ -3,17 +3,22 @@
 //! ersetzt wird“, „Sicherung“): `vfs::content_replace` searches where the
 //! files lie and writes each file through the backend of the place (stage +
 //! `promote_staged`, the file checked unchanged first, the original backed
-//! up before); a dry run only counts. This file is the one place of the
-//! desktop app that speaks the core's replacement types.
+//! up before); a dry run only counts. After the content the names follow
+//! when the job asks for them (plan docs/plaene/2026-11-29-namen-sperre-mcp,
+//! D2): renamed through the backend, deepest first, each read back. This
+//! file is the one place of the desktop app that speaks the core's
+//! replacement types.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 
-use crate::agent_proto::{HitRef, ReplaceEvent, ReplaceRequest, ReplaceSelection, ReplaceSummary};
-use crate::vfs::ReplaceJournal;
+use crate::agent_proto::{
+    HitRef, ReplaceEvent, ReplaceRequest, ReplaceSelection, ReplaceSummary, ReplaceTargets,
+};
+use crate::vfs::{ReplaceJournal, UndoSummary};
 
-use super::content_replace_results::{JobSelection, ReplaceJob};
+use super::content_replace_results::{JobSelection, RenamedEntry, ReplaceJob};
 use super::TextPlace;
 
 /// What a run reports to the surface, in the surface's terms.
@@ -21,10 +26,13 @@ use super::TextPlace;
 pub(in crate::app) enum ReplaceUpdate {
     /// A file with `replacements` places (changed, or to change in a dry run).
     File { rel: String, replacements: u64 },
-    /// A file left unchanged, with the German reason.
+    /// A file left unchanged, or a file or folder that kept its name, with
+    /// the German reason.
     Skipped { rel: String, reason: String },
     /// Files searched so far.
     Progress { files: u64 },
+    /// A file or folder renamed and read back (a dry run: to rename).
+    Renamed(RenamedEntry),
 }
 
 /// The totals of a finished run.
@@ -34,6 +42,8 @@ pub(in crate::app) struct RunTotals {
     pub(in crate::app) files_changed: u64,
     pub(in crate::app) replacements: u64,
     pub(in crate::app) skipped: u64,
+    /// Files and folders renamed (a dry run: to rename).
+    pub(in crate::app) names_changed: u64,
     /// The journal entry „Rückgängig“ restores (None: nothing was backed up).
     pub(in crate::app) undo_id: Option<String>,
     /// Ended early by „Abbrechen“; the files written before stay written
@@ -47,12 +57,13 @@ fn totals(summary: ReplaceSummary) -> RunTotals {
         files_changed: summary.files_changed,
         replacements: summary.replacements,
         skipped: summary.skipped,
+        names_changed: summary.names_changed,
         undo_id: summary.undo_id,
         canceled: summary.canceled,
     }
 }
 
-fn update(event: ReplaceEvent) -> Option<ReplaceUpdate> {
+pub(in crate::app) fn update(event: ReplaceEvent) -> Option<ReplaceUpdate> {
     Some(match event {
         ReplaceEvent::File {
             rel, replacements, ..
@@ -64,10 +75,20 @@ fn update(event: ReplaceEvent) -> Option<ReplaceUpdate> {
         ReplaceEvent::Progress { files_searched, .. } => ReplaceUpdate::Progress {
             files: files_searched,
         },
+        ReplaceEvent::Renamed {
+            rel_before,
+            rel_after,
+            folder,
+            replacements,
+        } => ReplaceUpdate::Renamed(RenamedEntry {
+            rel_before,
+            rel_after,
+            folder,
+            replacements,
+        }),
         // The places of a dry run are counted from its file events; the
         // surface shows no before/after text.
-        // Renames are not shown on this surface yet.
-        ReplaceEvent::Preview { .. } | ReplaceEvent::Renamed { .. } => return None,
+        ReplaceEvent::Preview { .. } => return None,
     })
 }
 
@@ -87,12 +108,18 @@ pub(in crate::app) fn request(job: &ReplaceJob, dry_run: bool) -> ReplaceRequest
                 .collect(),
         ),
     };
+    // Names only over the whole folder (the core takes them only there).
+    let parts = job.effective_parts();
     ReplaceRequest {
         query: job.query.clone(),
         replacement: job.replacement.clone(),
         selection,
         dry_run,
-        targets: Default::default(),
+        targets: ReplaceTargets {
+            content: parts.content,
+            file_names: parts.file_names,
+            folder_names: parts.folder_names,
+        },
     }
 }
 
@@ -183,11 +210,30 @@ impl Drop for ReplaceRun {
     }
 }
 
-/// „Rückgängig“ of one record: the journal restores the backups of its run.
+/// What „Rückgängig“ did, in the surface's terms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct UndoOutcome {
+    /// (relative path, German reason) of the files and names left as they are.
+    pub(in crate::app) skipped: Vec<(String, String)>,
+    /// Renames turned back, in that order: (path after the rename, path
+    /// before it), relative to the root.
+    pub(in crate::app) renames_undone: Vec<(String, String)>,
+}
+
+impl From<UndoSummary> for UndoOutcome {
+    fn from(summary: UndoSummary) -> Self {
+        Self {
+            skipped: summary.skipped,
+            renames_undone: summary.renames_undone,
+        }
+    }
+}
+
+/// „Rückgängig“ of one record: the journal turns the renames of its run
+/// back (last first) and restores the backups of its files.
 pub(in crate::app) struct UndoRun {
     pub(in crate::app) search: u64,
-    /// (relative path, German reason) of the files left as they are.
-    done: Receiver<Result<Vec<(String, String)>, String>>,
+    done: Receiver<Result<UndoOutcome, String>>,
 }
 
 impl UndoRun {
@@ -218,7 +264,7 @@ impl UndoRun {
                 };
                 let result = ReplaceJournal::open_default()
                     .and_then(|journal| journal.undo(&undo_id, &resolve))
-                    .map(|summary| summary.skipped)
+                    .map(UndoOutcome::from)
                     .map_err(|error| error.to_string());
                 let _ = done_tx.send(result);
             })
@@ -226,9 +272,9 @@ impl UndoRun {
         Ok(Self { search, done })
     }
 
-    /// The end of the restore, once it is there: the files it left (changed
-    /// since the run).
-    pub(in crate::app) fn poll(&self) -> Option<Result<Vec<(String, String)>, String>> {
+    /// The end of the restore, once it is there: the renames it turned back
+    /// and the files and names it left (changed since the run).
+    pub(in crate::app) fn poll(&self) -> Option<Result<UndoOutcome, String>> {
         match self.done.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Disconnected) => {

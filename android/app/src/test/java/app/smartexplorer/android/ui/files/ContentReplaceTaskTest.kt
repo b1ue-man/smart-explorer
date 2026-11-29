@@ -8,6 +8,8 @@ import app.smartexplorer.android.api.DiscardResult
 import app.smartexplorer.android.api.ReplaceHistory
 import app.smartexplorer.android.api.ReplaceHit
 import app.smartexplorer.android.api.ReplacePoll
+import app.smartexplorer.android.api.ReplaceTargets
+import app.smartexplorer.android.api.UndoRename
 import app.smartexplorer.android.api.UndoResult
 import app.smartexplorer.android.api.UndoSkipped
 import app.smartexplorer.android.core.Core
@@ -191,5 +193,89 @@ class ContentReplaceTaskTest {
         assertEquals("1 Lauf, 0 B insgesamt", totalLine(old))
         val freed = Core.json.decodeFromString(DiscardResult.serializer(), """{"undoId":"r-2","bytes":1572864}""")
         assertEquals(DiscardResult("r-2", 1_572_864L), freed)
+    }
+
+    @Test
+    fun replace_names_task_confirmation_names_renames_and_the_order() {
+        val both = ReplaceTargets(content = true, fileNames = true, folderNames = true)
+        val ready = ReplaceStage.Ready(
+            filesChanged = 1,
+            replacements = 2,
+            skipped = emptyList(),
+            names = 3,
+            renames = listOf(RenamedEntry("foo_dir/foo2.md", "foo_dir/bar2.md", false), RenamedEntry("foo_dir", "bar_dir", true)),
+        )
+        assertEquals(
+            listOf(
+                "Wirklich alle Vorkommen ersetzen in:",
+                "/P",
+                "Für Dateitypen: *.*",
+                "2 Stellen in 1 Datei durch „bar“ ersetzen?",
+                "3 Namen von Dateien und Ordnern ändern (Treffer durch „bar“)?",
+                "Reihenfolge: zuerst Inhalte (jede Datei gespeichert und neu gelesen), dann Namen (tiefste zuerst, jeder Ordner neu gelistet).",
+                "Vor dem Überschreiben wird jede Datei gesichert und jede Umbenennung vermerkt; „Rückgängig“ nimmt zuerst die Umbenennungen, dann die Inhalte zurück.",
+            ),
+            confirmLines(ReplaceJob("/P", ContentSearchQuery(pattern = "foo"), "bar", null, both), ready),
+        )
+        assertEquals(listOf("Datei foo_dir/foo2.md → bar2.md", "Ordner foo_dir → bar_dir"), ready.renames.map { it.line })
+        // Only names: no content line, "Ersetzen" is offered for renames alone.
+        val namesOnly = ReplaceStage.Ready(filesChanged = 0, replacements = 0, skipped = emptyList(), names = 1)
+        assertTrue(namesOnly.changes)
+        assertFalse(ReplaceStage.Ready(0, 0, emptyList()).changes)
+        val lines = confirmLines(
+            ReplaceJob("/P", ContentSearchQuery(pattern = "foo"), "", null, ReplaceTargets(content = false, folderNames = true)),
+            namesOnly,
+        )
+        assertEquals("1 Name von Ordnern kürzen (Treffer im Namen löschen)?", lines[3])
+        assertEquals("Nur Namen: die Dateiinhalte bleiben unverändert.", lines[4])
+        // Chosen hits replace only the content.
+        assertEquals(ReplaceTargets.CONTENT, ReplaceJob("/P", ContentSearchQuery(pattern = "foo"), "bar", listOf(ReplaceHit("a.txt", 1))).targets)
+    }
+
+    @Test
+    fun replace_names_task_outcome_counts_and_lists_renames_from_poll_answers() {
+        val raw = """
+            {"events":[
+              {"type":"file","rel":"foo.txt","location":"/P/foo.txt","replacements":1},
+              {"type":"renamed","location":"/P/foo_dir/bar2.md","relBefore":"foo_dir/foo2.md","relAfter":"foo_dir/bar2.md","folder":false,"replacements":1},
+              {"type":"renamed","location":"/P/bar_dir","relBefore":"foo_dir","relAfter":"bar_dir","folder":true,"replacements":1}
+            ],"next":3,"files":3,"replacements":1,"namesChanged":2,"done":true,"canceled":false,"error":null,
+             "summary":{"filesSearched":3,"filesChanged":1,"replacements":1,"skipped":0,"namesChanged":2,"undoId":"r-3"}}
+        """.trimIndent()
+        val poll = Core.json.decodeFromString(ReplacePoll.serializer(), raw)
+        assertEquals(2L, poll.namesChanged)
+        val job = ReplaceJob("/P", ContentSearchQuery(pattern = "foo"), "bar", null, ReplaceTargets(fileNames = true, folderNames = true))
+        val outcome = ReplaceOutcome(job)
+        outcome.apply(poll)
+        assertEquals("Ersetzen „foo“ durch „bar“ (1 Ersetzung in 1 Datei von 3 durchsuchten, 2 Umbenennungen, 0 übersprungen) [Normal]", outcome.header())
+        assertEquals(listOf(RenamedEntry("foo_dir/foo2.md", "foo_dir/bar2.md", false), RenamedEntry("foo_dir", "bar_dir", true)), outcome.renames)
+        assertEquals(2L, outcome.names)
+        // A run without names keeps its header as before.
+        val plain = ReplaceOutcome(ReplaceJob("/P", ContentSearchQuery(pattern = "foo"), "bar", null))
+        plain.apply(ReplacePoll(events = poll.events.take(1), done = true))
+        assertEquals("Ersetzen „foo“ durch „bar“ (1 Ersetzung in 1 Datei von 0 durchsuchten, 0 übersprungen) [Normal]", plain.header())
+        // Files below a renamed folder leave the search result.
+        val results = sample()
+        results.apply(ContentPoll(events = listOf(hits("foo_dir/x.txt", hit(1, "foo", 0 to 3))), done = true))
+        results.dropBelow(listOf("foo_dir"))
+        assertEquals(listOf("a.txt", "b.txt"), results.files.map { it.rel })
+    }
+
+    @Test
+    fun replace_names_task_history_and_undo_carry_the_renames() {
+        val history = Core.json.decodeFromString(
+            ReplaceHistory.serializer(),
+            """{"entries":[{"undoId":"r-3","pattern":"foo","replacement":"bar","location":"/P","filesChanged":1,"replacements":1,
+               "namesChanged":2,"state":"applied","bytes":12}],"totalBytes":12}""",
+        )
+        assertEquals("– – „foo“ → „bar“ in /P: 1 Stelle in 1 Datei, 2 Umbenennungen, angewendet, 12 B", historyLine(history.entries.single()))
+        val undo = Core.json.decodeFromString(
+            UndoResult.serializer(),
+            """{"restored":["foo.txt"],"renamesUndone":[{"relAfter":"bar_dir","relBefore":"foo_dir"}],"skipped":[]}""",
+        )
+        assertEquals(UndoRename("bar_dir", "foo_dir"), undo.renamesUndone.single())
+        assertEquals("Rückgängig: 1 Umbenennung zurückgenommen, 1 wiederhergestellt, 0 unverändert gelassen.", undoNotice(undo))
+        // An older core without renames still decodes.
+        assertEquals(emptyList<UndoRename>(), Core.json.decodeFromString(UndoResult.serializer(), """{"restored":[]}""").renamesUndone)
     }
 }

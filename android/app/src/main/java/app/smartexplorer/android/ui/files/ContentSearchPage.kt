@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.smartexplorer.android.R
+import app.smartexplorer.android.api.ReplaceTargets
 import app.smartexplorer.android.ui.common.ErrorCard
 import app.smartexplorer.android.ui.common.LoadingBar
 import app.smartexplorer.android.ui.common.SeIcon
@@ -65,6 +66,8 @@ private val MODES = listOf(
  * "In Dateien ersetzen" (plan docs/plaene/2026-11-28-ersetzen-masken-shell, M3): the field
  * "Ersetzen durch", a long press selects result rows for "Ersetzen…" and "Aus dem Ergebnis
  * entfernen", the menu replaces all remaining hits; the outcome card offers "Rückgängig".
+ * Names (plan docs/plaene/2026-11-29-namen-sperre-mcp, D2): "Inhalte ersetzen", "Dateinamen
+ * ersetzen" and "Ordnernamen ersetzen" choose what "In Dateien ersetzen" changes.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -357,6 +360,14 @@ private fun SearchForm(state: ContentSearchState) {
                 modifier = Modifier.weight(1f),
             )
         }
+        Text("Ersetzen", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 4.dp))
+        ReplaceTargetRows(state.replaceTargets, enabled = !state.replace.running) { state.replaceTargets = it }
+        Text(
+            "Reihenfolge: zuerst Inhalte (gespeichert und neu gelesen), dann Namen (tiefste zuerst, neu gelistet). " +
+                "Namen nur mit „In Dateien ersetzen“; ausgewählte Treffer ersetzen nur Inhalte.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
             Button(onClick = { state.start() }, enabled = state.location != null) { Text("Alle suchen") }
             OutlinedButton(onClick = { state.replaceAll() }, enabled = state.location != null && !state.replace.running) {
@@ -374,6 +385,17 @@ private fun SearchForm(state: ContentSearchState) {
             }) { Text("Leeren") }
         }
     }
+}
+
+/**
+ * "Inhalte ersetzen", "Dateinamen ersetzen", "Ordnernamen ersetzen"; [enabled] false shows the
+ * targets of a run that cannot change them (chosen hits).
+ */
+@Composable
+internal fun ReplaceTargetRows(targets: ReplaceTargets, enabled: Boolean, onChange: (ReplaceTargets) -> Unit) {
+    CheckRow("Inhalte ersetzen", targets.content, enabled = enabled) { onChange(targets.copy(content = it)) }
+    CheckRow("Dateinamen ersetzen", targets.fileNames, enabled = enabled) { onChange(targets.copy(fileNames = it)) }
+    CheckRow("Ordnernamen ersetzen", targets.folderNames, enabled = enabled) { onChange(targets.copy(folderNames = it)) }
 }
 
 @Composable

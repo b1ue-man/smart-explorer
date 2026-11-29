@@ -50,19 +50,31 @@ internal fun ReplaceConfirmDialog(confirm: ReplaceConfirm, flow: ContentReplaceF
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        // Chosen hits replace only the content; the names follow "In Dateien ersetzen".
+                        ReplaceTargetRows(confirm.job.targets, enabled = false) {}
+                        Text(
+                            SELECTION_TARGETS_REASON,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     is ReplaceStage.Counting -> Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.padding(end = 12.dp))
-                        Text("Vorschau läuft: ${stage.replacements} Stellen in ${stage.files} Dateien …")
+                        val names = if (confirm.job.targets.names) ", ${stage.names} Namen" else ""
+                        Text("Vorschau läuft: ${stage.replacements} Stellen in ${stage.files} Dateien$names …")
                     }
                     is ReplaceStage.Failed -> Text(stage.message, color = MaterialTheme.colorScheme.error)
                     is ReplaceStage.Ready -> {
-                        if (stage.replacements == 0L) {
-                            Text("Keine Stelle zu ersetzen.")
+                        if (!stage.changes) {
+                            Text(if (confirm.job.targets.names) "Nichts zu ersetzen (keine Stelle, kein Name)." else "Keine Stelle zu ersetzen.")
                         } else {
                             confirmLines(confirm.job, stage).forEachIndexed { index, line ->
                                 Text(line, style = if (index == 1) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
                             }
+                        }
+                        if (stage.renames.isNotEmpty()) {
+                            Text("Umbenennungen (${stage.renames.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+                            stage.renames.forEach { Text(it.line, style = MaterialTheme.typography.bodySmall) }
                         }
                         if (stage.skipped.isNotEmpty()) {
                             Text("Übersprungen (${stage.skipped.size})", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
@@ -77,12 +89,12 @@ internal fun ReplaceConfirmDialog(confirm: ReplaceConfirm, flow: ContentReplaceF
         confirmButton = {
             when {
                 stage is ReplaceStage.Asking -> TextButton(onClick = { flow.previewWith(text) }) { Text("Weiter") }
-                stage is ReplaceStage.Ready && stage.replacements > 0 -> TextButton(onClick = { flow.apply() }) { Text("Ersetzen") }
+                stage is ReplaceStage.Ready && stage.changes -> TextButton(onClick = { flow.apply() }) { Text("Ersetzen") }
                 else -> {}
             }
         },
         dismissButton = {
-            val label = if (stage is ReplaceStage.Failed || (stage is ReplaceStage.Ready && stage.replacements == 0L)) "Schließen" else "Abbrechen"
+            val label = if (stage is ReplaceStage.Failed || (stage is ReplaceStage.Ready && !stage.changes)) "Schließen" else "Abbrechen"
             Button(onClick = { flow.dismissConfirm() }) { Text(label) }
         },
     )
@@ -95,6 +107,7 @@ internal fun ReplaceOutcomeCard(flow: ContentReplaceFlow) {
     // A state read here: the card follows every applied poll answer.
     val header = remember(outcome, flow.version) { outcome.header() }
     val skipped = remember(outcome, flow.version) { outcome.skipped.toList() }
+    val renames = remember(outcome, flow.version) { outcome.renames.toList() }
     val undo = remember(outcome, flow.version) { outcome.undo }
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -103,6 +116,7 @@ internal fun ReplaceOutcomeCard(flow: ContentReplaceFlow) {
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(header, style = MaterialTheme.typography.titleSmall)
+            renames.forEach { Text("Umbenannt: ${it.line}", style = MaterialTheme.typography.bodySmall) }
             val left = (undo as? UndoStage.Partly)?.left.orEmpty()
             (skipped + left).forEach {
                 Text("${it.rel}: ${it.reason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -117,6 +131,10 @@ internal fun ReplaceOutcomeCard(flow: ContentReplaceFlow) {
         }
     }
 }
+
+/** Why the name switches are off for chosen hits (shown under them). */
+internal const val SELECTION_TARGETS_REASON =
+    "Ausgewählte Treffer: nur Inhalte. Datei- und Ordnernamen ändert nur „In Dateien ersetzen“ für alle Treffer."
 
 /** Shown while result rows are selected (long press): replace or dismiss them. */
 @Composable

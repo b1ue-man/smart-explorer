@@ -25,7 +25,30 @@ data class ReplaceHit(
     val mtimeMs: Long = 0,
 )
 
-/** `file` (a file with [replacements] places) or `skipped` (left unchanged, [reason] in German). */
+/**
+ * What a replacement changes (plan docs/plaene/2026-11-29-namen-sperre-mcp, D2): the content first,
+ * then the names of files and folders, deepest first. Names only with every match ([hits] null).
+ */
+@Serializable
+data class ReplaceTargets(
+    val content: Boolean = true,
+    val fileNames: Boolean = false,
+    val folderNames: Boolean = false,
+) {
+    val names: Boolean
+        get() = fileNames || folderNames
+
+    companion object {
+        /** Only the content (chosen hits; every run before the names). */
+        val CONTENT = ReplaceTargets()
+    }
+}
+
+/**
+ * `file` (a file with [replacements] places), `skipped` (left unchanged, [reason] in German) or
+ * `renamed` (a file or [folder] renamed from [relBefore] to [relAfter], the paths as they were at
+ * the rename: deeper entries come first, so an entry's folders still have their old names then).
+ */
 @Serializable
 data class ReplaceEventDto(
     val type: String,
@@ -33,6 +56,9 @@ data class ReplaceEventDto(
     val location: String = "",
     val replacements: Long = 0,
     val reason: String? = null,
+    val relBefore: String = "",
+    val relAfter: String = "",
+    val folder: Boolean = false,
 )
 
 @Serializable
@@ -41,6 +67,8 @@ data class ReplaceSummaryDto(
     val filesChanged: Long = 0,
     val replacements: Long = 0,
     val skipped: Long = 0,
+    /** Files and folders renamed (with a dry run: that would be renamed). */
+    val namesChanged: Long = 0,
     /** The journal entry `search.content.replace.undo` restores; null when nothing was backed up. */
     val undoId: String? = null,
 )
@@ -51,6 +79,7 @@ data class ReplacePoll(
     val next: Long = 0,
     val files: Long = 0,
     val replacements: Long = 0,
+    val namesChanged: Long = 0,
     val done: Boolean = false,
     val canceled: Boolean = false,
     val error: String? = null,
@@ -72,6 +101,8 @@ data class ReplaceHistoryEntry(
     val mode: String = "normal",
     val filesChanged: Long = 0,
     val replacements: Long = 0,
+    /** Files and folders the run renamed (0 for a run from before the names). */
+    val namesChanged: Long = 0,
     val state: String = "",
     val bytes: Long = 0,
 )
@@ -80,9 +111,17 @@ data class ReplaceHistoryEntry(
 @Serializable
 data class UndoSkipped(val rel: String, val reason: String = "")
 
-/** What `search.content.replace.undo` did. */
+/** A rename "Rückgängig" turned back: the entry at [relAfter] has its name [relBefore] again. */
 @Serializable
-data class UndoResult(val restored: List<String> = emptyList(), val skipped: List<UndoSkipped> = emptyList())
+data class UndoRename(val relAfter: String, val relBefore: String)
+
+/** What `search.content.replace.undo` did: the renames first (in the order turned back), then the files. */
+@Serializable
+data class UndoResult(
+    val restored: List<String> = emptyList(),
+    val renamesUndone: List<UndoRename> = emptyList(),
+    val skipped: List<UndoSkipped> = emptyList(),
+)
 
 /** The journal: its runs, newest first, and [totalBytes] it takes in all. */
 @Serializable
@@ -95,7 +134,8 @@ data class DiscardResult(val undoId: String = "", val bytes: Long = 0)
 object ReplaceApi {
     /**
      * Starts a replacement below [location]: every match ([hits] null) or the given hit lines of an
-     * earlier search. [dryRun] only counts. Returns the task id.
+     * earlier search. [dryRun] only counts. [targets] chooses content and names (names only with
+     * [hits] null). Returns the task id.
      */
     suspend fun start(
         location: String,
@@ -103,6 +143,7 @@ object ReplaceApi {
         replacement: String,
         hits: List<ReplaceHit>?,
         dryRun: Boolean,
+        targets: ReplaceTargets = ReplaceTargets.CONTENT,
     ): String {
         val fields = Core.json.encodeToJsonElement(ContentSearchQuery.serializer(), query) as JsonObject
         val extra = buildMap<String, JsonElement> {
@@ -110,6 +151,9 @@ object ReplaceApi {
             put("replacement", JsonPrimitive(replacement))
             put("selection", JsonPrimitive(if (hits == null) "all" else "hits"))
             put("dryRun", JsonPrimitive(dryRun))
+            put("content", JsonPrimitive(targets.content))
+            put("fileNames", JsonPrimitive(targets.fileNames))
+            put("folderNames", JsonPrimitive(targets.folderNames))
             if (hits != null) {
                 put("hits", JsonArray(hits.map { Core.json.encodeToJsonElement(ReplaceHit.serializer(), it) }))
             }

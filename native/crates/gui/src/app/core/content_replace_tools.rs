@@ -2,17 +2,18 @@
 //! docs/plaene/2026-11-28-ersetzen-masken-shell, M3): the flow from the
 //! dialog or the results panel through the dry run and the confirmation to
 //! the run, whose record shows in the results panel with its totals, the
-//! skipped files with their reasons and „Rückgängig“; the window
+//! skipped files with their reasons, the renames (plan
+//! docs/plaene/2026-11-29-namen-sperre-mcp, D2) and „Rückgängig“; the window
 //! „Ersetzen-Verlauf“ lists every run of the journal with its size, the
 //! total, „Rückgängig“ and „Verwerfen“ (`content_replace_history.rs`).
 use crate::agent_proto::{ContentQuery, ContentSummary};
-use crate::app::content_search_results::{FileHits, RecordState, SearchRecord};
+use crate::app::content_search_results::{group_thousands, RecordState, SearchRecord};
 use crate::app::content_search_results_ui::PanelAction;
 use crate::app::prelude::*;
 use crate::app::App;
 
 use super::content_replace_confirm::{ConfirmAction, PreviewState, PreviewTotals, ReplaceConfirm};
-use super::content_replace_results::{JobSelection, ReplaceJob, UndoState};
+use super::content_replace_results::{renames_word, JobSelection, ReplaceJob, UndoState};
 use super::content_replace_run::{ReplaceRun, ReplaceUpdate, RunTotals, UndoRun};
 use super::{KeyOwner, TextPlace, TextTools};
 
@@ -83,7 +84,8 @@ impl TextTools {
         Ok(())
     }
 
-    /// „In Dateien ersetzen“ of the dialog: every match below `root`.
+    /// „In Dateien ersetzen“ of the dialog: every match below `root`, and
+    /// the names its switches ask for.
     pub(in crate::app) fn replace_all(
         &mut self,
         query: ContentQuery,
@@ -98,6 +100,7 @@ impl TextTools {
             replacement,
             selection: JobSelection::All,
             source: None,
+            parts: self.dialog.form.replace_parts(),
         })
     }
 
@@ -240,22 +243,7 @@ impl TextTools {
                 return true;
             };
             if let Some(record) = self.results.record_mut(undo.search) {
-                let state =
-                    match result {
-                        Ok(left) if left.is_empty() => UndoState::Done,
-                        Ok(left) => {
-                            let count = left.len() as u64;
-                            // The files „Rückgängig“ left join the skipped rows.
-                            record.skipped.extend(left.into_iter().map(|(rel, reason)| {
-                                (rel, format!("nicht zurückgesetzt: {reason}"))
-                            }));
-                            UndoState::Partly(count)
-                        }
-                        Err(error) => UndoState::Failed(error),
-                    };
-                if let Some(info) = record.replace.as_mut() {
-                    info.undo = state;
-                }
+                record.apply_undo(result);
             }
             self.results.touch();
             false
@@ -277,6 +265,7 @@ impl TextTools {
                 }
                 ReplaceUpdate::Skipped { rel, reason } => found.skipped.push((rel, reason)),
                 ReplaceUpdate::Progress { files } => found.files_searched = files,
+                ReplaceUpdate::Renamed(entry) => found.renames.push(entry),
             }
         }
         let cancelled = run.cancelled();
@@ -288,6 +277,7 @@ impl TextTools {
             None => PreviewState::Running {
                 files: found.files_changed,
                 replacements: found.replacements,
+                names: found.renames.len() as u64,
             },
             Some(Ok(totals)) if totals.canceled => {
                 PreviewState::Failed("Die Vorschau wurde abgebrochen.".into())
@@ -297,6 +287,8 @@ impl TextTools {
                 files_changed: totals.files_changed,
                 replacements: totals.replacements,
                 skipped: std::mem::take(&mut found.skipped),
+                names_changed: totals.names_changed,
+                renames: std::mem::take(&mut found.renames),
             }),
             Some(Err(_)) if cancelled => {
                 PreviewState::Failed("Die Vorschau wurde abgebrochen.".into())
@@ -317,7 +309,7 @@ impl TextTools {
             return end.is_some();
         };
         for update in updates {
-            apply_update(record, update);
+            record.apply_replace_update(update);
         }
         let Some(end) = end else {
             if rows_change {
@@ -361,12 +353,21 @@ impl TextTools {
         let run = self.replace.runs.last()?;
         let record = self.results.record(run.id)?;
         let info = record.replace.as_ref()?;
-        Some(format!(
+        let mut line = format!(
             "Ersetzen läuft: {} durchsucht, {} Ersetzungen in {} Dateien",
-            crate::app::content_search_results::group_thousands(record.progress.0),
-            crate::app::content_search_results::group_thousands(info.replacements),
-            crate::app::content_search_results::group_thousands(record.files.len() as u64)
-        ))
+            group_thousands(record.progress.0),
+            group_thousands(info.replacements),
+            group_thousands(record.files.len() as u64)
+        );
+        if info.parts.names() {
+            let names = info.renames.len() as u64;
+            line.push_str(&format!(
+                ", {} {}",
+                group_thousands(names),
+                renames_word(names)
+            ));
+        }
+        Some(line)
     }
 }
 
@@ -377,33 +378,5 @@ impl App {
         let place = self.active_text_place();
         self.text_tools.dialog.open_for_replace(folder, place);
         self.text_tools.owner = KeyOwner::Dialog;
-    }
-}
-
-fn apply_update(record: &mut SearchRecord, update: ReplaceUpdate) {
-    match update {
-        ReplaceUpdate::File { rel, replacements } => {
-            if let Some(info) = record.replace.as_mut() {
-                info.replacements += replacements;
-            }
-            match record.file_slot(&rel) {
-                Some(slot) => record.files[slot].hits += replacements,
-                None => record.push_file(FileHits {
-                    rel,
-                    size: 0,
-                    mtime_ms: 0,
-                    lines: Vec::new(),
-                    hits: replacements,
-                    expanded: false,
-                }),
-            }
-        }
-        ReplaceUpdate::Skipped { rel, reason } => record.skipped.push((rel, reason)),
-        ReplaceUpdate::Progress { files } => {
-            record.progress.0 = files;
-            if let Some(info) = record.replace.as_mut() {
-                info.files_searched = files;
-            }
-        }
     }
 }

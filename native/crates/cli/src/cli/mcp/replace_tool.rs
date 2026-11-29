@@ -8,13 +8,19 @@
 //! lines of an earlier `grep`; `dry_run` only previews. Changed files stream
 //! into `changes` (with their new etag), previews into `previews`; the job
 //! result carries the totals, the skipped files with their reason and the
-//! `undo_id`. `history` lists the journal's runs with the bytes each takes
+//! `undo_id`. `file_names` and `folder_names` also replace in the names the
+//! filters admit, after the contents (plan
+//! docs/plaene/2026-11-29-namen-sperre-mcp, D2), `content: false` leaves the
+//! contents alone; renamed entries stream into `renames`, with `dry_run`
+//! also into `previews`, the result counts them in `names_changed`.
+//! `history` lists the journal's runs with the bytes each takes
 //! and the journal's total, `undo` restores one, `discard` deletes one
 //! (`replace_tool_journal.rs`). A file whose backup does not fit on the
 //! journal's volume beside the reserve is skipped as `journal_full`.
 //!
-//! With an active mask list both streams are masked here (`PreMasked`):
-//! paths, and the preview lines from the masked file (`grep_mask.rs`). The
+//! With an active mask list all three streams are masked here (`PreMasked`):
+//! paths (also both paths of a rename), and the preview lines from the
+//! masked file (`grep_mask.rs`). The
 //! `ranges` of `hits` then refer to masked lines and are not used: every
 //! match of the named line is replaced (`ranges_ignored`).
 use super::args::Args;
@@ -25,6 +31,7 @@ use super::session::Session;
 use super::targets::Resolved;
 use crate::agent_proto::{
     ContentQuery, HitRef, ReplaceEvent, ReplaceProgram, ReplaceRequest, ReplaceSelection,
+    ReplaceTargets,
 };
 use crate::vfs::ReplaceSummary;
 use serde_json::{json, Value};
@@ -40,7 +47,7 @@ mod run;
 /// Skipped files and folders the result names one by one.
 const SKIPPED_LISTED: usize = 50;
 
-pub(super) const DESCRIPTION: &str = "Replaces text in files below the folder `target` (default: the working root), as Notepad++'s Replace in Files: every field of `grep` (`pattern`, `mode`, `match_case`, `whole_word`, `dot_matches_newline`, `filters`, `folders`, `exclude_folders`, `subfolders`, `hidden`, `gitignore`) plus `replacement` (normal: the text; extended: with Notepad++ escapes; regex: Notepad++'s substitution syntax `$0`/`$&`, `${n}`, `$+{name}`, `\\n`, `\\U…\\E`, `\\L`, `\\u`, `\\l`, conditions `?1yes:no`). `files` (relative paths) or `hits` (`[{rel, line, ranges?}]` from a `grep` with `format: json`) replace only there. `dry_run: true` changes nothing and streams `previews` (lines before and after). It runs where the files are; each changed file is published whole and only if it did not change since it was read (else skipped as `changed`); binary, read-only and too large files are skipped with their reason; encoding, BOM and line ends stay. The original of every changed file is kept encrypted (a file whose backup does not fit beside the reserve of the journal's volume stays unchanged, skipped as `journal_full`): `undo: <undo_id>` restores the files of a run that are unchanged since, `history: true` lists the runs with the `bytes` each takes and `total_bytes`, `discard: <undo_id>` deletes a run with its backups. Changed files stream into `changes` (`rel`, `replacements`, `size_before`, `size_after`, `etag`); the result carries `files_searched`, `files_changed`, `replacements`, `skipped`, `skipped_items`, `undo_id`. Use it instead of `sed -i` or editor-wide replace.";
+pub(super) const DESCRIPTION: &str = "Replaces text in files below the folder `target` (default: the working root), as Notepad++'s Replace in Files: every field of `grep` (`pattern`, `mode`, `match_case`, `whole_word`, `dot_matches_newline`, `filters`, `folders`, `exclude_folders`, `subfolders`, `hidden`, `gitignore`) plus `replacement` (normal: the text; extended: with Notepad++ escapes; regex: Notepad++'s substitution syntax `$0`/`$&`, `${n}`, `$+{name}`, `\\n`, `\\U…\\E`, `\\L`, `\\u`, `\\l`, conditions `?1yes:no`). `files` (relative paths) or `hits` (`[{rel, line, ranges?}]` from a `grep` with `format: json`) replace only there. `dry_run: true` changes nothing and streams `previews` (lines before and after). It runs where the files are; each changed file is published whole and only if it did not change since it was read (else skipped as `changed`); binary, read-only and too large files are skipped with their reason; encoding, BOM and line ends stay. The original of every changed file is kept encrypted (a file whose backup does not fit beside the reserve of the journal's volume stays unchanged, skipped as `journal_full`): `undo: <undo_id>` restores the files of a run that are unchanged since, `history: true` lists the runs with the `bytes` each takes and `total_bytes`, `discard: <undo_id>` deletes a run with its backups. Changed files stream into `changes` (`rel`, `replacements`, `size_before`, `size_after`, `etag`); the result carries `files_searched`, `files_changed`, `replacements`, `skipped`, `skipped_items`, `undo_id`, `names_changed`. Names: `file_names: true` and `folder_names: true` also replace in the names of the files and folders the filters admit (also binary files; never the name of `target` itself), after the contents were written and read back; entries are renamed deepest first, never over an existing name, each folder is listed again to check; a name that would be invalid, taken or shared by two entries is skipped with its reason (`name_invalid`, `name_exists`, `name_collision`, `rename_unsupported`, `rename_failed`, `verify_failed`). `content: false` replaces only in names. Renamed entries stream into `renames` (`rel_before`, `rel_after` relative to `target` with the folders' names at the time of the rename, `folder`, `replacements`, `etag` for a file); with `dry_run` they are also streamed into `previews` (`rel`, `rename`, `folder`, `before` and `after` = the paths). Names only with neither `files` nor `hits`. `undo` also turns the run's renames back (`renames_undone`); `history` names each run's `names_changed`. Use it instead of `sed -i` or editor-wide replace.";
 
 pub(super) fn properties() -> Value {
     let flag = |text: &str| json!({"type": "boolean", "description": text});
@@ -66,7 +73,10 @@ pub(super) fn properties() -> Value {
             "size": {"type": "integer"},
             "mtime_ms": {"type": "integer"}
         }, "required": ["rel", "line"]}, "description": "Only these hit lines (from `grep` with `format: json`); `size`/`mtime_ms` default to the file as it is now."},
-        "dry_run": flag("Only preview: change nothing, stream `previews`."),
+        "content": flag("Replace in the contents of the files (default true); `false` with `file_names` or `folder_names` replaces only in names."),
+        "file_names": flag("Also replace in the names of the files the filters admit, after the contents (default false; not with `files` or `hits`)."),
+        "folder_names": flag("Also replace in the names of the folders below `target` the search enters, after the contents; `target` keeps its name (default false; not with `files` or `hits`)."),
+        "dry_run": flag("Only preview: change nothing, stream `previews` (and the renames that would happen into `renames`)."),
         "undo": {"type": "string", "description": "The `undo_id` of a run: restore its files (those unchanged since)."},
         "history": flag("List the runs of the replace journal (newest first) with the bytes each takes and the total."),
         "discard": {"type": "string", "description": "The `undo_id` of a run: delete it with its encrypted backups (no undo afterwards)."},
@@ -103,7 +113,34 @@ pub(super) enum Call {
         replacement: String,
         choice: Choice,
         dry_run: bool,
+        targets: ReplaceTargets,
     },
+}
+
+/// The `content`, `file_names` and `folder_names` of a call; names only
+/// without `files` and `hits`, and at least one of the three.
+fn targets(args: &Args<'_>, choice: &Choice) -> Result<ReplaceTargets, String> {
+    let content = match args.value("content") {
+        None => true,
+        Some(_) => args.flag("content")?,
+    };
+    let targets = ReplaceTargets {
+        content,
+        file_names: args.flag("file_names")?,
+        folder_names: args.flag("folder_names")?,
+    };
+    if targets.names() && !matches!(choice, Choice::All) {
+        return Err(
+            "`file_names` and `folder_names` replace in every admitted name: not with `files` or `hits`"
+                .to_string(),
+        );
+    }
+    if !targets.content && !targets.names() {
+        return Err(
+            "nothing to replace: `content: false` needs `file_names` or `folder_names`".to_string(),
+        );
+    }
+    Ok(targets)
 }
 
 fn hits(value: &Value, masked: bool) -> Result<(Vec<HitArg>, bool), String> {
@@ -203,12 +240,14 @@ pub(super) fn call(args: &Args<'_>, masked: bool) -> Result<(Call, bool), String
         }
         (None, None) => Choice::All,
     };
+    let targets = targets(args, &choice)?;
     Ok((
         Call::Replace {
             query,
             replacement,
             choice,
             dry_run: args.flag("dry_run")?,
+            targets,
         },
         ignored,
     ))
@@ -262,9 +301,11 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         }
         (Call::Replace { .. }, None) => "replace".to_string(),
     };
-    let job = session
-        .jobs
-        .create(JobKind::Replace, summary, &["changes", "previews"])?;
+    let job = session.jobs.create(
+        JobKind::Replace,
+        summary,
+        &["changes", "previews", "renames"],
+    )?;
     let control = Arc::new(ReplaceControl {
         cancel: Arc::new(AtomicBool::new(false)),
         files: Arc::default(),
@@ -287,6 +328,7 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
                 replacement,
                 choice,
                 dry_run,
+                targets: replace_targets,
             },
             Some(target),
         ) => {
@@ -295,7 +337,7 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
                 replacement,
                 selection: ReplaceSelection::All,
                 dry_run,
-                targets: Default::default(),
+                targets: replace_targets,
             };
             let masker = HitMasker::new(masks, target.backend.clone(), &target.path);
             let mut end = run::replace(
@@ -357,6 +399,7 @@ pub(super) fn totals(summary: &ReplaceSummary) -> Vec<(&'static str, Value)> {
         ("files_changed", json!(summary.files_changed)),
         ("replacements", json!(summary.replacements)),
         ("skipped", json!(summary.skipped)),
+        ("names_changed", json!(summary.names_changed)),
         ("undo_id", json!(summary.undo_id)),
         ("canceled", json!(summary.canceled)),
     ]

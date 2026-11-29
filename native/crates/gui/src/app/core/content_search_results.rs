@@ -74,6 +74,7 @@ pub(in crate::app) enum RowKind {
     Line(usize, usize),
     SkippedHeader,
     Skipped(usize),
+    Renamed(usize), // a rename of „In Dateien ersetzen“ (`ReplaceInfo::renames`)
 }
 
 /// One visible row; the search is named by its id, so rows stay valid when a
@@ -391,7 +392,7 @@ impl SearchResults {
                     }
                 }
                 RowKind::SkippedHeader => record.skipped_open = !record.skipped_open,
-                RowKind::Line(..) | RowKind::Skipped(_) => {}
+                RowKind::Line(..) | RowKind::Skipped(_) | RowKind::Renamed(_) => {}
             }
         }
         self.touch();
@@ -408,7 +409,7 @@ impl SearchResults {
                     }
                 }
                 RowKind::Skipped(_) => record.skipped_open = true,
-                RowKind::Header | RowKind::SkippedHeader => {}
+                RowKind::Header | RowKind::SkippedHeader | RowKind::Renamed(_) => {}
             }
         }
         self.touch();
@@ -438,6 +439,11 @@ impl SearchResults {
                     }));
                 }
             }
+            let renames = record.replace.as_ref().map_or(0, |info| info.renames.len());
+            rows.extend((0..renames).map(|index| Row {
+                search,
+                kind: RowKind::Renamed(index),
+            }));
             if !record.skipped.is_empty() {
                 rows.push(Row {
                     search,
@@ -482,6 +488,11 @@ impl SearchResults {
                 .skipped
                 .get(index)
                 .map(|(rel, reason)| format!("{} – {reason}", join_path(&record.root, rel)))
+                .unwrap_or_default(),
+            RowKind::Renamed(index) => record
+                .replace
+                .as_ref()
+                .and_then(|info| info.rename_label(index, &record.root))
                 .unwrap_or_default(),
         }
     }
