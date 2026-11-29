@@ -456,4 +456,7 @@ Quelle: die offenen Punkte der Paketberichte P1 bis P6 und der Recherche sowie d
     in einem Lauf, dazu leeren Standardfehler. Dieselbe Ursache in der Startzeile der Share-Sitzungen auf Windows-Hosts
     (`& rem` nach der PowerShell): ein `exit 5` käme danach als Status 0 an (abgeleitet aus dem Hook-Befund, nicht
     gemessen); jetzt `(…) && rem`, Test
-    `shell_session_task_windows_share_start_line_keeps_the_exit_status`. Release v0.5.211 folgt.
+    `shell_session_task_windows_share_start_line_keeps_the_exit_status`. `crates-task` 46231952941 und `ai-plugin-task`
+    46231962176 auf `d4683e98` grün, beide neuen Windows-Tests liefen im Windows-Job.
+  - Release v0.5.211 am 2026-11-29: Lauf 46237669603 (`d4683e98`, Release-Commit `cc703046`) erfolgreich,
+    `release-check.sh` bestätigt die 28 Assets, Manifest, Signatur und `latest/download/version.txt` = 0.5.211.
