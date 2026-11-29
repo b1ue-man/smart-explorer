@@ -235,4 +235,21 @@ Verlauf:
     - `se share grants exec enable` meldete „Direct repair is active“ direkt nach dem Annehmen (Linux-Suite).
     - `verbindungen_task_exec_negotiates_v3_and_remembers_v2_peers` meldete „connection lost: closed by peer: 0“
       (Windows).
-- Lauf 2 auf `9cab0675` (`crates-task` 46313418853, `ai-plugin-task` 46313432537).
+- Lauf 2 auf `9cab0675` (`crates-task` 46313418853, `ai-plugin-task` 46313432537) rot:
+  - Die zwei Hook-Tests unter Windows scheiterten weiter. Ohne `cwd` in der Hook-Eingabe nimmt der Hook das
+    Prozessverzeichnis, auf dem Runner mit Laufwerk (`D:\p\a`), das die laufwerkslosen Testregeln nie treffen. Die
+    Eingaben nennen jetzt `cwd`.
+  - Einmalige Ausreißer in unverändertem Code: `real_systemd_cgroup_exec_provider_contains_and_drains_processes`
+    (Linux, „No such device“ im cgroup des Runners), `concurrent_connection_adds_retain_every_entry` (Windows, os
+    error 32 beim Sperren des Verbindungsspeichers).
+- Nachträge des Nutzers am 2026-11-29 (gleicher Batch):
+  - D11: `root set`, `list` und `exec` auf einem Share-Peer aus `se mcp` scheiterten mit 10054 („vom Remotehost
+    geschlossen“), `se` in der Shell nicht. Ursache: `write_request` handelte RuntimeHello über eine zweite
+    Verbindung aus, nachdem die Anfrageverbindung schon bestätigt war; der Worker parkt sie nur 250 ms. Behebung:
+    5 s für bestätigte Verbindungen, angenommene Aushandlung je Daemon-Generation wiederverwendet, volle
+    Anmeldeplätze antworten `ipc_busy`.
+  - D12: nach `se share worker stop` (wie „Trennen“, bleibt über Neustarts) fehlte der CLI das „Verbinden“;
+    `refresh` lädt nur neu. Neu: `se share worker start`; jede Antwort „Share getrennt“ nennt den Weg zurück.
+  - D13: Claude Code bis 2.1.331 kennt `PreSkillShellCommand` nicht und öffnet für eine Einstellungsdatei mit dem
+    Ereignis einen Dialog; die verwaltete Datei trägt nur `PreToolUse` und `disableSkillShellExecution`.
+- Lauf 3 auf dem Stand nach D11 bis D13.
