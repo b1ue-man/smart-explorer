@@ -416,3 +416,23 @@ Quelle: die offenen Punkte der Paketberichte P1 bis P6 und der Recherche sowie d
   Share-Exec-Client bestehen (als eigenes Konto mit eigenem `HOME`). Zwei Testfehler von R2 lagen am Test (Speicher
   zu früh geschlossen; „Schweins“ allein liegt mit `mittel` im Budget von „Schweinsbraten“).
 - Suiten für `07960ac9`: `crates-task` 46185702400, `ai-plugin-task` 46185713895.
+- Ergebnis 46185702400/46185713895: Der UTF-8-Bytetest der Masken las unter Windows die OEM-Codepage des Systems
+  (437/850: 0x80 = „Ç“, ein Wortzeichen) und hängt jetzt nur an Windows-1252 (`8b89d405`). Das Deinstallieren ließ die
+  geleerten Ordner des Plugins stehen, und Codex führt `commandWindows` als `%COMSPEC% /C "…"` aus, wo `\\?\` nicht
+  gilt; se lässt das Präfix für Laufwerkspfade weg, die Suite baut die Befehlszeile wie Codex (`206b4584`, Doku
+  `ec7d61c5`). `ai-plugin-task` 46193870121 grün.
+- `crates-task` 46193859471 (`ec7d61c5`) blieb im Windows-Job zweimal rot, beide Male in unverändertem Code, und
+  `speed_task_drive_write_back_publishes_newest_content` war schon in 46158938535 rot: kein Ausreißer der
+  Testumgebung, sondern drei Ursachen.
+  - Laufwerk: Der Hintergrund-Upload maß die Länge des Spools und kopierte ohne Sperre bis zum Ende. Speichert das
+    Programm währenddessen eine längere Fassung, hat die Zwischenkopie mehr Bytes als gemessen, und
+    `discard_own_stage` ließ `<Name>.se-mount-…` neben der Datei liegen. Der Upload kopiert jetzt höchstens die
+    gemessene Länge; eine Schreibsperre der Fixture macht den Test unabhängig vom Timing (ohne die Korrektur 3 von 3
+    Läufen rot, mit ihr grün; `ee607cdc`).
+  - TCP-Ablehnung (`exec_task_g6_target_refuses_unlisted_names_alike_before_resolving`, „connection lost“ statt
+    Ablehnung): Der Host schloss die Verbindung nach höchstens 2 s, auch wenn die Ablehnung noch unterwegs war.
+    `share/core/reply_linger.rs` wartet auf die Empfangsbestätigung (`SendStream::stopped`, höchstens 10 s), ebenso
+    bei Ablehnung und Info-Antwort des Bildschirm-Hosts und bei der Verweigerung des Login-Gateways (`de1fc8cc`).
+  - Exec-Pool (`verbindungen_task_exec_checks_rights_per_job_and_closes_on_revocation`, erster Job „connection
+    lost“ vor dem `Start`): Ursache aus dem Protokoll nicht bestimmbar, weil die Meldung den Grund wegließ. Die
+    Exec-Fehlermeldung nennt ihn jetzt (Zeitüberschreitung, Schließen mit Code und Grund; `332ba425`).
