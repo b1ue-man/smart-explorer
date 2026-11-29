@@ -66,7 +66,8 @@ fn update(event: ReplaceEvent) -> Option<ReplaceUpdate> {
         },
         // The places of a dry run are counted from its file events; the
         // surface shows no before/after text.
-        ReplaceEvent::Preview { .. } => return None,
+        // Renames are not shown on this surface yet.
+        ReplaceEvent::Preview { .. } | ReplaceEvent::Renamed { .. } => return None,
     })
 }
 
@@ -91,6 +92,7 @@ pub(in crate::app) fn request(job: &ReplaceJob, dry_run: bool) -> ReplaceRequest
         replacement: job.replacement.clone(),
         selection,
         dry_run,
+        targets: Default::default(),
     }
 }
 

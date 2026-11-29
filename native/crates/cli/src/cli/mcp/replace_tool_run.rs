@@ -76,7 +76,9 @@ fn records(
                 let held = previews.release(masker.set(), target, rel);
                 out.extend(held.iter().map(|value| ("previews", json_line(value))));
             }
-            ReplaceEvent::Skipped { .. } | ReplaceEvent::Progress { .. } => {}
+            ReplaceEvent::Skipped { .. }
+            | ReplaceEvent::Progress { .. }
+            | ReplaceEvent::Renamed { .. } => {}
         }
     }
     out.extend(record(target, masker, event, dry_run));
@@ -138,7 +140,9 @@ fn record(
             }
             ("previews", value)
         }
-        ReplaceEvent::Skipped { .. } | ReplaceEvent::Progress { .. } => return None,
+        ReplaceEvent::Skipped { .. }
+        | ReplaceEvent::Progress { .. }
+        | ReplaceEvent::Renamed { .. } => return None,
     };
     Some((stream, json_line(&value)))
 }

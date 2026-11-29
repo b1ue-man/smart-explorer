@@ -8,9 +8,11 @@
 //! `format_all` syntax, `content_replace_format.rs`), the encoding and the
 //! line ends of the file stay (`content_replace_text.rs`); in an ANSI file
 //! the replacement writes the bytes Notepad++ writes there
-//! (`content_replace_out.rs`). Plain data without
-//! serde: this source is part of the se-agent as well. Reading and writing
-//! the files is `vfs::content_replace`.
+//! (`content_replace_out.rs`). The names of files and folders are replaced
+//! with the same search and replacement syntax on their UTF-8 text
+//! (`ReplaceProgram::rename`, plan docs/plaene/2026-11-29-namen-sperre-mcp,
+//! D2). Plain data without serde: this source is part of the se-agent as
+//! well. Reading, writing and renaming is `vfs::content_replace`.
 use std::borrow::Cow;
 
 use super::content_extended::unescape_extended;
@@ -20,7 +22,9 @@ use super::content_replace_captures::{Captor, Found};
 use super::content_replace_format::{format, groups, View};
 use super::content_replace_out::Out;
 use super::content_replace_select::{previews, selected, Lines};
-use super::content_replace_text::{ansi_byte, read, Haystack};
+use super::content_replace_text::{ansi_byte, read, Domain, Haystack};
+
+pub use super::content_replace_skip::ReplaceSkip;
 
 /// One "Replace in Files" below a root folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +36,42 @@ pub struct ReplaceRequest {
     /// Extended: Notepad++'s escapes; Regex: Boost format syntax).
     pub replacement: String,
     pub selection: ReplaceSelection,
-    /// Only report what would change (`ReplaceEvent::Preview`), write nothing.
+    /// Only report what would change (`ReplaceEvent::Preview`,
+    /// `ReplaceEvent::Renamed`), write and rename nothing.
     pub dry_run: bool,
+    /// What is replaced: the content, the names of files, the names of
+    /// folders (names only with `ReplaceSelection::All`).
+    pub targets: ReplaceTargets,
+}
+
+/// What a replacement changes. The content first; then the names, deepest
+/// entries first; the root folder itself keeps its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplaceTargets {
+    /// The content of the files the search finds.
+    pub content: bool,
+    /// The names of the files the search's filters admit (also binary ones).
+    pub file_names: bool,
+    /// The names of the folders the search enters.
+    pub folder_names: bool,
+}
+
+impl Default for ReplaceTargets {
+    /// Only the content (what every caller before the names did).
+    fn default() -> Self {
+        Self {
+            content: true,
+            file_names: false,
+            folder_names: false,
+        }
+    }
+}
+
+impl ReplaceTargets {
+    /// Names of files or folders are replaced.
+    pub fn names(&self) -> bool {
+        self.file_names || self.folder_names
+    }
 }
 
 /// Which matches a replacement changes.
@@ -61,120 +99,6 @@ pub struct HitRef {
     /// Size and time of the file as the search listed it.
     pub size: u64,
     pub mtime_ms: i64,
-}
-
-/// Why a file was left unchanged.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReplaceSkip {
-    /// Contains NUL bytes (no text file).
-    Binary,
-    /// The file is write-protected.
-    ReadOnly,
-    /// The memory for the file could not be reserved.
-    TooLarge,
-    /// Could not be opened, read or decoded; the text names the cause.
-    Unreadable(String),
-    /// A folder the search could not list; the text names the cause.
-    UnlistableFolder(String),
-    /// The file changed since the search, or while it was replaced.
-    Changed,
-    /// An ANSI file and a replacement whose own text has characters
-    /// Windows-1252 lacks (Notepad++ refuses it there as well).
-    NotAnsi,
-    /// Not a regular file (folder, link, special file) or not present.
-    NotRegular,
-    /// The encrypted copy of the original could not be kept; the file stays
-    /// unchanged.
-    BackupFailed(String),
-    /// The new content could not be published; the file stays unchanged.
-    WriteFailed(String),
-    /// The volume of the replace journal lacks the room for the encrypted
-    /// copy of the original (bytes it needs, bytes free, bytes kept free for
-    /// the system); the file stays unchanged.
-    JournalFull {
-        needed: u64,
-        available: u64,
-        reserve: u64,
-    },
-}
-
-impl ReplaceSkip {
-    /// A stable key for machine output.
-    pub fn key(&self) -> &'static str {
-        match self {
-            Self::Binary => "binary",
-            Self::ReadOnly => "read_only",
-            Self::TooLarge => "too_large",
-            Self::Unreadable(_) => "unreadable",
-            Self::UnlistableFolder(_) => "unlistable_folder",
-            Self::Changed => "changed",
-            Self::NotAnsi => "not_ansi",
-            Self::NotRegular => "not_regular",
-            Self::BackupFailed(_) => "backup_failed",
-            Self::WriteFailed(_) => "write_failed",
-            Self::JournalFull { .. } => "journal_full",
-        }
-    }
-
-    /// A size as the reasons and the surfaces' journal history write it:
-    /// `512 B`, `3,5 KiB`, `1,2 GiB`.
-    pub fn size_text(bytes: u64) -> String {
-        byte_text(bytes)
-    }
-
-    /// The reason in German, for the user.
-    pub fn message(&self) -> String {
-        match self {
-            Self::Binary => "keine Textdatei (enthält NUL-Bytes)".to_string(),
-            Self::ReadOnly => "schreibgeschützt".to_string(),
-            Self::TooLarge => "zu groß (Speicher nicht reservierbar)".to_string(),
-            Self::Unreadable(cause) => format!("nicht lesbar: {cause}"),
-            Self::UnlistableFolder(cause) => format!("Ordner nicht lesbar: {cause}"),
-            Self::Changed => "seit der Suche geändert".to_string(),
-            Self::NotAnsi => {
-                "ANSI-Datei, der Ersatztext enthält Zeichen außerhalb von Windows-1252".to_string()
-            }
-            Self::NotRegular => "keine reguläre Datei oder nicht vorhanden".to_string(),
-            Self::BackupFailed(cause) => {
-                format!("Sicherung des Originals fehlgeschlagen, Datei unverändert: {cause}")
-            }
-            Self::WriteFailed(cause) => {
-                format!("Schreiben fehlgeschlagen, Datei unverändert: {cause}")
-            }
-            Self::JournalFull {
-                needed,
-                available,
-                reserve,
-            } => format!(
-                "nicht ersetzt, Datei unverändert: zu wenig freier Platz für die Sicherung im \
-                 Ersetzungsjournal (nötig {}, frei {}, davon für das System freigehalten {})",
-                byte_text(*needed),
-                byte_text(*available),
-                byte_text(*reserve)
-            ),
-        }
-    }
-}
-
-/// `512 B`, `3,5 KiB`, `1,2 GiB` (binary units, one decimal, German comma).
-fn byte_text(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit]).replace('.', ",")
-}
-
-impl std::fmt::Display for ReplaceSkip {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message())
-    }
 }
 
 /// What a running replacement reports.
@@ -206,6 +130,16 @@ pub enum ReplaceEvent {
         /// The texts are cuts of longer lines (`ContentQuery::line_bytes`).
         truncated: bool,
     },
+    /// A file or folder was renamed and the rename read back (with
+    /// `dry_run`: would be renamed). The paths are relative to the root as
+    /// they were when it was renamed: deeper entries come first, so an
+    /// entry's folders still have their old names then.
+    Renamed {
+        rel_before: String,
+        rel_after: String,
+        folder: bool,
+        replacements: u64,
+    },
 }
 
 /// The receiver of a replacement's events; `false` = it is gone, the run stops.
@@ -222,6 +156,9 @@ pub struct ReplaceSummary {
     pub replacements: u64,
     /// Files and folders reported as `Skipped`.
     pub skipped: u64,
+    /// Files and folders renamed and read back (with `dry_run`: that would
+    /// be renamed).
+    pub names_changed: u64,
     /// The run in the replace journal (`ReplaceJournal::undo`); `None` for a
     /// dry run or when nothing changed.
     pub undo_id: Option<String>,
@@ -357,35 +294,14 @@ impl ReplaceProgram {
         out.bytes
             .try_reserve(bytes.len())
             .map_err(|_| ReplaceSkip::TooLarge)?;
-        let names = |name: &str| self.captor.group_index(&self.matcher, name);
-        let mut cursor = 0usize;
-        let mut replacements = 0u64;
         // Output length minus input length after each chosen match.
         let mut shifts = Vec::new();
-        for (item, _) in found.iter().zip(&chosen).filter(|(_, chosen)| **chosen) {
-            let (start, end) = item.span();
-            out.raw(&bytes[cursor..start]);
-            out.begin_match();
-            match &self.form {
-                Form::Literal { text, best_fit } => out.literal(text, *best_fit),
-                Form::Boost(pattern) => {
-                    let view = View {
-                        haystack: bytes,
-                        groups: &item.groups,
-                        prefix_start: item.prefix_start,
-                        names: &names,
-                        closes: &self.closes,
-                    };
-                    format(pattern, &view, &mut out);
-                }
-            }
-            cursor = end;
-            replacements += 1;
-            if with_previews {
-                shifts.push(out.bytes.len() as i64 - end as i64);
-            }
-        }
-        out.raw(&bytes[cursor..]);
+        let replacements = self.splice(
+            bytes,
+            (found.as_slice(), chosen.as_slice()),
+            &mut out,
+            with_previews.then_some(&mut shifts),
+        );
         if out.unmappable {
             return Err(ReplaceSkip::NotAnsi);
         }
@@ -408,6 +324,69 @@ impl ReplaceProgram {
             replacements,
             previews,
         })
+    }
+
+    /// The new name of a file or folder named `name`: every match of the
+    /// search in the name replaced, with the same syntax as in the content
+    /// (on the UTF-8 text, without BOM or ANSI detection, a name has no
+    /// lines). `None` without a match; the name may come out unchanged.
+    pub fn rename(&self, name: &str) -> Result<Option<(String, u64)>, ReplaceSkip> {
+        let bytes = name.as_bytes();
+        let found = self
+            .captor
+            .find_all(&self.matcher, bytes)
+            .map_err(|error| ReplaceSkip::Unreadable(error.to_string()))?;
+        if found.is_empty() {
+            return Ok(None);
+        }
+        let chosen = vec![true; found.len()];
+        let mut out = Out::new(Domain::Utf8, false);
+        let replacements =
+            self.splice(bytes, (found.as_slice(), chosen.as_slice()), &mut out, None);
+        let renamed = String::from_utf8(out.bytes).map_err(|_| {
+            ReplaceSkip::NameInvalid("kein gültiges UTF-8 nach dem Ersetzen".to_string())
+        })?;
+        Ok((replacements > 0).then_some((renamed, replacements)))
+    }
+
+    /// Writes `bytes` into `out` with the chosen matches replaced; returns
+    /// how many were replaced. `shifts` gets the output length minus the
+    /// input length after each replaced match (for the previews).
+    fn splice(
+        &self,
+        bytes: &[u8],
+        (found, chosen): (&[Found], &[bool]),
+        out: &mut Out,
+        mut shifts: Option<&mut Vec<i64>>,
+    ) -> u64 {
+        let names = |name: &str| self.captor.group_index(&self.matcher, name);
+        let mut cursor = 0usize;
+        let mut replacements = 0u64;
+        for (item, _) in found.iter().zip(chosen).filter(|(_, chosen)| **chosen) {
+            let (start, end) = item.span();
+            out.raw(&bytes[cursor..start]);
+            out.begin_match();
+            match &self.form {
+                Form::Literal { text, best_fit } => out.literal(text, *best_fit),
+                Form::Boost(pattern) => {
+                    let view = View {
+                        haystack: bytes,
+                        groups: &item.groups,
+                        prefix_start: item.prefix_start,
+                        names: &names,
+                        closes: &self.closes,
+                    };
+                    format(pattern, &view, out);
+                }
+            }
+            cursor = end;
+            replacements += 1;
+            if let Some(shifts) = shifts.as_deref_mut() {
+                shifts.push(out.bytes.len() as i64 - end as i64);
+            }
+        }
+        out.raw(&bytes[cursor..]);
+        replacements
     }
 
     fn find(&self, haystack: &Haystack<'_>) -> Result<Vec<Found>, ReplaceSkip> {

@@ -4,7 +4,9 @@
 //! `promote_staged`). A file changed since, removed, or no longer a regular
 //! file stays as it is and is named with the reason; a later undo of the same
 //! run tries those again. A file already back to its original counts as
-//! restored.
+//! restored. The renames of the run are turned back before the contents
+//! (`replace_journal_rename.rs`): the files' records name their paths from
+//! before the renames.
 use std::io;
 use std::path::Path;
 
@@ -39,7 +41,8 @@ pub(super) fn undo(
     })?;
     let backend = resolve(&record.location)?;
     let mut summary = UndoSummary::default();
-    let mut open = 0usize;
+    let mut open =
+        super::replace_journal_rename::undo_renames(journal, &*backend, (&dir, id), &mut summary)?;
     for loaded in entries(journal, &dir, id)? {
         let mut entry = match loaded {
             Ok(entry) => entry,

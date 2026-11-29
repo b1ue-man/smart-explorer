@@ -3,12 +3,15 @@
 //! before its new content is published, then recorded as applied; a file
 //! that stays unchanged loses its backup again. Every backup first holds its
 //! room on the journal's volume (`replace_journal_space.rs`): without it the
-//! file stays unchanged and is skipped with the reason.
+//! file stays unchanged and is skipped with the reason. A rename is
+//! recorded the same way, pending before it happens
+//! (`replace_journal_rename.rs`).
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use super::super::replace_journal_rename::{record_name, store_rename, RenameRecord, APPLIED};
 use super::super::replace_journal_seal::{seal_new_file, seal_replace_file, JournalKey};
 use super::space::{backup_need, record_need, Ledger};
 use super::{
@@ -23,8 +26,26 @@ pub(in super::super) struct RunWriter {
     dir: PathBuf,
     record: Mutex<RunRecord>,
     next: AtomicU64,
+    next_rename: AtomicU64,
     applied: AtomicU64,
     space: Ledger,
+}
+
+/// A rename recorded as pending, before and after it happens.
+pub(in super::super) struct RenameEntry {
+    record: RenameRecord,
+    /// Room still held for rewriting the record.
+    held: u64,
+}
+
+/// What a rename record names: `(rel_before, rel_after)`, `(path_before,
+/// path_after)`, `folder`, `replacements`, `via`.
+pub(in super::super) struct RenameDraft<'a> {
+    pub(in super::super) rels: (&'a str, &'a str),
+    pub(in super::super) paths: (&'a str, &'a str),
+    pub(in super::super) folder: bool,
+    pub(in super::super) replacements: u64,
+    pub(in super::super) via: Option<&'a str>,
 }
 
 /// A file whose original is kept, before and after its publication.
@@ -41,6 +62,7 @@ impl RunWriter {
             dir,
             record: Mutex::new(record),
             next: AtomicU64::new(0),
+            next_rename: AtomicU64::new(0),
             applied: AtomicU64::new(0),
             space,
         }
@@ -124,9 +146,76 @@ impl RunWriter {
         self.space.release(entry.held);
     }
 
-    /// Ends the run: its totals and state, or (nothing published) no run at
-    /// all. Returns the run's id when it stays.
-    pub(in super::super) fn finish(&self, files_changed: u64, replacements: u64) -> Option<String> {
+    /// Records a rename as pending before it happens; `Err`: nothing is
+    /// recorded, the entry must keep its name.
+    pub(in super::super) fn rename_pending(
+        &self,
+        draft: RenameDraft<'_>,
+    ) -> Result<RenameEntry, ReplaceSkip> {
+        let via = draft.via.unwrap_or_default();
+        let texts = [
+            draft.rels.0,
+            draft.rels.1,
+            draft.paths.0,
+            draft.paths.1,
+            via,
+        ];
+        let need = record_need(&texts);
+        // Written now, rewritten as applied through a temporary file beside it.
+        self.space.hold(2 * need)?;
+        let record = RenameRecord {
+            index: self.next_rename.fetch_add(1, Ordering::Relaxed),
+            rel_before: draft.rels.0.to_string(),
+            rel_after: draft.rels.1.to_string(),
+            path_before: draft.paths.0.to_string(),
+            path_after: draft.paths.1.to_string(),
+            folder: draft.folder,
+            replacements: draft.replacements,
+            via: draft.via.map(str::to_string),
+            status: "pending".to_string(),
+        };
+        match store_rename(&self.key, &self.dir, &self.id(), &record) {
+            Ok(()) => {
+                self.space.release(need);
+                Ok(RenameEntry { record, held: need })
+            }
+            Err(error) => {
+                self.space.release(2 * need);
+                Err(ReplaceSkip::BackupFailed(error.to_string()))
+            }
+        }
+    }
+
+    /// The rename happened.
+    pub(in super::super) fn rename_applied(&self, mut entry: RenameEntry) {
+        self.applied.fetch_add(1, Ordering::Relaxed);
+        entry.record.status = APPLIED.to_string();
+        // A record left `pending` is turned back all the same (by the names).
+        let _ = store_rename(&self.key, &self.dir, &self.id(), &entry.record);
+        self.space.release(entry.held);
+    }
+
+    /// The rename did not happen: its record goes.
+    pub(in super::super) fn rename_abandon(&self, entry: RenameEntry) {
+        let _ = std::fs::remove_file(self.dir.join(record_name(entry.record.index)));
+        self.space.release(entry.held);
+    }
+
+    /// The rename failed but may have left the entry under its interim name:
+    /// the record stays pending, so that undo finds it.
+    pub(in super::super) fn rename_keep(&self, entry: RenameEntry) {
+        self.applied.fetch_add(1, Ordering::Relaxed);
+        self.space.release(entry.held);
+    }
+
+    /// Ends the run: its totals and state, or (nothing published or
+    /// renamed) no run at all. Returns the run's id when it stays.
+    pub(in super::super) fn finish(
+        &self,
+        files_changed: u64,
+        replacements: u64,
+        names_changed: u64,
+    ) -> Option<String> {
         let id = self.id();
         if self.applied.load(Ordering::Relaxed) == 0 {
             let _ = std::fs::remove_dir_all(&self.dir);
@@ -135,6 +224,7 @@ impl RunWriter {
         let record = self.record.lock().ok().map(|mut record| {
             record.files_changed = files_changed;
             record.replacements = replacements;
+            record.names_changed = names_changed;
             record.state = RunState::Applied.key().to_string();
             record.clone()
         });

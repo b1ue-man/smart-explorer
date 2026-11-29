@@ -5,6 +5,9 @@
 //! content written to a stage next to it and published with
 //! `promote_staged` only if the file is still in the state it was read in
 //! (checked right before). The stage carries the file's permission bits.
+//! After publication the file is read again and compared with what was
+//! written (`ReplaceSkip::VerifyFailed` where it differs; the change stays
+//! in the journal, so that undo can still restore it).
 //! Without room for the backup on the journal's volume the file stays
 //! unchanged and is skipped (`ReplaceSkip::JournalFull`).
 use std::io::{self, Read, Write};
@@ -130,7 +133,11 @@ pub(super) fn process(run: &Run<'_>, candidate: Candidate) {
     match publish(run.backend, &path, &replaced.content, &meta) {
         Ok(()) => {
             writer.applied(entry);
-            run.changed(rel, replaced.replacements, sizes);
+            if written_back(run.backend, &path, &replaced.content) {
+                run.changed(rel, replaced.replacements, sizes);
+            } else {
+                run.skip(rel, ReplaceSkip::VerifyFailed);
+            }
         }
         Err(PublishError::Changed) => {
             writer.abandon(entry);
@@ -141,6 +148,18 @@ pub(super) fn process(run: &Run<'_>, candidate: Candidate) {
             run.skip(rel, ReplaceSkip::WriteFailed(error));
         }
     }
+}
+
+/// The file at `path` reads back exactly as `expected` (a fresh status and
+/// the whole content through the backend).
+fn written_back(backend: &dyn Backend, path: &str, expected: &[u8]) -> bool {
+    let Ok(meta) = backend.stat(path) else {
+        return false;
+    };
+    if meta.is_dir || meta.is_symlink || meta.special || meta.size != expected.len() as u64 {
+        return false;
+    }
+    read_whole(backend, path, &meta).is_ok_and(|content| content == expected)
 }
 
 /// A relative path that stays below the root: no empty, `.` or `..` part

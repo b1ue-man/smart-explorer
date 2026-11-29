@@ -8,7 +8,9 @@
 //! record is written before its new content is published. The journal
 //! cannot fill its volume: each backup first holds its room there and a
 //! file without room stays unchanged (`replace_journal_space.rs`); the
-//! history names the size of every run and of the whole journal.
+//! history names the size of every run and of the whole journal. The
+//! renames of a run (names of files and folders) are recorded beside its
+//! files and turned back first (`replace_journal_rename.rs`).
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +26,7 @@ mod run;
 #[path = "replace_journal_space.rs"]
 pub(super) mod space;
 
-pub(super) use run::RunWriter;
+pub(super) use run::{RenameDraft, RunWriter};
 use space::{check_start, record_need, Ledger, SpaceProbe};
 
 /// The secret-store account of the journal key.
@@ -83,16 +85,22 @@ pub struct ReplaceRun {
     pub mode: TextMode,
     pub files_changed: u64,
     pub replacements: u64,
+    /// Files and folders renamed (0 for a run from before the names).
+    pub names_changed: u64,
     pub state: RunState,
     /// Bytes the run's folder takes (encrypted originals and records).
     pub bytes: u64,
 }
 
-/// What `undo` did: restored files and files left as they are, with the reason.
+/// What `undo` did: restored files, renames turned back, and files and
+/// names left as they are, with the reason.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UndoSummary {
     /// Relative paths of the files that have their original content again.
     pub restored: Vec<String>,
+    /// Renames turned back, in the order they were turned back: (relative
+    /// path after the rename, relative path before it).
+    pub renames_undone: Vec<(String, String)>,
     /// (relative path, German reason).
     pub skipped: Vec<(String, String)>,
 }
@@ -109,6 +117,9 @@ pub(super) struct RunRecord {
     pub(super) state: String,
     pub(super) files_changed: u64,
     pub(super) replacements: u64,
+    /// Absent in runs from before the names.
+    #[serde(default)]
+    pub(super) names_changed: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -258,6 +269,7 @@ impl ReplaceJournal {
                     replacement: record.replacement,
                     files_changed: record.files_changed,
                     replacements: record.replacements,
+                    names_changed: record.names_changed,
                     bytes,
                 },
                 Err(_) => ReplaceRun {
@@ -276,6 +288,7 @@ impl ReplaceJournal {
                     mode: TextMode::default(),
                     files_changed: 0,
                     replacements: 0,
+                    names_changed: 0,
                     state: RunState::Unreadable,
                     bytes,
                 },
@@ -296,8 +309,10 @@ impl ReplaceJournal {
         tree_bytes(&self.dir)
     }
 
-    /// Restores the files of run `id` that are unchanged since it replaced
-    /// them; `resolve` opens the run's location.
+    /// Turns the renames of run `id` back (the last first, each where the
+    /// new name is still there and the old one free), then restores its
+    /// files that are unchanged since it replaced them; `resolve` opens the
+    /// run's location.
     pub fn undo(
         &self,
         id: &str,
@@ -353,6 +368,7 @@ impl ReplaceJournal {
             state: RunState::Running.key().to_string(),
             files_changed: 0,
             replacements: 0,
+            names_changed: 0,
         };
         self.write_record(&dir, &record)?;
         let space = Ledger::new(self.space.clone(), dir.clone(), base);

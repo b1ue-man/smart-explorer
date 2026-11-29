@@ -271,6 +271,7 @@ pub(crate) fn parse_request(args: &Value) -> Result<ReplaceRequest, ApiError> {
         replacement,
         selection,
         dry_run: pick_bool(args, "dryRun", "dry_run", false),
+        targets: Default::default(),
     })
 }
 
@@ -422,7 +423,9 @@ pub(crate) fn event_json(base: &Loc, event: ReplaceEvent) -> Option<Value> {
             "reason": reason.message(),
             "reasonKey": reason.key(),
         }),
-        ReplaceEvent::Progress { .. } | ReplaceEvent::Preview { .. } => return None,
+        ReplaceEvent::Progress { .. }
+        | ReplaceEvent::Preview { .. }
+        | ReplaceEvent::Renamed { .. } => return None,
     })
 }
 

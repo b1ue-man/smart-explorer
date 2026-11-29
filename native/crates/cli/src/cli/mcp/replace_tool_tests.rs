@@ -57,6 +57,7 @@ fn run(
         replacement,
         selection: ReplaceSelection::All,
         dry_run,
+        targets: Default::default(),
     };
     let end = replace(
         &job,

@@ -295,6 +295,7 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
                 replacement,
                 selection: ReplaceSelection::All,
                 dry_run,
+                targets: Default::default(),
             };
             let masker = HitMasker::new(masks, target.backend.clone(), &target.path);
             let mut end = run::replace(
@@ -374,7 +375,9 @@ pub(super) fn listed(skipped: &[Value]) -> bool {
 pub(super) fn event_rel(event: &ReplaceEvent) -> Option<&str> {
     match event {
         ReplaceEvent::File { rel, .. } | ReplaceEvent::Skipped { rel, .. } => Some(rel),
-        ReplaceEvent::Progress { .. } | ReplaceEvent::Preview { .. } => None,
+        ReplaceEvent::Progress { .. }
+        | ReplaceEvent::Preview { .. }
+        | ReplaceEvent::Renamed { .. } => None,
     }
 }
 

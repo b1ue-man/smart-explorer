@@ -7,8 +7,13 @@
 //! kept encrypted (`ReplaceJournal`) and the new content published through
 //! the backend of the place (`content_replace_write.rs`; a Share host checks
 //! its write rights there). Local files are replaced on every core, remote
-//! ones one after the other. A cancel ends the run between two files; files
-//! written before stay written and stay in the journal.
+//! ones one after the other; each written file is read back and compared.
+//! Then, with `ReplaceTargets::file_names`/`folder_names` and the whole
+//! search as the selection, the names of files and folders are replaced
+//! (`content_replace_names.rs`: deepest first, never overwriting, each
+//! rename read back in its folder and recorded in the journal). A cancel
+//! ends the run between two files or two renames; what was changed before
+//! stays changed and stays in the journal.
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -115,6 +120,7 @@ pub(super) struct Run<'a> {
     changed: AtomicU64,
     replacements: AtomicU64,
     skipped: AtomicU64,
+    names_changed: AtomicU64,
     started: Instant,
     last_progress: AtomicU64,
 }
@@ -162,6 +168,22 @@ impl Run<'_> {
             size_after: sizes.1,
         });
         self.progress();
+    }
+
+    /// A file or folder was renamed and read back (dry run: would be).
+    pub(super) fn renamed(&self, (rel_before, rel_after): (String, String), folder: bool, n: u64) {
+        self.names_changed.fetch_add(1, Ordering::Relaxed);
+        self.send(ReplaceEvent::Renamed {
+            rel_before,
+            rel_after,
+            folder,
+            replacements: n,
+        });
+    }
+
+    /// Nothing changed yet (no file written, no entry renamed).
+    fn untouched(&self) -> bool {
+        self.changed.load(Ordering::Relaxed) == 0 && self.names_changed.load(Ordering::Relaxed) == 0
     }
 
     fn progress(&self) {
@@ -222,8 +244,9 @@ impl Run<'_> {
         let writer = self.writer.lock().ok().and_then(|slot| slot.clone());
         let files_changed = self.changed.load(Ordering::Relaxed);
         let replacements = self.replacements.load(Ordering::Relaxed);
+        let names_changed = self.names_changed.load(Ordering::Relaxed);
         let undo_id = match writer {
-            Some(Ok(writer)) => writer.finish(files_changed, replacements),
+            Some(Ok(writer)) => writer.finish(files_changed, replacements, names_changed),
             _ => None,
         };
         ReplaceSummary {
@@ -231,6 +254,7 @@ impl Run<'_> {
             files_changed,
             replacements,
             skipped: self.skipped.load(Ordering::Relaxed),
+            names_changed,
             undo_id,
             canceled: self.stopped(),
         }
@@ -265,19 +289,56 @@ fn drive(
         changed: AtomicU64::new(0),
         replacements: AtomicU64::new(0),
         skipped: AtomicU64::new(0),
+        names_changed: AtomicU64::new(0),
         started: Instant::now(),
         last_progress: AtomicU64::new(0),
     };
-    let threads = if backend.is_local() {
+    let searched = if request.targets.content {
+        content_stage(&run)
+    } else {
+        Ok(None)
+    };
+    match searched {
+        Ok(Some(files)) => run.searched.store(files, Ordering::Relaxed),
+        Ok(None) => {}
+        Err(_) if run.stopped() => {}
+        Err(error) if run.untouched() => {
+            // Nothing changed: the run is dropped with its (empty) journal record.
+            let _ = run.summary();
+            return Err(error);
+        }
+        // Files were changed before the search failed: they stay in the journal.
+        Err(error) => run.skip("", ReplaceSkip::Unreadable(error.to_string())),
+    }
+    let names = request.selection == ReplaceSelection::All && request.targets.names();
+    if names && !root_is_file && !run.stopped() {
+        match super::content_replace_names::replace_names(&run) {
+            Ok(()) => {}
+            Err(_) if run.stopped() => {}
+            Err(error) if run.untouched() => {
+                let _ = run.summary();
+                return Err(error);
+            }
+            Err(error) => run.skip("", ReplaceSkip::UnlistableFolder(error.to_string())),
+        }
+    }
+    Ok(run.summary())
+}
+
+/// The content: the files of the selection or the search, on every core
+/// for a local backend, else one after the other. `Ok(Some(n))`: the search
+/// read `n` files.
+fn content_stage(run: &Run<'_>) -> VfsResult<Option<u64>> {
+    let request = run.request;
+    let threads = if run.backend.is_local() {
         rayon::current_num_threads().max(1)
     } else {
         1
     };
-    let searched = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let (todo, work) = crossbeam_channel::bounded::<Candidate>(threads * 4);
         for _ in 0..threads {
             let work = work.clone();
-            let run = &run;
             scope.spawn(move || {
                 for candidate in work {
                     if !run.stopped() {
@@ -288,7 +349,7 @@ fn drive(
         }
         drop(work);
         match &request.selection {
-            ReplaceSelection::All => search(&run, todo),
+            ReplaceSelection::All => search(run, todo),
             ReplaceSelection::Files(files) => {
                 for rel in files {
                     let candidate = Candidate {
@@ -317,20 +378,7 @@ fn drive(
                 Ok(None)
             }
         }
-    });
-    match searched {
-        Ok(Some(files)) => run.searched.store(files, Ordering::Relaxed),
-        Ok(None) => {}
-        Err(_) if run.stopped() => {}
-        Err(error) if run.changed.load(Ordering::Relaxed) == 0 => {
-            // Nothing changed: the run is dropped with its (empty) journal record.
-            let _ = run.summary();
-            return Err(error);
-        }
-        // Files were changed before the search failed: they stay in the journal.
-        Err(error) => run.skip("", ReplaceSkip::Unreadable(error.to_string())),
-    }
-    Ok(run.summary())
+    })
 }
 
 /// The search of the run's query (every file with a match, once): its hits

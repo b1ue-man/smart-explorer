@@ -30,6 +30,7 @@ fn request(pattern: &str, replacement: &str) -> ReplaceRequest {
         replacement: replacement.into(),
         selection: ReplaceSelection::All,
         dry_run: true,
+        targets: Default::default(),
     }
 }
 

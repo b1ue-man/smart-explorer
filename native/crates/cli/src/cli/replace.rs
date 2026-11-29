@@ -157,6 +157,7 @@ fn replace(args: &ReplaceArgs, io: &mut Io<'_>, cancel: &Arc<AtomicBool>) -> Res
         replacement: replacement.clone(),
         selection: ReplaceSelection::All,
         dry_run: true,
+        targets: Default::default(),
     };
     let place = (target.backend.clone(), target.path.clone(), location);
     if !args.dry_run && !args.yes {
@@ -266,7 +267,7 @@ fn execute(
 
 fn print_event(event: &ReplaceEvent, json: bool, out: &mut dyn Write, err: &mut dyn Write) {
     let value = match event {
-        ReplaceEvent::Progress { .. } => return,
+        ReplaceEvent::Progress { .. } | ReplaceEvent::Renamed { .. } => return,
         ReplaceEvent::Skipped { rel, reason } if !json => {
             let _ = writeln!(err, "se replace: {}: {reason}", clean(rel));
             return;

@@ -43,6 +43,7 @@ fn request(pattern: &str, replacement: &str, selection: ReplaceSelection) -> Rep
         replacement: replacement.to_string(),
         selection,
         dry_run: false,
+        targets: Default::default(),
     }
 }
 

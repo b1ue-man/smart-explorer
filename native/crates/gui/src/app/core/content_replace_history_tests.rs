@@ -19,6 +19,7 @@ fn sample(location: &str, root: &str, bytes: u64) -> ReplaceRun {
         mode: TextMode::Normal,
         files_changed: 2,
         replacements: 1,
+        names_changed: 0,
         state: ReplaceRunState::Applied,
         bytes,
     }
@@ -77,6 +78,7 @@ fn replace_rest_task_desktop_history_lists_discards_and_undoes() {
             replacement: to.into(),
             selection: ReplaceSelection::All,
             dry_run: false,
+            targets: Default::default(),
         };
         let summary = crate::vfs::content_replace_with(
             &journal,

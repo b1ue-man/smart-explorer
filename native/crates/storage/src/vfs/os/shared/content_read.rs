@@ -70,9 +70,11 @@ fn read_search(
     search_tree(&tree, query, threads, &emit, cancel)
 }
 
-struct BackendTree<'b> {
-    backend: &'b dyn Backend,
-    root: &'b str,
+/// The tree below `root` of `backend`, read through it (also the walk of the
+/// names a replacement changes, `content_replace_names.rs`).
+pub(super) struct BackendTree<'b> {
+    pub(super) backend: &'b dyn Backend,
+    pub(super) root: &'b str,
 }
 
 impl BackendTree<'_> {

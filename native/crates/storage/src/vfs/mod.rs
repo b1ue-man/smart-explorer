@@ -49,6 +49,10 @@ pub use self::content_read::{content_search, local_content_search};
 #[path = "os/shared/content_replace.rs"]
 mod content_replace;
 pub use self::content_replace::{content_replace, content_replace_with};
+#[path = "os/shared/content_replace_move.rs"]
+mod content_replace_move;
+#[path = "os/shared/content_replace_names.rs"]
+mod content_replace_names;
 #[path = "os/shared/content_replace_write.rs"]
 mod content_replace_write;
 #[path = "os/shared/replace_journal.rs"]
@@ -56,13 +60,15 @@ mod replace_journal;
 pub use self::replace_journal::{
     ReplaceJournal, ReplaceRun, RunState as ReplaceRunState, UndoSummary,
 };
+#[path = "os/shared/replace_journal_rename.rs"]
+mod replace_journal_rename;
 #[path = "os/shared/replace_journal_seal.rs"]
 mod replace_journal_seal;
 #[path = "os/shared/replace_journal_undo.rs"]
 mod replace_journal_undo;
 pub use crate::agent_proto::{
     HitRef, ReplaceEmit, ReplaceEvent, ReplacePreview, ReplaceRequest, ReplaceSelection,
-    ReplaceSkip, ReplaceSummary,
+    ReplaceSkip, ReplaceSummary, ReplaceTargets,
 };
 #[path = "core/peer_namespace.rs"]
 mod peer_namespace;

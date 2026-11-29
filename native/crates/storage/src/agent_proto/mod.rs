@@ -54,11 +54,15 @@ mod content_replace_format;
 mod content_replace_out;
 #[path = "os/shared/content_replace_select.rs"]
 mod content_replace_select;
+#[path = "os/shared/content_replace_skip.rs"]
+mod content_replace_skip;
 #[cfg(test)]
 #[path = "os/shared/content_replace_tests.rs"]
 mod content_replace_tests;
 #[path = "os/shared/content_replace_text.rs"]
 mod content_replace_text;
+#[path = "os/shared/content_replace_walk.rs"]
+mod content_replace_walk;
 #[path = "os/shared/content_run.rs"]
 mod content_run;
 #[cfg(test)]
@@ -194,8 +198,9 @@ pub use content_query::{
 };
 pub use content_replace::{
     HitRef, Pick, ReplaceEmit, ReplaceEvent, ReplacePreview, ReplaceProgram, ReplaceRequest,
-    ReplaceSelection, ReplaceSkip, ReplaceSummary, Replaced,
+    ReplaceSelection, ReplaceSkip, ReplaceSummary, ReplaceTargets, Replaced,
 };
+pub use content_replace_walk::{walk_names, NameWalkEvent};
 pub use content_run::{ContentEmit, ContentRun, FileOutcome};
 pub use content_walk::{
     join_rel, local_folder_files, local_parents, prepare as prepare_content_search,

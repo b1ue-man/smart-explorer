@@ -228,7 +228,11 @@ fn visit_folder(
 
 /// The ignore files the folder `rel` holds (listed as `entries`), read
 /// through the tree; `.git/info/exclude` only below a `.git` folder.
-fn tree_folder_files(tree: &dyn ContentTree, rel: &str, entries: &[TreeEntry]) -> IgnoreFiles {
+pub(super) fn tree_folder_files(
+    tree: &dyn ContentTree,
+    rel: &str,
+    entries: &[TreeEntry],
+) -> IgnoreFiles {
     let find = |entries: &[TreeEntry], name: &str, kind: TreeKind| {
         entries
             .iter()

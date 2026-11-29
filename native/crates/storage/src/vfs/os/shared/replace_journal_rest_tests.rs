@@ -35,6 +35,7 @@ fn replace(
         replacement: to.to_string(),
         selection: ReplaceSelection::All,
         dry_run: false,
+        targets: Default::default(),
     };
     let events = Mutex::new(Vec::new());
     let emit = |event: ReplaceEvent| {
