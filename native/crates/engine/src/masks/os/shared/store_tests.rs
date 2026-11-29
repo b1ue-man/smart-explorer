@@ -38,6 +38,10 @@ fn masks_task_store_persists_lists_and_placeholders_across_instances() {
     assert_eq!(first.lockdown_state(), LockdownState::Off);
     assert!(first.active().unwrap().is_empty());
     let list = first.create_list(Actor::Agent, "Klienten").unwrap();
+    // Fixed placeholders: these are kept in the store (D10 off).
+    first
+        .set_random_default(Actor::VerifiedUser, false)
+        .unwrap();
     first
         .add_entries(
             Actor::Agent,
@@ -167,6 +171,9 @@ fn masks_task_concurrent_processes_never_share_a_placeholder() {
     let dir = fresh();
     let setup = open(dir.path());
     let list = setup.create_list(Actor::Cli, "Akten").unwrap();
+    setup
+        .set_random_default(Actor::VerifiedUser, false)
+        .unwrap();
     setup
         .add_entries(
             Actor::Cli,

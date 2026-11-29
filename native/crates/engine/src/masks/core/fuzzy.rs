@@ -116,8 +116,18 @@ impl FuzzyPattern {
 
     /// Matches among the word runs of `text` (`tokens` from
     /// `fold::tokens(text, base)`); `text` starts at byte `base`. The result
-    /// holds no overlapping hits: cheaper and then longer hits win.
-    pub(crate) fn find(&self, text: &str, base: usize, tokens: &[Token]) -> Vec<FuzzyHit> {
+    /// holds no overlapping hits: cheaper and then longer hits win. A
+    /// candidate of one word that differs from the folded pattern (it
+    /// matches only through the tolerance) is left out when `ordinary` says
+    /// so (plan docs/plaene/2026-11-29-namen-sperre-mcp D8: keywords and
+    /// frequent words are no variants).
+    pub(crate) fn find(
+        &self,
+        text: &str,
+        base: usize,
+        tokens: &[Token],
+        ordinary: &dyn Fn(&[char]) -> bool,
+    ) -> Vec<FuzzyHit> {
         let mut found = Vec::new();
         let mut candidate: Vec<char> = Vec::new();
         for first in 0..tokens.len() {
@@ -138,6 +148,9 @@ impl FuzzyPattern {
                     continue;
                 }
                 if let Some(cost) = self.judge(&candidate) {
+                    if last == first && candidate != self.pattern && ordinary(&candidate) {
+                        continue;
+                    }
                     let hit = FuzzyHit {
                         start: tokens[first].start,
                         end: tokens[last].end,

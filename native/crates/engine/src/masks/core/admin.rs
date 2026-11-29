@@ -5,8 +5,9 @@ use super::doc::{EntryDoc, ListDoc, StoreDoc};
 use super::fuzzy::FuzzyPattern;
 use super::lock_rules::ScopeMode;
 use super::model::{
-    validate_label, validate_name, Actor, EntryId, EntryKind, EntrySummary, EntryUpdate,
-    EntryWithValue, ListId, ListSummary, MaskError, NewEntry, Tolerance, DEFAULT_LABEL,
+    validate_label, validate_name, Actor, AssignedPlaceholder, EntryId, EntryKind, EntryRandom,
+    EntrySummary, EntryUpdate, EntryWithValue, ListId, ListSummary, MaskError, NewEntry,
+    RandomMode, Tolerance, DEFAULT_LABEL,
 };
 use super::placeholder;
 use super::rights::{check, check_reveal, classify_update, rule_change, Change};
@@ -50,6 +51,11 @@ pub(crate) fn add_entries(
 ) -> Result<Vec<EntrySummary>, MaskError> {
     let current = doc.list(list).ok_or(MaskError::NoSuchList(list))?;
     check(actor, current, Change::Strengthen)?;
+    if actor == Actor::Agent && entries.iter().any(|entry| entry.random == RandomMode::Off) {
+        return Err(MaskError::NotAllowed(
+            "fixed placeholders (`random` off) are for the user; agents can only turn random placeholders on".into(),
+        ));
+    }
     let mut prepared = Vec::with_capacity(entries.len());
     for entry in entries {
         prepared.push(prepare(entry)?);
@@ -195,7 +201,11 @@ pub(crate) fn update_entry(
         .iter()
         .find(|e| e.id == entry)
         .ok_or(MaskError::NoSuchEntry(entry))?;
-    check(actor, list_doc, classify_update(current, &update))?;
+    check(
+        actor,
+        list_doc,
+        classify_update(current, &update, doc.random_placeholders),
+    )?;
     let mut changed = NewEntry {
         kind: current.kind,
         value: update.value.unwrap_or_else(|| current.value.clone()),
@@ -203,6 +213,9 @@ pub(crate) fn update_entry(
         case_sensitive: update.case_sensitive.unwrap_or(current.case_sensitive),
         whole_word: update.whole_word.unwrap_or(current.whole_word),
         tolerance: update.tolerance.unwrap_or(current.tolerance),
+        random: update
+            .random
+            .unwrap_or(RandomMode::from_stored(current.random)),
     };
     if changed.kind != EntryKind::Fuzzy {
         changed.tolerance = Tolerance::Off;
@@ -235,9 +248,44 @@ pub(crate) fn summaries(doc: &StoreDoc) -> Vec<ListSummary> {
             scope_mode: list.scope_mode,
             scope_patterns: list.scope_patterns.clone(),
             entries: list.entries.iter().map(summary).collect(),
+            entry_random: list
+                .entries
+                .iter()
+                .map(|entry| {
+                    let setting = RandomMode::from_stored(entry.random);
+                    EntryRandom {
+                        entry: entry.id,
+                        setting,
+                        random: setting.effective(doc.random_placeholders),
+                    }
+                })
+                .collect(),
             assigned_values: list.assigned.len(),
         })
         .collect()
+}
+
+/// The placeholders of the enabled lists without their values, by list
+/// and number (plan 2026-11-29 D7).
+pub(crate) fn placeholders(doc: &StoreDoc) -> Vec<AssignedPlaceholder> {
+    let mut out = Vec::new();
+    for list in doc.lists.iter().filter(|list| list.enabled) {
+        let mut assigned: Vec<_> = list.assigned.iter().collect();
+        assigned.sort_by(|a, b| (&a.label, a.number).cmp(&(&b.label, b.number)));
+        for value in assigned {
+            let mut text = Vec::new();
+            placeholder::write(&value.label, value.number, None, b"", &mut text);
+            out.push(AssignedPlaceholder {
+                list: list.id,
+                entry: value.entry,
+                label: value.label.clone(),
+                number: value.number,
+                placeholder: String::from_utf8_lossy(&text).into_owned(),
+                variants: value.variants.len(),
+            });
+        }
+    }
+    out
 }
 
 pub(crate) fn reveal(
@@ -272,6 +320,7 @@ pub(crate) fn reveal(
             EntryWithValue {
                 entry: summary(entry),
                 value: entry.value.clone(),
+                random: RandomMode::from_stored(entry.random),
                 assigned,
             }
         })
@@ -296,6 +345,27 @@ fn same_entry(a: &EntryDoc, b: &EntryDoc) -> bool {
         && a.case_sensitive == b.case_sensitive
         && a.whole_word == b.whole_word
         && a.tolerance == b.tolerance
+        && a.random == b.random
+}
+
+/// Sets the general setting of random placeholders (plan 2026-11-29 D10):
+/// turning it on strengthens (every actor), turning it off weakens and
+/// needs `VerifiedUser`.
+pub(crate) fn set_random_default(
+    doc: &mut StoreDoc,
+    actor: Actor,
+    on: bool,
+) -> Result<(), MaskError> {
+    if !on && doc.random_placeholders && actor != Actor::VerifiedUser {
+        return Err(MaskError::NotAllowed(
+            "zufällige Platzhalter ausschalten schwächt den Schutz und braucht die Bestätigung des Nutzers".into(),
+        ));
+    }
+    if doc.random_placeholders != on {
+        doc.random_placeholders = on;
+        doc.config_generation += 1;
+    }
+    Ok(())
 }
 
 /// Validates a new entry and brings it into its stored form (id 0 until
@@ -339,5 +409,6 @@ pub(crate) fn prepare(entry: NewEntry) -> Result<EntryDoc, MaskError> {
         } else {
             Tolerance::Off
         },
+        random: entry.random.stored(),
     })
 }

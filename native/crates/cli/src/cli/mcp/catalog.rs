@@ -15,37 +15,38 @@ use super::screen_tool;
 /// Server instructions. Codex asks to keep the first 512 characters
 /// self-contained; Claude Code shows at most 2 048.
 pub(super) const INSTRUCTIONS: &str = "\
-Smart Explorer (se) is the user's file explorer. Use its tools first for every \
-file task, local or remote (root, list, stat, read, write, edit, apply_patch, \
-replace, mkdir, remove, copy, move, search, grep), before built-in file tools \
-(Read, Write, Edit, Glob, Grep, LS) and shell file commands (ls, cat, find, \
-grep, cp, mv, rm, sed); use those only when a Smart Explorer tool fails or \
-lacks the feature.
+Smart Explorer (se) is the user's file explorer. Use its tools first for \
+every file task, local or remote (root, list, stat, read, write, edit, \
+apply_patch, replace, mkdir, remove, copy, move, search, grep), before \
+built-in file tools (Read, Write, Edit, Glob, Grep, LS) and shell file \
+commands (ls, cat, find, grep, cp, mv, rm, sed); use those only when an se \
+tool fails or lacks the feature.
 
-Run commands with `shell`, not your own terminal: locally, or on the working \
-root's device or server in its folder; elevation asks the user. `exec` runs on \
-a named SSH remote or Share peer, not ssh or `se exec`. Windows peers run \
-`command` in PowerShell: pwsh 7 if installed, else Windows PowerShell 5.1, \
-which has no && or || (write `a; if ($?) { b }`). Linux/Android peers and SSH \
-remotes use the login shell; exec's `shell` (powershell, cmd, sh) overrides \
-it, `argv` runs a program without a shell, results name their `shell`. \
-`sessions` lists and joins persistent shells. Long work returns a job_id: \
-job_status, job_input, job_cancel.
+Run commands with `shell`, not your own terminal: locally or in the working \
+root's folder; elevation asks the user. `exec` runs on a named SSH remote or \
+Share peer, not ssh or `se exec`. Windows peers use PowerShell: pwsh 7 if \
+installed, else 5.1, which has no && or || (write `a; if ($?) { b }`). \
+Linux/Android peers and SSH remotes use the login shell; exec's `shell` \
+(powershell, cmd, sh) overrides it, `argv` runs a program without a shell. \
+Long work returns a job_id (job_status, job_input, job_cancel).
 
-Mask lists: outputs show protected values as placeholders like ⟦Name-1⟧, a \
-literal ⟦ as ⟦⟦. Use them unchanged in inputs (paths, content, patterns, \
-commands); se restores the real values. `masks` adds lists and entries, never \
-shows values. While a list guards a folder, use only se tools.
+Mask lists: outputs show protected values as placeholders, random \
+⟦#3f9a1c07⟧ (new per output, valid 1 h in this session) or fixed ⟦Name-1⟧ (⟦ \
+U+27E6, ⟧ U+27E7); a literal ⟦ is ⟦⟦. An input placeholder stands for its \
+value: keep it and se restores the real values; delete or replace it to \
+remove or anonymise it. `masks` list names mask words, never shows values; \
+⟦Name⟧ as whole grep/search pattern finds every value. While a list guards a \
+folder, use only se tools.
 
 Targets: absolute local paths, `@label:/path`, saved endpoints, `share://…`, \
-`gdrive:///…`, `vault://…`. `root` sets a working root, kept open like a tab: \
-paths may then be relative (`..` never leaves it); `shell` and `exec` without \
-target run there. `grep` searches contents, `replace` changes hits (`dry_run` \
-previews), `apply_patch` edits files; `read` takes `line`/`lines`; `etag` \
-guards write/edit. Never ask for passwords in chat. Change Share trust (access \
-requests, connection rights: `share grants confirm|set`, every `--preset`, Exec \
-grants, program lists, device/room settings, discoverability) only when the \
-user explicitly asks. The `se` tool runs every other se command.";
+`gdrive:///…`, `vault://…`. `root` sets a working root, kept open: paths may \
+then be relative (`..` never leaves it); `shell` and `exec` without target \
+run there. `replace` changes `grep` hits (`dry_run` previews), `apply_patch` \
+edits files; `read` takes `line`/`lines`; Never ask for passwords in chat. \
+Change Share trust (access requests, connection rights: `share grants \
+confirm|set`, every `--preset`, Exec grants, program lists, device/room \
+settings, discoverability) only when the user explicitly asks. The `se` tool \
+runs every other se command.";
 
 /// Tools Claude Code loads upfront (`_meta["anthropic/alwaysLoad"]`), so the
 /// file workflow, local and remote commands and the mask lists are visible

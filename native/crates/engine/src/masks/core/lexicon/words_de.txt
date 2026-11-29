@@ -1,0 +1,74 @@
+# Häufige deutsche Wörter (plan docs/plaene/2026-11-29-namen-sperre-mcp D8):
+# die Funktionswörter und die häufigsten Substantive, Verben, Adjektive und
+# Adverbien allgemeiner Texte mit ihren häufigen Formen. `#` beginnt einen
+# Kommentar; Umlaute und ß werden wie bei unscharfen Einträgen gefaltet.
+der die das des dem den ein eine einer eines einem einen kein keine keiner
+keines keinem keinen und oder aber doch denn sondern sowie als wie wenn ob
+dass weil damit obwohl während bevor nachdem seit bis sobald solange falls
+ich du er sie es wir ihr mich dich sich uns euch mir dir ihm ihnen ihn
+mein meine meiner meines meinem meinen dein deine deiner deines deinem
+deinen sein seine seiner seines seinem seinen ihre ihrer ihres ihrem ihren
+unser unsere unserer unseres unserem unseren euer eure eurer eures eurem
+euren dieser diese dieses diesem diesen jener jene jenes jenem jenen jeder
+jede jedes jedem jeden alle allem allen aller alles man wer was welche
+welcher welches welchem welchen etwas nichts jemand niemand selbst selber
+in im an am auf aus bei mit nach von vom zu zum zur über unter vor hinter
+neben zwischen durch für gegen ohne um bis seit trotz wegen statt außer
+innerhalb außerhalb entlang gegenüber laut gemäß ab
+ist sind war waren bin bist seid sei wäre wären gewesen sein werden wird
+werde wirst werdet wurde wurden würde würden geworden haben hat habe hast
+habt hatte hatten hätte hätten gehabt können kann kannst könnt konnte
+konnten könnte könnten müssen muss musst müsst musste mussten müsste
+sollen soll sollst sollt sollte sollten wollen will willst wollt wollte
+wollten dürfen darf darfst durfte dürfte mögen mag mochte möchte möchten
+lassen lässt ließ gelassen
+nicht nur auch noch schon sehr so dann da hier dort jetzt heute morgen
+gestern immer nie oft manchmal wieder mehr weniger viel viele vielen
+vieler wenig wenige ganz gar sogar etwa fast kaum genau gleich bereits
+erst endlich vielleicht wohl ja nein eben halt mal einmal zweimal dabei
+dafür dagegen daher darauf daran darin darum davon dazu deshalb deswegen
+trotzdem also außerdem zudem jedoch allerdings sonst somit nun heraus
+hinein herein heraus hinaus oben unten vorne hinten links rechts innen
+außen zurück weg weiter zusammen allein bald später früher zuerst zuletzt
+gern gerne lange kurz wirklich natürlich eigentlich wahrscheinlich
+sicher leider besonders ziemlich überhaupt einfach wichtig
+machen macht machte gemacht gehen geht ging gegangen kommen kommt kam
+gekommen sagen sagt sagte gesagt geben gibt gab gegeben sehen sieht sah
+gesehen wissen weiß wusste gewusst stehen steht stand gestanden finden
+findet fand gefunden bleiben bleibt blieb geblieben liegen liegt lag
+gelegen nehmen nimmt nahm genommen bringen bringt brachte gebracht
+denken denkt dachte gedacht halten hält hielt gehalten heißen heißt hieß
+geheißen spielen spielt spielte arbeiten arbeitet arbeitete gearbeitet
+leben lebt lebte gelebt stellen stellt stellte gestellt zeigen zeigt
+zeigte gezeigt führen führt führte geführt sprechen spricht sprach
+gesprochen fragen fragt fragte gefragt bekommen bekommt bekam brauchen
+braucht brauchte gebraucht glauben glaubt glaubte tun tut tat getan
+kennen kennt kannte gekannt laufen läuft lief gelaufen schreiben schreibt
+schrieb geschrieben lesen liest las gelesen fahren fährt fuhr gefahren
+suchen sucht suchte gesucht öffnen öffnet öffnete schließen schließt
+schloss löschen löscht löschte speichern speichert speicherte laden lädt
+lud ändern ändert änderte erstellen erstellt erstellte prüfen prüft
+prüfte starten startet startete beenden beendet beendete senden sendet
+sendete erhalten erhält erhielt
+mann männer frau frauen kind kinder leute mensch menschen jahr jahre
+jahren zeit tag tage tagen woche wochen monat monate stunde stunden
+minute minuten uhr welt land länder stadt haus häuser hause wasser weg
+seite seiten teil teile fall fälle frage fragen antwort grund ende anfang
+arbeit beispiel geld hand hände kopf auge augen leben name namen nummer
+zahl zahlen problem probleme recht ort orte platz punkt punkte art weise
+sache sachen ding dinge mal male stelle stellen form gruppe system
+programm programme datei dateien ordner pfad pfade text texte wort wörter
+seite liste listen eintrag einträge wert werte fehler meldung meldungen
+version benutzer nutzer daten bild bilder fenster schule firma familie
+vater mutter sohn tochter bruder schwester freund freunde straße weg
+auto tür tisch buch bücher brief briefe nachricht nachrichten
+gut gute guter gutes guten besser beste groß große großer großes großen
+klein kleine kleiner kleines kleinen neu neue neuer neues neuen alt alte
+alter altes alten lang lange langer langes langen hoch hohe hoher hohes
+hohen ganze ganzer ganzes ganzen erste ersten erster erstes zweite
+letzte letzten nächste nächsten andere anderer anderes anderen anders
+eigene eigenen gleiche gleichen richtig falsch schnell langsam möglich
+leicht schwer klar frei offen voll leer wahr spät früh deutsch deutsche
+deutschen
+eins zwei drei vier fünf sechs sieben acht neun zehn hundert tausend
+million herr frau danke bitte hallo tschüss

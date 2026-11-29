@@ -6,7 +6,7 @@
 //! CLI without the user, even when an agent runs `se masks` in a shell.
 use crate::masks::{
     Actor, EntryId, EntryKind, EntrySummary, EntryUpdate, ListId, ListSummary, MaskError,
-    MaskStore, NewEntry, ScopeMode, Tolerance,
+    MaskStore, NewEntry, RandomMode, ScopeMode, Tolerance,
 };
 
 pub(super) struct Store(MaskStore);
@@ -30,6 +30,12 @@ pub(super) fn tolerance(text: &str) -> Result<Tolerance, String> {
     })
 }
 
+pub(super) fn random(text: &str) -> Result<RandomMode, String> {
+    RandomMode::parse(text).ok_or_else(|| {
+        format!("zufällige Platzhalter „{text}“: on, off oder default (an, aus, allgemein)")
+    })
+}
+
 pub(super) fn new_entry(
     kind: &str,
     value: String,
@@ -50,6 +56,12 @@ pub(super) fn new_entry(
     entry.label = options.label.clone();
     entry.case_sensitive = options.case_sensitive.unwrap_or(false);
     entry.whole_word = options.whole_word.unwrap_or(false);
+    entry.random = options
+        .random
+        .as_deref()
+        .map(random)
+        .transpose()?
+        .unwrap_or_default();
     Ok(entry)
 }
 
@@ -81,6 +93,24 @@ impl Store {
             })
             .cloned()
             .ok_or_else(|| format!("keine Maskenliste „{wanted}“ (se masks list)"))
+    }
+
+    /// The general setting of random placeholders (plan 2026-11-29 D10).
+    pub(super) fn random_default(&self) -> Result<bool, String> {
+        self.0.random_default().map_err(text)
+    }
+
+    /// Turns the general setting on, or off after the user's confirmation.
+    pub(super) fn set_random_default(&self, on: bool) -> Result<(), String> {
+        match self.0.set_random_default(Actor::Cli, on) {
+            Err(MaskError::NotAllowed(_)) => {
+                confirm("Smart Explorer: zufällige Platzhalter der Maskenlisten ausschalten")?;
+                self.0
+                    .set_random_default(Actor::VerifiedUser, on)
+                    .map_err(text)
+            }
+            other => other.map_err(text),
+        }
     }
 
     pub(super) fn summary(&self, id: ListId) -> Result<ListSummary, String> {

@@ -7,12 +7,16 @@ pub(crate) mod doc;
 pub(crate) mod encodings;
 pub(crate) mod fold;
 pub(crate) mod fuzzy;
+pub(crate) mod label_search;
 pub(crate) mod layout;
+pub(crate) mod lexicon;
 pub(crate) mod lock_rules;
 pub(crate) mod mask_set;
 pub(crate) mod matcher;
 pub(crate) mod model;
 pub(crate) mod placeholder;
+pub(crate) mod random;
+pub(crate) mod random_mode;
 mod render;
 pub(crate) mod rights;
 pub(crate) mod scan;
@@ -20,6 +24,7 @@ pub(crate) mod scope;
 pub(crate) mod stream;
 pub(crate) mod tables;
 pub(crate) mod views;
+pub(crate) mod widen;
 
 #[cfg(test)]
 mod admin_tests;
@@ -30,9 +35,13 @@ mod encoding_tests;
 #[cfg(test)]
 mod fuzzy_tests;
 #[cfg(test)]
+mod label_search_tests;
+#[cfg(test)]
 mod lock_rules_tests;
 #[cfg(test)]
 mod mask_set_tests;
+#[cfg(test)]
+mod random_tests;
 #[cfg(test)]
 mod scope_rights_tests;
 #[cfg(test)]

@@ -53,6 +53,11 @@ impl Tables {
         self.values.is_empty()
     }
 
+    /// Number of assigned values (with their variants counted once).
+    pub(crate) fn len(&self) -> usize {
+        self.values.len()
+    }
+
     /// The assignment of `need`, if the tables have it.
     pub(crate) fn resolve(&self, need: &Need) -> Option<Assignment> {
         let index = *self

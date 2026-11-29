@@ -15,6 +15,7 @@ fn entry(value: &str, tolerance: Tolerance) -> EntryDoc {
         case_sensitive: false,
         whole_word: false,
         tolerance,
+        random: None,
     }
 }
 
@@ -131,10 +132,17 @@ fn masks_task_fuzzy_matches_never_borrow_neighbour_letters() {
 
 #[test]
 fn masks_task_fuzzy_masks_exact_folded_occurrences_inside_compounds() {
+    // The occurrence inside a compound is found; the hit covers the whole
+    // compound (plan docs/plaene/2026-11-29-namen-sperre-mcp D8), so no
+    // part of the compound stays beside the placeholder.
     let text = "Die Schweinsbratensoße und KALBSSCHWEINSBRATEN, dazu Schweins-\nbratenreste.";
     assert_eq!(
         hits("Schweinsbraten", Tolerance::Off, text),
-        ["Schweinsbraten", "SCHWEINSBRATEN", "Schweins-\nbraten"]
+        [
+            "Schweinsbratensoße",
+            "KALBSSCHWEINSBRATEN",
+            "Schweins-\nbratenreste"
+        ]
     );
 }
 

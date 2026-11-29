@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::encodings::Encodings;
-use super::fold::is_word_char;
+use super::fold::is_ident_char;
 use super::layout::{bom_at_start, Endian, Layout};
 use super::mask_set::MaskSet;
 use super::matcher::char_before;
@@ -181,7 +181,8 @@ struct Cuts<'a> {
 
 impl Cuts<'_> {
     /// The last position at or before `pos` that starts a new word: in a
-    /// UTF-16 region a code unit boundary after a non-word character,
+    /// UTF-16 region a code unit boundary after a character that does not
+    /// join (`joins`),
     /// elsewhere a character boundary whose preceding character (or byte
     /// of a code page) is not part of a word.
     fn word(&self, pos: usize) -> usize {
@@ -195,7 +196,7 @@ impl Cuts<'_> {
                 }
                 let before = region.endian.unit(bytes, pos - 2).unwrap_or(0);
                 let word = (0xD800..0xE000).contains(&before)
-                    || char::from_u32(before as u32).is_some_and(is_word_char);
+                    || char::from_u32(before as u32).is_some_and(joins);
                 if !word {
                     return pos;
                 }
@@ -204,7 +205,7 @@ impl Cuts<'_> {
             }
             let boundary = pos == bytes.len() || !is_continuation(bytes[pos]);
             let word = match char_before(bytes, pos) {
-                Some(c) => is_word_char(c),
+                Some(c) => joins(c),
                 None => self.encodings.is_word_byte(bytes[pos - 1]),
             };
             if boundary && !word {
@@ -229,6 +230,13 @@ impl Cuts<'_> {
         }
         pos
     }
+}
+
+/// A character the stream never cuts after: one of a word or identifier
+/// (a hit inside it masks the whole run, plan 2026-11-29 D8) or a `\`,
+/// which may start an escape whose letter must stay with it.
+fn joins(c: char) -> bool {
+    is_ident_char(c) || c == '\\'
 }
 
 fn is_continuation(byte: u8) -> bool {

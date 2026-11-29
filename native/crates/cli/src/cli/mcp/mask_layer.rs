@@ -17,6 +17,16 @@
 //!   (`mask_layer_stream.rs`); the job's own fields when it is shown
 //!   (`job_view.rs`).
 //!
+//! - `⟦Label⟧` without a number (plan 2026-11-29 D7) stays as written as
+//!   the whole `pattern` of `grep` and `query` of `search` (they search
+//!   every value of the label) and is refused anywhere else
+//!   (`mask_layer_label.rs`).
+//!
+//! - A random placeholder `⟦#…⟧` (plan 2026-11-29 D10) is restored from
+//!   the memory of this session's store handle like a fixed one; one shown
+//!   by another session, expired or dropped by the memory bound refuses the
+//!   call with the hint to read the place again (`UnmaskError::Random`).
+//!
 //! Without an active list nothing is changed: arguments and results are
 //! byte-identical to a server without mask lists.
 use super::response;
@@ -344,18 +354,32 @@ fn restore_arguments(
     let mut restored = JsonObject::new();
     for (key, value) in arguments {
         let mut value = value.clone();
-        restore_in(set, &mut value, escape_of(tool, mode, key), key)?;
+        if !value
+            .as_str()
+            .is_some_and(|text| label::keeps(tool, key, text))
+        {
+            restore_in(set, &mut value, escape_of(tool, mode, key), key, tool)?;
+        }
         restored.insert(key.clone(), value);
     }
     Ok(Some(restored))
 }
 
-fn restore_in(set: &MaskSet, value: &mut Value, escape: Escape, at: &str) -> Result<(), Refused> {
+fn restore_in(
+    set: &MaskSet,
+    value: &mut Value,
+    escape: Escape,
+    at: &str,
+    tool: &str,
+) -> Result<(), Refused> {
     match value {
         Value::String(text) => {
+            if let Some(refused) = label::refusal(tool, at, text) {
+                return Err(Refused::Other(refused));
+            }
             *text = restore_text(set, text, escape).map_err(|error| {
                 let text = format!(
-                    "argument `{at}`: {error}; use placeholders exactly as Smart Explorer showed them (a literal ⟦ is written ⟦⟦)"
+                    "argument `{at}`: {error}; use placeholders exactly as Smart Explorer showed them, ⟦ U+27E6 and ⟧ U+27E7 (a literal ⟦ is written ⟦⟦)"
                 );
                 match error {
                     UnmaskError::Unknown(_) => Refused::Unknown(text),
@@ -365,12 +389,12 @@ fn restore_in(set: &MaskSet, value: &mut Value, escape: Escape, at: &str) -> Res
         }
         Value::Array(items) => {
             for (index, item) in items.iter_mut().enumerate() {
-                restore_in(set, item, escape, &format!("{at}[{index}]"))?;
+                restore_in(set, item, escape, &format!("{at}[{index}]"), tool)?;
             }
         }
         Value::Object(fields) => {
             for (key, field) in fields.iter_mut() {
-                restore_in(set, field, escape, &format!("{at}.{key}"))?;
+                restore_in(set, field, escape, &format!("{at}.{key}"), tool)?;
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
@@ -430,6 +454,13 @@ fn escaped(value: &str, escape: Escape) -> String {
     text
 }
 
+#[path = "mask_layer_label.rs"]
+pub(super) mod label;
+
 #[cfg(test)]
 #[path = "mask_layer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mask_layer_placeholder_tests.rs"]
+mod placeholder_tests;

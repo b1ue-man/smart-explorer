@@ -1,0 +1,73 @@
+# Frequent English words (plan docs/plaene/2026-11-29-namen-sperre-mcp D8):
+# the function words and the most frequent nouns, verbs, adjectives and
+# adverbs of general text with their common forms. `#` starts a comment.
+the be is am are was were been being to of and a an in that have has had
+having i it its it's for not on with he as you do does did doing done at this
+but his by from they we say says said her she or will my one all would there
+their what so up out if about who get gets got which go goes went gone me when
+make makes made can like time no just him know knows knew known take takes
+took taken people into year years your good some could them see sees saw seen
+other than then now look looks looked only come comes came its over think
+thinks thought also back after use uses used two how our work works worked
+first well way even new want wants wanted because any these give gives gave
+given day days most us very much many more such here where why each those
+must should may might shall own same few both while through during before
+under around again against between without within along among upon off down
+above below since until yet still never always often sometimes already
+almost enough quite rather really perhaps maybe however therefore thus
+although though whether either neither nor every another something nothing
+anything everything someone anyone everyone nobody somebody everybody
+myself yourself himself herself itself ourselves themselves mine yours ours
+theirs whose whom what's that's there's here's don't doesn't didn't can't
+won't isn't aren't wasn't weren't hasn't haven't hadn't wouldn't couldn't
+shouldn't i'm you're we're they're i've you've we've they've i'll you'll
+he'll she'll we'll they'll i'd you'd he'd she'd we'd they'd let's
+man men woman women child children world life lives hand hands part parts
+place places case cases week weeks company system program programs question
+questions government number numbers night point points home water room rooms
+mother father area areas money story fact facts month months lot right study
+book books eye eyes job word words business issue issues side kind head house
+houses service friend friends power hour hours game line lines end member
+members law car city cities community name names president team minute idea
+kid body information school schools face others level office door health
+person art war history party result results change changes morning reason
+research girl guy moment air teacher force education foot feet boy age
+policy everything process music market sense nation plan college interest
+death experience effect class control care field development role effort
+rate heart drug show leader light voice wife police mind price report
+decision son view relationship town road arm difference value building
+action model season society tax director position player record paper space
+ground form event official matter center couple site project activity star
+table need court oil situation cost industry figure street image phone data
+picture practice piece land product doctor wall patient worker news test
+movie north south east west love support technology step baby computer type
+attention film tree source organization hair window evidence population
+truth bank list list file files folder folders user users text code test
+tests error errors message messages version value values key keys item items
+object objects method methods function functions class classes string
+strings array list date size length count total path paths page pages link
+links email address status state start stop open close read write run runs
+running send sent receive find found search create delete update remove
+add added set get call called return check checked show shown hide copy
+move save saved load loaded print input output default option options
+help next last previous new old long great little small large big high low
+early late young important public private bad different real best better
+sure free full whole simple easy hard possible true false general special
+major local social national human political economic able strong clear
+certain likely available similar recent current final main single common
+short open ready wrong left white black red blue green dark short
+go make take come see know get give find think tell become leave feel put
+bring begin keep hold turn follow stand understand speak play move live
+believe happen provide sit lose pay meet include continue learn lead
+grow offer remember consider appear buy wait serve die build stay fall
+cut reach kill raise pass sell require decide pull develop happen
+try ask need seem help talk start might show hear run mean let allow
+said told asked seemed felt became left put brought began kept held turned
+followed stood understood spoke played moved lived believed happened
+provided sat lost paid met included continued learned led grew offered
+remembered considered appeared bought waited served died built stayed fell
+reached killed raised passed sold required decided pulled developed tried
+needed helped talked started heard meant allowed
+thing things today tomorrow yesterday year once twice three four five six
+seven eight nine ten hundred thousand million second third yes okay ok
+please thanks thank sorry hello hi dear mr mrs ms dr st

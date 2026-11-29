@@ -5,13 +5,23 @@
 //! entries merge into their union, so no part of a value stays visible.
 //! Other encodings and JSON escapes are decoded into further readings by
 //! `scan` (plan E, R1); this matcher sees UTF-8 there too.
+//!
+//! Plan docs/plaene/2026-11-29-namen-sperre-mcp D8: every hit is widened to
+//! the whole word or identifier its edges fall in (`widen`), and a fuzzy
+//! candidate of one word that matches only through the tolerance is no hit
+//! when it is a keyword or a frequent word (`lexicon`) that no entry of the
+//! set has as its value.
+use std::collections::HashSet;
+
 use aho_corasick::{AhoCorasick, MatchKind};
 
 use super::admin::REGEX_SIZE_LIMIT;
 use super::doc::EntryDoc;
-use super::fold::{is_base_separator, tokens, Token, MAX_GAP_CHARS};
+use super::fold::{fold_pattern, is_base_separator, tokens, Token, MAX_GAP_CHARS};
 use super::fuzzy::FuzzyPattern;
+use super::lexicon;
 use super::model::{EntryId, EntryKind, ListId, MaskError};
+use super::widen::widen;
 
 /// Window a stream holds for regex entries (their matches have no bound).
 pub(crate) const REGEX_STREAM_WINDOW: usize = 64 * 1024;
@@ -29,6 +39,8 @@ pub(crate) struct CompiledEntry {
     regex: Option<regex::bytes::Regex>,
     whole_word: bool,
     fuzzy: Option<FuzzyPattern>,
+    /// Random placeholders: the entry's own setting (D10).
+    random: Option<bool>,
 }
 
 /// A span to mask; `owner` indexes the entry that names its placeholder.
@@ -44,6 +56,11 @@ pub(crate) struct Matcher {
     exact: Option<(AhoCorasick, Vec<usize>)>,
     has_fuzzy: bool,
     hold: usize,
+    /// Folded values of the literal and fuzzy entries: an ordinary word the
+    /// user entered as a value stays a fuzzy hit (D8).
+    own_words: HashSet<String>,
+    /// The store's general setting of random placeholders (D10).
+    random_default: bool,
 }
 
 impl Matcher {
@@ -54,6 +71,8 @@ impl Matcher {
             exact: None,
             has_fuzzy: false,
             hold: 0,
+            own_words: HashSet::new(),
+            random_default: true,
         }
     }
 
@@ -64,7 +83,11 @@ impl Matcher {
         let mut exact_patterns = Vec::new();
         let mut exact_owner = Vec::new();
         let mut hold = 0usize;
+        let mut own_words = HashSet::new();
         for (list, entry) in entries {
+            if entry.kind != EntryKind::Regex {
+                own_words.insert(fold_pattern(&entry.value).into_iter().collect::<String>());
+            }
             let mut item = CompiledEntry {
                 list,
                 entry: entry.id,
@@ -74,6 +97,7 @@ impl Matcher {
                 regex: None,
                 whole_word: entry.whole_word,
                 fuzzy: None,
+                random: entry.random,
             };
             match entry.kind {
                 EntryKind::Literal => {
@@ -118,7 +142,27 @@ impl Matcher {
             entries: compiled,
             exact,
             hold,
+            own_words,
+            random_default: true,
         })
+    }
+
+    /// The matcher under the store's general setting of random placeholders.
+    pub(crate) fn with_random_default(mut self, on: bool) -> Self {
+        self.random_default = on;
+        self
+    }
+
+    /// Whether the hits of entry `index` get random placeholders (D10).
+    pub(crate) fn is_random(&self, index: usize) -> bool {
+        self.entries[index].random.unwrap_or(self.random_default)
+    }
+
+    /// The matcher with the own words of `other` (a matcher over a part of
+    /// the entries keeps the exceptions of the whole set).
+    pub(crate) fn with_own_words_of(mut self, other: &Matcher) -> Self {
+        self.own_words.extend(other.own_words.iter().cloned());
+        self
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -161,7 +205,17 @@ impl Matcher {
                 self.find_fuzzy(text, start, &mut hits);
             }
         }
+        for hit in &mut hits {
+            (hit.start, hit.end) = widen(bytes, hit.start, hit.end);
+        }
         merge(hits)
+    }
+
+    /// A folded one-word candidate that is a keyword or a frequent word and
+    /// no value of an entry (D8).
+    fn ordinary(&self, candidate: &[char]) -> bool {
+        let word: String = candidate.iter().collect();
+        !self.own_words.contains(&word) && lexicon::is_common(&word)
     }
 
     fn find_fuzzy(&self, text: &str, base: usize, hits: &mut Vec<Span>) {
@@ -171,7 +225,8 @@ impl Matcher {
         }
         for (index, entry) in self.entries.iter().enumerate() {
             if let Some(pattern) = &entry.fuzzy {
-                for hit in pattern.find(text, base, &tokens) {
+                let ordinary = |candidate: &[char]| self.ordinary(candidate);
+                for hit in pattern.find(text, base, &tokens, &ordinary) {
                     hits.push(Span {
                         start: hit.start,
                         end: hit.end,

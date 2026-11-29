@@ -5,17 +5,21 @@
 //! ignore files, `sort` orders by path or modification time (plan
 //! docs/plaene/2026-11-28-ersetzen-masken-shell, part C). With an active
 //! mask list `path` and `relative` of every hit are masked before they reach
-//! the stream (a `PreMasked` stream, contract 4).
+//! the stream (a `PreMasked` stream, contract 4). `⟦Label⟧` without a
+//! number as the whole query finds the files and folders whose name holds a
+//! value of the entries with that label (plan 2026-11-29 D7): the whole
+//! tree is walked (directories included) and a hit counts when a value
+//! found in its path touches its last name.
 use super::args::Args;
 use super::jobs::{spawn_worker, Job, JobControl, JobEnd, JobKind, JobStatus};
 use super::session::Session;
 use crate::cli::search::{SearchOptions, SearchSort};
-use crate::masks::MaskSet;
+use crate::masks::{LabelSearch, MaskSet};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-pub(super) const DESCRIPTION: &str = "Finds files, links and special files (plus directories with `directories: true`) below `target` (default: the working root) whose name contains `query` (case-insensitive) or matches it as a glob (`*`, `?`). A glob with `/` or `**` matches the path relative to `target` instead (`src/**/*.rs`, `**/*.{ts,tsx}`, `[a-z]`; `*` stays within one folder level). `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore` and `.git/info/exclude` exclude, as ripgrep does. `sort` is `name` (relative path) or `mtime` (newest first); `max_results` then counts after sorting. Hits are JSON lines with `path`, `relative`, `type`, `size`, `mtime_ms`. Links are reported with type `symlink` and never entered. Uses the server-side search of Share peers and SSH agents (those skip links), otherwise walks the tree. Hits page via `hits_offset`. Use it instead of Glob or `find` for names; `grep` searches file contents.";
+pub(super) const DESCRIPTION: &str = "Finds files, links and special files (plus directories with `directories: true`) below `target` (default: the working root) whose name contains `query` (case-insensitive) or matches it as a glob (`*`, `?`). A glob with `/` or `**` matches the path relative to `target` instead (`src/**/*.rs`, `**/*.{ts,tsx}`, `[a-z]`; `*` stays within one folder level). `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore` and `.git/info/exclude` exclude, as ripgrep does. `sort` is `name` (relative path) or `mtime` (newest first); `max_results` then counts after sorting. Hits are JSON lines with `path`, `relative`, `type`, `size`, `mtime_ms`. Links are reported with type `symlink` and never entered. Uses the server-side search of Share peers and SSH agents (those skip links), otherwise walks the tree. Hits page via `hits_offset`. With mask lists, `query` `⟦Label⟧` (a placeholder without its number) finds every file and folder whose name holds a value or variant of the entries with that label; hits show masked. Use it instead of Glob or `find` for names; `grep` searches file contents.";
 
 pub(super) fn properties(target: &str, wait: &str, max_bytes: &str) -> Value {
     json!({
@@ -80,12 +84,41 @@ fn hit_line(root: &str, hit: &crate::cli::search::Found, masks: &MaskSet) -> Vec
     line
 }
 
+/// Whether the hit at `path` (its full path) has a value of `search` in its
+/// last name: a value found in the path that ends after the last separator.
+pub(super) fn names_value(search: &LabelSearch, path: &str) -> bool {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let name_start = trimmed.rfind(['/', '\\']).map_or(0, |at| at + 1);
+    search
+        .find(trimmed)
+        .iter()
+        .any(|range| range.end > name_start)
+}
+
+/// The walk of a label search: everything below the target, directories
+/// included, in the call's order; the limit counts the hits that remain.
+fn label_walk(options: &SearchOptions) -> SearchOptions {
+    SearchOptions {
+        query: String::new(),
+        glob: false,
+        max_results: 0,
+        want_dirs: true,
+        sort: options.sort,
+        gitignore: options.gitignore,
+    }
+}
+
 pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, String> {
     let target_spec = super::file_tools::target_spec(args)?;
-    let options = options(args)?;
+    let mut options = options(args)?;
     let target = session.targets.resolve(&target_spec)?;
     let masks = session.masks.set()?;
     super::mask_layer_guard::guard(&masks, &target, super::mask_layer_guard::Reach::Tree)?;
+    let by_label = super::mask_layer::label::search_of(&masks, &options.query)?;
+    let limit = options.max_results;
+    if by_label.is_some() {
+        options = label_walk(&options);
+    }
     let targets = session.targets.clone();
     let job = session.jobs.create(
         JobKind::Search,
@@ -107,6 +140,15 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
             if write_error.is_some() {
                 return;
             }
+            if let Some(search) = &by_label {
+                if limit > 0 && hits.load(Ordering::SeqCst) >= limit {
+                    return;
+                }
+                let path = crate::cli::ops::join(&target.path, &hit.rel);
+                if !names_value(search, &path) {
+                    return;
+                }
+            }
             match job.append("hits", &hit_line(&target.path, &hit, &masks)) {
                 Ok(()) => {
                     hits.fetch_add(1, Ordering::SeqCst);
@@ -122,6 +164,9 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
             "hits_total": hits.load(Ordering::SeqCst),
         });
         if let Value::Object(fields) = &mut result {
+            if let Some(search) = &by_label {
+                fields.insert("label".into(), json!(search.label()));
+            }
             if options.sort != SearchSort::Found {
                 fields.insert("sort".into(), json!(options.sort.key()));
             }
@@ -162,7 +207,7 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::options;
+    use super::{label_walk, names_value, options};
     use crate::cli::mcp::args::Args;
     use crate::cli::search::SearchSort;
     use serde_json::json;
@@ -257,6 +302,66 @@ mod tests {
             })
             .len(),
             1
+        );
+    }
+
+    /// Plan 2026-11-29 D7: `⟦Label⟧` as the whole query finds the files and
+    /// folders whose own name holds a value of the label, not those below
+    /// such a folder, and no value of another label.
+    #[test]
+    fn masks_placeholder_task_search_with_a_label_finds_names() {
+        use crate::cli::search::search_found;
+        use crate::masks::{Actor, MaskStore, NewEntry};
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = MaskStore::open_at(store_dir.path(), [7u8; 32]).unwrap();
+        let list = store.create_list(Actor::Gui, "Projekt").unwrap();
+        store
+            .add_entries(
+                Actor::Gui,
+                list,
+                vec![
+                    NewEntry::literal("Mustermann").with_label("ToRemove1"),
+                    NewEntry::regex(r"ID-\d{4}").with_label("ToRemove1"),
+                    NewEntry::literal("Geheim").with_label("Andere"),
+                ],
+            )
+            .unwrap();
+        let set = store.active().unwrap();
+        let search = crate::cli::mcp::mask_layer::label::search_of(&set, " ⟦ToRemove1⟧ ")
+            .unwrap()
+            .expect("a label search");
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["Akten_Mustermann/sub", "ID-1234", "Geheim"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        for file in [
+            "Akten_Mustermann/sub/brief.txt",
+            "BrokenMustermannEventArgs.cs",
+            "Geheim/x.txt",
+            "plain.txt",
+        ] {
+            std::fs::write(dir.path().join(file), "x").unwrap();
+        }
+        let targets = crate::cli::mcp::targets::Targets::default();
+        let target = targets.resolve(&dir.path().to_string_lossy()).unwrap();
+        let walk = label_walk(&options(&Args::new(Some(&serde_json::Map::new()))).unwrap());
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut found = Vec::new();
+        search_found(&target, &walk, &cancel, &mut |hit| {
+            let path = crate::cli::ops::join(&target.path, &hit.rel);
+            if names_value(&search, &path) {
+                found.push(hit.rel.replace('\\', "/"));
+            }
+        })
+        .unwrap();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "Akten_Mustermann",
+                "BrokenMustermannEventArgs.cs",
+                "ID-1234"
+            ]
         );
     }
 }

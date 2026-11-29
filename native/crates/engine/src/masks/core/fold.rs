@@ -21,6 +21,13 @@ pub(crate) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || is_combining(c)
 }
 
+/// Characters of a word or identifier around a hit (plan
+/// docs/plaene/2026-11-29-namen-sperre-mcp D8): letters, digits, combining
+/// marks and `_`. A hit inside such a run is widened to the whole run.
+pub(crate) fn is_ident_char(c: char) -> bool {
+    is_word_char(c) || c == '_'
+}
+
 /// Separators a fuzzy match may contain between its words (plan S2):
 /// white space with line endings, `-`, soft hyphen U+00AD, U+2010–U+2013.
 pub(crate) fn is_base_separator(c: char) -> bool {

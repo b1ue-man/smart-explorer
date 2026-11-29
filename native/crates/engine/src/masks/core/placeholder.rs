@@ -4,6 +4,10 @@
 //! line endings before `⟧`, so line numbers stay the same. A `⟦` of the
 //! original text is written as `⟦⟦`. In UTF-16 text (plan E, R1) the
 //! placeholder is written and read in UTF-16 with the same grammar.
+//!
+//! A random placeholder (plan docs/plaene/2026-11-29-namen-sperre-mcp D10)
+//! is `⟦#` + eight lower-case hex digits (+ the line endings of its match)
+//! + `⟧`; it has no label and no number.
 use super::layout::Endian;
 
 /// Opening character of a placeholder.
@@ -20,6 +24,8 @@ pub(crate) struct Parsed {
     pub label: String,
     pub number: u64,
     pub variant: Option<u64>,
+    /// The hex digits of a random placeholder (label empty, number 0).
+    pub random: Option<String>,
     /// Bytes from `⟦` to `⟧` inclusive.
     pub len: usize,
 }
@@ -42,6 +48,37 @@ pub(crate) fn write(
     }
     out.extend_from_slice(line_endings);
     out.extend_from_slice(CLOSE);
+}
+
+/// Writes the random placeholder `⟦#token<line endings>⟧`.
+pub(crate) fn write_random(token: &str, line_endings: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(OPEN);
+    out.push(b'#');
+    out.extend_from_slice(token.as_bytes());
+    out.extend_from_slice(line_endings);
+    out.extend_from_slice(CLOSE);
+}
+
+/// [`write_random`] in UTF-16 (`endian`).
+pub(crate) fn write_random_utf16(
+    token: &str,
+    line_endings: &[u8],
+    endian: Endian,
+    out: &mut Vec<u8>,
+) {
+    let mut utf8 = Vec::new();
+    write_random(token, line_endings, &mut utf8);
+    endian.encode(&String::from_utf8_lossy(&utf8), out);
+}
+
+/// A parsed placeholder as the agent would write it (without line endings).
+pub(crate) fn shown(parsed: &Parsed) -> String {
+    let mut out = Vec::new();
+    match &parsed.random {
+        Some(token) => write_random(token, b"", &mut out),
+        None => write(&parsed.label, parsed.number, parsed.variant, b"", &mut out),
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The line endings of `bytes` in order (`\r\n`, `\n`, `\r`).
@@ -137,6 +174,11 @@ fn read(
         None if pos >= len || pos + 4 > len => Err(Probe::End),
         None => Err(Probe::Mismatch),
     };
+    match next(pos) {
+        Ok(('#', width)) => return read_random(start, pos + width, &next),
+        Ok(_) => {}
+        Err(stop) => return stop,
+    }
     let mut label = String::new();
     loop {
         let (c, width) = match next(pos) {
@@ -187,6 +229,43 @@ fn read(
                     label,
                     number,
                     variant,
+                    random: None,
+                    len: pos + width - start,
+                });
+            }
+            Ok(_) => return Probe::Mismatch,
+            Err(stop) => return stop,
+        }
+    }
+}
+
+/// The rest of a random placeholder after `⟦#`: eight lower-case hex
+/// digits, line endings, `⟧`.
+fn read_random(
+    start: usize,
+    mut pos: usize,
+    next: &impl Fn(usize) -> Result<(char, usize), Probe>,
+) -> Probe {
+    let mut token = String::new();
+    while token.len() < super::random::TOKEN_DIGITS {
+        match next(pos) {
+            Ok((c, width)) if c.is_ascii_digit() || ('a'..='f').contains(&c) => {
+                token.push(c);
+                pos += width;
+            }
+            Ok(_) => return Probe::Mismatch,
+            Err(stop) => return stop,
+        }
+    }
+    loop {
+        match next(pos) {
+            Ok(('\r' | '\n', width)) => pos += width,
+            Ok((c, width)) if c == PLACEHOLDER_CLOSE => {
+                return Probe::Found(Parsed {
+                    label: String::new(),
+                    number: 0,
+                    variant: None,
+                    random: Some(token),
                     len: pos + width - start,
                 });
             }
@@ -220,6 +299,48 @@ pub fn is_placeholder_text(text: &str) -> bool {
     parse_at(text.as_bytes(), 0).is_some_and(|parsed| parsed.len == text.len())
 }
 
+/// The label of `text` when it is (besides surrounding white space) one
+/// placeholder without its number, `⟦Label⟧` (plan
+/// docs/plaene/2026-11-29-namen-sperre-mcp D7): it stands for every value
+/// and variant of the entries with that label, as the whole pattern of a
+/// search.
+pub fn label_query(text: &str) -> Option<&str> {
+    let label = text
+        .trim()
+        .strip_prefix(PLACEHOLDER_OPEN)?
+        .strip_suffix(PLACEHOLDER_CLOSE)?;
+    let count = label.chars().count();
+    (count > 0
+        && count <= super::model::MAX_LABEL_CHARS
+        && label.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    .then_some(label)
+}
+
+/// The first placeholder without its number (`⟦Label⟧`) in `text`, outside
+/// the escape `⟦⟦`, as written.
+pub fn label_placeholder_in(text: &str) -> Option<&str> {
+    let mut rest = text;
+    let mut offset = 0;
+    while let Some(at) = rest.find(PLACEHOLDER_OPEN) {
+        let start = offset + at;
+        let after = start + PLACEHOLDER_OPEN.len_utf8();
+        if text[after..].starts_with(PLACEHOLDER_OPEN) {
+            offset = after + PLACEHOLDER_OPEN.len_utf8();
+            rest = &text[offset..];
+            continue;
+        }
+        if let Some(close) = text[after..].find(PLACEHOLDER_CLOSE) {
+            let end = after + close + PLACEHOLDER_CLOSE.len_utf8();
+            if label_query(&text[start..end]).is_some() {
+                return Some(&text[start..end]);
+            }
+        }
+        offset = after;
+        rest = &text[offset..];
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +358,7 @@ mod tests {
                 label: "Adresse".into(),
                 number: 12,
                 variant: Some(3),
+                random: None,
                 len: text.len()
             }
         );
@@ -252,5 +374,43 @@ mod tests {
             assert!(parse_at(bad.as_bytes(), 0).is_none(), "{bad}");
         }
         assert_eq!(line_endings(b"a\r\nb\nc"), b"\r\n\n");
+    }
+
+    #[test]
+    fn masks_placeholder_task_random_placeholders_parse_without_label() {
+        let mut out = Vec::new();
+        write_random("3f9a1c07", b"\n", &mut out);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text, "⟦#3f9a1c07\n⟧");
+        let parsed = parse_at(text.as_bytes(), 0).unwrap();
+        assert_eq!(parsed.random.as_deref(), Some("3f9a1c07"));
+        assert_eq!(parsed.len, text.len());
+        assert_eq!(shown(&parsed), "⟦#3f9a1c07⟧");
+        assert!(is_placeholder_text("⟦#00ff00aa⟧"));
+        for bad in [
+            "⟦#3f9a1c0⟧",
+            "⟦#3F9A1C07⟧",
+            "⟦#3f9a1c077⟧",
+            "⟦#⟧",
+            "⟦##3f9a1c07⟧",
+        ] {
+            assert!(parse_at(bad.as_bytes(), 0).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn masks_placeholder_task_label_placeholders_are_read_without_a_number() {
+        assert_eq!(label_query("⟦ToRemove1⟧"), Some("ToRemove1"));
+        assert_eq!(label_query(" ⟦Name⟧\n"), Some("Name"));
+        for not in ["⟦Name-1⟧", "⟦⟦Name⟧", "⟦⟧", "⟦Na me⟧", "x ⟦Name⟧", "Name"]
+        {
+            assert_eq!(label_query(not), None, "{not}");
+        }
+        assert_eq!(
+            label_placeholder_in("a ⟦Name-1⟧ b ⟦Akte⟧ c"),
+            Some("⟦Akte⟧")
+        );
+        assert_eq!(label_placeholder_in("⟦⟦Akte⟧ ⟦Name-2⟧"), None);
+        assert_eq!(label_placeholder_in("⟦ ⟦Akte⟧"), Some("⟦Akte⟧"));
     }
 }

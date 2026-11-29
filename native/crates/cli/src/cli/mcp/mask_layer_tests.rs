@@ -27,6 +27,11 @@ fn layer() -> (tempfile::TempDir, Arc<MaskLayer>) {
             vec![NewEntry::literal(SECRET).with_label("Projekt")],
         )
         .unwrap();
+    // Fixed placeholders (`⟦Projekt-N⟧`): these tests compare them across
+    // outputs (random ones are plan 2026-11-29 D10).
+    store
+        .set_random_default(Actor::VerifiedUser, false)
+        .unwrap();
     (dir, Arc::new(MaskLayer::with_store(store)))
 }
 

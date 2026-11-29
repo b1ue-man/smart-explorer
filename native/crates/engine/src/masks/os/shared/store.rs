@@ -16,6 +16,7 @@ use crate::masks::core::doc::{
 };
 use crate::masks::core::mask_set::{Allocate, MaskSet};
 use crate::masks::core::model::{LockdownState, MaskError};
+use crate::masks::core::random::RandomBook;
 use crate::masks::core::tables::{allocate, Need, Tables};
 
 pub(crate) const SEALED_FILE: &str = "lists.sealed";
@@ -35,6 +36,10 @@ pub(crate) struct Inner {
     key: KeySource,
     pub(crate) side: Side,
     cache: Mutex<Option<Arc<MaskSet>>>,
+    /// Random placeholders issued through this handle (plan 2026-11-29
+    /// D10): memory only, bounded and expiring (`RandomBook`), shared by
+    /// every set the handle builds, gone with the handle.
+    book: Arc<RandomBook>,
 }
 
 enum KeySource {
@@ -85,6 +90,7 @@ impl MaskStore {
                 key,
                 side,
                 cache: Mutex::new(None),
+                book: Arc::default(),
             }),
         }
     }
@@ -116,7 +122,7 @@ impl MaskStore {
                 let allocator: Arc<dyn Allocate> = Arc::new(StoreAllocator {
                     store: Arc::downgrade(&self.inner),
                 });
-                MaskSet::build(&doc, Some(allocator))?
+                MaskSet::build(&doc, Some(allocator))?.with_book(Arc::clone(&self.inner.book))
             }
         };
         let set = Arc::new(set);

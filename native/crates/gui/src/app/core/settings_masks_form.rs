@@ -1,8 +1,9 @@
 //! Entry form of the page „Maskenlisten“: kind, value (hidden while typing),
 //! label, tolerance as level (aus, gering, mittel, hoch) or numbers (Kürzung
-//! an den Wortenden, Fehler innen), Groß/Klein and ganzes Wort.
+//! an den Wortenden, Fehler innen), Groß/Klein, ganzes Wort and the random
+//! placeholders of its hits (an, aus, wie allgemein; plan 2026-11-29 D10).
 use super::super::super::prelude::*;
-use crate::masks::{EntryKind, EntrySummary, EntryUpdate, NewEntry, Tolerance};
+use crate::masks::{EntryKind, EntrySummary, EntryUpdate, NewEntry, RandomMode, Tolerance};
 
 /// Level choice of the form; `Numbers` uses `trim` and `inner`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,6 +28,10 @@ pub(in crate::app) struct EntryForm {
     pub(in crate::app) case_sensitive: bool,
     pub(in crate::app) whole_word: bool,
     pub(in crate::app) show_value: bool,
+    /// Random placeholders for the entry's hits.
+    pub(in crate::app) random: RandomMode,
+    /// The entry's setting before editing (an update sends only a change).
+    pub(in crate::app) original_random: RandomMode,
 }
 
 impl Default for EntryForm {
@@ -41,6 +46,8 @@ impl Default for EntryForm {
             case_sensitive: false,
             whole_word: false,
             show_value: false,
+            random: RandomMode::Default,
+            original_random: RandomMode::Default,
         }
     }
 }
@@ -81,6 +88,13 @@ impl EntryForm {
         form
     }
 
+    /// The form with the entry's random setting.
+    pub(in crate::app) fn with_random(mut self, random: RandomMode) -> Self {
+        self.random = random;
+        self.original_random = random;
+        self
+    }
+
     /// The new entry, or why the form is incomplete.
     pub(in crate::app) fn entry(&self) -> Result<NewEntry, String> {
         if self.value.is_empty() {
@@ -95,6 +109,7 @@ impl EntryForm {
         entry.label = (!label.is_empty()).then(|| label.to_string());
         entry.case_sensitive = self.kind == EntryKind::Literal && self.case_sensitive;
         entry.whole_word = self.kind == EntryKind::Literal && self.whole_word;
+        entry.random = self.random;
         Ok(entry)
     }
 
@@ -110,6 +125,7 @@ impl EntryForm {
             whole_word: (self.whole_word != original.whole_word).then_some(self.whole_word),
             tolerance: (original.kind == EntryKind::Fuzzy && tolerance != original.tolerance)
                 .then_some(tolerance),
+            random: (self.random != self.original_random).then_some(self.random),
         }
     }
 }
@@ -139,6 +155,15 @@ pub(in crate::app) fn describe(entry: &EntrySummary) -> String {
         }
     }
     parts.join(" · ")
+}
+
+/// The random setting in the words of the page.
+pub(in crate::app) fn random_text(random: RandomMode) -> &'static str {
+    match random {
+        RandomMode::On => "zufällige Platzhalter an",
+        RandomMode::Off => "feste Platzhalter",
+        RandomMode::Default => "Platzhalter wie allgemein",
+    }
 }
 
 pub(in crate::app) fn level_text(tolerance: Tolerance) -> String {
@@ -225,6 +250,16 @@ pub(in crate::app) fn form_ui(
                         .speed(0.1),
                 );
             }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Platzhalter beim Lesen:");
+        for (random, label) in [
+            (RandomMode::Default, "wie allgemein"),
+            (RandomMode::On, "zufällig"),
+            (RandomMode::Off, "fest (fragt nach)"),
+        ] {
+            ui.radio_value(&mut form.random, random, label);
         }
     });
     let ready = !adding || !form.value.is_empty();

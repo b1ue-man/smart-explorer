@@ -8,6 +8,10 @@
 //! each value in the encoding of its placeholder, so
 //! `unmask_bytes(mask_bytes(x)) == x`.
 //!
+//! A hit of an entry with random placeholders (plan 2026-11-29 D10) gets a
+//! fresh `⟦#…⟧` from the session's book, which keeps the found text in
+//! memory for a while (`random.rs`); it never reaches the store's tables.
+//!
 //! A `⟦` of UTF-16 text (`E6 27` little endian, `27 E6` big endian, on a
 //! code unit of a UTF-16 region) is doubled like `⟦` in UTF-8. The same two
 //! bytes elsewhere (`æ'` in Windows-1252, binary data) stay as they are
@@ -48,6 +52,10 @@ impl MaskSet {
     /// label character would make its `⟦` read as UTF-8 falls back to the
     /// plain form.
     fn form_of(&self, hit: &Hit) -> Form {
+        if self.matcher.is_random(hit.owner) {
+            // `⟦#` in UTF-16BE is `27 E6 00 23`: never read as UTF-8.
+            return hit.form.clone();
+        }
         match &hit.form {
             Form::Utf16 {
                 endian: Endian::Be, ..
@@ -71,20 +79,46 @@ impl MaskSet {
         hits: &[Hit],
         forms: &[Form],
     ) -> (Vec<u8>, Vec<Edit>, bool) {
+        let random: Vec<bool> = hits
+            .iter()
+            .map(|hit| self.matcher.is_random(hit.owner))
+            .collect();
         let needs: Vec<_> = hits
             .iter()
             .zip(forms)
-            .map(|(hit, form)| self.need(bytes, hit, form))
+            .zip(&random)
+            .filter(|(_, random)| !**random)
+            .map(|((hit, form), _)| self.need(bytes, hit, form))
             .collect();
-        let assignments = self.assign(&needs);
+        let mut assignments = self.assign(&needs).into_iter();
         let mut out = Vec::with_capacity(bytes.len() + hits.len() * 16);
         let mut edits = Vec::new();
         let mut complete = true;
         let mut pos = 0;
-        for ((hit, form), assignment) in hits.iter().zip(forms).zip(assignments) {
+        for ((hit, form), random) in hits.iter().zip(forms).zip(random) {
             escape_into(&bytes[pos..hit.start], pos, &mut out, &mut edits);
             let start = out.len();
-            let (number, variant) = assignment.unwrap_or_else(|| {
+            if random {
+                let found = match form {
+                    Form::Plain => bytes[hit.start..hit.end].to_vec(),
+                    Form::Utf16 { text, .. } => text.as_bytes().to_vec(),
+                };
+                let endings = placeholder::line_endings(&found);
+                let token = self.book.issue(found);
+                match form {
+                    Form::Plain => placeholder::write_random(&token, &endings, &mut out),
+                    Form::Utf16 { endian, .. } => {
+                        placeholder::write_random_utf16(&token, &endings, *endian, &mut out)
+                    }
+                }
+                edits.push(Edit {
+                    orig: hit.start..hit.end,
+                    masked: start..out.len(),
+                });
+                pos = hit.end;
+                continue;
+            }
+            let (number, variant) = assignments.next().flatten().unwrap_or_else(|| {
                 complete = false;
                 (0, None)
             });
@@ -166,15 +200,7 @@ impl MaskSet {
                         pos = at + 1;
                         continue;
                     };
-                    let mut shown = Vec::new();
-                    placeholder::write(
-                        &parsed.label,
-                        parsed.number,
-                        parsed.variant,
-                        b"",
-                        &mut shown,
-                    );
-                    let shown = String::from_utf8_lossy(&shown).into_owned();
+                    let shown = placeholder::shown(&parsed);
                     let value = self.value_of(&parsed, &shown, &mut reloaded)?;
                     let text =
                         std::str::from_utf8(&value).map_err(|_| UnmaskError::NotText(shown))?;

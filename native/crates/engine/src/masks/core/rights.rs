@@ -8,7 +8,7 @@
 use super::doc::{EntryDoc, ListDoc};
 use super::fold::fold_pattern;
 use super::lock_rules::ScopeMode;
-use super::model::{Actor, EntryKind, EntryUpdate, MaskError};
+use super::model::{Actor, EntryKind, EntryUpdate, MaskError, RandomMode};
 
 /// Direction of a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +60,17 @@ pub(crate) fn check_reveal(actor: Actor) -> Result<(), MaskError> {
     }
 }
 
-/// Classifies an entry update: it strengthens only when the value stays
-/// and every flag finds at least as much as before.
-pub(crate) fn classify_update(entry: &EntryDoc, update: &EntryUpdate) -> Change {
+/// Classifies an entry update: it strengthens only when the value stays,
+/// every flag finds at least as much as before and random placeholders that
+/// apply (with the general setting `general`) keep applying (plan
+/// 2026-11-29 D10).
+pub(crate) fn classify_update(entry: &EntryDoc, update: &EntryUpdate, general: bool) -> Change {
+    if let Some(random) = update.random {
+        let before = RandomMode::from_stored(entry.random).effective(general);
+        if before && !random.effective(general) {
+            return Change::Weaken;
+        }
+    }
     if update
         .value
         .as_ref()

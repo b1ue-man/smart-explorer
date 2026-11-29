@@ -7,12 +7,13 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::doc::StoreDoc;
+use super::doc::{EntryDoc, StoreDoc};
 use super::encodings::Encodings;
 use super::lock_rules::ScopeMode;
 use super::matcher::Matcher;
-use super::model::{EntryKind, MaskError, UnmaskError};
+use super::model::{EntryKind, ListId, MaskError, UnmaskError};
 use super::placeholder;
+use super::random::RandomBook;
 use super::scan::{self, Form, Hit, Mode, Scan};
 use super::scope::Scope;
 use super::stream::StreamMasker;
@@ -118,7 +119,11 @@ impl MaskedText {
 /// The masking set; `MaskStore::active` hands it out.
 pub struct MaskSet {
     pub(super) matcher: Matcher,
-    encodings: Arc<Encodings>,
+    /// The entries of the enabled lists (`label_search`, plan 2026-11-29 D7).
+    pub(super) entry_docs: Vec<(ListId, EntryDoc)>,
+    pub(super) encodings: Arc<Encodings>,
+    /// Random placeholders issued in this session (D10), memory only.
+    pub(super) book: Arc<RandomBook>,
     tables: RwLock<Tables>,
     allocator: Option<Arc<dyn Allocate>>,
     lockdown: bool,
@@ -146,7 +151,9 @@ impl MaskSet {
     pub fn empty() -> Self {
         Self {
             matcher: Matcher::empty(),
+            entry_docs: Vec::new(),
             encodings: Arc::new(Encodings::default()),
+            book: Arc::default(),
             tables: RwLock::new(Tables::default()),
             allocator: None,
             lockdown: false,
@@ -169,10 +176,20 @@ impl MaskSet {
             enabled
                 .clone()
                 .flat_map(|list| list.entries.iter().map(move |entry| (list.id, entry))),
-        )?;
+        )?
+        .with_random_default(doc.random_placeholders);
         Ok(Self {
             matcher,
+            entry_docs: enabled
+                .clone()
+                .flat_map(|list| {
+                    list.entries
+                        .iter()
+                        .map(move |entry| (list.id, entry.clone()))
+                })
+                .collect(),
             encodings,
+            book: Arc::default(),
             tables: RwLock::new(Tables::from_doc(doc)),
             allocator,
             lockdown: doc.lockdown(),
@@ -192,6 +209,14 @@ impl MaskSet {
             }),
             config_generation: doc.config_generation,
         })
+    }
+
+    /// The set with the random placeholders of `book` (one per store
+    /// handle, that is per session, so every set of the session resolves
+    /// the placeholders it showed).
+    pub(crate) fn with_book(mut self, book: Arc<RandomBook>) -> Self {
+        self.book = book;
+        self
     }
 
     /// No enabled entry and no assigned placeholder: masking and unmasking
@@ -373,6 +398,12 @@ impl MaskSet {
         shown: &str,
         reloaded: &mut bool,
     ) -> Result<Vec<u8>, UnmaskError> {
+        if let Some(token) = &parsed.random {
+            return self
+                .book
+                .value_of(token)
+                .ok_or_else(|| UnmaskError::Random(shown.to_string()));
+        }
         let lookup = |tables: &Tables| {
             tables
                 .value_of(&parsed.label, parsed.number, parsed.variant)
@@ -395,13 +426,19 @@ impl MaskSet {
         Err(UnmaskError::Unknown(shown.to_string()))
     }
 
+    /// Values the set's tables hold (tests: random placeholders add none).
+    #[cfg(test)]
+    pub(crate) fn assigned_len(&self) -> usize {
+        self.read_tables().len()
+    }
+
     fn read_tables(&self) -> std::sync::RwLockReadGuard<'_, Tables> {
         self.tables.read().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// Hits widened to character boundaries of `text`, merged again.
-fn char_aligned(text: &str, hits: Vec<Hit>) -> Vec<Hit> {
+pub(super) fn char_aligned(text: &str, hits: Vec<Hit>) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::with_capacity(hits.len());
     for mut hit in hits {
         while hit.start > 0 && !text.is_char_boundary(hit.start) {

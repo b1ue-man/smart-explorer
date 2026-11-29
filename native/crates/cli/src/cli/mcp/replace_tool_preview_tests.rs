@@ -20,6 +20,10 @@ fn set(entries: Vec<NewEntry>) -> ((tempfile::TempDir, MaskStore), Arc<MaskSet>)
     let store = MaskStore::open_at(dir.path(), [7u8; 32]).unwrap();
     let list = store.create_list(Actor::Gui, "Kunden").unwrap();
     store.add_entries(Actor::Gui, list, entries).unwrap();
+    // These tests check the fixed placeholders (`⟦Code-1⟧`).
+    store
+        .set_random_default(Actor::VerifiedUser, false)
+        .unwrap();
     let active = store.active().unwrap();
     ((dir, store), active)
 }
@@ -132,12 +136,13 @@ fn replace_preview_task_regex_and_fuzzy_matches_over_the_preview_edge_are_masked
 fn replace_preview_task_a_cut_long_line_shows_no_part_of_a_value_at_the_cut() {
     let (_dir, set) = set(vec![NewEntry::literal("Q7Z9X4K2").with_label("Code")]);
     // The run cuts the 2765-byte line to 1024 bytes, a quarter before the
-    // match: from byte 504, four bytes into the value.
+    // match: from byte 504, four bytes into the value (a word of its own, so
+    // the whole-word masking leaves the neighbours alone).
     let line = format!(
-        "{}Q7Z9X4K2{}Kunde{}\n",
-        "a".repeat(500),
-        "b".repeat(252),
-        "c".repeat(2000)
+        "{} Q7Z9X4K2 {} Kunde {}\n",
+        "a".repeat(499),
+        "b".repeat(250),
+        "c".repeat(1999)
     );
     let request = request("Kunde", "Client");
     let shown = run_previews(&request, line.as_bytes());

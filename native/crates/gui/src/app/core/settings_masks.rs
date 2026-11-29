@@ -4,7 +4,8 @@
 //! Wort), lock rules (mode „Standard freigegeben“/„Standard gesperrt“, rules
 //! of kind „Ordner“ from the local folder dialog or any se target, remote
 //! included, and „Regex“, `settings_masks_rules.rs`), lock, enabled state, allowed foreign MCP servers and the state
-//! of the hardening in Claude Code and Codex. A change that weakens the
+//! of the hardening in Claude Code and Codex, the general switch of random
+//! placeholders and each entry's choice (plan 2026-11-29 D10). A change that weakens the
 //! protection asks through the system dialog (UAC/polkit) first; the work
 //! runs on a worker thread (`settings_masks_work.rs`).
 #[path = "settings_masks_form.rs"]
@@ -16,7 +17,7 @@ mod work;
 
 use super::super::prelude::*;
 use crate::app::App;
-use crate::masks::{EntryId, EntrySummary, ListId, ListSummary};
+use crate::masks::{EntryId, EntrySummary, ListId, ListSummary, RandomMode};
 use form::EntryForm;
 #[cfg(test)]
 pub(in crate::app) use form::{describe, level_text, EntryForm as TestEntryForm, Level};
@@ -30,6 +31,9 @@ pub(in crate::app) use work::Op;
 pub(in crate::app) struct MasksPage {
     lists: Option<Result<Vec<ListSummary>, String>>,
     loading: Option<Receiver<Result<Vec<ListSummary>, String>>>,
+    /// General setting of random placeholders.
+    random: Option<Result<bool, String>>,
+    random_rx: Option<Receiver<Result<bool, String>>>,
     operation: Option<Receiver<work::Done>>,
     status: Option<Result<Value, String>>,
     status_rx: Option<Receiver<Result<Value, String>>>,
@@ -56,12 +60,17 @@ impl MasksPage {
             self.lists = Some(Err("Die Maskenlisten konnten nicht gelesen werden.".into()));
         }
         self.status_rx = work::spawn("mask-status", work::status);
+        self.random_rx = work::spawn("mask-random", work::load_random);
     }
 
     fn poll(&mut self) {
         if let Some(result) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.lists = Some(result);
             self.loading = None;
+        }
+        if let Some(result) = self.random_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.random = Some(result);
+            self.random_rx = None;
         }
         if let Some(result) = self.status_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.status = Some(result);
@@ -82,7 +91,10 @@ impl MasksPage {
     }
 
     fn busy(&self) -> bool {
-        self.loading.is_some() || self.operation.is_some() || self.status_rx.is_some()
+        self.loading.is_some()
+            || self.operation.is_some()
+            || self.status_rx.is_some()
+            || self.random_rx.is_some()
     }
 
     fn start(&mut self, op: Op, list: &str) {
@@ -116,8 +128,9 @@ impl App {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
-        ui.label("Maskenlisten ersetzen Werte durch Platzhalter (⟦Bezeichnung-1⟧), bevor KI-Agenten sie über Smart Explorer sehen, und führen die Platzhalter in ihren Eingaben zurück. Sperrt eine aktive Liste etwas (Modus „Standard gesperrt“ oder eine Regel), arbeiten Agenten in Claude Code und Codex nur noch über die Smart-Explorer-Werkzeuge.");
+        ui.label("Maskenlisten ersetzen Werte durch Platzhalter (zufällig ⟦#…⟧, bei jeder Ausgabe neu, oder fest ⟦Bezeichnung-1⟧), bevor KI-Agenten sie über Smart Explorer sehen, und führen die Platzhalter in ihren Eingaben zurück. Sperrt eine aktive Liste etwas (Modus „Standard gesperrt“ oder eine Regel), arbeiten Agenten in Claude Code und Codex nur noch über die Smart-Explorer-Werkzeuge.");
         status_section(ui, page);
+        random_section(ui, page);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.label("Neue Liste:");
@@ -293,6 +306,32 @@ fn status_section(ui: &mut egui::Ui, page: &mut MasksPage) {
     });
 }
 
+/// The general switch of random placeholders (D10).
+fn random_section(ui: &mut egui::Ui, page: &mut MasksPage) {
+    let current = match &page.random {
+        Some(Ok(on)) => *on,
+        Some(Err(error)) => {
+            ui.colored_label(
+                super::super::theme::warning(ui),
+                format!("Platzhalter: {error}"),
+            );
+            return;
+        }
+        None => return,
+    };
+    let mut on = current;
+    let changed = ui
+        .add_enabled(
+            page.operation.is_none(),
+            egui::Checkbox::new(&mut on, "Zufällige Platzhalter beim Lesen"),
+        )
+        .on_hover_text("Jede Fundstelle bekommt bei jeder Ausgabe an den Agenten einen neuen Platzhalter ⟦#…⟧ ohne Bezeichnung; er gilt nur in dieser Sitzung und eine Stunde lang. Aus: feste Platzhalter ⟦Bezeichnung-N⟧ (fragt über den Systemdialog).")
+        .changed();
+    if changed && on != current {
+        page.start(Op::SetRandom(on), "");
+    }
+}
+
 fn list_body(ui: &mut egui::Ui, page: &mut MasksPage, list: &ListSummary) {
     let idle = page.operation.is_none();
     let name = list.name.clone();
@@ -342,12 +381,21 @@ fn list_body(ui: &mut egui::Ui, page: &mut MasksPage, list: &ListSummary) {
     }
 }
 
+/// The random setting of `entry` in `list`.
+fn random_of(list: &ListSummary, entry: &EntrySummary) -> RandomMode {
+    list.entry_random
+        .iter()
+        .find(|setting| setting.entry == entry.id)
+        .map_or(RandomMode::Default, |setting| setting.setting)
+}
+
 fn entry_row(ui: &mut egui::Ui, page: &mut MasksPage, list: &ListSummary, entry: &EntrySummary) {
     let idle = page.operation.is_none();
     let name = list.name.clone();
     ui.horizontal_wrapped(|ui| {
         ui.strong(&entry.label);
         ui.label(form::describe(entry));
+        ui.label(form::random_text(random_of(list, entry)));
         match page.revealed.get(&entry.id) {
             Some(value) => {
                 ui.monospace(value);
@@ -369,7 +417,10 @@ fn entry_row(ui: &mut egui::Ui, page: &mut MasksPage, list: &ListSummary, entry:
             .add_enabled(idle, egui::Button::new("Bearbeiten"))
             .clicked()
         {
-            page.editing = Some((entry.id, EntryForm::from_summary(entry)));
+            page.editing = Some((
+                entry.id,
+                EntryForm::from_summary(entry).with_random(random_of(list, entry)),
+            ));
         }
         if ui
             .add_enabled(idle, egui::Button::new("Entfernen …"))

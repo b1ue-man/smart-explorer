@@ -11,9 +11,11 @@ use super::layout::{Endian, Layout};
 use super::mask_set::{MaskSet, MemoryAllocator};
 use super::model::{Actor, NewEntry, Tolerance, UnmaskError};
 
-/// A set over `entries` that reads `codepages` besides Windows-1252.
+/// A set over `entries` that reads `codepages` besides Windows-1252, with
+/// fixed placeholders (random ones off, plan 2026-11-29 D10).
 pub(super) fn set_with(entries: Vec<NewEntry>, codepages: Vec<Codepage>) -> Arc<MaskSet> {
     let mut doc = StoreDoc::new();
+    doc.random_placeholders = false;
     let list = admin::create_list(&mut doc, "Klienten").unwrap();
     admin::add_entries(&mut doc, Actor::Cli, list, entries).unwrap();
     let allocator = Arc::new(MemoryAllocator::new(doc.clone()));

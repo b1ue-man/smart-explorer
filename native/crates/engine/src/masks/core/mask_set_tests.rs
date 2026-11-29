@@ -7,8 +7,12 @@ use super::doc::StoreDoc;
 use super::mask_set::{MaskSet, MemoryAllocator};
 use super::model::{Actor, NewEntry, Tolerance, UnmaskError};
 
+/// A set over `entries` with fixed placeholders (`⟦Label-N⟧`): the general
+/// setting of random placeholders (plan 2026-11-29 D10) is off, so these
+/// tests check the fixed form.
 pub(super) fn set_of(entries: Vec<NewEntry>) -> Arc<MaskSet> {
     let mut doc = StoreDoc::new();
+    doc.random_placeholders = false;
     let list = admin::create_list(&mut doc, "Klienten").unwrap();
     admin::add_entries(&mut doc, Actor::Cli, list, entries).unwrap();
     let allocator = Arc::new(MemoryAllocator::new(doc.clone()));
@@ -153,12 +157,13 @@ fn masks_task_bytes_mask_literals_regex_and_fuzzy_in_utf8_sections() {
     // UTF-8 and Windows-1252 only (0x80 is „€“ there): an OEM code page of
     // the system (437 and 850 read 0x80 as the letter „Ç“) joins the byte
     // to the word, which mask_encoding_task_* cover with their own tables.
+    // Windows-1252 reads 0xFF 0xFE as the letters „ÿþ“ joined to the value:
+    // the whole word is masked as a variant (plan 2026-11-29 D8).
     let set = super::encoding_tests::set_with(name_entries(), Vec::new());
     let bytes = b"\xff\xfeMustermann\x00Weinbraten\x80 123-4567";
     let masked = set.mask_bytes(bytes);
     let expected: Vec<u8> = [
-        &b"\xff\xfe"[..],
-        "⟦Name-1⟧".as_bytes(),
+        "⟦Name-1.1⟧".as_bytes(),
         &b"\x00"[..],
         "⟦Speise-1.1⟧".as_bytes(),
         &b"\x80 "[..],

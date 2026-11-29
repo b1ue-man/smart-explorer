@@ -6,22 +6,31 @@
 //! weakening change (unlock, disable, remove, a rule that frees, a mode
 //! switch that frees); no answer carries a stored value, only kinds, labels,
 //! tolerances, the mode and the rules, which the mask layer masks like any
-//! other output (plan 2026-11-29 D3).
+//! other output (plan 2026-11-29 D3). `list` names per entry its mask word
+//! (the label), the search `⟦Label⟧` (D7), whether random placeholders
+//! apply (D10) and, for entries with fixed placeholders, the placeholders
+//! assigned so far with their number of variants, never a value; an agent
+//! can only turn random placeholders on (`set_random`).
 use super::args::Args;
 use super::response;
 use super::root_path::{self, Place};
 use super::session::Session;
-use crate::masks::{Actor, EntryKind, ListId, ListSummary, NewEntry, ScopeMode, Tolerance};
+use crate::masks::{
+    Actor, AssignedPlaceholder, EntryId, EntryKind, EntryUpdate, ListId, ListSummary, MaskSet,
+    NewEntry, RandomMode, ScopeMode, Tolerance,
+};
 use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
 
-pub(super) const DESCRIPTION: &str = "The user's mask lists on this device. Values of an active list never reach you: every Smart Explorer output shows them as placeholders (`⟦Label-N⟧`, a found variant `⟦Label-N.V⟧`, a literal `⟦` as `⟦⟦`), and placeholders in your inputs are restored to the real values. `list` shows every list with `enabled`, `locked`, `scope_mode`, its rules (`scopes`: paths, `scope_patterns`: regexes) and its entries' `kind`, `label` and `tolerance`, never a value. `create` makes a list (`name`). `add` adds `entries` to a `list` (its id or name): `value`, `kind` (`literal`, default: the exact text, without regard to case unless `case_sensitive`, optionally `whole_word`; `regex`: a Rust regex, every distinct match gets its own placeholder; `fuzzy`: also spellings with separators, umlaut forms, typos and OCR errors after `tolerance` off, low, medium, high or `<trim>/<inner errors>`), `label` (letters, digits, _; default Maske). Lock rules: a list in `scope_mode` `allow` (default) locks what its rules meet, one in `deny` locks everything except what its rules meet; a rule meets a path when it meets the path or one of its folders. `add_path` adds a rule: `path` is a folder or file (any target; relative = below the working root), or with `regex: true` a Rust regex on absolute local paths (separator `/`, Windows `C:/…` without regard to case). `set_mode` with `mode` `deny` switches a list without rules to lock everything. While an enabled list locks something, agents may work only through Smart Explorer tools. You may only strengthen the protection: adding a rule to a `deny` list, switching a list to `allow` or from `allow` with rules to `deny`, every change of a locked list, unlocking, disabling and removing lists, entries and rules are only for the user.";
+pub(super) const DESCRIPTION: &str = "The user's mask lists on this device. Values of an active list never reach you: outputs show them as placeholders and placeholders in your inputs are restored. Random placeholders (default) are `⟦#` + 8 hex digits + `⟧`, fresh for every hit and every output; in your inputs they stand for their value for an hour in this session (then read the place again). Fixed ones are `⟦Label-N⟧` (variant `⟦Label-N.V⟧`). A literal `⟦` is `⟦⟦`. `list` shows every list with `enabled`, `locked`, `scope_mode`, its rules (`scopes`, `scope_patterns`) and its entries' `kind`, `label` (the mask word), `tolerance`, `random`, `search` (`⟦Label⟧` for `grep`/`search`) and, for fixed placeholders, the assigned `placeholders` with their variant count; never a value. `create` makes a list (`name`). `add` adds `entries` to a `list` (id or name): `value`, `kind` (`literal`, default: exact text, case-insensitive unless `case_sensitive`, optionally `whole_word`; `regex`: a Rust regex; `fuzzy`: also separators, umlaut forms, typos, OCR errors after `tolerance` off, low, medium, high or `<trim>/<inner errors>`), `label` (letters, digits, _; default Maske), `random` (on or default). `add_path` adds a lock rule: `path` (folder or file, any target; relative = below the working root) or with `regex: true` a Rust regex on absolute local paths (`/`). In `scope_mode` `allow` (default) the rules lock what they meet, in `deny` everything else; `set_mode` `deny` switches a list without rules. `set_random` turns random placeholders on for all entries or one (`list`, `entry`). While a list locks something, work only through Smart Explorer tools. You may only strengthen the protection; unlocking, disabling, removing, fixed placeholders and changes of locked lists are for the user.";
 
 pub(super) fn properties() -> Value {
     json!({
-        "action": {"type": "string", "enum": ["list", "create", "add", "add_path", "set_mode"], "description": "list (default), create, add, add_path or set_mode."},
+        "action": {"type": "string", "enum": ["list", "create", "add", "add_path", "set_mode", "set_random"], "description": "list (default), create, add, add_path, set_mode or set_random."},
         "name": {"type": "string", "description": "For create: the name of the new list."},
-        "list": {"type": "string", "description": "For add, add_path and set_mode: the list's id (as `list` shows it) or name."},
+        "list": {"type": "string", "description": "For add, add_path, set_mode and set_random: the list's id (as `list` shows it) or name."},
+        "entry": {"type": "integer", "minimum": 1, "description": "For set_random: the entry's id (as `list` shows it); absent = the general setting."},
+        "random": {"type": "string", "enum": ["on"], "description": "For set_random: on (turning random placeholders off is for the user)."},
         "entries": {"type": "array", "minItems": 1, "description": "For add: the entries to add.", "items": {
             "type": "object",
             "properties": {
@@ -30,7 +39,8 @@ pub(super) fn properties() -> Value {
                 "label": {"type": "string", "description": "Placeholder label: letters, digits and _ (default Maske)."},
                 "tolerance": {"type": "string", "description": "fuzzy only: off, low, medium (default), high or `<trim>/<inner errors>` such as `2/1.5`."},
                 "case_sensitive": {"type": "boolean", "description": "literal only: distinguish upper and lower case (default false)."},
-                "whole_word": {"type": "boolean", "description": "literal only: whole words only (default false)."}
+                "whole_word": {"type": "boolean", "description": "literal only: whole words only (default false)."},
+                "random": {"type": "string", "enum": ["on", "default"], "description": "Random placeholders: on or default (the general setting)."}
             },
             "required": ["value"],
             "additionalProperties": false
@@ -44,8 +54,48 @@ pub(super) fn properties() -> Value {
 pub(super) fn masks(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
     let answer = match args.opt_string("action")?.as_deref().unwrap_or("list") {
         "list" => {
-            let lists = session.masks.store(|store| store.lists().map_err(text))?;
-            json!({ "lists": lists.iter().map(list_value).collect::<Vec<_>>() })
+            let (lists, placeholders, general) = session.masks.store(|store| {
+                Ok((
+                    store.lists().map_err(text)?,
+                    store.placeholders().map_err(text)?,
+                    store.random_default().map_err(text)?,
+                ))
+            })?;
+            let set = session.masks.set()?;
+            return Ok(response::masked(list_answer(
+                &set,
+                &lists,
+                &placeholders,
+                general,
+            )));
+        }
+        "set_random" => {
+            let wanted = args.opt_string("random")?.unwrap_or_else(|| "on".into());
+            if RandomMode::parse(&wanted) != Some(RandomMode::On) {
+                return Err(
+                    "agents can only turn random placeholders on (`random`: on); fixed placeholders are for the user".into(),
+                );
+            }
+            match args.opt_u64("entry")? {
+                None => session
+                    .masks
+                    .store(|store| store.set_random_default(Actor::Agent, true).map_err(text))?,
+                Some(entry) => {
+                    let id = list_id(session, &args.string("list")?)?;
+                    let update = EntryUpdate {
+                        random: Some(RandomMode::On),
+                        ..EntryUpdate::default()
+                    };
+                    session.masks.store(|store| {
+                        store
+                            .update_entry(Actor::Agent, id, EntryId(entry), update)
+                            .map(|_| ())
+                            .map_err(text)
+                    })?
+                }
+            }
+            session.masks.invalidate();
+            json!({ "random": "on" })
         }
         "create" => {
             let name = args.string("name")?;
@@ -104,7 +154,7 @@ pub(super) fn masks(session: &Session, args: &Args<'_>) -> Result<CallToolResult
         }
         other => {
             return Err(format!(
-                "unknown action `{other}`; use list, create, add, add_path or set_mode"
+                "unknown action `{other}`; use list, create, add, add_path, set_mode or set_random"
             ))
         }
     };
@@ -118,6 +168,59 @@ fn text(error: impl std::fmt::Display) -> String {
 /// A list as `list` shows it: its summary, which holds no value.
 fn list_value(list: &ListSummary) -> Value {
     serde_json::to_value(list).unwrap_or_else(|error| json!({ "error": error.to_string() }))
+}
+
+/// The answer of `list`: every list masked with `set`, then per entry its
+/// mask word, the search `⟦Label⟧`, its random setting and, for fixed
+/// placeholders, the assigned ones (inserted after the masking, so they are
+/// shown as they are written in inputs). No field holds a value.
+pub(super) fn list_answer(
+    set: &MaskSet,
+    lists: &[ListSummary],
+    placeholders: &[AssignedPlaceholder],
+    general: bool,
+) -> Value {
+    let mut shown: Vec<Value> = lists.iter().map(list_value).collect();
+    for value in &mut shown {
+        if let Value::Object(fields) = value {
+            fields.remove("entry_random");
+        }
+        super::mask_layer::mask_value(set, value);
+    }
+    for (list, value) in lists.iter().zip(shown.iter_mut()) {
+        let Some(Value::Array(entries)) = value.get_mut("entries") else {
+            continue;
+        };
+        for (entry, item) in list.entries.iter().zip(entries.iter_mut()) {
+            let Value::Object(fields) = item else {
+                continue;
+            };
+            let random = list
+                .entry_random
+                .iter()
+                .find(|setting| setting.entry == entry.id);
+            let applies = random.map_or(general, |setting| setting.random);
+            fields.insert("search".into(), json!(format!("⟦{}⟧", entry.label)));
+            fields.insert(
+                "random".into(),
+                json!(random
+                    .map_or(RandomMode::Default, |setting| setting.setting)
+                    .as_str()),
+            );
+            fields.insert("random_applies".into(), json!(applies));
+            if !applies {
+                let own: Vec<Value> = placeholders
+                    .iter()
+                    .filter(|placeholder| placeholder.list == list.id && placeholder.entry == entry.id)
+                    .map(|placeholder| {
+                        json!({ "placeholder": placeholder.placeholder, "variants": placeholder.variants })
+                    })
+                    .collect();
+                fields.insert("placeholders".into(), Value::Array(own));
+            }
+        }
+    }
+    json!({ "random_placeholders": general, "lists": shown })
 }
 
 /// The summary of list `id` after a change.
@@ -197,6 +300,12 @@ pub(super) fn parse_entries(value: Option<&Value>) -> Result<Vec<NewEntry>, Stri
                 (_, Some(_)) => return Err(at("`tolerance` applies to fuzzy entries only".into())),
                 (_, None) => Tolerance::Off,
             };
+            let random = match string("random")? {
+                None => RandomMode::Default,
+                Some(text) => RandomMode::parse(&text)
+                    .filter(|mode| *mode != RandomMode::Off)
+                    .ok_or_else(|| at(format!("`random` `{text}`: use on or default; fixed placeholders are for the user")))?,
+            };
             let case_sensitive = flag("case_sensitive")?;
             let whole_word = flag("whole_word")?;
             if kind != EntryKind::Literal && (case_sensitive || whole_word) {
@@ -211,6 +320,7 @@ pub(super) fn parse_entries(value: Option<&Value>) -> Result<Vec<NewEntry>, Stri
                 case_sensitive,
                 whole_word,
                 tolerance,
+                random,
             })
         })
         .collect()

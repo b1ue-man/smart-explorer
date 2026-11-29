@@ -34,6 +34,10 @@ fn layer(values: &[&str]) -> (tempfile::TempDir, Arc<MaskLayer>) {
         .map(|value| NewEntry::literal(*value).with_label("Projekt"))
         .collect();
     store.add_entries(Actor::Gui, list, entries).unwrap();
+    // These tests check the fixed placeholders (`⟦Projekt-1⟧`).
+    store
+        .set_random_default(Actor::VerifiedUser, false)
+        .unwrap();
     (dir, Arc::new(MaskLayer::with_store(store)))
 }
 
@@ -122,9 +126,9 @@ fn mask_guard_task_the_se_shell_refuses_commands_naming_the_installation() {
 fn mask_guard_task_a_cut_summary_never_shows_part_of_a_value() {
     let (_dir, layer) = layer(&[SECRET]);
     let set = layer.set().unwrap();
-    // 151 characters, then the value over the 159th: the plain cut would
-    // show `Geheimpr`.
-    let long = format!("exec on host: echo {}{SECRET} tail", "x".repeat(132));
+    // 151 characters, then the value (its own word) over the 159th: the
+    // plain cut would show `Geheimpr`.
+    let long = format!("exec on host: echo {} {SECRET} tail", "x".repeat(131));
     assert_eq!(long.chars().position(|c| c == 'G'), Some(151));
     let plain = cut_summary(&long, 160, None);
     assert!(
@@ -139,7 +143,7 @@ fn mask_guard_task_a_cut_summary_never_shows_part_of_a_value() {
     assert_eq!(cut_summary("ls", 160, Some(&*set)), "ls");
     let exact = "y".repeat(160);
     assert_eq!(cut_summary(&exact, 160, Some(&*set)), exact);
-    let other = format!("{}{SECRET}", "z".repeat(170));
+    let other = format!("{} {SECRET}", "z".repeat(170));
     assert_eq!(
         cut_summary(&other, 160, Some(&*set)),
         cut_summary(&other, 160, None)

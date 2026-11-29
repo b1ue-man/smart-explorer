@@ -61,6 +61,20 @@ fn entry_line(entry: &Value) -> String {
     )
 }
 
+/// The random setting of an entry (plan 2026-11-29 D10).
+fn random_line(setting: &Value) -> String {
+    let chosen = match setting["setting"].as_str() {
+        Some("on") => "an",
+        Some("off") => "aus",
+        _ => "wie allgemein",
+    };
+    format!(
+        "    zufällige platzhalter	{chosen}	{}
+",
+        flag(&setting["random"], "gilt", "gilt nicht")
+    )
+}
+
 fn hardening(value: &Value) -> String {
     if let Some(error) = value["error"].as_str() {
         return format!("härtung\tfehler\t{error}\n");
@@ -124,6 +138,14 @@ pub(super) fn text(value: &Value) -> String {
             }
             for entry in list["entries"].as_array().into_iter().flatten() {
                 out.push_str(&entry_line(entry));
+                let random = list["entry_random"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|setting| setting["entry"] == entry["id"]);
+                if let Some(setting) = random {
+                    out.push_str(&random_line(setting));
+                }
             }
         }
     }
@@ -147,6 +169,13 @@ pub(super) fn text(value: &Value) -> String {
                 .map_or_else(|| value[key].to_string(), str::to_owned);
             out.push_str(&format!("{label}\t{shown}\n"));
         }
+    }
+    if let Some(on) = value["random_placeholders"].as_bool() {
+        out.push_str(&format!(
+            "zufällige platzhalter	{}
+",
+            if on { "an" } else { "aus" }
+        ));
     }
     if let Some(lockdown) = value["lockdown"].as_str() {
         out.push_str(&format!("agenten-sperre\t{lockdown}\n"));

@@ -7,6 +7,8 @@
 //! `gitignore` applies the ignore files (`ContentQuery::respect_ignore_files`).
 //! With an active mask list the records come from the masked files
 //! (`grep_mask.rs`) into a `PreMasked` stream (plan 2026-11-28, contract 4).
+//! `⟦Label⟧` without a number as the whole pattern finds every value of the
+//! entries with that label (`grep_tool_label.rs`, plan 2026-11-29 D7).
 use super::args::Args;
 use super::grep_records::{run_search, GrepOutput, Records};
 use super::jobs::{spawn_worker, Job, JobControl, JobEnd, JobKind, JobStatus};
@@ -22,10 +24,13 @@ use std::sync::Arc;
 pub(super) mod mask;
 use mask::HitMasker;
 
+#[path = "grep_tool_label.rs"]
+mod label;
+
 /// Skipped files and folders the result names one by one.
 const SKIPPED_LISTED: usize = 50;
 
-pub(super) const DESCRIPTION: &str = "Searches file contents below the folder `target` (default: the working root), as Notepad++'s Find in Files: `mode` normal (the text), extended (Notepad++ escapes \\n, \\t, \\xHH) or regex (Rust regex plus lookaround, back references, \\R, \\< \\>); `match_case`, `whole_word`, `dot_matches_newline`; `filters` is Notepad++'s filter field (`*.rs *.toml`, `!*.min.js` leaves files out, `!\\target` a first-level folder, `!+\\node_modules` folders on every level); `folders`/`exclude_folders` are regexes on the folder path relative to `target`; `subfolders` (default true), `hidden` folders; `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore`, `.git/info/exclude` and `core.excludesFile` exclude, as ripgrep does. Binary files are skipped, links never entered. It runs where the files are: locally, in the SSH agent, on the Share peer, otherwise by reading through the connection (`searched_at`). `output` content (default: `rel:line:text`, context lines `rel-line-text` with `context_lines`), files (names only) or count (`rel:count`); `format` json gives JSON lines with `rel`, `line`, `text`, byte `ranges`. Results page via `hits_offset`; the totals (`files_searched`, `files_matched`, `hits`, `skipped`, `limited`) come with the end of the job. An invalid pattern or folder regex fails at once. Use it instead of Grep, `grep` or `rg`.";
+pub(super) const DESCRIPTION: &str = "Searches file contents below the folder `target` (default: the working root), as Notepad++'s Find in Files: `mode` normal (the text), extended (Notepad++ escapes \\n, \\t, \\xHH) or regex (Rust regex plus lookaround, back references, \\R, \\< \\>); `match_case`, `whole_word`, `dot_matches_newline`; `filters` is Notepad++'s filter field (`*.rs *.toml`, `!*.min.js` leaves files out, `!\\target` a first-level folder, `!+\\node_modules` folders on every level); `folders`/`exclude_folders` are regexes on the folder path relative to `target`; `subfolders` (default true), `hidden` folders; `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore`, `.git/info/exclude` and `core.excludesFile` exclude, as ripgrep does. Binary files are skipped, links never entered. It runs where the files are: locally, in the SSH agent, on the Share peer, otherwise by reading through the connection (`searched_at`). `output` content (default: `rel:line:text`, context lines `rel-line-text` with `context_lines`), files (names only) or count (`rel:count`); `format` json gives JSON lines with `rel`, `line`, `text`, byte `ranges`. Results page via `hits_offset`; the totals (`files_searched`, `files_matched`, `hits`, `skipped`, `limited`) come with the end of the job. An invalid pattern or folder regex fails at once. With mask lists, `pattern` `⟦Label⟧` (a placeholder without its number) finds every value and variant of the entries with that label, as the masking finds them; hits show masked. Use it instead of Grep, `grep` or `rg`.";
 
 pub(super) fn properties(target: &str, wait: &str, max_bytes: &str) -> Value {
     json!({
@@ -142,6 +147,7 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     let target = session.targets.resolve(&spec)?;
     let masks = session.masks.set()?;
     super::mask_layer_guard::guard(&masks, &target, super::mask_layer_guard::Reach::Tree)?;
+    let by_label = super::mask_layer::label::search_of(&masks, &request.query.pattern)?;
     let masker_set = masks.clone();
     let masker = HitMasker::new(masks, target.backend.clone(), &target.path);
     let stream = if request.json { "hits" } else { "matches" };
@@ -162,8 +168,17 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     });
     job.set_control(control.clone());
     let targets = session.targets.clone();
-    spawn_worker(job.clone(), move |job| {
-        work(job, (&target, masker), &request, stream, &control, &targets)
+    spawn_worker(job.clone(), move |job| match &by_label {
+        Some(search) => label::work(
+            job,
+            &target,
+            (&masker_set, search),
+            &request,
+            stream,
+            &control,
+            &targets,
+        ),
+        None => work(job, (&target, masker), &request, stream, &control, &targets),
     })?;
     Ok(job)
 }

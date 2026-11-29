@@ -6,8 +6,8 @@ use super::store::{MaskStore, SEALED_FILE, STATE_FILE};
 use crate::masks::core::doc::StoreDoc;
 use crate::masks::core::lock_rules::ScopeMode;
 use crate::masks::core::model::{
-    Actor, EntryId, EntrySummary, EntryUpdate, EntryWithValue, ListId, ListSummary, MaskError,
-    NewEntry,
+    Actor, AssignedPlaceholder, EntryId, EntrySummary, EntryUpdate, EntryWithValue, ListId,
+    ListSummary, MaskError, NewEntry,
 };
 use crate::masks::core::{admin, admin_rules};
 
@@ -18,6 +18,29 @@ impl MaskStore {
             .load()?
             .map(|doc| admin::summaries(&doc))
             .unwrap_or_default())
+    }
+
+    /// The placeholders the enabled lists have assigned, without values
+    /// (plan docs/plaene/2026-11-29-namen-sperre-mcp D7).
+    pub fn placeholders(&self) -> Result<Vec<AssignedPlaceholder>, MaskError> {
+        Ok(self
+            .load()?
+            .map(|doc| admin::placeholders(&doc))
+            .unwrap_or_default())
+    }
+
+    /// The general setting of random placeholders (plan 2026-11-29 D10); a
+    /// store that does not exist yet has it on.
+    pub fn random_default(&self) -> Result<bool, MaskError> {
+        Ok(self
+            .load()?
+            .map(|doc| doc.random_placeholders)
+            .unwrap_or(true))
+    }
+
+    /// Turns the general setting on (every actor) or off (`VerifiedUser`).
+    pub fn set_random_default(&self, actor: Actor, on: bool) -> Result<(), MaskError> {
+        self.change(|doc| admin::set_random_default(doc, actor, on))
     }
 
     /// The id of the list called `name` (Groß/Klein ignored).

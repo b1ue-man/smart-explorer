@@ -39,5 +39,8 @@ mod guarded_tests;
 #[path = "shared/store_lock_tests.rs"]
 mod store_lock_tests;
 #[cfg(test)]
+#[path = "shared/store_random_tests.rs"]
+mod store_random_tests;
+#[cfg(test)]
 #[path = "shared/store_tests.rs"]
 mod store_tests;

@@ -101,6 +101,7 @@ fn masks_lock_task_cli_entries_and_tolerances() {
         tolerance: None,
         case_sensitive: Some(true),
         whole_word: Some(true),
+        random: None,
     };
     let entry = store::new_entry("wörtlich", "Müller".into(), &options).unwrap();
     assert_eq!(entry.kind, crate::masks::EntryKind::Literal);
@@ -141,6 +142,11 @@ fn masks_lock_task_cli_text_output_names_no_value() {
             case_sensitive: false,
             whole_word: false,
             tolerance: crate::masks::Tolerance::High,
+        }],
+        entry_random: vec![crate::masks::EntryRandom {
+            entry: crate::masks::EntryId(9),
+            setting: crate::masks::RandomMode::Default,
+            random: true,
         }],
         assigned_values: 4,
     };
@@ -234,6 +240,7 @@ fn masks_scope_task_cli_scope_and_mode_commands_parse() {
         scope_mode: crate::masks::ScopeMode::Deny,
         scope_patterns: vec![],
         entries: vec![],
+        entry_random: vec![],
         assigned_values: 0,
     };
     let value = json!({"list": summary});
@@ -242,4 +249,62 @@ fn masks_scope_task_cli_scope_and_mode_commands_parse() {
     let text = print::text(&value);
     assert!(text.contains("\tstandard gesperrt\t"), "{text}");
     assert!(text.contains("  ordner\tgibt frei\t/work/frei\n"), "{text}");
+}
+
+/// `se masks add|update … --random on|off|default` and `se masks random
+/// on|off|show` (plan 2026-11-29 D10); `show` names each entry's setting.
+#[test]
+fn masks_placeholder_task_cli_random_settings_parse_and_show() {
+    match parse(&["random", "off", "--json"]) {
+        MasksCommand::Random { state, json } => assert!(state == "off" && json),
+        other => panic!("random: {other:?}"),
+    }
+    assert!(Cli::try_parse_from(["se-masks", "random", "vielleicht"]).is_err());
+    match parse(&["update", "Kunden", "9", "--random", "default"]) {
+        MasksCommand::Update { options, .. } => {
+            let update = super::update_of(&options, None).unwrap();
+            assert_eq!(update.random, Some(crate::masks::RandomMode::Default));
+        }
+        other => panic!("update: {other:?}"),
+    }
+    let options = super::EntryOptions {
+        random: Some("aus".into()),
+        ..Default::default()
+    };
+    let entry = store::new_entry("literal", "Müller".into(), &options).unwrap();
+    assert_eq!(entry.random, crate::masks::RandomMode::Off);
+    let wrong = super::EntryOptions {
+        random: Some("bald".into()),
+        ..Default::default()
+    };
+    assert!(store::new_entry("literal", "x".into(), &wrong).is_err());
+    let summary = crate::masks::ListSummary {
+        id: crate::masks::ListId(5),
+        name: "Kunden".into(),
+        enabled: true,
+        locked: false,
+        scopes: vec![],
+        scope_mode: crate::masks::ScopeMode::Allow,
+        scope_patterns: vec![],
+        entries: vec![crate::masks::EntrySummary {
+            id: crate::masks::EntryId(9),
+            kind: crate::masks::EntryKind::Literal,
+            label: "Name".into(),
+            case_sensitive: false,
+            whole_word: false,
+            tolerance: crate::masks::Tolerance::Off,
+        }],
+        entry_random: vec![crate::masks::EntryRandom {
+            entry: crate::masks::EntryId(9),
+            setting: crate::masks::RandomMode::Off,
+            random: false,
+        }],
+        assigned_values: 0,
+    };
+    let text = print::text(&json!({"list": summary, "random_placeholders": true}));
+    assert!(
+        text.contains("    zufällige platzhalter\taus\tgilt nicht\n"),
+        "{text}"
+    );
+    assert!(text.contains("zufällige platzhalter\tan\n"), "{text}");
 }

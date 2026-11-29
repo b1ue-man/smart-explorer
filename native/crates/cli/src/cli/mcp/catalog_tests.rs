@@ -355,3 +355,38 @@ fn mcp_masks_task_catalog_registers_shell_replace_patch_and_masks() {
         assert!(skill.contains(needle), "{needle} missing in SKILL.md");
     }
 }
+
+/// Plan 2026-11-29 D9/D10: the instructions and the skill say that a
+/// placeholder stands for its value (keep, remove or anonymise it), how it
+/// is typed, that random ones are new in every output, that `masks` `list`
+/// names the mask words and that `⟦Label⟧` searches every value.
+#[test]
+fn masks_placeholder_task_instructions_say_how_placeholders_work() {
+    let skill = include_str!("../plugin/assets/SKILL.md");
+    for text in [INSTRUCTIONS, skill] {
+        for needle in [
+            "U+27E6",
+            "U+27E7",
+            "⟦#",
+            "remove or anonymise",
+            "⟦Name⟧",
+            "`masks`",
+            "se restores the real values",
+        ] {
+            assert!(text.contains(needle), "{needle} missing in: {text}");
+        }
+        assert!(!text.contains("unchanged in inputs"), "{text}");
+    }
+    assert!(INSTRUCTIONS.len() < 2_048, "{}", INSTRUCTIONS.len());
+    let tools = tools();
+    for name in ["grep", "search"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(description.contains("`⟦Label⟧`"), "{name}: {description}");
+    }
+    let masks = tools.iter().find(|tool| tool.name == "masks").unwrap();
+    let description = masks.description.as_deref().unwrap_or_default();
+    for needle in ["`⟦#`", "`set_random`", "`search`", "mask word"] {
+        assert!(description.contains(needle), "{needle}: {description}");
+    }
+}

@@ -167,6 +167,8 @@ pub fn auto_budget(len: usize) -> u32 {
     }
 }
 
+pub use super::random_mode::{EntryRandom, RandomMode};
+
 /// A new entry as the surfaces hand it in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewEntry {
@@ -180,6 +182,8 @@ pub struct NewEntry {
     pub whole_word: bool,
     /// Fuzzy only.
     pub tolerance: Tolerance,
+    /// Random placeholders for its hits (D10).
+    pub random: RandomMode,
 }
 
 impl NewEntry {
@@ -200,6 +204,11 @@ impl NewEntry {
         self
     }
 
+    pub fn with_random(mut self, random: RandomMode) -> Self {
+        self.random = random;
+        self
+    }
+
     fn new(kind: EntryKind, value: impl Into<String>, tolerance: Tolerance) -> Self {
         Self {
             kind,
@@ -208,6 +217,7 @@ impl NewEntry {
             case_sensitive: false,
             whole_word: false,
             tolerance,
+            random: RandomMode::Default,
         }
     }
 }
@@ -220,6 +230,7 @@ pub struct EntryUpdate {
     pub case_sensitive: Option<bool>,
     pub whole_word: Option<bool>,
     pub tolerance: Option<Tolerance>,
+    pub random: Option<RandomMode>,
 }
 
 /// An entry without its value: what every actor may see.
@@ -238,9 +249,26 @@ pub struct EntrySummary {
 pub struct EntryWithValue {
     pub entry: EntrySummary,
     pub value: String,
+    /// Random placeholders for its hits (D10).
+    pub random: RandomMode,
     /// Real values the list has assigned placeholders to, with the
     /// placeholder (`⟦Label-N⟧`, variants `⟦Label-N.V⟧`).
     pub assigned: Vec<(String, String)>,
+}
+
+/// A placeholder an enabled list has assigned, without its value (plan
+/// docs/plaene/2026-11-29-namen-sperre-mcp D7): what `masks` `list` shows
+/// an agent so it can name every value it has seen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AssignedPlaceholder {
+    pub list: ListId,
+    pub entry: EntryId,
+    pub label: String,
+    pub number: u64,
+    /// `⟦Label-N⟧`.
+    pub placeholder: String,
+    /// Found variants: `⟦Label-N.1⟧` … `⟦Label-N.<variants>⟧`.
+    pub variants: usize,
 }
 
 /// A list without values. `scopes` are the path rules as the user entered
@@ -259,6 +287,8 @@ pub struct ListSummary {
     /// Regex rules on local paths.
     pub scope_patterns: Vec<String>,
     pub entries: Vec<EntrySummary>,
+    /// The random setting of each entry (D10), in the order of `entries`.
+    pub entry_random: Vec<EntryRandom>,
     /// Number of real values with an assigned placeholder.
     pub assigned_values: usize,
 }
@@ -334,6 +364,9 @@ pub enum UnmaskError {
     NotText(String),
     /// The store could not be reread to resolve a placeholder.
     Store(String),
+    /// A random placeholder (`⟦#…⟧`, D10) this session does not hold: shown
+    /// by another session, expired or dropped by the memory bound.
+    Random(String),
 }
 
 impl std::fmt::Display for UnmaskError {
@@ -348,6 +381,10 @@ impl std::fmt::Display for UnmaskError {
                 write!(f, "Platzhalter {text} steht für Binärdaten, nicht für Text")
             }
             Self::Store(why) => write!(f, "Platzhalter zurückführen: {why}"),
+            Self::Random(text) => write!(
+                f,
+                "zufälliger Platzhalter {text} ist unbekannt oder abgelaufen (er gilt nur in der Sitzung, die ihn zeigte, und eine Stunde lang); die Stelle neu lesen und den dann gezeigten Platzhalter verwenden"
+            ),
         }
     }
 }

@@ -262,3 +262,116 @@ fn mcp_coding_task_grep_hits_come_from_the_masked_file() {
         grep(&root, json!({"pattern": "Ende"})).0
     );
 }
+
+/// Plan 2026-11-29 D7: `⟦Label⟧` as the whole pattern finds every value of
+/// the label (literal in another case, regex, fuzzy variant, a whole word)
+/// and no value of another label; the hits show masked.
+#[test]
+fn masks_placeholder_task_grep_with_a_label_finds_every_value_of_it() {
+    use crate::masks::{Actor, MaskStore, NewEntry, Tolerance};
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = MaskStore::open_at(store_dir.path(), [7u8; 32]).unwrap();
+    let list = store.create_list(Actor::Gui, "Projekt").unwrap();
+    store
+        .add_entries(
+            Actor::Gui,
+            list,
+            vec![
+                NewEntry::literal("Mustermann").with_label("ToRemove1"),
+                NewEntry::regex(r"ID-\d{4}").with_label("ToRemove1"),
+                NewEntry::fuzzy("Schweinsbraten", Tolerance::Medium).with_label("ToRemove1"),
+                NewEntry::literal("Geheim").with_label("Andere"),
+            ],
+        )
+        .unwrap();
+    let set = store.active().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.txt"),
+        "Herr MUSTERMANN\nAkte ID-1234\nisst Weinbraten\nGeheim\n",
+    )
+    .unwrap();
+    std::fs::create_dir(dir.path().join("b")).unwrap();
+    std::fs::write(
+        dir.path().join("b").join("BrokenMustermannEventArgs.cs"),
+        "class BrokenMustermannEventArgs {}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("c.txt"), "nichts\n").unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    let map = args(json!({"pattern": "⟦ToRemove1⟧", "format": "json"}));
+    let request = request(&Args::new(Some(&map))).unwrap();
+    let search = crate::cli::mcp::mask_layer::label::search_of(&set, &request.query.pattern)
+        .unwrap()
+        .expect("a label search");
+    let targets = Targets::default();
+    let target = targets.resolve(&root).unwrap();
+    let jobs_dir = tempfile::tempdir().unwrap();
+    let registry = JobRegistry::new(jobs_dir.path());
+    let job = registry
+        .create(JobKind::Grep, "grep test".into(), &["hits"])
+        .unwrap();
+    let control = GrepControl {
+        cancel: Arc::new(AtomicBool::new(false)),
+        files: Arc::default(),
+        bytes: Arc::default(),
+        hits: Arc::default(),
+    };
+    let end = super::label::work(
+        &job,
+        &target,
+        (&set, &search),
+        &request,
+        "hits",
+        &control,
+        &targets,
+    );
+    assert_eq!(end.status, JobStatus::Completed, "{:?}", end.error);
+    let text = String::from_utf8(job.stream("hits").unwrap().read(0, usize::MAX).unwrap()).unwrap();
+    for leak in [
+        "MUSTERMANN",
+        "Mustermann",
+        "1234",
+        "Weinbraten",
+        "Geheim",
+        "Broken",
+    ] {
+        assert!(!text.contains(leak), "{leak}: {text}");
+    }
+    let mut found: Vec<(String, u64)> = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|hit| {
+            let shown = hit["text"].as_str().unwrap();
+            let range = &hit["ranges"][0];
+            let part =
+                &shown[range[0].as_u64().unwrap() as usize..range[1].as_u64().unwrap() as usize];
+            assert!(part.starts_with("⟦#") && part.ends_with('⟧'), "{shown}");
+            (
+                hit["rel"].as_str().unwrap().to_string(),
+                hit["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    found.sort();
+    let lines: Vec<u64> = found.iter().map(|(_, line)| *line).collect();
+    assert_eq!(found.len(), 4, "{text}");
+    assert!(
+        found[..3].iter().all(|(rel, _)| rel == "a.txt"),
+        "{found:?}"
+    );
+    assert_eq!(&lines[..3], [1, 2, 3]);
+    assert!(
+        found[3].0.starts_with("b/⟦#") && found[3].0.ends_with("⟧.cs"),
+        "{found:?}"
+    );
+    assert_eq!(end.result["hits"], 4);
+    assert_eq!(end.result["files_matched"], 2);
+    assert_eq!(end.result["label"], "ToRemove1");
+    // An unknown label names the labels there are.
+    let unknown = crate::cli::mcp::mask_layer::label::search_of(&set, "⟦Fehlt⟧").unwrap_err();
+    assert!(
+        unknown.contains("Andere") && unknown.contains("ToRemove1"),
+        "{unknown}"
+    );
+}

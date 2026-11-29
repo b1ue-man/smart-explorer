@@ -44,6 +44,12 @@ struct EntryOptions {
     case_sensitive: Option<bool>,
     #[arg(long, value_name = "true|false", help = "Literal: whole words only")]
     whole_word: Option<bool>,
+    #[arg(
+        long,
+        value_name = "on|off|default",
+        help = "Random placeholders ⟦#…⟧ for its hits: on, off (fixed ⟦Label-N⟧; asks for confirmation) or default (the general setting)"
+    )]
+    random: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -141,6 +147,15 @@ enum MasksCommand {
     #[command(about = "Delete a list (asks for confirmation)")]
     Delete {
         list: String,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(
+        about = "General setting of random placeholders (⟦#…⟧, fresh for every hit when an agent reads): on, off (asks for confirmation) or show"
+    )]
+    Random {
+        #[arg(value_parser = ["on", "off", "show"])]
+        state: String,
         #[arg(long)]
         json: bool,
     },
@@ -258,6 +273,7 @@ fn update_of(
             .as_deref()
             .map(store::tolerance)
             .transpose()?,
+        random: options.random.as_deref().map(store::random).transpose()?,
     })
 }
 
@@ -269,10 +285,31 @@ fn execute(command: MasksCommand, input: &mut dyn Read) -> Result<(Value, bool),
         value
     };
     Ok(match command {
-        MasksCommand::List { json } => (json!({"lists": store::Store::open()?.lists()?}), json),
+        MasksCommand::List { json } => {
+            let store = store::Store::open()?;
+            (
+                json!({"lists": store.lists()?, "random_placeholders": store.random_default()?}),
+                json,
+            )
+        }
         MasksCommand::Show { list, json } => {
             let store = store::Store::open()?;
-            (json!({"list": store.find(&list)?}), json)
+            (
+                json!({"list": store.find(&list)?, "random_placeholders": store.random_default()?}),
+                json,
+            )
+        }
+        MasksCommand::Random { state, json } => {
+            let store = store::Store::open()?;
+            match state.as_str() {
+                "on" => store.set_random_default(true)?,
+                "off" => store.set_random_default(false)?,
+                _ => {}
+            }
+            (
+                json!({"random_placeholders": store.random_default()?}),
+                json,
+            )
         }
         MasksCommand::Create { name, json } => {
             let store = store::Store::open()?;

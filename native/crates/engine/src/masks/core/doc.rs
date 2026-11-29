@@ -64,6 +64,10 @@ pub(crate) struct StoreDoc {
     pub next_entry: u64,
     /// Last placeholder number per label over all lists, never reused.
     pub counters: BTreeMap<String, u64>,
+    /// General setting of random placeholders (plan 2026-11-29 D10): on
+    /// unless the user turned it off; a document without the field is on.
+    #[serde(default = "random_on")]
+    pub random_placeholders: bool,
     pub lists: Vec<ListDoc>,
 }
 
@@ -95,6 +99,14 @@ pub(crate) struct EntryDoc {
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub tolerance: Tolerance,
+    /// Random placeholders: `Some(true)` on, `Some(false)` off, `None` as
+    /// the general setting (also every entry of an older document).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random: Option<bool>,
+}
+
+fn random_on() -> bool {
+    true
 }
 
 /// One real value with its placeholder number; `variants[k]` is shown as
@@ -127,6 +139,7 @@ impl StoreDoc {
             format: FORMAT,
             next_list: 1,
             next_entry: 1,
+            random_placeholders: true,
             ..Self::default()
         }
     }
@@ -310,6 +323,7 @@ mod tests {
                 case_sensitive: false,
                 whole_word: false,
                 tolerance: Tolerance::Off,
+                random: None,
             }],
             assigned: vec![],
         });

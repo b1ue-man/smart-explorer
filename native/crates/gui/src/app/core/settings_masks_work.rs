@@ -31,6 +31,9 @@ pub(in crate::app) enum Op {
     AllowServer(String),
     RemoveServer(String),
     Harden,
+    /// The general setting of random placeholders (plan 2026-11-29 D10);
+    /// turning it off asks through the system dialog.
+    SetRandom(bool),
 }
 
 /// What a finished operation reports.
@@ -61,6 +64,8 @@ impl Op {
     pub(in crate::app) fn reason(&self, list: &str) -> String {
         let what = match self {
             Op::Create(_) | Op::Add(..) | Op::Reveal(..) | Op::Harden => "ändern",
+            Op::SetRandom(true) => "auf zufällige Platzhalter stellen",
+            Op::SetRandom(false) => "auf feste Platzhalter stellen",
             Op::Update(..) => "Eintrag ändern",
             Op::RemoveEntry(..) => "Eintrag entfernen",
             Op::AddScope(..) => "Ordnerregel hinzufügen",
@@ -76,6 +81,9 @@ impl Op {
             Op::Delete(_) => "löschen",
             Op::AllowServer(_) | Op::RemoveServer(_) => "MCP-Server ändern",
         };
+        if matches!(self, Op::SetRandom(_)) {
+            return format!("Smart Explorer: Maskenlisten {what}");
+        }
         format!("Smart Explorer: Maskenliste „{list}“ {what}")
     }
 }
@@ -97,6 +105,13 @@ pub(in crate::app) fn spawn<T: Send + 'static>(
 pub(in crate::app) fn load() -> Result<Vec<ListSummary>, String> {
     MaskStore::open_default()
         .and_then(|store| store.lists())
+        .map_err(|error| error.to_string())
+}
+
+/// The general setting of random placeholders.
+pub(in crate::app) fn load_random() -> Result<bool, String> {
+    MaskStore::open_default()
+        .and_then(|store| store.random_default())
         .map_err(|error| error.to_string())
 }
 
@@ -202,6 +217,18 @@ fn store_op(
                 .map(|item| item.value)
                 .ok_or_else(|| "Der Eintrag ist nicht mehr in der Liste.".to_string())?;
             (String::new(), Some((*entry, value)))
+        }
+        Op::SetRandom(on) => {
+            as_user(reason, |actor| store.set_random_default(actor, *on))?;
+            (
+                if *on {
+                    "Zufällige Platzhalter beim Lesen eingeschaltet."
+                } else {
+                    "Feste Platzhalter eingestellt."
+                }
+                .into(),
+                None,
+            )
         }
         Op::AllowServer(_) | Op::RemoveServer(_) | Op::Harden => (String::new(), None),
     })
