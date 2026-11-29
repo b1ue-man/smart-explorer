@@ -59,6 +59,7 @@ pub(in crate::cli) fn wanted() -> Result<(ManagedRequest, usize, bool), String> 
     let request = ManagedRequest {
         launcher: launcher()?,
         deny_paths: deny_paths(&scopes),
+        skill_shell_off: local,
         claude: claude_home_present() || hook_managed::claude_dropin().exists(),
         codex: codex_home_present() || hook_managed::codex_requirements().exists(),
     };

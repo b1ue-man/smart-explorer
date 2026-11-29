@@ -6,9 +6,14 @@
 //!   the system folder (`/etc/claude-code/`, `/Library/Application
 //!   Support/ClaudeCode/`, `C:\Program Files\ClaudeCode\`; CC-managed
 //!   „File-based“, merged after `managed-settings.json`, lists combined) with
-//!   the `se hook claude` hook and `Read(//…)`/`Edit(//…)` deny rules for the
-//!   protected local folders and the se app data (they also cover
-//!   @-mentions and IDE context, which reach no hook).
+//!   the `se hook claude` hook (`PreToolUse` only), `Read(//…)`/`Edit(//…)`
+//!   deny rules for the protected local folders and the se app data (they
+//!   also cover @-mentions and IDE context, which reach no hook) and, while a
+//!   list locks a local path, `disableSkillShellExecution`. Claude Code up to
+//!   2.1.331 opens a dialog at start for a settings file naming
+//!   `PreSkillShellCommand` (CHANGELOG 2.1.332); the setting (since 2.1.91)
+//!   stops skill shell commands on every version, the plugin hooks still name
+//!   the event for the hosts that know it.
 //! - Codex: one `[[hooks.PreToolUse]]` group in `requirements.toml`
 //!   (`/etc/codex/`, `%ProgramData%\OpenAI\Codex\`); managed hooks count as
 //!   trusted.
@@ -33,6 +38,10 @@ pub(in crate::cli) struct ManagedRequest {
     pub(in crate::cli) launcher: PathBuf,
     /// Absolute local paths denied to the hosts' own file tools.
     pub(in crate::cli) deny_paths: Vec<PathBuf>,
+    /// Claude Code `disableSkillShellExecution`: set while an enabled list
+    /// locks a local path.
+    #[serde(default)]
+    pub(in crate::cli) skill_shell_off: bool,
     pub(in crate::cli) claude: bool,
     pub(in crate::cli) codex: bool,
 }
@@ -114,10 +123,15 @@ pub(in crate::cli) fn deny_rules(paths: &[PathBuf]) -> Vec<String> {
 
 /// The whole Claude Code drop-in document.
 pub(in crate::cli) fn claude_document(request: &ManagedRequest, windows: bool) -> Value {
-    json!({
-        "hooks": hook_install::claude_hooks(&request.launcher, windows),
+    let handler = hook_install::claude_handler(&request.launcher, windows);
+    let mut document = json!({
+        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [handler]}]},
         "permissions": {"deny": deny_rules(&request.deny_paths)},
-    })
+    });
+    if request.skill_shell_off {
+        document["disableSkillShellExecution"] = json!(true);
+    }
+    document
 }
 
 /// `requirements.toml` with the se group (replacing an older se group);

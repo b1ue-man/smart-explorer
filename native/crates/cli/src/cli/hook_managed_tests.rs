@@ -234,11 +234,25 @@ fn masks_lock_task_managed_claude_document_hook_and_deny_rules() {
             PathBuf::from(r"C:\Users\u\Projekt"),
             PathBuf::from("relative/ignored"),
         ],
+        skill_shell_off: true,
         claude: true,
         codex: false,
     };
     let document = hook_managed::claude_document(&request, false);
-    assert_eq!(document["hooks"], claude_hooks(Path::new("/opt/se"), false));
+    // Only `PreToolUse`: hosts up to 2.1.331 open a dialog for a settings file
+    // naming `PreSkillShellCommand`; the setting stops skill shell commands.
+    assert_eq!(
+        document["hooks"],
+        json!({"PreToolUse": claude_hooks(Path::new("/opt/se"), false)["PreToolUse"]})
+    );
+    assert_eq!(document["disableSkillShellExecution"], json!(true));
+    let unlocked = ManagedRequest {
+        skill_shell_off: false,
+        ..request.clone()
+    };
+    assert!(hook_managed::claude_document(&unlocked, false)
+        .get("disableSkillShellExecution")
+        .is_none());
     assert_eq!(
         document["permissions"]["deny"],
         json!([
@@ -303,6 +317,7 @@ fn masks_lock_task_managed_request_survives_the_command_line_and_is_checked() {
     let request = ManagedRequest {
         launcher: PathBuf::from("/opt/se \"x\"/se"),
         deny_paths: vec![PathBuf::from("/a b/ä")],
+        skill_shell_off: true,
         claude: true,
         codex: true,
     };
