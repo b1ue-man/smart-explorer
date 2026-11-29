@@ -41,6 +41,10 @@ pub(super) fn is_mount_point(path: &str) -> bool {
     listed || other_device
 }
 
+pub(super) fn cmd_delayed_expansion() -> bool {
+    false
+}
+
 pub(super) fn context_menu_enabled() -> Option<bool> {
     None
 }

@@ -101,6 +101,41 @@ pub(super) fn validate_connection_protocol(
     Ok(())
 }
 
+/// Whether cmd.exe started without `/V` replaces `!name!`: the REG_DWORD
+/// `DelayedExpansion` under `Software\Microsoft\Command Processor`, 1 on and
+/// 0 off, the user's value before the machine's (`cmd /?`).
+pub(super) fn cmd_delayed_expansion() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
+    };
+    let key: Vec<u16> = "Software\\Microsoft\\Command Processor\0"
+        .encode_utf16()
+        .collect();
+    let name: Vec<u16> = "DelayedExpansion\0".encode_utf16().collect();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut value: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: both names are NUL-terminated UTF-16 buffers that outlive
+        // the call; RRF_RT_REG_DWORD admits only a 4-byte value, which
+        // `value` holds, and `size` names its length.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut value as *mut u32).cast(),
+                &mut size,
+            )
+        };
+        if status == 0 {
+            return value == 1;
+        }
+    }
+    false
+}
+
 pub(super) fn read_hidden_line(prompt: &str) -> Result<String, String> {
     // SAFETY: GetStdHandle only reads this process's standard handle table.
     let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };

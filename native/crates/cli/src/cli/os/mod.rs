@@ -58,6 +58,12 @@ pub(super) fn validate_connection_protocol(protocol: crate::creds::Protocol) -> 
     platform::validate_connection_protocol(protocol)
 }
 
+/// Whether cmd.exe on this computer replaces `!name!` without being asked
+/// (`/V`); always false where there is no cmd.exe.
+pub(super) fn cmd_delayed_expansion() -> bool {
+    platform::cmd_delayed_expansion()
+}
+
 /// The Explorer context-menu entry "In Smart Explorer öffnen"; `None` where
 /// the platform has no such entry (it exists only on Windows).
 pub(super) fn context_menu_enabled() -> Option<bool> {

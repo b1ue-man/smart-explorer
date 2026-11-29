@@ -27,6 +27,22 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   `mcp__plugin_smart-explorer_se__*` themselves. Local-marketplace plugins are
   loaded from their folder at every session start (no cache copy), which is
   why `se mcp` refreshes the generated files after an update.
+- **Codex runs `commandWindows` in PowerShell or cmd.exe.** Since at least
+  Codex 0.150 a hook runs in the session shell when the turn has exactly one
+  local environment (Windows: PowerShell, `-NoProfile -Command`), otherwise in
+  `%COMSPEC% /C "…"` (CX-src `core/src/session/mod.rs` `build_hooks_config`,
+  `hooks/src/engine/command_runner.rs` `build_command`). A cmd-only line such
+  as `"C:\…\se.exe" hook codex` is a PowerShell syntax error, and Codex
+  hooks are fail-open. `hook_install::windows_command` writes one line for
+  both: PowerShell skips the cmd part as `<# … #>`, cmd.exe stops at `rem`.
+  cmd.exe replaces `%name%` even between quotes, so every `%` of the path
+  stands outside them (`"^%"`); with `DelayedExpansion` set in the registry it
+  also replaces `!name!` and reads `^` between quotes, so the line escapes both
+  for the setting read when the hook is written (refreshed on every update).
+- **PowerShell has five single quotes.** U+0027 and U+2018 to U+201B each end
+  a single-quoted string and two of them stand for one (`ps_quote`); a user
+  folder like `O’Brien` otherwise breaks the Claude Code hook, which then
+  blocks every tool (`onFailure: "block"`).
 
 ## Build / toolchain
 

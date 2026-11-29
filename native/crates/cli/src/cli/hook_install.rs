@@ -8,8 +8,11 @@
 //!   exists and lets the call through when it does not, so an uninstalled se
 //!   never blocks the host; with the launcher present `onFailure: "block"`
 //!   turns every failure of the hook into a refusal (CC-hooks §1.8).
-//! - Codex runs `command` through `$SHELL -lc` and `commandWindows` through
-//!   `%COMSPEC% /C` (CX-src `hooks/src/engine/command_runner.rs`); its hooks are
+//! - Codex runs `command` through the session shell with `-c` (`$SHELL -lc`
+//!   without one) and `commandWindows` through PowerShell (`-NoProfile
+//!   -Command`) or cmd.exe (`%COMSPEC% /C "…"`), whichever the turn has (CX-src
+//!   `hooks/src/engine/command_runner.rs` `build_command`,
+//!   `core/src/session/mod.rs` `build_hooks_config`); its hooks are
 //!   fail-open, so a missing launcher already lets the call through.
 //! - Codex runs a non-managed hook only when `[hooks.state."<key>"]
 //!   trusted_hash` equals the hash of its normalized definition (CX-src
@@ -39,8 +42,67 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// A PowerShell single-quoted string. PowerShell ends one at any of its
+/// single quotes (U+0027 and U+2018 to U+201B) and reads two of them as one.
 fn ps_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// `program` as one double-quoted cmd.exe word. cmd.exe replaces `%name%` of
+/// a defined variable even between quotes; every `%` stands outside them,
+/// escaped (`"^%"`), so each name between two of them begins with a quote
+/// and is never defined. With delayed expansion on, `!name!` is replaced as
+/// well, and that phase also reads `^` between quotes: then `^` and `!` are
+/// escaped there, only in a word that contains a `!` (the phase skips others).
+fn cmd_quote(program: &str, delayed_expansion: bool) -> String {
+    let delayed = delayed_expansion && program.contains('!');
+    let mut quoted = String::from("\"");
+    for c in program.chars() {
+        match c {
+            '%' => quoted.push_str("\"^%\""),
+            '^' | '!' if delayed => {
+                quoted.push('^');
+                quoted.push(c);
+            }
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The PowerShell command that runs `program` with `tail` and passes its
+/// exit status on, letting the call through when `program` is gone.
+pub(in crate::cli) fn powershell_command(program: &str, tail: &str) -> String {
+    let exe = ps_quote(program);
+    format!("if (Test-Path -LiteralPath {exe} -PathType Leaf) {{ & {exe} {tail}; exit $LASTEXITCODE }} else {{ exit 0 }}")
+}
+
+/// Codex `commandWindows`: one line for both shells Codex may run it in.
+/// PowerShell reads the cmd.exe part as the block comment `<# … #>`, cmd.exe
+/// ends the line at `rem` before the PowerShell part. `cd .` is a command in
+/// both; cmd.exe runs it with its input from a file `#`, and without one it
+/// reports that on standard error and goes on. `delayed_expansion` is
+/// cmd.exe's registry setting (`os::cmd_delayed_expansion`).
+pub(in crate::cli) fn windows_command(
+    program: &str,
+    tail: &str,
+    delayed_expansion: bool,
+) -> String {
+    format!(
+        "cd . <# & {cmd} {tail} & rem #> ; & {ps} {tail}; exit $LASTEXITCODE",
+        cmd = cmd_quote(program, delayed_expansion),
+        ps = ps_quote(program),
+    )
 }
 
 /// The Claude Code command handler for `PreToolUse` and
@@ -48,11 +110,10 @@ fn ps_quote(text: &str) -> String {
 pub(in crate::cli) fn claude_handler(executable: &Path, windows: bool) -> Value {
     let exe = executable.to_string_lossy();
     if windows {
-        let exe = ps_quote(&exe);
         json!({
             "type": "command",
             "shell": "powershell",
-            "command": format!("if (Test-Path -LiteralPath {exe} -PathType Leaf) {{ & {exe} hook claude; exit $LASTEXITCODE }} else {{ exit 0 }}"),
+            "command": powershell_command(&exe, "hook claude"),
             "timeout": TIMEOUT_SECONDS,
             "onFailure": "block",
             "statusMessage": STATUS,
@@ -79,17 +140,20 @@ pub(in crate::cli) fn claude_hooks(executable: &Path, windows: bool) -> Value {
     })
 }
 
-/// Codex `command` (Unix shell) and `commandWindows` (`cmd /C`).
+/// Codex `command` (Unix shell) and `commandWindows` (PowerShell or cmd.exe,
+/// `windows_command`).
 pub(in crate::cli) fn codex_commands(executable: &Path) -> (String, String) {
     let exe = executable.to_string_lossy();
+    let program = cmd_program(&exe);
+    let delayed = program.contains('!') && crate::cli::os::cmd_delayed_expansion();
     (
         format!("{} hook codex", sh_quote(&exe)),
-        format!("\"{}\" hook codex", cmd_program(&exe)),
+        windows_command(program, "hook codex", delayed),
     )
 }
 
-/// The program path as `cmd.exe /C` runs it. cmd.exe resolves the program
-/// itself and is not documented to take `\\?\` paths (Microsoft „Naming
+/// The program path as `commandWindows` names it. cmd.exe resolves the
+/// program itself and is not documented to take `\\?\` paths (Microsoft „Naming
 /// Files, Paths, and Namespaces“: the prefix is for the Unicode file APIs), so
 /// a drive path drops it. A path the prefix keeps meaningful stays as it is:
 /// MAX_PATH (260) or longer, or a component ending in a dot or a space,

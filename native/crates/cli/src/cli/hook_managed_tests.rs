@@ -23,6 +23,14 @@ fn masks_lock_task_claude_hook_blocks_failures_and_passes_without_se() {
             r"if (Test-Path -LiteralPath 'C:\Program Files\Smart Explorer\se.exe' -PathType Leaf) { & 'C:\Program Files\Smart Explorer\se.exe' hook claude; exit $LASTEXITCODE } else { exit 0 }"
         )
     );
+    // PowerShell's typographic single quotes end a quoted string as well.
+    let quoted = claude_handler(Path::new(r"C:\Users\O’Brien‘s\se.exe"), true);
+    assert_eq!(
+        quoted["command"],
+        json!(
+            r"if (Test-Path -LiteralPath 'C:\Users\O’’Brien‘‘s\se.exe' -PathType Leaf) { & 'C:\Users\O’’Brien‘‘s\se.exe' hook claude; exit $LASTEXITCODE } else { exit 0 }"
+        )
+    );
     let hooks = claude_hooks(Path::new("/opt/se"), false);
     assert_eq!(hooks["PreToolUse"][0]["matcher"], json!("*"));
     assert_eq!(
@@ -66,7 +74,11 @@ fn masks_lock_task_codex_trust_hash_follows_codex_normalization() {
     );
     let (command, windows) = hook_install::codex_commands(Path::new("/opt/se/se"));
     assert_eq!(command, "'/opt/se/se' hook codex");
-    assert_eq!(windows, "\"/opt/se/se\" hook codex");
+    // One line for PowerShell and cmd.exe (Codex runs it in either).
+    assert_eq!(
+        windows,
+        r#"cd . <# & "/opt/se/se" hook codex & rem #> ; & '/opt/se/se' hook codex; exit $LASTEXITCODE"#
+    );
     // cmd.exe runs the drive path without `\\?\`; a path that needs the
     // prefix keeps it.
     for (registered, shown) in [
@@ -76,15 +88,126 @@ fn masks_lock_task_codex_trust_hash_follows_codex_normalization() {
         (r"\\?\D:\odd.\se.exe", r"\\?\D:\odd.\se.exe"),
     ] {
         let (_, windows) = hook_install::codex_commands(Path::new(registered));
-        assert_eq!(windows, format!("\"{shown}\" hook codex"), "{registered}");
+        assert_eq!(
+            windows,
+            hook_install::windows_command(shown, "hook codex", false),
+            "{registered}"
+        );
     }
     let long = format!(r"\\?\D:\{}\se.exe", "x".repeat(260));
     let (_, windows) = hook_install::codex_commands(Path::new(&long));
-    assert_eq!(windows, format!("\"{long}\" hook codex"));
+    assert_eq!(
+        windows,
+        hook_install::windows_command(&long, "hook codex", false)
+    );
+    // cmd.exe: every `%` outside the quotes; `!` and `^` escaped only under
+    // delayed expansion and only in a word with a `!`. PowerShell: its
+    // typographic single quotes doubled.
+    let odd = r"C:\a%b%\c’d!^\se.exe";
+    assert_eq!(
+        hook_install::windows_command(odd, "hook codex", false),
+        r#"cd . <# & "C:\a"^%"b"^%"\c’d!^\se.exe" hook codex & rem #> ; & 'C:\a%b%\c’’d!^\se.exe' hook codex; exit $LASTEXITCODE"#
+    );
+    assert_eq!(
+        hook_install::windows_command(odd, "hook codex", true),
+        r#"cd . <# & "C:\a"^%"b"^%"\c’d^!^^\se.exe" hook codex & rem #> ; & 'C:\a%b%\c’’d!^\se.exe' hook codex; exit $LASTEXITCODE"#
+    );
+    assert_eq!(
+        hook_install::windows_command(r"C:\x^\se.exe", "hook codex", true),
+        hook_install::windows_command(r"C:\x^\se.exe", "hook codex", false)
+    );
     assert_eq!(
         hook_install::codex_state_key(Path::new("/home/u/.codex/config.toml"), 2),
         "/home/u/.codex/config.toml:pre_tool_use:2:0"
     );
+}
+
+/// The Windows hook commands run under the shells the hosts start them with
+/// (Codex: `%COMSPEC% /C "…"` as a raw argument, with cmd.exe's delayed
+/// expansion off and on, or `-NoProfile -Command …` of Windows PowerShell
+/// and PowerShell 7; Claude Code: PowerShell) from a folder whose name holds
+/// the characters either shell reads specially. The program receives its
+/// arguments and the hook input, its standard output alone reaches the host,
+/// and its exit status comes back.
+#[cfg(windows)]
+#[test]
+fn masks_lock_task_windows_hook_commands_run_in_cmd_and_powershell() {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let root = std::env::temp_dir().join(format!("se-hook-shells-{}", std::process::id()));
+    let folder = root.join("a b %PATH% !OS! ^&()' ’‘ $HOME $(x) `t „“” {}#@;,=+~ [x] ü");
+    std::fs::create_dir_all(&folder).unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    std::fs::copy(system.join("findstr.exe"), folder.join("findstr.exe")).unwrap();
+    let findstr = folder.join("findstr.exe").to_string_lossy().into_owned();
+    let missing = folder.join("missing.exe").to_string_lossy().into_owned();
+    // findstr copies matching lines byte for byte: the UTF-8 input comes back
+    // unchanged only when neither shell re-encodes standard input or output.
+    let input = "se-hook-input ü € \u{1F600}\r\n".as_bytes();
+    let run = |shell: &str, line: &str| -> (Option<i32>, Vec<u8>) {
+        let mut command = Command::new(match shell {
+            "cmd" | "cmd-delayed" => "cmd.exe",
+            other => other,
+        });
+        match shell {
+            "cmd" => command
+                .args(["/V:OFF", "/C"])
+                .raw_arg(format!("\"{line}\"")),
+            "cmd-delayed" => command.args(["/V:ON", "/C"]).raw_arg(format!("\"{line}\"")),
+            _ => command.args(["-NoProfile", "-Command", line]),
+        };
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|error| panic!("{shell}: {error}"));
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let output = child.wait_with_output().unwrap();
+        (output.status.code(), output.stdout)
+    };
+    let echo = "/B /L se-hook";
+    let mut powershells = vec!["powershell.exe"];
+    if Command::new("pwsh.exe")
+        .args(["-NoProfile", "-Command", "exit 0"])
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        powershells.push("pwsh.exe");
+    }
+    let no_match = "/C:no-such-text";
+    for delayed in [false, true] {
+        let cmd = if delayed { "cmd-delayed" } else { "cmd" };
+        for shell in std::iter::once(cmd).chain(powershells.iter().copied()) {
+            let echoed = run(
+                shell,
+                &hook_install::windows_command(&findstr, echo, delayed),
+            );
+            assert_eq!(
+                echoed,
+                (Some(0), input.to_vec()),
+                "{shell} delayed={delayed}"
+            );
+            let failed = run(
+                shell,
+                &hook_install::windows_command(&findstr, no_match, delayed),
+            );
+            assert_eq!(failed, (Some(1), Vec::new()), "{shell} delayed={delayed}");
+        }
+    }
+    for shell in &powershells {
+        let echoed = run(shell, &hook_install::powershell_command(&findstr, echo));
+        assert_eq!(echoed, (Some(0), input.to_vec()), "{shell}");
+        let failed = run(shell, &hook_install::powershell_command(&findstr, no_match));
+        assert_eq!(failed, (Some(1), Vec::new()), "{shell}");
+        let gone = run(
+            shell,
+            &hook_install::powershell_command(&missing, "hook claude"),
+        );
+        assert_eq!(gone, (Some(0), Vec::new()), "{shell}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
