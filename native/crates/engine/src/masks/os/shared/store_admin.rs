@@ -3,12 +3,13 @@
 //! and is saved before the call returns.
 use super::side;
 use super::store::{MaskStore, SEALED_FILE, STATE_FILE};
-use crate::masks::core::admin;
 use crate::masks::core::doc::StoreDoc;
+use crate::masks::core::lock_rules::ScopeMode;
 use crate::masks::core::model::{
     Actor, EntryId, EntrySummary, EntryUpdate, EntryWithValue, ListId, ListSummary, MaskError,
     NewEntry,
 };
+use crate::masks::core::{admin, admin_rules};
 
 impl MaskStore {
     /// Every list without values.
@@ -44,9 +45,40 @@ impl MaskStore {
         self.change(|doc| admin::add_entries(doc, actor, list, entries))
     }
 
-    /// Adds a protected path; returns its stored form.
+    /// Adds a path rule (it locks in mode `Allow`, frees in mode `Deny`);
+    /// returns its stored form.
     pub fn add_scope(&self, actor: Actor, list: ListId, scope: &str) -> Result<String, MaskError> {
         self.change(|doc| admin::add_scope(doc, actor, list, scope))
+    }
+
+    /// Adds a regex rule on local paths (plan D3); returns it as stored.
+    pub fn add_scope_pattern(
+        &self,
+        actor: Actor,
+        list: ListId,
+        pattern: &str,
+    ) -> Result<String, MaskError> {
+        self.change(|doc| admin_rules::add_scope_pattern(doc, actor, list, pattern))
+    }
+
+    /// Removes a regex rule (exactly as stored).
+    pub fn remove_scope_pattern(
+        &self,
+        actor: Actor,
+        list: ListId,
+        pattern: &str,
+    ) -> Result<(), MaskError> {
+        self.change(|doc| admin_rules::remove_scope_pattern(doc, actor, list, pattern))
+    }
+
+    /// Switches the mode of a list (`Allow`: rules lock, `Deny`: rules free).
+    pub fn set_scope_mode(
+        &self,
+        actor: Actor,
+        list: ListId,
+        mode: ScopeMode,
+    ) -> Result<(), MaskError> {
+        self.change(|doc| admin_rules::set_scope_mode(doc, actor, list, mode))
     }
 
     pub fn set_locked(&self, actor: Actor, list: ListId, locked: bool) -> Result<(), MaskError> {

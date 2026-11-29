@@ -3,24 +3,25 @@
 //! anlegbar/erweiterbar sein, sofern sie vom Nutzer nicht gesperrt wurden“
 //! and „dürfen für den Agenten NICHT lesbar sein“). Every change runs as
 //! `Actor::Agent`: the store refuses changes to locked lists and every
-//! weakening change (unlock, disable, remove); no answer carries a stored
-//! value, only kinds, labels, tolerances and the guarded paths, which the
-//! mask layer masks like any other output.
+//! weakening change (unlock, disable, remove, a rule that frees, a mode
+//! switch that frees); no answer carries a stored value, only kinds, labels,
+//! tolerances, the mode and the rules, which the mask layer masks like any
+//! other output (plan 2026-11-29 D3).
 use super::args::Args;
 use super::response;
 use super::root_path::{self, Place};
 use super::session::Session;
-use crate::masks::{Actor, EntryKind, ListId, ListSummary, NewEntry, Tolerance};
+use crate::masks::{Actor, EntryKind, ListId, ListSummary, NewEntry, ScopeMode, Tolerance};
 use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
 
-pub(super) const DESCRIPTION: &str = "The user's mask lists on this device. Values of an active list never reach you: every Smart Explorer output shows them as placeholders (`⟦Label-N⟧`, a found variant `⟦Label-N.V⟧`, a literal `⟦` as `⟦⟦`), and placeholders in your inputs are restored to the real values. `list` shows every list with `enabled`, `locked`, its guarded `scopes` and its entries' `kind`, `label` and `tolerance`, never a value. `create` makes a list (`name`). `add` adds `entries` to a `list` (its id or name): `value`, `kind` (`literal`, default: the exact text, without regard to case unless `case_sensitive`, optionally `whole_word`; `regex`: a Rust regex, every distinct match gets its own placeholder; `fuzzy`: also spellings with separators, umlaut forms, typos and OCR errors after `tolerance` off, low, medium, high or `<trim>/<inner errors>`), `label` (letters, digits, _; default Maske). `add_path` makes the list guard a folder or file (`path`, any target; relative = below the working root): while an enabled list guards a path, agents may work only through Smart Explorer tools. Locked lists refuse every change; unlocking, disabling and removing lists, entries and paths are only for the user.";
+pub(super) const DESCRIPTION: &str = "The user's mask lists on this device. Values of an active list never reach you: every Smart Explorer output shows them as placeholders (`⟦Label-N⟧`, a found variant `⟦Label-N.V⟧`, a literal `⟦` as `⟦⟦`), and placeholders in your inputs are restored to the real values. `list` shows every list with `enabled`, `locked`, `scope_mode`, its rules (`scopes`: paths, `scope_patterns`: regexes) and its entries' `kind`, `label` and `tolerance`, never a value. `create` makes a list (`name`). `add` adds `entries` to a `list` (its id or name): `value`, `kind` (`literal`, default: the exact text, without regard to case unless `case_sensitive`, optionally `whole_word`; `regex`: a Rust regex, every distinct match gets its own placeholder; `fuzzy`: also spellings with separators, umlaut forms, typos and OCR errors after `tolerance` off, low, medium, high or `<trim>/<inner errors>`), `label` (letters, digits, _; default Maske). Lock rules: a list in `scope_mode` `allow` (default) locks what its rules meet, one in `deny` locks everything except what its rules meet; a rule meets a path when it meets the path or one of its folders. `add_path` adds a rule: `path` is a folder or file (any target; relative = below the working root), or with `regex: true` a Rust regex on absolute local paths (separator `/`, Windows `C:/…` without regard to case). `set_mode` with `mode` `deny` switches a list without rules to lock everything. While an enabled list locks something, agents may work only through Smart Explorer tools. You may only strengthen the protection: adding a rule to a `deny` list, switching a list to `allow` or from `allow` with rules to `deny`, every change of a locked list, unlocking, disabling and removing lists, entries and rules are only for the user.";
 
 pub(super) fn properties() -> Value {
     json!({
-        "action": {"type": "string", "enum": ["list", "create", "add", "add_path"], "description": "list (default), create, add or add_path."},
+        "action": {"type": "string", "enum": ["list", "create", "add", "add_path", "set_mode"], "description": "list (default), create, add, add_path or set_mode."},
         "name": {"type": "string", "description": "For create: the name of the new list."},
-        "list": {"type": "string", "description": "For add and add_path: the list's id (as `list` shows it) or name."},
+        "list": {"type": "string", "description": "For add, add_path and set_mode: the list's id (as `list` shows it) or name."},
         "entries": {"type": "array", "minItems": 1, "description": "For add: the entries to add.", "items": {
             "type": "object",
             "properties": {
@@ -34,7 +35,9 @@ pub(super) fn properties() -> Value {
             "required": ["value"],
             "additionalProperties": false
         }},
-        "path": {"type": "string", "description": "For add_path: the path to guard, any Smart Explorer target; relative = below the working root."}
+        "path": {"type": "string", "description": "For add_path: the path rule, any Smart Explorer target (relative = below the working root), or with `regex` the regular expression."},
+        "regex": {"type": "boolean", "description": "For add_path: `path` is a Rust regex on absolute local paths (default false)."},
+        "mode": {"type": "string", "enum": ["allow", "deny"], "description": "For set_mode: allow (the rules lock) or deny (everything locked, the rules free); only a strengthening switch is allowed."}
     })
 }
 
@@ -66,20 +69,42 @@ pub(super) fn masks(session: &Session, args: &Args<'_>) -> Result<CallToolResult
             })
         }
         "add_path" => {
-            let path = absolute(session, &args.string("path")?)?;
+            let regex = args.flag("regex")?;
+            let spec = args.string("path")?;
             let id = list_id(session, &args.string("list")?)?;
-            let guarded = session
-                .masks
-                .store(|store| store.add_scope(Actor::Agent, id, &path).map_err(text))?;
+            let guarded = if regex {
+                session.masks.store(|store| {
+                    store
+                        .add_scope_pattern(Actor::Agent, id, &spec)
+                        .map_err(text)
+                })?
+            } else {
+                let path = absolute(session, &spec)?;
+                session
+                    .masks
+                    .store(|store| store.add_scope(Actor::Agent, id, &path).map_err(text))?
+            };
             session.masks.invalidate();
             // A new guarded path changes the agent hosts' managed rules (P6):
             // anchor them now, as `se masks scope add` and the settings page do.
             let hardening = crate::cli::hook::hook_harden::refresh_if_needed();
-            json!({ "guarded": guarded, "list": changed(session, id)?, "hardening": hardening })
+            json!({ "guarded": guarded, "regex": regex, "list": changed(session, id)?, "hardening": hardening })
+        }
+        "set_mode" => {
+            let wanted = args.string("mode")?;
+            let mode = ScopeMode::parse(&wanted)
+                .ok_or_else(|| format!("unknown mode `{wanted}`; use allow or deny"))?;
+            let id = list_id(session, &args.string("list")?)?;
+            session
+                .masks
+                .store(|store| store.set_scope_mode(Actor::Agent, id, mode).map_err(text))?;
+            session.masks.invalidate();
+            let hardening = crate::cli::hook::hook_harden::refresh_if_needed();
+            json!({ "mode": mode.as_str(), "list": changed(session, id)?, "hardening": hardening })
         }
         other => {
             return Err(format!(
-                "unknown action `{other}`; use list, create, add or add_path"
+                "unknown action `{other}`; use list, create, add, add_path or set_mode"
             ))
         }
     };

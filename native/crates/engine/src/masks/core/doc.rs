@@ -2,7 +2,8 @@
 //! its sealing: `lists.sealed` is magic ‖ key id ‖ nonce ‖ ChaCha20-Poly1305
 //! of the JSON document, with magic and key id as associated data. The key is
 //! 32 random bytes in the se secret store. `state.json` beside it holds no
-//! secret: generations and the lockdown flag for the agent hook.
+//! entry value: generations, the lockdown flag and the lock rules of the
+//! enabled lists (mode, local path rules, regexes) for the agent hook.
 use std::collections::BTreeMap;
 
 use base64::engine::general_purpose::STANDARD;
@@ -13,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use super::lock_rules::{ScopeMode, StateRules};
 use super::model::{EntryId, EntryKind, ListId, Tolerance};
 use super::scope::Scope;
 
@@ -24,8 +26,8 @@ const HEADER_BYTES: usize = MAGIC.len() + KEY_ID_BYTES + NONCE_BYTES;
 const KEY_ID_DOMAIN: &[u8] = b"smart-explorer/masks/key-id/v1\0";
 /// Largest sealed store read back (a planted giant file is refused).
 pub(crate) const MAX_SEALED_BYTES: u64 = 256 * 1024 * 1024;
-/// Largest `state.json` read back.
-pub(crate) const MAX_STATE_BYTES: u64 = 64 * 1024;
+/// Largest `state.json` read back (it carries the lock rules, plan D3).
+pub(crate) const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const FORMAT: u32 = 1;
 
 pub(crate) type StoreKey = Zeroizing<[u8; KEY_BYTES]>;
@@ -71,7 +73,15 @@ pub(crate) struct ListDoc {
     pub name: String,
     pub enabled: bool,
     pub locked: bool,
+    /// Path rules (protected paths in se target notation).
     pub scopes: Vec<Scope>,
+    /// `Allow` (default, documents before plan D3): the rules lock; `Deny`:
+    /// everything is locked and the rules free.
+    #[serde(default)]
+    pub scope_mode: ScopeMode,
+    /// Regex rules on local paths (plan D3).
+    #[serde(default)]
+    pub scope_patterns: Vec<String>,
     pub entries: Vec<EntryDoc>,
     pub assigned: Vec<AssignedDoc>,
 }
@@ -98,13 +108,17 @@ pub(crate) struct AssignedDoc {
     pub variants: Vec<B64>,
 }
 
-/// `state.json`: what the agent hook reads without the key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `state.json`: what the agent hook reads without the key. `lists` holds
+/// the rules of every enabled list that locks something; a file of an older
+/// se has none (`None`), and the hook then cannot tell the locked paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StateDoc {
     pub format: u32,
     pub generation: u64,
     pub config_generation: u64,
     pub lockdown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lists: Option<Vec<StateRules>>,
 }
 
 impl StoreDoc {
@@ -117,11 +131,10 @@ impl StoreDoc {
         }
     }
 
-    /// An enabled list has a protected path (plan S1: agent lockdown).
+    /// An enabled list is in mode `Deny` or has a rule (plan S1 and D3:
+    /// agent lockdown).
     pub(crate) fn lockdown(&self) -> bool {
-        self.lists
-            .iter()
-            .any(|list| list.enabled && !list.scopes.is_empty())
+        self.lists.iter().any(ListDoc::locks_something)
     }
 
     pub(crate) fn state(&self) -> StateDoc {
@@ -130,6 +143,13 @@ impl StoreDoc {
             generation: self.generation,
             config_generation: self.config_generation,
             lockdown: self.lockdown(),
+            lists: Some(
+                self.lists
+                    .iter()
+                    .filter(|list| list.locks_something())
+                    .map(ListDoc::state_rules)
+                    .collect(),
+            ),
         }
     }
 
@@ -139,6 +159,31 @@ impl StoreDoc {
 
     pub(crate) fn list_mut(&mut self, id: ListId) -> Option<&mut ListDoc> {
         self.lists.iter_mut().find(|list| list.id == id)
+    }
+}
+
+impl ListDoc {
+    /// Enabled and in mode `Deny` or with a rule.
+    pub(crate) fn locks_something(&self) -> bool {
+        self.enabled
+            && (self.scope_mode == ScopeMode::Deny
+                || !self.scopes.is_empty()
+                || !self.scope_patterns.is_empty())
+    }
+
+    /// The rules for `state.json`: local path rules only (remote targets
+    /// never act on local paths).
+    pub(crate) fn state_rules(&self) -> StateRules {
+        StateRules {
+            mode: self.scope_mode,
+            paths: self
+                .scopes
+                .iter()
+                .filter_map(Scope::local_path)
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            patterns: self.scope_patterns.clone(),
+        }
     }
 }
 
@@ -255,6 +300,8 @@ mod tests {
             enabled: true,
             locked: false,
             scopes: vec![],
+            scope_mode: ScopeMode::Allow,
+            scope_patterns: vec![],
             entries: vec![EntryDoc {
                 id: EntryId(1),
                 kind: EntryKind::Literal,

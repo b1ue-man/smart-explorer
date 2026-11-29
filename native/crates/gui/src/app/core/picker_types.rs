@@ -44,7 +44,7 @@ impl PickerPurpose {
             PickerPurpose::BisyncDest => "Ziel für 2-Wege-Sync",
             PickerPurpose::CopyDest => "Zielordner wählen",
             PickerPurpose::DownloadTo { .. } => "Speichern unter…",
-            PickerPurpose::MaskScope { .. } => "Ordner schützen",
+            PickerPurpose::MaskScope { .. } => "Ordner für Maskenregel wählen",
         }
     }
     /// Stable geometry keys are independent of labels, paths and endpoints.

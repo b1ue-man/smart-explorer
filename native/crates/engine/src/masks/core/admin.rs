@@ -3,12 +3,13 @@
 //! its `config_generation` or leaves it untouched and returns the error.
 use super::doc::{EntryDoc, ListDoc, StoreDoc};
 use super::fuzzy::FuzzyPattern;
+use super::lock_rules::ScopeMode;
 use super::model::{
     validate_label, validate_name, Actor, EntryId, EntryKind, EntrySummary, EntryUpdate,
     EntryWithValue, ListId, ListSummary, MaskError, NewEntry, Tolerance, DEFAULT_LABEL,
 };
 use super::placeholder;
-use super::rights::{check, check_reveal, classify_update, Change};
+use super::rights::{check, check_reveal, classify_update, rule_change, Change};
 use super::scope::Scope;
 
 /// Byte limit of the compiled program of one regex entry.
@@ -32,6 +33,8 @@ pub(crate) fn create_list(doc: &mut StoreDoc, name: &str) -> Result<ListId, Mask
         enabled: true,
         locked: false,
         scopes: Vec::new(),
+        scope_mode: ScopeMode::Allow,
+        scope_patterns: Vec::new(),
         entries: Vec::new(),
         assigned: Vec::new(),
     });
@@ -81,7 +84,7 @@ pub(crate) fn add_scope(
 ) -> Result<String, MaskError> {
     let scope = Scope::parse(scope)?;
     let list_doc = doc.list_mut(list).ok_or(MaskError::NoSuchList(list))?;
-    check(actor, list_doc, Change::Strengthen)?;
+    check(actor, list_doc, rule_change(list_doc.scope_mode, true))?;
     let text = scope.as_str().to_string();
     if !list_doc.scopes.contains(&scope) {
         list_doc.scopes.push(scope);
@@ -161,7 +164,7 @@ pub(crate) fn remove_scope(
 ) -> Result<(), MaskError> {
     let wanted = Scope::parse(scope)?;
     let list_doc = doc.list_mut(list).ok_or(MaskError::NoSuchList(list))?;
-    check(actor, list_doc, Change::Weaken)?;
+    check(actor, list_doc, rule_change(list_doc.scope_mode, false))?;
     let before = list_doc.scopes.len();
     list_doc.scopes.retain(|s| *s != wanted);
     if list_doc.scopes.len() == before {
@@ -229,6 +232,8 @@ pub(crate) fn summaries(doc: &StoreDoc) -> Vec<ListSummary> {
             enabled: list.enabled,
             locked: list.locked,
             scopes: list.scopes.iter().map(|s| s.as_str().to_string()).collect(),
+            scope_mode: list.scope_mode,
+            scope_patterns: list.scope_patterns.clone(),
             entries: list.entries.iter().map(summary).collect(),
             assigned_values: list.assigned.len(),
         })

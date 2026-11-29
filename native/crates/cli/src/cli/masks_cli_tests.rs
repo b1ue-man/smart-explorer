@@ -1,5 +1,5 @@
 //! `se masks`: command line, values from stdin, output without values.
-use super::{print, read_values, store, MasksArgs, MasksCommand};
+use super::{print, read_values, store, MasksArgs, MasksCommand, ScopeAction};
 use clap::Parser;
 use serde_json::json;
 
@@ -132,6 +132,8 @@ fn masks_lock_task_cli_text_output_names_no_value() {
         enabled: true,
         locked: true,
         scopes: vec!["/work/kunden".into()],
+        scope_mode: crate::masks::ScopeMode::Allow,
+        scope_patterns: vec![r"\.env$".into()],
         entries: vec![crate::masks::EntrySummary {
             id: crate::masks::EntryId(9),
             kind: crate::masks::EntryKind::Fuzzy,
@@ -145,10 +147,13 @@ fn masks_lock_task_cli_text_output_names_no_value() {
     let value = json!({"list": summary});
     let text = print::text(&value);
     assert!(
-        text.starts_with("3\tKunden\taktiv\tgesperrt\t1 Einträge\t1 Schutzpfade\n"),
+        text.starts_with(
+            "3\tKunden\taktiv\tgesperrt\t1 Einträge\tstandard freigegeben\t1 Pfadregeln\t1 Regex-Regeln\n"
+        ),
         "{text}"
     );
-    assert!(text.contains("  schutzpfad\t/work/kunden\n"), "{text}");
+    assert!(text.contains("  ordner\tsperrt\t/work/kunden\n"), "{text}");
+    assert!(text.contains("  regex\tsperrt\t\\.env$\n"), "{text}");
     assert!(text.contains("  9\tfuzzy\tName\ttoleranz high\t"), "{text}");
     // The summary type has no value field at all.
     assert!(value["list"]["entries"][0].get("value").is_none());
@@ -158,4 +163,83 @@ fn masks_lock_task_cli_text_output_names_no_value() {
     assert!(status.contains("agenten-sperre\ton\n"), "{status}");
     assert!(status.contains("erlaubte mcp-server\tkeine\n"), "{status}");
     assert!(status.contains("  claude\tcurrent\t/etc/x\n"), "{status}");
+}
+
+/// `se masks scope add|remove … [--regex]` and `se masks mode <list>
+/// allow|deny` (plan 2026-11-29 D3); the JSON of a list names mode and rules,
+/// the text names whether a rule locks or frees.
+#[test]
+fn masks_scope_task_cli_scope_and_mode_commands_parse() {
+    match parse(&[
+        "scope",
+        "add",
+        "Kunden",
+        r"^/srv/.*/akten$",
+        "--regex",
+        "--json",
+    ]) {
+        MasksCommand::Scope {
+            action:
+                ScopeAction::Add {
+                    list,
+                    target,
+                    regex,
+                    json,
+                },
+        } => {
+            assert_eq!(
+                (list.as_str(), target.as_str()),
+                ("Kunden", r"^/srv/.*/akten$")
+            );
+            assert!(regex && json);
+        }
+        other => panic!("scope add: {other:?}"),
+    }
+    match parse(&["scope", "add", "1", "@nas:/p"]) {
+        MasksCommand::Scope {
+            action: ScopeAction::Add { regex, .. },
+        } => assert!(!regex),
+        other => panic!("scope add: {other:?}"),
+    }
+    match parse(&["scope", "remove", "1", "x$", "--regex"]) {
+        MasksCommand::Scope {
+            action: ScopeAction::Remove { target, regex, .. },
+        } => assert!(regex && target == "x$"),
+        other => panic!("scope remove: {other:?}"),
+    }
+    for mode in ["allow", "deny"] {
+        match parse(&["mode", "Kunden", mode, "--json"]) {
+            MasksCommand::Mode {
+                list,
+                mode: parsed,
+                json,
+            } => {
+                assert_eq!(
+                    (list.as_str(), parsed.as_str(), json),
+                    ("Kunden", mode, true)
+                );
+                assert!(crate::masks::ScopeMode::parse(&parsed).is_some());
+            }
+            other => panic!("mode: {other:?}"),
+        }
+    }
+    assert!(Cli::try_parse_from(["se-masks", "mode", "Kunden", "egal"]).is_err());
+    assert!(Cli::try_parse_from(["se-masks", "mode", "Kunden"]).is_err());
+    let summary = crate::masks::ListSummary {
+        id: crate::masks::ListId(4),
+        name: "Alles".into(),
+        enabled: true,
+        locked: false,
+        scopes: vec!["/work/frei".into()],
+        scope_mode: crate::masks::ScopeMode::Deny,
+        scope_patterns: vec![],
+        entries: vec![],
+        assigned_values: 0,
+    };
+    let value = json!({"list": summary});
+    assert_eq!(value["list"]["scope_mode"], "deny");
+    assert_eq!(value["list"]["scope_patterns"], json!([]));
+    let text = print::text(&value);
+    assert!(text.contains("\tstandard gesperrt\t"), "{text}");
+    assert!(text.contains("  ordner\tgibt frei\t/work/frei\n"), "{text}");
 }

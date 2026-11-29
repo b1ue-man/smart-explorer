@@ -243,8 +243,8 @@ pub struct EntryWithValue {
     pub assigned: Vec<(String, String)>,
 }
 
-/// A list without values. `scopes` are the protected paths as the user
-/// entered them; an agent surface masks them with every active list like any
+/// A list without values. `scopes` are the path rules as the user entered
+/// them, `scope_patterns` the regex rules; an agent surface masks them with every active list like any
 /// other output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ListSummary {
@@ -252,7 +252,12 @@ pub struct ListSummary {
     pub name: String,
     pub enabled: bool,
     pub locked: bool,
+    /// Path rules (local paths and se targets).
     pub scopes: Vec<String>,
+    /// `allow`: the rules lock; `deny`: everything is locked, the rules free.
+    pub scope_mode: super::lock_rules::ScopeMode,
+    /// Regex rules on local paths.
+    pub scope_patterns: Vec<String>,
     pub entries: Vec<EntrySummary>,
     /// Number of real values with an assigned placeholder.
     pub assigned_values: usize,
@@ -261,9 +266,9 @@ pub struct ListSummary {
 /// What the agent hook reads without the store key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockdownState {
-    /// No enabled list has a protected path.
+    /// No enabled list is in mode `Deny` or has a rule.
     Off,
-    /// An enabled list has a protected path: agents work only through se.
+    /// An enabled list is in mode `Deny` or has a rule (path or regex).
     On,
     /// The store exists (or existed) but cannot be read: treat as `On`.
     Unknown,
@@ -303,10 +308,10 @@ impl std::fmt::Display for MaskError {
             Self::Locked(name) => write!(f, "Maskenliste „{name}“ ist gesperrt"),
             Self::NoSuchList(id) => write!(f, "Keine Maskenliste mit der Kennung {}", id.0),
             Self::NoSuchEntry(id) => write!(f, "Kein Maskeneintrag mit der Kennung {}", id.0),
-            Self::NoSuchScope(scope) => write!(f, "Kein Schutzpfad „{scope}“ in der Liste"),
+            Self::NoSuchScope(scope) => write!(f, "Keine Regel „{scope}“ in der Liste"),
             Self::DuplicateName(name) => write!(f, "Eine Maskenliste „{name}“ gibt es schon"),
             Self::InvalidEntry(why) => write!(f, "Maskeneintrag ungültig: {why}"),
-            Self::InvalidScope(why) => write!(f, "Schutzpfad ungültig: {why}"),
+            Self::InvalidScope(why) => write!(f, "Regel ungültig: {why}"),
             Self::InvalidName(why) => write!(f, "Name ungültig: {why}"),
             Self::Unreadable(why) => write!(f, "Maskenspeicher nicht lesbar: {why}"),
             Self::Io(why) => write!(f, "Maskenspeicher: {why}"),

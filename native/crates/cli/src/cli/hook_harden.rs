@@ -1,7 +1,7 @@
 //! Unelevated side of the managed hardening (`hook_managed.rs`): computes the
 //! wanted content from the mask lists, compares it with the managed files and
 //! asks for elevation only when they differ. Called by `se masks` after a
-//! change of the protected folders or the enabled state, by `se masks harden`,
+//! change of the lock rules, the mode or the enabled state, by `se masks harden`,
 //! by the desktop page through `se masks harden`, and by `se plugin
 //! uninstall` for the removal.
 use super::hook_managed::{self, ManagedRequest};
@@ -27,11 +27,15 @@ fn codex_home_present() -> bool {
         .is_some_and(|home| home.is_dir())
 }
 
-/// Local protected folders of the enabled lists (needs the store key).
-fn local_scopes() -> Result<Vec<PathBuf>, String> {
+/// The local path rules of the enabled lists in mode `Allow` and whether an
+/// enabled list acts on local paths at all (mode `Deny`, a regex or a local
+/// path rule; needs the store key). Regex rules and lists in mode `Deny` are
+/// not expressible as `Read`/`Edit` deny rules of the managed settings; the
+/// hook decides them (plan D3).
+fn local_scopes() -> Result<(Vec<PathBuf>, bool), String> {
     let store = crate::masks::MaskStore::open_default().map_err(|e| e.to_string())?;
     let active = store.active().map_err(|e| e.to_string())?;
-    Ok(active.local_scopes())
+    Ok((active.local_allow_scopes(), active.locks_local_paths()))
 }
 
 /// Paths the hosts' own file tools may never reach while hardened: the
@@ -48,25 +52,26 @@ fn deny_paths(scopes: &[PathBuf]) -> Vec<PathBuf> {
     paths
 }
 
-/// The request for the current lists; `scopes` empty means no list protects
-/// a local folder.
-pub(in crate::cli) fn wanted() -> Result<(ManagedRequest, usize), String> {
-    let scopes = local_scopes()?;
+/// The request for the current lists, the number of local path rules in
+/// mode `Allow` and whether an enabled list acts on local paths.
+pub(in crate::cli) fn wanted() -> Result<(ManagedRequest, usize, bool), String> {
+    let (scopes, local) = local_scopes()?;
     let request = ManagedRequest {
         launcher: launcher()?,
         deny_paths: deny_paths(&scopes),
         claude: claude_home_present() || hook_managed::claude_dropin().exists(),
         codex: codex_home_present() || hook_managed::codex_requirements().exists(),
     };
-    Ok((request, scopes.len()))
+    Ok((request, scopes.len(), local))
 }
 
 /// State of the hardening for the surfaces (`se masks status`, desktop page).
 pub(in crate::cli) fn status() -> Value {
     match wanted() {
-        Ok((request, scopes)) => {
+        Ok((request, scopes, local)) => {
             let mut state = hook_managed::state_for(&request);
             state["protected_local_folders"] = json!(scopes);
+            state["locks_local_paths"] = json!(local);
             state
         }
         Err(error) => json!({"error": error}),
@@ -78,16 +83,17 @@ fn up_to_date(state: &Value, request: &ManagedRequest) -> bool {
         && (!request.codex || state["codex"]["state"] == "current")
 }
 
-/// Brings the managed files to the wanted content. Without a protected local
-/// folder and without earlier se entries nothing is written (no dialog);
-/// otherwise the system dialog appears once when the content differs.
+/// Brings the managed files to the wanted content. When no enabled list acts
+/// on local paths and no earlier se entries exist nothing is written (no
+/// dialog); otherwise the system dialog appears once when the content
+/// differs.
 pub(in crate::cli) fn refresh_if_needed() -> Value {
-    let (request, scopes) = match wanted() {
+    let (request, _, local) = match wanted() {
         Ok(wanted) => wanted,
         Err(error) => return json!({"error": error}),
     };
-    if scopes == 0 && !hook_managed::present(true, true) {
-        return json!({"state":"not_needed","reason":"no enabled mask list protects a local folder"});
+    if !local && !hook_managed::present(true, true) {
+        return json!({"state":"not_needed","reason":"no enabled mask list locks a local path"});
     }
     if !request.claude && !request.codex {
         return json!({"state":"not_needed","reason":"neither Claude Code nor Codex was found"});

@@ -97,8 +97,14 @@ fn masks_task_scope_switches_the_lockdown_and_state_holds_no_secret() {
         set.local_scopes(),
         [std::path::PathBuf::from("/srv/akten/Mustermann")]
     );
+    store
+        .add_entries(Actor::Cli, list, vec![NewEntry::literal("Musterfrau")])
+        .unwrap();
+    // state.json carries the path rules for the hook (plan D3), never an
+    // entry value.
     let state = std::fs::read_to_string(file(dir.path(), STATE_FILE)).unwrap();
-    assert!(!state.contains("Mustermann"), "{state}");
+    assert!(state.contains("/srv/akten/Mustermann"), "{state}");
+    assert!(!state.contains("Musterfrau"), "{state}");
     // An edited state.json alone does not lift the lockdown.
     let lifted = state.replace("\"lockdown\":true", "\"lockdown\":false");
     std::fs::write(file(dir.path(), STATE_FILE), lifted).unwrap();

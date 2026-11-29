@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use super::doc::StoreDoc;
 use super::encodings::Encodings;
+use super::lock_rules::ScopeMode;
 use super::matcher::Matcher;
 use super::model::{EntryKind, MaskError, UnmaskError};
 use super::placeholder;
@@ -122,6 +123,11 @@ pub struct MaskSet {
     allocator: Option<Arc<dyn Allocate>>,
     lockdown: bool,
     scopes: Vec<Scope>,
+    /// Path rules of the enabled lists in mode `Allow` (they lock).
+    allow_scopes: Vec<Scope>,
+    /// An enabled list acts on local paths: mode `Deny`, a regex rule or a
+    /// local path rule.
+    local_lock: bool,
     config_generation: u64,
 }
 
@@ -145,6 +151,8 @@ impl MaskSet {
             allocator: None,
             lockdown: false,
             scopes: Vec::new(),
+            allow_scopes: Vec::new(),
+            local_lock: false,
             config_generation: 0,
         }
     }
@@ -169,8 +177,19 @@ impl MaskSet {
             allocator,
             lockdown: doc.lockdown(),
             scopes: enabled
+                .clone()
                 .flat_map(|list| list.scopes.iter().cloned())
                 .collect(),
+            allow_scopes: enabled
+                .clone()
+                .filter(|list| list.scope_mode == ScopeMode::Allow)
+                .flat_map(|list| list.scopes.iter().cloned())
+                .collect(),
+            local_lock: enabled.clone().any(|list| {
+                list.scope_mode == ScopeMode::Deny
+                    || !list.scope_patterns.is_empty()
+                    || list.scopes.iter().any(|scope| scope.local_path().is_some())
+            }),
             config_generation: doc.config_generation,
         })
     }
@@ -181,14 +200,30 @@ impl MaskSet {
         self.matcher.is_empty() && self.read_tables().is_empty()
     }
 
-    /// An enabled list has a protected path: agents work only through se.
+    /// An enabled list is in mode `Deny` or has a rule: the agent lockdown.
     pub fn lockdown(&self) -> bool {
         self.lockdown
     }
 
-    /// The protected local paths of the enabled lists.
+    /// The local path rules of the enabled lists (both modes).
     pub fn local_scopes(&self) -> Vec<PathBuf> {
         self.scopes.iter().filter_map(Scope::local_path).collect()
+    }
+
+    /// The local path rules of the enabled lists in mode `Allow`: the paths
+    /// that are locked whatever the other rules say (managed host settings
+    /// can express them as plain deny rules).
+    pub fn local_allow_scopes(&self) -> Vec<PathBuf> {
+        self.allow_scopes
+            .iter()
+            .filter_map(Scope::local_path)
+            .collect()
+    }
+
+    /// An enabled list acts on local paths (mode `Deny`, a regex rule or a
+    /// local path rule); a list with remote rules only does not.
+    pub fn locks_local_paths(&self) -> bool {
+        self.local_lock
     }
 
     /// Every protected path of the enabled lists (local and remote).

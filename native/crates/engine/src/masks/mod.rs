@@ -2,7 +2,9 @@
 //! contract „Verträge zwischen den Paketen“ point 1).
 //!
 //! A mask list holds entries (literal, Rust `regex`, fuzzy with a tolerance),
-//! protected paths in se target notation, an enabled and a locked flag. Every
+//! lock rules (a mode `Allow`/`Deny`, path rules in se target notation and
+//! regex rules on local paths, plan docs/plaene/2026-11-29-namen-sperre-mcp
+//! D3), an enabled and a locked flag. Every
 //! output to an agent runs through [`MaskSet::mask`] (real value →
 //! placeholder `⟦Label-N⟧`, a found variant `⟦Label-N.V⟧`), every input of the
 //! agent through [`MaskSet::unmask`] (placeholder → real value). The
@@ -33,6 +35,7 @@
 mod core;
 mod os;
 
+pub use self::core::lock_rules::{validate_scope_pattern, LockRules, LockState, ScopeMode};
 pub use self::core::mask_set::{MaskSet, MaskedText};
 pub use self::core::model::{
     Actor, EntryId, EntryKind, EntrySummary, EntryUpdate, EntryWithValue, ListId, ListSummary,
@@ -44,3 +47,4 @@ pub use self::core::stream::{StreamMasker, STREAM_IDLE_RELEASE};
 pub use self::os::guard::IntegrityGuard;
 pub use self::os::guarded::{guarded_overlap, guarded_paths, refers_to_guarded};
 pub use self::os::store::{lockdown_state, MaskStore};
+pub use self::os::store_lock::lock_state;

@@ -1,13 +1,16 @@
 //! Settings page „Maskenlisten“ (docs/oberflaechen/masken.md): mask lists for
 //! AI agents with their entries (value hidden, shown on click only here),
 //! entry form (kind, label, tolerance level or numbers, Groß/Klein, ganzes
-//! Wort), protected folders (local folder dialog or any se target, remote
-//! included), lock, enabled state, allowed foreign MCP servers and the state
+//! Wort), lock rules (mode „Standard freigegeben“/„Standard gesperrt“, rules
+//! of kind „Ordner“ from the local folder dialog or any se target, remote
+//! included, and „Regex“, `settings_masks_rules.rs`), lock, enabled state, allowed foreign MCP servers and the state
 //! of the hardening in Claude Code and Codex. A change that weakens the
 //! protection asks through the system dialog (UAC/polkit) first; the work
 //! runs on a worker thread (`settings_masks_work.rs`).
 #[path = "settings_masks_form.rs"]
 mod form;
+#[path = "settings_masks_rules.rs"]
+mod rules;
 #[path = "settings_masks_work.rs"]
 mod work;
 
@@ -36,6 +39,10 @@ pub(in crate::app) struct MasksPage {
     editing: Option<(EntryId, EntryForm)>,
     revealed: HashMap<EntryId, String>,
     scope_text: String,
+    /// Kind of the next rule and the regex field with its check.
+    rule_kind: rules::RuleKind,
+    pattern_text: String,
+    pattern_check: rules::PatternCheck,
     server_text: String,
     /// A click on "Ordner wählen …" for this list: the page opens the in-app
     /// folder picker (local drives and saved remotes) after drawing.
@@ -109,7 +116,7 @@ impl App {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
-        ui.label("Maskenlisten ersetzen Werte durch Platzhalter (⟦Bezeichnung-1⟧), bevor KI-Agenten sie über Smart Explorer sehen, und führen die Platzhalter in ihren Eingaben zurück. Schützt eine aktive Liste einen Ordner, arbeiten Agenten in Claude Code und Codex nur noch über die Smart-Explorer-Werkzeuge.");
+        ui.label("Maskenlisten ersetzen Werte durch Platzhalter (⟦Bezeichnung-1⟧), bevor KI-Agenten sie über Smart Explorer sehen, und führen die Platzhalter in ihren Eingaben zurück. Sperrt eine aktive Liste etwas (Modus „Standard gesperrt“ oder eine Regel), arbeiten Agenten in Claude Code und Codex nur noch über die Smart-Explorer-Werkzeuge.");
         status_section(ui, page);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -164,12 +171,13 @@ impl App {
         }
         for list in &lists {
             egui::CollapsingHeader::new(format!(
-                "{} · {} · {} · {} Einträge · {} Schutzpfade",
+                "{} · {} · {} · {} Einträge · {} · {} Regeln",
                 list.name,
                 if list.enabled { "aktiv" } else { "inaktiv" },
                 if list.locked { "gesperrt" } else { "offen" },
                 list.entries.len(),
-                list.scopes.len()
+                list.scope_mode.label(),
+                list.scopes.len() + list.scope_patterns.len()
             ))
             .id_salt(("mask_list", list.id.0))
             .show(ui, |ui| list_body(ui, page, list));
@@ -201,7 +209,7 @@ fn status_section(ui: &mut egui::Ui, page: &mut MasksPage) {
     };
     let lockdown = match status["lockdown"].as_str() {
         Some("on") => "Agenten-Sperre aktiv",
-        Some("off") => "Agenten-Sperre aus (keine aktive Liste schützt einen Ordner)",
+        Some("off") => "Agenten-Sperre aus (keine aktive Liste sperrt etwas)",
         _ => "Agenten-Sperre: Zustand nicht lesbar, Agenten bleiben gesperrt",
     };
     ui.label(lockdown);
@@ -316,41 +324,7 @@ fn list_body(ui: &mut egui::Ui, page: &mut MasksPage, list: &ListSummary) {
             page.start(Op::Delete(list.id), &name);
         }
     });
-    super::super::theme::section(ui, "Schutzpfade");
-    for scope in &list.scopes {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(scope);
-            if ui
-                .add_enabled(idle, egui::Button::new("Freigeben …"))
-                .clicked()
-            {
-                page.start(Op::RemoveScope(list.id, scope.clone()), &name);
-            }
-        });
-    }
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(idle, egui::Button::new("Ordner wählen …"))
-            .clicked()
-        {
-            page.pick_scope = Some((list.id, name.clone()));
-        }
-        ui.add(
-            egui::TextEdit::singleline(&mut page.scope_text)
-                .hint_text("oder Ziel: @nas:/pfad, sftp://…, share://…")
-                .desired_width(260.0),
-        );
-        if ui
-            .add_enabled(
-                idle && !page.scope_text.trim().is_empty(),
-                egui::Button::new("Hinzufügen"),
-            )
-            .clicked()
-        {
-            let target = std::mem::take(&mut page.scope_text);
-            page.add_scope(list.id, &name, target.trim().to_string());
-        }
-    });
+    rules::rules_ui(ui, page, list);
     super::super::theme::section(ui, "Einträge");
     for entry in &list.entries {
         entry_row(ui, page, list, entry);

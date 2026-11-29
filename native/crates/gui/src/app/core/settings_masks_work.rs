@@ -5,7 +5,7 @@
 //! same files and ask the same dialog).
 use crate::masks::{
     Actor, EntryId, EntryUpdate, EntryWithValue, ListId, ListSummary, MaskError, MaskStore,
-    NewEntry,
+    NewEntry, ScopeMode,
 };
 use crossbeam_channel::Receiver;
 use serde_json::Value;
@@ -19,6 +19,10 @@ pub(in crate::app) enum Op {
     RemoveEntry(ListId, EntryId),
     AddScope(ListId, String),
     RemoveScope(ListId, String),
+    /// A regex rule on local paths (plan D3).
+    AddPattern(ListId, String),
+    RemovePattern(ListId, String),
+    SetMode(ListId, ScopeMode),
     Lock(ListId, bool),
     Enable(ListId, bool),
     Delete(ListId),
@@ -38,12 +42,18 @@ pub(in crate::app) struct Done {
 }
 
 impl Op {
-    /// Whether the change can alter the protected local folders of the
-    /// enabled lists, so the hardening is brought up to date afterwards.
+    /// Whether the change can alter the lock rules of the enabled lists, so
+    /// the hardening is brought up to date afterwards.
     pub(in crate::app) fn touches_scopes(&self) -> bool {
         matches!(
             self,
-            Op::AddScope(..) | Op::RemoveScope(..) | Op::Enable(..) | Op::Delete(..)
+            Op::AddScope(..)
+                | Op::RemoveScope(..)
+                | Op::AddPattern(..)
+                | Op::RemovePattern(..)
+                | Op::SetMode(..)
+                | Op::Enable(..)
+                | Op::Delete(..)
         )
     }
 
@@ -53,8 +63,12 @@ impl Op {
             Op::Create(_) | Op::Add(..) | Op::Reveal(..) | Op::Harden => "ändern",
             Op::Update(..) => "Eintrag ändern",
             Op::RemoveEntry(..) => "Eintrag entfernen",
-            Op::AddScope(..) => "Schutzpfad hinzufügen",
-            Op::RemoveScope(..) => "Schutzpfad freigeben",
+            Op::AddScope(..) => "Ordnerregel hinzufügen",
+            Op::RemoveScope(..) => "Ordnerregel entfernen",
+            Op::AddPattern(..) => "Regex-Regel hinzufügen",
+            Op::RemovePattern(..) => "Regex-Regel entfernen",
+            Op::SetMode(_, ScopeMode::Allow) => "auf „Standard freigegeben“ stellen",
+            Op::SetMode(_, ScopeMode::Deny) => "auf „Standard gesperrt“ stellen",
             Op::Lock(_, true) => "sperren",
             Op::Lock(_, false) => "entsperren",
             Op::Enable(_, true) => "aktivieren",
@@ -128,11 +142,27 @@ fn store_op(
         }
         Op::AddScope(list, scope) => {
             let scope = as_user(reason, |actor| store.add_scope(actor, *list, scope))?;
-            (format!("Schutzpfad „{scope}“ hinzugefügt."), None)
+            (format!("Ordnerregel „{scope}“ hinzugefügt."), None)
         }
         Op::RemoveScope(list, scope) => {
             as_user(reason, |actor| store.remove_scope(actor, *list, scope))?;
-            (format!("Schutzpfad „{scope}“ freigegeben."), None)
+            (format!("Ordnerregel „{scope}“ entfernt."), None)
+        }
+        Op::AddPattern(list, pattern) => {
+            let pattern = as_user(reason, |actor| {
+                store.add_scope_pattern(actor, *list, pattern)
+            })?;
+            (format!("Regex-Regel „{pattern}“ hinzugefügt."), None)
+        }
+        Op::RemovePattern(list, pattern) => {
+            as_user(reason, |actor| {
+                store.remove_scope_pattern(actor, *list, pattern)
+            })?;
+            (format!("Regex-Regel „{pattern}“ entfernt."), None)
+        }
+        Op::SetMode(list, mode) => {
+            as_user(reason, |actor| store.set_scope_mode(actor, *list, *mode))?;
+            (format!("Modus „{}“ eingestellt.", mode.label()), None)
         }
         Op::Lock(list, locked) => {
             as_user(reason, |actor| store.set_locked(actor, *list, *locked))?;

@@ -1,6 +1,7 @@
 //! `se masks`: mask lists for AI agents (plan 2026-11-28 S2, docs/oberflaechen/masken.md).
-//! Lists, entries (literal, regex, fuzzy with a tolerance), protected folders,
-//! lock and enabled state, the foreign MCP servers allowed during the agent
+//! Lists, entries (literal, regex, fuzzy with a tolerance), lock rules (mode
+//! allow/deny, path and regex rules; plan 2026-11-29 D3), lock and enabled
+//! state, the foreign MCP servers allowed during the agent
 //! lockdown, and the state of the hardening. No command prints a value:
 //! entries appear with id, kind, label and options only, values come from
 //! stdin. A change that weakens the protection (unlock, disable, remove,
@@ -96,10 +97,22 @@ enum MasksCommand {
         #[arg(long)]
         json: bool,
     },
-    #[command(about = "Protected folders: add or remove (local path or se target, also remote)")]
+    #[command(
+        about = "Lock rules: add or remove a path (local path or se target, also remote) or with --regex a regular expression on local paths"
+    )]
     Scope {
         #[command(subcommand)]
         action: ScopeAction,
+    },
+    #[command(
+        about = "Mode of a list: allow (everything free, the rules lock) or deny (everything locked, the rules free); weakening asks for confirmation"
+    )]
+    Mode {
+        list: String,
+        #[arg(value_parser = ["allow", "deny"])]
+        mode: String,
+        #[arg(long)]
+        json: bool,
     },
     #[command(about = "Lock a list: agents can no longer add to it")]
     Lock {
@@ -152,17 +165,28 @@ enum MasksCommand {
 
 #[derive(Subcommand, Debug)]
 enum ScopeAction {
-    #[command(about = "Protect a folder")]
+    #[command(
+        about = "Add a rule (locks in mode allow, frees in mode deny; freeing asks for confirmation)"
+    )]
     Add {
         list: String,
         target: String,
+        #[arg(
+            long,
+            help = "TARGET is a regular expression (Rust regex) on absolute local paths, separator /, tested against every folder on the way"
+        )]
+        regex: bool,
         #[arg(long)]
         json: bool,
     },
-    #[command(about = "Stop protecting a folder (asks for confirmation)")]
+    #[command(
+        about = "Remove a rule (frees in mode allow, locks in mode deny; freeing asks for confirmation)"
+    )]
     Remove {
         list: String,
         target: String,
+        #[arg(long, help = "TARGET is a regex rule, exactly as stored")]
+        regex: bool,
         #[arg(long)]
         json: bool,
     },
@@ -299,26 +323,50 @@ fn execute(command: MasksCommand, input: &mut dyn Read) -> Result<(Value, bool),
             (json!({"list": summary.id, "removed_entry": entry}), json)
         }
         MasksCommand::Scope {
-            action: ScopeAction::Add { list, target, json },
+            action:
+                ScopeAction::Add {
+                    list,
+                    target,
+                    regex,
+                    json,
+                },
         } => {
             let store = store::Store::open()?;
             let summary = store.find(&list)?;
-            let scope = store.add_scope(&summary, &target)?;
-            (
-                refresh(json!({"list": summary.id, "added_scope": scope})),
-                json,
-            )
+            let (key, rule) = if regex {
+                ("added_pattern", store.add_pattern(&summary, &target)?)
+            } else {
+                ("added_scope", store.add_scope(&summary, &target)?)
+            };
+            (refresh(json!({"list": summary.id, key: rule})), json)
         }
         MasksCommand::Scope {
-            action: ScopeAction::Remove { list, target, json },
+            action:
+                ScopeAction::Remove {
+                    list,
+                    target,
+                    regex,
+                    json,
+                },
         } => {
             let store = store::Store::open()?;
             let summary = store.find(&list)?;
-            store.remove_scope(&summary, &target)?;
-            (
-                refresh(json!({"list": summary.id, "removed_scope": target})),
-                json,
-            )
+            let key = if regex {
+                store.remove_pattern(&summary, &target)?;
+                "removed_pattern"
+            } else {
+                store.remove_scope(&summary, &target)?;
+                "removed_scope"
+            };
+            (refresh(json!({"list": summary.id, key: target})), json)
+        }
+        MasksCommand::Mode { list, mode, json } => {
+            let mode = crate::masks::ScopeMode::parse(&mode)
+                .ok_or_else(|| format!("Modus „{mode}“: allow oder deny"))?;
+            let store = store::Store::open()?;
+            let summary = store.find(&list)?;
+            store.set_mode(&summary, mode)?;
+            (refresh(json!({"list": store.summary(summary.id)?})), json)
         }
         MasksCommand::Lock { list, json } => toggle(&list, store::Toggle::Lock, json)?,
         MasksCommand::Unlock { list, json } => toggle(&list, store::Toggle::Unlock, json)?,

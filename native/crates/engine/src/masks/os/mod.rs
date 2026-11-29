@@ -13,6 +13,8 @@ mod side;
 pub(crate) mod store;
 #[path = "shared/store_admin.rs"]
 mod store_admin;
+#[path = "shared/store_lock.rs"]
+pub(crate) mod store_lock;
 #[path = "shared/system_set.rs"]
 pub(crate) mod system_set;
 
@@ -33,6 +35,9 @@ mod codepages;
 #[cfg(test)]
 #[path = "shared/guarded_tests.rs"]
 mod guarded_tests;
+#[cfg(test)]
+#[path = "shared/store_lock_tests.rs"]
+mod store_lock_tests;
 #[cfg(test)]
 #[path = "shared/store_tests.rs"]
 mod store_tests;

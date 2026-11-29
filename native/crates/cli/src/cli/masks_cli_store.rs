@@ -6,7 +6,7 @@
 //! CLI without the user, even when an agent runs `se masks` in a shell.
 use crate::masks::{
     Actor, EntryId, EntryKind, EntrySummary, EntryUpdate, ListId, ListSummary, MaskError,
-    MaskStore, NewEntry, Tolerance,
+    MaskStore, NewEntry, ScopeMode, Tolerance,
 };
 
 pub(super) struct Store(MaskStore);
@@ -154,7 +154,7 @@ impl Store {
 
     pub(super) fn add_scope(&self, list: &ListSummary, target: &str) -> Result<String, String> {
         let reason = format!(
-            "Smart Explorer: Schutzpfad zur Maskenliste „{}“ hinzufügen",
+            "Smart Explorer: Pfadregel „{target}“ zur Maskenliste „{}“ hinzufügen",
             list.name
         );
         self.change(list, &reason, |actor| {
@@ -164,11 +164,42 @@ impl Store {
 
     pub(super) fn remove_scope(&self, list: &ListSummary, target: &str) -> Result<(), String> {
         let reason = format!(
-            "Smart Explorer: Schutzpfad „{target}“ der Maskenliste „{}“ freigeben",
+            "Smart Explorer: Pfadregel „{target}“ der Maskenliste „{}“ entfernen",
             list.name
         );
         self.change(list, &reason, |actor| {
             self.0.remove_scope(actor, list.id, target)
+        })
+    }
+
+    pub(super) fn add_pattern(&self, list: &ListSummary, pattern: &str) -> Result<String, String> {
+        let reason = format!(
+            "Smart Explorer: Regex-Regel „{pattern}“ zur Maskenliste „{}“ hinzufügen",
+            list.name
+        );
+        self.change(list, &reason, |actor| {
+            self.0.add_scope_pattern(actor, list.id, pattern)
+        })
+    }
+
+    pub(super) fn remove_pattern(&self, list: &ListSummary, pattern: &str) -> Result<(), String> {
+        let reason = format!(
+            "Smart Explorer: Regex-Regel „{pattern}“ der Maskenliste „{}“ entfernen",
+            list.name
+        );
+        self.change(list, &reason, |actor| {
+            self.0.remove_scope_pattern(actor, list.id, pattern)
+        })
+    }
+
+    pub(super) fn set_mode(&self, list: &ListSummary, mode: ScopeMode) -> Result<(), String> {
+        let reason = format!(
+            "Smart Explorer: Maskenliste „{}“ auf „{}“ stellen",
+            list.name,
+            mode.label()
+        );
+        self.change(list, &reason, |actor| {
+            self.0.set_scope_mode(actor, list.id, mode)
         })
     }
 

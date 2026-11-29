@@ -22,15 +22,24 @@ fn flag(value: &Value, yes: &str, no: &str) -> String {
     .to_string()
 }
 
+fn mode_text(list: &Value) -> &'static str {
+    match list["scope_mode"].as_str() {
+        Some("deny") => "standard gesperrt",
+        _ => "standard freigegeben",
+    }
+}
+
 fn list_line(list: &Value) -> String {
     format!(
-        "{}\t{}\t{}\t{}\t{} Einträge\t{} Schutzpfade\n",
+        "{}\t{}\t{}\t{}\t{} Einträge\t{}\t{} Pfadregeln\t{} Regex-Regeln\n",
         list["id"],
         list["name"].as_str().unwrap_or("?"),
         flag(&list["enabled"], "aktiv", "inaktiv"),
         flag(&list["locked"], "gesperrt", "offen"),
         list["entries"].as_array().map_or(0, Vec::len),
+        mode_text(list),
         list["scopes"].as_array().map_or(0, Vec::len),
+        list["scope_patterns"].as_array().map_or(0, Vec::len),
     )
 }
 
@@ -95,10 +104,22 @@ pub(super) fn text(value: &Value) -> String {
         if value[key].is_object() {
             let list = &value[key];
             out.push_str(&list_line(list));
+            // In mode deny a rule frees, in mode allow it locks.
+            let verb = if list["scope_mode"].as_str() == Some("deny") {
+                "gibt frei"
+            } else {
+                "sperrt"
+            };
             for scope in list["scopes"].as_array().into_iter().flatten() {
                 out.push_str(&format!(
-                    "  schutzpfad\t{}\n",
+                    "  ordner\t{verb}\t{}\n",
                     scope.as_str().unwrap_or("?")
+                ));
+            }
+            for pattern in list["scope_patterns"].as_array().into_iter().flatten() {
+                out.push_str(&format!(
+                    "  regex\t{verb}\t{}\n",
+                    pattern.as_str().unwrap_or("?")
                 ));
             }
             for entry in list["entries"].as_array().into_iter().flatten() {
@@ -113,8 +134,10 @@ pub(super) fn text(value: &Value) -> String {
         out.push_str(&entry_line(&value["entry"]));
     }
     for (key, label) in [
-        ("added_scope", "schutzpfad hinzugefügt"),
-        ("removed_scope", "schutzpfad entfernt"),
+        ("added_scope", "pfadregel hinzugefügt"),
+        ("removed_scope", "pfadregel entfernt"),
+        ("added_pattern", "regex-regel hinzugefügt"),
+        ("removed_pattern", "regex-regel entfernt"),
         ("removed_entry", "eintrag entfernt"),
         ("deleted", "liste gelöscht"),
     ] {

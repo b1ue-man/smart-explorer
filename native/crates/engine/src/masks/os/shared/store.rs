@@ -60,7 +60,7 @@ pub fn lockdown_state() -> LockdownState {
     lockdown_state_in(&default_dir(), &Side::Secrets)
 }
 
-fn default_dir() -> PathBuf {
+pub(crate) fn default_dir() -> PathBuf {
     crate::support_dirs::app_data_dir().join("masks")
 }
 
@@ -99,7 +99,7 @@ impl MaskStore {
         let state = self.read_state().ok().flatten();
         {
             let cache = self.cache();
-            if let (Some(set), Some(state)) = (cache.as_ref(), state) {
+            if let (Some(set), Some(state)) = (cache.as_ref(), state.as_ref()) {
                 if set.config_generation() == state.config_generation {
                     return Ok(Arc::clone(set));
                 }

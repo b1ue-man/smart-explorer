@@ -2,11 +2,13 @@
 //! placeholders, masking set, stream masker, store document and its sealing,
 //! and the readings of other encodings (UTF-16, code pages, JSON escapes).
 pub(crate) mod admin;
+pub(crate) mod admin_rules;
 pub(crate) mod doc;
 pub(crate) mod encodings;
 pub(crate) mod fold;
 pub(crate) mod fuzzy;
 pub(crate) mod layout;
+pub(crate) mod lock_rules;
 pub(crate) mod mask_set;
 pub(crate) mod matcher;
 pub(crate) mod model;
@@ -28,6 +30,10 @@ mod encoding_tests;
 #[cfg(test)]
 mod fuzzy_tests;
 #[cfg(test)]
+mod lock_rules_tests;
+#[cfg(test)]
 mod mask_set_tests;
+#[cfg(test)]
+mod scope_rights_tests;
 #[cfg(test)]
 mod stream_tests;

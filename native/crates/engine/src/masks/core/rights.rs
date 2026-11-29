@@ -1,10 +1,13 @@
 //! Who may change what (plan S2 and the contract): every actor may create a
-//! list; strengthening changes (add entries or scopes, enable, lock, raise a
-//! tolerance) are refused to the agent on a locked list; weakening changes
-//! (unlock, disable, remove, delete, change a value, lower a tolerance) need
+//! list; strengthening changes (add entries, enable, lock, raise a
+//! tolerance, add a rule in mode `Allow`, remove one in mode `Deny`, switch
+//! a list without rules from `Allow` to `Deny`) are refused to the agent on
+//! a locked list; weakening changes (unlock, disable, remove, delete, change
+//! a value, lower a tolerance, the opposite rule changes) need
 //! `VerifiedUser`; clear text only reaches `Gui`.
 use super::doc::{EntryDoc, ListDoc};
 use super::fold::fold_pattern;
+use super::lock_rules::ScopeMode;
 use super::model::{Actor, EntryKind, EntryUpdate, MaskError};
 
 /// Direction of a change.
@@ -23,6 +26,27 @@ pub(crate) fn check(actor: Actor, list: &ListDoc, change: Change) -> Result<(), 
             Err(MaskError::Locked(list.name.clone()))
         }
         _ => Ok(()),
+    }
+}
+
+/// Direction of adding (`adding`) or removing a rule of a list in `mode`:
+/// in `Allow` a rule locks, in `Deny` it frees (plan D3).
+pub(crate) fn rule_change(mode: ScopeMode, adding: bool) -> Change {
+    match (mode, adding) {
+        (ScopeMode::Allow, true) | (ScopeMode::Deny, false) => Change::Strengthen,
+        (ScopeMode::Allow, false) | (ScopeMode::Deny, true) => Change::Weaken,
+    }
+}
+
+/// Direction of a mode switch. `Deny` → `Allow` frees everything outside
+/// the rules. `Allow` → `Deny` locks everything else but frees the paths the
+/// rules locked, so it strengthens only for a list without rules.
+pub(crate) fn mode_change(list: &ListDoc, mode: ScopeMode) -> Change {
+    let without_rules = list.scopes.is_empty() && list.scope_patterns.is_empty();
+    match (list.scope_mode, mode) {
+        (ScopeMode::Allow, ScopeMode::Deny) if without_rules => Change::Strengthen,
+        (before, after) if before == after => Change::Strengthen,
+        _ => Change::Weaken,
     }
 }
 
