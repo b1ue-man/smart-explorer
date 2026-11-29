@@ -273,7 +273,12 @@ fn spawn_impl(
     drop(ack_write);
     drop(life_read);
     if wait_ack {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // The runtime acknowledges once it is admitted. A start that takes long
+        // (a busy machine, a scanner checking the new image, several agents
+        // starting at once) is waited for while the process lives: a fixed
+        // limit ended such sessions and Claude Code then skipped the server for
+        // 15 minutes. A runtime that hangs is ended by the agent host's own
+        // connection timeout, which ends this launcher and its job.
         let mut ready = [0];
         loop {
             let mut available = 0;
@@ -295,9 +300,7 @@ fn spawn_impl(
                 ack_read.read_exact(&mut ready).map_err(|e| e.to_string())?;
                 break;
             }
-            if std::time::Instant::now() >= deadline
-                || process.try_wait().map_err(|e| e.to_string())?.is_some()
-            {
+            if process.try_wait().map_err(|e| e.to_string())?.is_some() {
                 let _ = process.kill();
                 let _ = process.wait();
                 return Err("runtime_admission_not_acknowledged".into());

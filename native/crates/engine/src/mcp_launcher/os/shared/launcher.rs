@@ -231,7 +231,13 @@ pub fn launch_from_installed() -> Result<Option<i32>, String> {
         &path,
         &installation.manifest.launcher_sha256,
     )?;
-    eprintln!("se mcp: one-time migration through installed se; this session follows the normal update-stop contract. Reconnect through the registered launcher after the profile refresh.");
+    eprintln!(
+        "se mcp: Smart Explorer MCP server on standard input and output, started through {}. \
+         Started by hand it waits for an agent's messages and prints nothing else (Ctrl+C ends it). \
+         Agents start that launcher directly (`se plugin install` registers it); an update ends this \
+         session and the agent reconnects.",
+        path.display()
+    );
     let mut command = Command::new(&path);
     command.env("SE_MCP_MIGRATION_ENTRY", "1");
     os::run_stable_launcher(command, image).map(Some)

@@ -11,7 +11,6 @@ pub(in crate::mcp_launcher) type NativeChild = Child;
 pub(in crate::mcp_launcher) fn request_stop(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, libc::SIGINT) == 0 }
 }
-use std::time::Duration;
 
 pub(in crate::mcp_launcher) fn spawn_verified(
     command: Command,
@@ -89,9 +88,8 @@ fn spawn_impl(
     if !wait_ack {
         return Ok(wrap(child, None));
     }
-    parent
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .map_err(|e| e.to_string())?;
+    // Waits while the runtime lives: its end closes the channel (reported as
+    // not acknowledged); a slow start on a busy machine is no failure.
     let mut ready = [0; 1];
     if let Err(error) = parent.read_exact(&mut ready) {
         let _ = child.kill();
@@ -109,7 +107,6 @@ fn spawn_impl(
     {
         parent.write_all(&[2]).map_err(|e| e.to_string())?;
     }
-    parent.set_read_timeout(None).map_err(|e| e.to_string())?;
     let channel = if lifecycle {
         Some(unsafe { File::from_raw_fd(parent.into_raw_fd()) })
     } else {

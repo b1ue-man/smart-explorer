@@ -282,3 +282,7 @@ pub fn generator_operation() -> Result<Option<OperationGuard>, String> {
         .map(|runtime| acquire(&runtime))
         .transpose()
 }
+
+#[cfg(test)]
+#[path = "admission_wait_tests.rs"]
+mod admission_wait_tests;
