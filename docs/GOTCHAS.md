@@ -35,6 +35,13 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   as `"C:\…\se.exe" hook codex` is a PowerShell syntax error, and Codex
   hooks are fail-open. `hook_install::windows_command` writes one line for
   both: PowerShell skips the cmd part as `<# … #>`, cmd.exe stops at `rem`.
+  `cmd /C "a & rem …"` exits with the 0 of `rem` even after `a` failed (CI run
+  46225712552), so `rem` follows `&&`; the Share session's start line
+  (`shell_session::transports::share_start_line`) does the same. An unquoted
+  `<` is a redirection in cmd.exe (`<#` reads a file `#` and reports its
+  absence on standard error); PowerShell starts the comment only at a token
+  start, so the line opens it after `` `" `` (a quote for cmd.exe, a plain
+  character in a PowerShell bare word).
   cmd.exe replaces `%name%` even between quotes, so every `%` of the path
   stands outside them (`"^%"`); with `DelayedExpansion` set in the registry it
   also replaces `!name!` and reads `^` between quotes, so the line escapes both

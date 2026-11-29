@@ -393,3 +393,41 @@ fn shell_session_task_local_powershell_keeps_state_across_commands() {
     assert!(ended.outcome.session_ended, "{}", ended.stderr);
     wait_unlisted(registry_dir.path());
 }
+
+/// A Windows Share host starts the session's shell with the Share start line
+/// under `cmd.exe /D /S /C` (`ElevatedCommand::CmdLine`, as the host does):
+/// the session runs PowerShell, and the status the shell exits with is the
+/// one the session reports, also when it is not 0.
+#[cfg(windows)]
+#[test]
+fn shell_session_task_windows_share_start_line_keeps_the_exit_status() {
+    use crate::elevate::{ElevatedCommand, ElevatedSpec};
+    let registry_dir = tempfile::tempdir().unwrap();
+    let start = ElevatedSpec {
+        command: ElevatedCommand::CmdLine(super::transports::share_start_line()),
+        cwd: None,
+        env: BTreeMap::new(),
+    };
+    let transport = LocalTransport::start(start, false).unwrap();
+    let client = host(
+        Box::new(transport),
+        Dialect::PowerShell,
+        "local",
+        OpenOptions {
+            name: "share-line".into(),
+            owner: "test owner".into(),
+            attachable: false,
+            cwd: None,
+            env: BTreeMap::new(),
+        },
+        registry_dir.path(),
+    )
+    .unwrap();
+    let alive = run(&client, command("'alive'"));
+    assert_eq!(alive.stdout.trim_end(), "alive", "{}", alive.stderr);
+    assert_eq!(alive.outcome.exit_code, Some(0), "{}", alive.stderr);
+    let ended = run(&client, command("exit 5"));
+    assert_eq!(ended.outcome.exit_code, Some(5), "{}", ended.stderr);
+    assert!(ended.outcome.session_ended, "{}", ended.stderr);
+    assert!(client.wait_ended(Duration::from_secs(10)));
+}

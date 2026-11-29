@@ -88,18 +88,21 @@ pub(in crate::cli) fn powershell_command(program: &str, tail: &str) -> String {
 }
 
 /// Codex `commandWindows`: one line for both shells Codex may run it in.
-/// PowerShell reads the cmd.exe part as the block comment `<# … #>`, cmd.exe
-/// ends the line at `rem` before the PowerShell part. `cd .` is a command in
-/// both; cmd.exe runs it with its input from a file `#`, and without one it
-/// reports that on standard error and goes on. `delayed_expansion` is
-/// cmd.exe's registry setting (`os::cmd_delayed_expansion`).
+/// PowerShell sets the variable `se_hook="` (`` `" `` is a quote in a bare
+/// word), reads the cmd.exe part as the block comment `<# … #>` and runs its
+/// own part. cmd.exe sets the variable `se_hook` to `` `" <#" `` (the quotes
+/// keep `<` from being a redirection), runs the program and, only after its
+/// success, `rem` for the rest: `rem` would report 0 after a failure. The
+/// quote before `#>` keeps the rest a quoted word for cmd.exe.
+/// `delayed_expansion` is cmd.exe's registry setting
+/// (`os::cmd_delayed_expansion`).
 pub(in crate::cli) fn windows_command(
     program: &str,
     tail: &str,
     delayed_expansion: bool,
 ) -> String {
     format!(
-        "cd . <# & {cmd} {tail} & rem #> ; & {ps} {tail}; exit $LASTEXITCODE",
+        "set se_hook=`\" <#\" & {cmd} {tail} && rem \"#> ; & {ps} {tail}; exit $LASTEXITCODE",
         cmd = cmd_quote(program, delayed_expansion),
         ps = ps_quote(program),
     )

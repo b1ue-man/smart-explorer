@@ -77,7 +77,7 @@ fn masks_lock_task_codex_trust_hash_follows_codex_normalization() {
     // One line for PowerShell and cmd.exe (Codex runs it in either).
     assert_eq!(
         windows,
-        r#"cd . <# & "/opt/se/se" hook codex & rem #> ; & '/opt/se/se' hook codex; exit $LASTEXITCODE"#
+        r##"set se_hook=`" <#" & "/opt/se/se" hook codex && rem "#> ; & '/opt/se/se' hook codex; exit $LASTEXITCODE"##
     );
     // cmd.exe runs the drive path without `\\?\`; a path that needs the
     // prefix keeps it.
@@ -106,11 +106,11 @@ fn masks_lock_task_codex_trust_hash_follows_codex_normalization() {
     let odd = r"C:\a%b%\c’d!^\se.exe";
     assert_eq!(
         hook_install::windows_command(odd, "hook codex", false),
-        r#"cd . <# & "C:\a"^%"b"^%"\c’d!^\se.exe" hook codex & rem #> ; & 'C:\a%b%\c’’d!^\se.exe' hook codex; exit $LASTEXITCODE"#
+        r##"set se_hook=`" <#" & "C:\a"^%"b"^%"\c’d!^\se.exe" hook codex && rem "#> ; & 'C:\a%b%\c’’d!^\se.exe' hook codex; exit $LASTEXITCODE"##
     );
     assert_eq!(
         hook_install::windows_command(odd, "hook codex", true),
-        r#"cd . <# & "C:\a"^%"b"^%"\c’d^!^^\se.exe" hook codex & rem #> ; & 'C:\a%b%\c’’d!^\se.exe' hook codex; exit $LASTEXITCODE"#
+        r##"set se_hook=`" <#" & "C:\a"^%"b"^%"\c’d^!^^\se.exe" hook codex && rem "#> ; & 'C:\a%b%\c’’d!^\se.exe' hook codex; exit $LASTEXITCODE"##
     );
     assert_eq!(
         hook_install::windows_command(r"C:\x^\se.exe", "hook codex", true),
@@ -128,7 +128,7 @@ fn masks_lock_task_codex_trust_hash_follows_codex_normalization() {
 /// and PowerShell 7; Claude Code: PowerShell) from a folder whose name holds
 /// the characters either shell reads specially. The program receives its
 /// arguments and the hook input, its standard output alone reaches the host,
-/// and its exit status comes back.
+/// its exit status comes back, and neither shell writes to standard error.
 #[cfg(windows)]
 #[test]
 fn masks_lock_task_windows_hook_commands_run_in_cmd_and_powershell() {
@@ -145,7 +145,8 @@ fn masks_lock_task_windows_hook_commands_run_in_cmd_and_powershell() {
     // findstr copies matching lines byte for byte: the UTF-8 input comes back
     // unchanged only when neither shell re-encodes standard input or output.
     let input = "se-hook-input ü € \u{1F600}\r\n".as_bytes();
-    let run = |shell: &str, line: &str| -> (Option<i32>, Vec<u8>) {
+    // (exit status, standard output, standard error) of `line` in `shell`.
+    let run = |shell: &str, line: &str| -> (Option<i32>, Vec<u8>, String) {
         let mut command = Command::new(match shell {
             "cmd" | "cmd-delayed" => "cmd.exe",
             other => other,
@@ -165,7 +166,11 @@ fn masks_lock_task_windows_hook_commands_run_in_cmd_and_powershell() {
             .unwrap_or_else(|error| panic!("{shell}: {error}"));
         child.stdin.take().unwrap().write_all(input).unwrap();
         let output = child.wait_with_output().unwrap();
-        (output.status.code(), output.stdout)
+        (
+            output.status.code(),
+            output.stdout,
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
     };
     let echo = "/B /L se-hook";
     let mut powershells = vec!["powershell.exe"];
@@ -177,37 +182,47 @@ fn masks_lock_task_windows_hook_commands_run_in_cmd_and_powershell() {
         powershells.push("pwsh.exe");
     }
     let no_match = "/C:no-such-text";
+    // Every shell and case runs; the mismatches are reported together.
+    let mut mismatches = Vec::new();
+    let mut check = |shell: &str, line: String, expected: (Option<i32>, &[u8])| {
+        let (code, stdout, stderr) = run(shell, &line);
+        if (code, stdout.as_slice(), stderr.as_str()) != (expected.0, expected.1, "") {
+            mismatches.push(format!(
+                "{shell}: {line}\n  expected {:?} {:?}, got {code:?} {:?}, stderr {stderr:?}",
+                expected.0,
+                String::from_utf8_lossy(expected.1),
+                String::from_utf8_lossy(&stdout),
+            ));
+        }
+    };
     for delayed in [false, true] {
         let cmd = if delayed { "cmd-delayed" } else { "cmd" };
         for shell in std::iter::once(cmd).chain(powershells.iter().copied()) {
-            let echoed = run(
-                shell,
-                &hook_install::windows_command(&findstr, echo, delayed),
-            );
-            assert_eq!(
-                echoed,
-                (Some(0), input.to_vec()),
-                "{shell} delayed={delayed}"
-            );
-            let failed = run(
-                shell,
-                &hook_install::windows_command(&findstr, no_match, delayed),
-            );
-            assert_eq!(failed, (Some(1), Vec::new()), "{shell} delayed={delayed}");
+            let line = hook_install::windows_command(&findstr, echo, delayed);
+            check(shell, line, (Some(0), input));
+            let line = hook_install::windows_command(&findstr, no_match, delayed);
+            check(shell, line, (Some(1), b""));
         }
     }
     for shell in &powershells {
-        let echoed = run(shell, &hook_install::powershell_command(&findstr, echo));
-        assert_eq!(echoed, (Some(0), input.to_vec()), "{shell}");
-        let failed = run(shell, &hook_install::powershell_command(&findstr, no_match));
-        assert_eq!(failed, (Some(1), Vec::new()), "{shell}");
-        let gone = run(
+        check(
             shell,
-            &hook_install::powershell_command(&missing, "hook claude"),
+            hook_install::powershell_command(&findstr, echo),
+            (Some(0), input),
         );
-        assert_eq!(gone, (Some(0), Vec::new()), "{shell}");
+        check(
+            shell,
+            hook_install::powershell_command(&findstr, no_match),
+            (Some(1), b""),
+        );
+        check(
+            shell,
+            hook_install::powershell_command(&missing, "hook claude"),
+            (Some(0), b""),
+        );
     }
     let _ = std::fs::remove_dir_all(&root);
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
 #[test]

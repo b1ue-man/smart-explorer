@@ -441,16 +441,16 @@ mod tests {
         let line = share_start_line();
         // cmd.exe: a failing first command with its error sent to NUL, then
         // PowerShell 7 when installed, else Windows PowerShell 5.1, on the
-        // session's input, then `rem` for the rest.
+        // session's input, then `rem` for the rest only after a status of 0.
         let (cmd, posix) = line.split_once("'; ").unwrap();
         let options = "-NoLogo -NoProfile -NonInteractive -Command -";
         let installed = "\"%ProgramFiles%\\PowerShell\\7\\pwsh.exe\"";
         assert_eq!(
             cmd,
             format!(
-                "SE_PS=' 2>NUL & where /q pwsh.exe & if not errorlevel 1 (pwsh.exe {options}) \
+                "SE_PS=' 2>NUL & (where /q pwsh.exe & if not errorlevel 1 (pwsh.exe {options}) \
                  else if exist {installed} ({installed} {options}) \
-                 else (powershell.exe {options}) & rem "
+                 else (powershell.exe {options})) && rem "
             )
         );
         // POSIX: the single-quoted part is one assignment; the session shell

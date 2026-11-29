@@ -141,13 +141,15 @@ pub(super) struct ShareStartOptions {
 /// Windows host runs it with `cmd.exe /D /S /C`, which does not quote with
 /// `'`: the first command fails with its error sent to NUL, `&` starts the
 /// session's PowerShell on its input (`windows_session_shell`), and `rem`
-/// ignores the rest. Every other host runs it with a POSIX shell (`sh -c`,
+/// ignores the rest, run only after a status of 0 (`&&`) because cmd.exe
+/// would end with the 0 of `rem` instead of the shell's status. Every other
+/// host runs it with a POSIX shell (`sh -c`,
 /// or the login shell with `-lc`): the single-quoted assignment hides the
 /// cmd part, then the POSIX session shell replaces the shell. Which of both
 /// runs, the session asks its shell afterwards.
 pub(super) fn share_start_line() -> String {
     format!(
-        "SE_PS=' 2>NUL & {} & rem '; {}",
+        "SE_PS=' 2>NUL & ({}) && rem '; {}",
         windows_session_shell(),
         dialect::start_line(Dialect::Posix)
     )
