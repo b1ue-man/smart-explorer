@@ -436,3 +436,6 @@ Quelle: die offenen Punkte der Paketberichte P1 bis P6 und der Recherche sowie d
   - Exec-Pool (`verbindungen_task_exec_checks_rights_per_job_and_closes_on_revocation`, erster Job „connection
     lost“ vor dem `Start`): Ursache aus dem Protokoll nicht bestimmbar, weil die Meldung den Grund wegließ. Die
     Exec-Fehlermeldung nennt ihn jetzt (Zeitüberschreitung, Schließen mit Code und Grund; `332ba425`).
+- `crates-task` 46207202336 (`ee607cdc`) und 46212853560 (`ca4430c7`) grün, beide einschließlich des Windows-Jobs.
+  Release v0.5.210 am 2026-11-29: Lauf 46218319068 (`ca4430c7`, Release-Commit `8c250807`) erfolgreich,
+  `release-check.sh` bestätigt die 28 Assets, Manifest, Signatur und `latest/download/version.txt` = 0.5.210.
