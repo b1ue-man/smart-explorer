@@ -1,0 +1,197 @@
+# Batch 2026-11-29: Namen ersetzen, pfadgenaue Sperre, se-Server beim Agentenstart
+
+Stand 2026-11-29. Folgt auf Release v0.5.211 (Plan `docs/plaene/2026-11-28-ersetzen-masken-shell/plan.md`).
+
+## A — Auftrag (Wortlaut des Nutzers)
+
+- N1: „ich will dass auch ersetzungen von dateinamen und ordnernamen möglich sind. um die reihenvolge sinnvoll zu
+  halten, dateiinhalt erst, speichern sicher stellen, neu laden, namen der ordner und dateien, speichern und neu laden
+  zum prüfen.“
+- S1: „auch wenn ein unterordner ist wird der lockdown angewendet. NUR auf filezugriffe IN den ordnern darf er
+  angewendet werden.“ (dazu die Fehlermeldung des Hooks für `mcp__arbeitsweise__skill_message`)
+- S2: „ich will keinen hook der nach bestimmten commands sucht, ich will sicheren file zugriffserkennung egal über
+  welchen weg und command des agenten“
+- S3: „die maske soll auch ordnerpfade sperren oder freigeben können. also entweder, standard freigegeben, sperrung
+  per ordner (oder regex match) oder anders herum, standard gesperrt, freigabe via pfad (oder regex pfad match)“
+- M1: „der se server ist nicht erreichbar für den agenten. der hat zu laufen wenn der agent startet.“
+- M2: „se mcp gibt mir das, mehr nicht. TEST DEINEN SCHEISS MANN!“ (Ausgabe: „se mcp: one-time migration through
+  installed se; …“)
+- P1: „1. agy wird den server auch nutzen, 2. das sollte providerunabhängig funzen.“
+- K1: „es muss einen weg geben wie er an die platzhalter namen kommen kann und diese für suchen nutzen kann. der
+  scheint aktuell zu fehlen, shell befehle scheinen das aktuell nicht in beide richtungen richtig um zu wandeln oder er
+  weiß nicht wie er den platzhalter eintippen muss dass es erkannt wird.“
+
+- K2: „das hab ich nie gesagt dass er solche unverändert lassen soll. es kann ja auch sein dass er sie entfernen soll,
+  anonymisieren. und scheinbar gibt es noch wege wie er an den inhalt der platzhalter kommt. also was sie sein sollen.“
+
+## B — Bestand und Befund
+
+### M1/M2: se-Server in der Claude-Desktop-App nicht erreichbar (belegt am 2026-11-29)
+
+- Die Desktop-App startet ihr eigenes Claude Code (2.1.330, `--setting-sources=user,project,local`); Plugin und
+  `.mcp.json` sind dieselben wie in der CLI (`claude mcp list` beider Programme: `plugin:smart-explorer:se` verbunden).
+- Eine Sitzung um 17:31:14 UTC meldete für `plugin:smart-explorer:se` `CONNECTION_CLOSED` nach etwa 10 s. Claude Code
+  merkt sich den Fehlschlag eines stdio-Plugin-Servers 15 Minuten lang (`~/.claude/mcp-needs-auth-cache.json`) und
+  überspringt den Server in jeder neuen Sitzung („Skipping connection (recent failure cached; retries automatically
+  in 15 min, or edit the plugin config to retry now)“, Text im Programm 2.1.332). Bei aktiver Sperre blieb dem Agenten
+  dann kein Werkzeug.
+- Ursache: Der Launcher wartete fest 10 s auf die Bestätigung der Laufzeit (`mcp_launcher/os/windows/spawn.rs`,
+  Linux `linux_os/spawn.rs`: Lesetimeout 10 s) und beendete sie danach. Zur gleichen Zeit liefen viele Sitzungen
+  und Agenten; Windows meldete um 18:34 Ortszeit einen Hänger der Claude-App.
+- `se mcp` von Hand zeigt nach der Startzeile nichts weiter: der Server wartet auf JSON-RPC von stdin. Die Zeile
+  „one-time migration …“ sagte das nicht.
+- agy (Antigravity) startet `se-mcp-launcher.exe` über seinen Sprachserver und bleibt über Updates verbunden
+  (Relay, Generation 23 beobachtet).
+
+### S1–S3: Sperre
+
+- Heute (`cli/src/cli/hook_policy.rs`): bei aktiver Sperre jedes native Datei-, Shell-, Notebook- und LSP-Werkzeug,
+  jedes fremde MCP-Werkzeug außer erlaubten Servern und jedes unbekannte Werkzeug abgelehnt, unabhängig vom Pfad.
+- Schutzpfade: `ListDoc.scopes` (`engine/src/masks/core/doc.rs`), nur Pfade, kein Modus, keine Regex. Der Hook kennt
+  sie nicht (er liest nur `state.json` ohne Schlüssel: Generationen und `lockdown`).
+- Agenten laufen mit den Rechten des Nutzers. Sicher unabhängig von Weg und Befehl (S2) und für jeden Anbieter (P1;
+  agy hat keine Hooks) kann nur das Betriebssystem den Zugriff auf die Ordner verhindern. Entscheidung dazu: Teil D5
+  (offen beim Nutzer, Frage vom 2026-11-29).
+
+### N1: Ersetzen
+
+- `storage/src/vfs/os/shared/content_replace.rs` (Ablauf), `content_replace_write.rs` (eine Datei: Stufe neben dem
+  Ziel, `StageDurability::Now`, `promote_staged`), Journal `replace_journal*.rs`, Rückgängig
+  `replace_journal_undo.rs`; Ersetzung `storage/src/agent_proto/os/shared/content_replace.rs` (`ReplaceProgram`).
+- Oberflächen laut `docs/oberflaechen/dateisuche.md`: CLI `se replace`, MCP `replace`, Desktop-Dialog „In Dateien
+  suchen“ / Ergebnis / Verlauf, Android `ContentSearchPage.kt` mit Brücke `search.content.replace.*`.
+
+### K1: Platzhalter suchen (belegt am 2026-11-29)
+
+- Ein Agent sollte alle Stellen der Einträge „ToRemove1“/„ToRemove2“ finden und suchte einzelne Platzhalter
+  (`⟦ToRemove1-1.8⟧`, `⟦ToRemove2-2.10⟧`); jeder steht für genau einen gefundenen Wert oder eine Variante
+  (`cli/src/cli/mcp/mask_layer.rs`: jeder Platzhalter wird zu seinem Wert, ein unbekannter lehnt den Aufruf ab).
+  Andere Nummern blieben unerfasst; der Agent meldete: „Platzhaltervarianten außerhalb der sechs Muster … nicht
+  erfasst. Die Maskenliste wurde nicht eingesehen“.
+- `masks` `list` nennt Listen und Einträge ohne Werte, aber nicht die vergebenen Platzhalter; einen Platzhalter für
+  „jeden Wert eines Eintrags“ gibt es nicht.
+
+### K2: Rückschluss auf den Inhalt von Platzhaltern (belegt am 2026-11-29, Protokolle eines Agenten im Projekt des Nutzers)
+
+- Eine unscharfe Variante maskierte ein Schlüsselwort an fester Stelle: `⟦…-1.10⟧ override void Dispose(bool
+  disposing)`; dort steht im Standardmuster immer dasselbe Wort, also ist die Variante bekannt und der Wert ihr ähnlich.
+  Ein Umsetzungsagent meldete die Zeile als „maskierten Modifikator“.
+- Treffer mitten in Bezeichnern lassen den Rest des Bezeichners stehen (`Broken⟦…⟧eEventArgs.cs`,
+  `I⟦…⟧ing⟦…⟧.cs`); die Bruchstücke ergeben den Wert.
+- Server-Anleitung und Skill sagen „Use them unchanged in inputs“; der Nutzer will, dass der Agent Platzhalter auch
+  entfernen oder ersetzen (anonymisieren) kann.
+
+## C — Entscheidungen
+
+- C1 (M1): Der Launcher wartet auf die Bestätigung, solange die Laufzeit lebt; ihr Ende meldet er wie bisher. Kein
+  fester Zeitwert (Regel „keine willkürlichen Grenzen“); eine hängende Laufzeit beendet der Verbindungs-Timeout des
+  Agenten-Hosts. Umgesetzt.
+- C2 (M2): `se mcp` nennt den Launcher, sagt, dass der Server von Hand still auf einen Agenten wartet, und wie er
+  endet. Umgesetzt.
+- C3 (N1): Namen werden nach den Inhalten ersetzt, Kinder vor Eltern (tiefste Pfade zuerst), damit kein Pfad eines
+  noch offenen Eintrags ungültig wird; jede Umbenennung über `Backend::rename_no_replace` (überschreibt nie), danach
+  Prüfung durch erneutes Lesen (neuer Pfad vorhanden, alter weg). Referenz: PowerToys PowerRename (Optionen Dateien,
+  Ordner, Unterordner; Konflikte werden übersprungen statt überschrieben).
+- C4 (S3): Je Liste ein Modus: `freigegeben` (Standard, Regeln sperren) oder `gesperrt` (alles gesperrt, Regeln geben
+  frei). Regeln sind Pfade (wie bisher, ganzer Unterbaum) oder reguläre Ausdrücke auf den Pfad.
+- C5 (S1 vorläufig): Der Hook entscheidet nach den Pfaden der Werkzeugeingaben gegen die Regeln aus `state.json`;
+  Werkzeuge ohne gesperrten Pfad laufen. Shell-Werkzeuge bleiben bei aktiver Sperre ganz gesperrt, bis D5 steht: eine
+  Shell kann jede Datei öffnen, ohne sie im Befehl zu nennen, und eine Befehlssuche lehnt der Nutzer ab (S2).
+
+## D — Arbeitsplan
+
+### D1 Launcher und `se mcp` (erledigt)
+
+`engine/src/mcp_launcher/os/windows/spawn.rs`, `linux_os/spawn.rs`, `os/shared/launcher.rs`.
+
+### D2 Namen ersetzen (Kern, CLI, MCP, Desktop, Android)
+
+Vertrag (Kern `storage`):
+
+- `ReplaceRequest.targets: ReplaceTargets { content: bool, file_names: bool, folder_names: bool }`,
+  `Default` = nur Inhalt (bestehende Aufrufer bleiben gleich).
+- Reihenfolge eines Laufs: (1) Inhalt wie bisher; jede geschriebene Datei wird nach `promote_staged` neu gelesen und
+  mit dem geschriebenen Inhalt verglichen; Abweichung: Grund `ReplaceSkip::VerifyFailed`, der Eintrag bleibt im
+  Journal. (2) Namen: der Baum wird mit denselben Filtern wie die Suche gelesen (Unterordner, versteckte Ordner,
+  Notepad++-Filter für Dateinamen, Ordnerpfad-Regex, Ignorierdateien), Dateien ohne Inhaltsprüfung (auch binär);
+  der Wurzelordner selbst wird nie umbenannt. Neuer Name über `ReplaceProgram::rename(name)` (dieselbe Suche und
+  Ersetzungssyntax wie im Inhalt, UTF-8, ohne Zeilen). (3) Umbenennen tiefste zuerst. (4) Prüfung: der Elternordner
+  wird neu gelistet; der neue Name muss da sein, der alte weg.
+- Neue Gründe in `ReplaceSkip`: `NameInvalid(String)` (leer, `.`/`..`, `/`, `\`, NUL, unter Windows-Zielen
+  `<>:"|?*`, Steuerzeichen, endet mit Punkt oder Leerzeichen, reservierte Gerätenamen), `NameExists`,
+  `NameCollision` (zwei Einträge desselben Ordners bekämen denselben Namen), `RenameUnsupported` (Backend ohne
+  `rename_no_replace`), `RenameFailed(String)`, `VerifyFailed`.
+- Neues Ereignis `ReplaceEvent::Renamed { rel_before, rel_after, folder: bool, replacements }` (bei `dry_run`: würde).
+- `ReplaceSummary` zusätzlich `names_changed`.
+- Journal: Umbenennungen werden je Lauf mit `rel_before`, `rel_after`, `folder` vermerkt, bevor sie geschehen
+  (ausstehend → angewandt). Rückgängig macht zuerst die Umbenennungen in umgekehrter Reihenfolge rückgängig (nur wenn
+  der neue Pfad noch da und der alte frei ist), dann die Inhalte.
+- Nur mit `ReplaceSelection::All`; mit `Files`/`Hits` gilt nur der Inhalt.
+
+Oberflächen: CLI `se replace --names files|folders|both` (Standard keine), `--json` mit `renamed`; MCP `replace`
+Felder `file_names`, `folder_names`, Strom `renames`, Ergebnis `names_changed`; Desktop: zwei Schalter „Dateinamen“,
+„Ordnernamen“ im Dialog, Vorschau und Ergebnis zeigen Umbenennungen; Android: dieselben Schalter, Brücke
+`fileNames`/`folderNames`, Ergebniskarte zählt Umbenennungen.
+
+### D3 Sperr- und Freigaberegeln der Maskenlisten (S3)
+
+- `ListDoc.scope_mode: ScopeMode { Allow, Deny }` (`serde(default)` = `Allow`), `ListDoc.scope_patterns:
+  Vec<String>` (Regex, `serde(default)`); `scopes` bleiben die Pfadregeln.
+- Gesperrt ist ein Pfad, wenn eine aktive Liste ihn sperrt: `Allow`: eine Regel trifft ihn oder einen seiner
+  Ordner; `Deny`: keine Regel trifft ihn oder einen seiner Ordner.
+- Regex: `regex`-Kiste, geprüft gegen den absoluten Pfad jedes Ordners von der Wurzel bis zum Ziel und gegen das
+  Ziel selbst, Trenner `/` (Windows `C:/…`), unter Windows ohne Unterschied von Groß/Klein.
+- Sperre an: eine aktive Liste im Modus `Deny` oder mit einer Regel.
+- `state.json` trägt die Regeln der aktiven Listen ohne Werte (`lists: [{mode, paths, patterns}]`) für den Hook.
+- Rechte: stärkend (ohne Bestätigung) sind Regel hinzufügen in `Allow`, Wechsel `Allow`→`Deny`, Regel entfernen in
+  `Deny`; schwächend (Systemdialog) das Gegenteil.
+- Oberflächen: `se masks scope add|remove <Liste> <Ziel> [--regex]`, `se masks mode <Liste> allow|deny`; MCP
+  `masks` `add_path` mit `regex`, `set_mode` (nur stärkend); Desktop-Seite „Maskenlisten“: Modus je Liste,
+  Regeln mit Art Pfad/Regex.
+- Verwaltete Claude-Einstellungen: `Read`/`Edit`-Ablehnungen nur für Pfadregeln im Modus `Allow` (Regex und `Deny`
+  sind dort nicht ausdrückbar; der Hook entscheidet).
+
+### D4 Hook nach Pfaden (S1 vorläufig, C5)
+
+- Dateiwerkzeuge: Pfad aus den Feldern (`file_path`, `notebook_path`, `path`, Glob `pattern`), relativ zu `cwd`
+  aufgelöst, Verknüpfungen aufgelöst, unter Windows ohne Groß/Klein; abgelehnt, wenn der Pfad gesperrt ist oder
+  (Glob, Grep, LS) unter ihm ein gesperrter Ordner liegt. Codex `apply_patch`: Pfade aus den Kopfzeilen des Patches.
+- Immer gesperrt bei aktiver Sperre: App-Daten von se (lesen und schreiben), Installationsordner von se (schreiben).
+- Shell-Werkzeuge: gesperrt (C5). Fremde MCP-Werkzeuge und alle übrigen: erlaubt, außer ein Textargument ist ein
+  gesperrter lokaler Pfad.
+- Zustand unbekannt: wie bisher alles außer se gesperrt.
+
+### D5 Sicherer Schutz durch das Betriebssystem (S2, P1)
+
+Offen: Entscheidung des Nutzers zwischen eigenem lokalem Konto für Agenten und Sandbox je Betriebssystem
+(Frage 2026-11-29). Bis dahin gilt D4.
+
+### D7 Platzhalter erfahren und nach Einträgen suchen (K1)
+
+- `masks` `list`: je Eintrag Bezeichnung und die bisher vergebenen Platzhalter (`⟦Bezeichnung-N⟧`, Zahl der
+  Varianten), nie Werte.
+- `⟦Bezeichnung⟧` ohne Nummer in `grep`, `search`, `replace` (Muster) steht für jeden Wert und jede Variante der
+  Einträge mit dieser Bezeichnung: gesucht wird mit dem Abgleich der Maskierung (wörtlich, Regex, unscharf, alle
+  Kodierungen), auch in Datei- und Ordnernamen; Treffer erscheinen maskiert. In anderen Eingaben bleibt ein
+  Platzhalter ohne Nummer abgelehnt (er hat keinen einzelnen Wert).
+- Server-Anleitung und Skill nennen Schreibweise (`⟦` U+27E6, `⟧` U+27E7), die Liste und die Suche nach Einträgen.
+
+### D8 Kein Rückschluss aus der Umgebung eines Platzhalters (K2)
+
+- Liegt ein Treffer in einem längeren Wort oder Bezeichner (Buchstaben, Ziffern, `_`), wird das ganze Wort
+  maskiert; das Wort ist dann eine Variante des Werts (`⟦Bezeichnung-N.V⟧`) und wird beim Zurückführen genau so
+  geschrieben.
+- Eine unscharfe Variante, die nur durch die Toleranz trifft, gilt nicht, wenn sie ein gewöhnliches Wort ist, das
+  keinen Wert der Liste enthält: Schlüsselwörter der gängigen Programmiersprachen und eine Wortliste je Sprache
+  (Deutsch, Englisch), außer der Nutzer hat genau dieses Wort als Wert eingetragen.
+
+### D9 Anleitung: Platzhalter behalten, entfernen oder ersetzen (K2)
+
+- Server-Anleitung (`cli/src/cli/mcp/catalog.rs`) und Skill (`cli/src/cli/plugin/assets/SKILL.md`): ein Platzhalter
+  steht für seinen Wert; wer ihn stehen lässt, schreibt den Wert, wer ihn löscht oder durch anderen Text ersetzt,
+  entfernt oder anonymisiert den Wert; Schreibweise `⟦` U+27E6 und `⟧` U+27E7; die Liste der Platzhalter und die
+  Suche nach Einträgen (D7).
+
+### D6 Prüfung und Auslieferung
+
+`crates-task` (Teil suite) und `ai-plugin-task` auf dem Kandidaten, dann ein Release.
