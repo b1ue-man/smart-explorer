@@ -27,20 +27,21 @@ root's folder; elevation asks the user. `exec` runs on a named SSH remote or \
 Share peer, not ssh or `se exec`. Windows peers use PowerShell: pwsh 7 if \
 installed, else 5.1, which has no && or || (write `a; if ($?) { b }`). \
 Linux/Android peers and SSH remotes use the login shell; exec's `shell` \
-(powershell, cmd, sh) overrides it, `argv` runs a program without a shell. \
-Long work returns a job_id (job_status, job_input, job_cancel).
+(powershell, cmd, sh) overrides it, `argv` runs a program without a shell; \
+`sessions` lists persistent shells. Long work returns a job_id (job_status, \
+job_input, job_cancel).
 
 Mask lists: outputs show protected values as placeholders, random \
-⟦#3f9a1c07⟧ (new per output, valid 1 h in this session) or fixed ⟦Name-1⟧ (⟦ \
-U+27E6, ⟧ U+27E7); a literal ⟦ is ⟦⟦. An input placeholder stands for its \
+⟦#3f9a1c07⟧ (new per output, valid 1 h) or fixed ⟦Name-1⟧ (⟦ U+27E6, ⟧ \
+U+27E7); a literal ⟦ is ⟦⟦. An input placeholder stands for its \
 value: keep it and se restores the real values; delete or replace it to \
 remove or anonymise it. `masks` list names mask words, never shows values; \
 ⟦Name⟧ as whole grep/search pattern finds every value. While a list guards a \
 folder, use only se tools.
 
 Targets: absolute local paths, `@label:/path`, saved endpoints, `share://…`, \
-`gdrive:///…`, `vault://…`. `root` sets a working root, kept open: paths may \
-then be relative (`..` never leaves it); `shell` and `exec` without target \
+`gdrive:///…`, `vault://…`. `root` sets a working root: paths may then be \
+relative (`..` never leaves it); `shell` and `exec` without target \
 run there. `replace` changes `grep` hits (`dry_run` previews), `apply_patch` \
 edits files; `read` takes `line`/`lines`; Never ask for passwords in chat. \
 Change Share trust (access requests, connection rights: `share grants \

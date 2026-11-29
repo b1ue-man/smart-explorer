@@ -78,7 +78,7 @@ fn masks_lock_task_paths_read_outside_allowed_inside_refused() {
     );
     let decision = claude("Read", json!({"file_path": "/p/a.txt"}));
     let reason = refused(&decision);
-    assert!(reason.contains("/p"), "{reason}");
+    assert!(reason.replace('\\', "/").contains("/p/a.txt"), "{reason}");
     assert!(
         reason.contains("mcp__plugin_smart-explorer_se__read"),
         "{reason}"

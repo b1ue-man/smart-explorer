@@ -92,13 +92,16 @@ pub(super) fn is_rooted(path: &Path) -> bool {
 
 /// The checked forms of `path`: lexical (`~` expanded, joined to `cwd`,
 /// `.`/`..` removed) and, when it differs, with links resolved as far as the
-/// path exists. `None` for a relative path without `cwd`.
+/// path exists. `None` for a relative path without `cwd`; a Windows path
+/// from the root without a drive (`\dir\x`) and without `cwd` is compared
+/// as it is.
 pub(super) fn locate(path: &Path, cwd: Option<&Path>) -> Option<Vec<PathBuf>> {
     let path = expand_home(path);
-    let joined = if path.is_absolute() {
-        path
-    } else {
-        cwd?.join(path)
+    let joined = match cwd {
+        _ if path.is_absolute() => path,
+        Some(cwd) => cwd.join(path),
+        None if path.has_root() => path,
+        None => return None,
     };
     let lexical = normalize(&joined);
     let mut located = vec![lexical];
