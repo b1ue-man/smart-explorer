@@ -139,13 +139,18 @@ fn speed_task_drive_write_back_publishes_newest_content() -> io::Result<()> {
     let directory = FixtureDirectory::new();
     let backend = OptimizationBackend::new();
     let engine = engine(&directory, &backend);
+    // The upload of "first" pauses after it read the spool; the longer
+    // "second" lands meanwhile and the paused copy must not take its tail.
+    let paused = backend.gate_write(".se-mount-");
     save(&engine, "/doc.txt", OpenDisposition::CreateNew, b"first");
+    paused.wait();
     save(
         &engine,
         "/doc.txt",
         OpenDisposition::TruncateExisting,
         b"second",
     );
+    paused.release();
     engine.finish_write_back();
     assert_eq!(backend.bytes("/doc.txt"), b"second");
     assert!(engine.dirty_entries()?.is_empty());

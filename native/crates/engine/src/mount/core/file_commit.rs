@@ -2,7 +2,7 @@ use super::engine::{baseline_from_meta, lock, Entry, EntryState, MountEngine};
 use super::types::{Baseline, EntryCondition, FlushOutcome, MountConflict};
 use crate::vfs::unique_staging_path;
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     sync::Arc,
 };
 
@@ -112,7 +112,11 @@ impl MountEngine {
         // A background upload releases the entry lock for the data copy.
         let held = (!unlocked_copy).then_some(state);
         let upload = (|| {
-            super::bulk_copy::copy(&mut source, &mut *destination)?;
+            // At most the measured length: without the lock the program may
+            // write a longer version meanwhile, and a stage larger than
+            // `spool_len` would no longer count as this flush's own one and
+            // stay next to the user's file.
+            super::bulk_copy::copy(&mut (&mut source).take(spool_len), &mut *destination)?;
             destination.flush()?;
             drop(destination);
             Ok(())

@@ -15,6 +15,8 @@ struct Node {
     bytes: Vec<u8>,
 }
 
+/// Pauses one backend call: `stat` of exactly `path`, or the first write of
+/// a writer whose path contains `path`.
 struct StatGate {
     path: String,
     skip: usize,
@@ -37,6 +39,7 @@ struct Inner {
     share_device: AtomicBool,
     read_override: Mutex<Option<Vec<u8>>>,
     stat_gate: Mutex<Option<StatGate>>,
+    write_gate: Mutex<Option<StatGate>>,
     fail_upload: AtomicBool,
     lose_promotion: Mutex<Option<Vec<u8>>>,
 }
@@ -57,6 +60,7 @@ impl OptimizationBackend {
             share_device: AtomicBool::new(false),
             read_override: Mutex::new(None),
             stat_gate: Mutex::new(None),
+            write_gate: Mutex::new(None),
             fail_upload: AtomicBool::new(false),
             lose_promotion: Mutex::new(None),
         })));
@@ -172,6 +176,17 @@ impl OptimizationBackend {
         FixtureGate { entered, release: Some(release) }
     }
 
+    /// Pauses the first write of the next writer whose path contains
+    /// `fragment` before its bytes land. No backend lock is held, so the
+    /// mount can change the file meanwhile.
+    pub fn gate_write(&self, fragment: &str) -> FixtureGate {
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let gate = StatGate { path: fragment.into(), skip: 0, entered: entered_tx, release: release_rx };
+        assert!(self.0.write_gate.lock().unwrap().replace(gate).is_none());
+        FixtureGate { entered, release: Some(release) }
+    }
+
     fn lookup(&self, path: &str) -> io::Result<Arc<Mutex<Node>>> {
         validate(path)?;
         self.0.nodes.lock().unwrap().get(path).cloned().ok_or_else(missing)
@@ -195,7 +210,7 @@ impl OptimizationBackend {
             nodes.insert(path.into(), Arc::clone(&node));
             node
         };
-        Ok(Box::new(FixtureWriter { inner: Arc::clone(&self.0), node }))
+        Ok(Box::new(FixtureWriter { inner: Arc::clone(&self.0), node, path: path.into() }))
     }
 
     fn move_node(&self, source: &str, destination: &str, replace: bool) -> io::Result<()> {
@@ -348,10 +363,22 @@ impl Read for FixtureReader {
     }
 }
 
-struct FixtureWriter { inner: Arc<Inner>, node: Arc<Mutex<Node>> }
+struct FixtureWriter { inner: Arc<Inner>, node: Arc<Mutex<Node>>, path: String }
 impl Write for FixtureWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.flush()?;
+        let gate = {
+            let mut pending = self.inner.write_gate.lock().unwrap();
+            match pending.as_ref() {
+                Some(gate) if self.path.contains(&gate.path) => pending.take(),
+                _ => None,
+            }
+        };
+        if let Some(gate) = gate {
+            gate.entered.send(()).map_err(|_| io::Error::other("fixture gate owner disappeared"))?;
+            gate.release.recv_timeout(Duration::from_secs(15))
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "fixture write gate expired"))?;
+        }
         let mut node = self.node.lock().unwrap();
         node.bytes.extend_from_slice(bytes);
         node.modified = self.inner.clock.fetch_add(1, Ordering::SeqCst);
