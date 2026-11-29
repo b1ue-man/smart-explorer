@@ -1,11 +1,12 @@
-//! Decision of one agent host tool call while the agent lockdown of the mask
-//! lists is on (plan 2026-11-28 S1, docs/refs/agenten-sperre-elevation-2026-11-28.md
-//! §1.2, §2.2): the se tools and tools without file or process access stay,
-//! every native file, shell, notebook and LSP tool, the output of background
-//! shells and every foreign MCP tool except the servers the user allowed are
-//! refused, web fetches to loopback, private addresses and `file:` as well.
-//! Unknown tools are refused (fail-closed), so a new host tool never slips
-//! through.
+//! Decisions of one agent host tool call shared by both lockdown states
+//! (plan 2026-11-28 S1, plan 2026-11-29 D4, docs/refs/agenten-sperre-elevation-2026-11-28.md
+//! §1.2, §2.2). While the mask state is known (`hook_paths.rs`) only file
+//! accesses in protected folders are refused, and shells as a whole; while it
+//! cannot be read (`decide_full`) the se tools and tools without file or
+//! process access stay, every native file, shell, notebook and LSP tool, the
+//! output of background shells and every foreign MCP tool except the servers
+//! the user allowed are refused, web fetches to loopback, private addresses and
+//! `file:` in both states. Unknown tools are refused there (fail-closed).
 use serde_json::Value;
 
 /// The agent host whose hook input is decided.
@@ -78,8 +79,38 @@ const CODEX_SAFE: [&str; 8] = [
     "request_user_input",
 ];
 
+/// Shell tools of both hosts and their background output: a shell can open
+/// any file without naming it, so they stay refused while the lockdown is on
+/// (plan 2026-11-29 C5).
+const SHELL_TOOLS: [&str; 10] = [
+    "Bash",
+    "PowerShell",
+    "Monitor",
+    "BashOutput",
+    "TaskOutput",
+    "shell",
+    "exec_command",
+    "local_shell",
+    "unified_exec",
+    "write_stdin",
+];
+
+/// Whether `tool` of `host` has no file or process access.
+pub(super) fn is_safe(host: HookHost, tool: &str) -> bool {
+    let safe: &[&str] = match host {
+        HookHost::Claude => &CLAUDE_SAFE,
+        HookHost::Codex => &CODEX_SAFE,
+    };
+    safe.contains(&tool)
+}
+
+/// Whether `tool` runs or reads a shell.
+pub(super) fn is_shell(tool: &str) -> bool {
+    SHELL_TOOLS.contains(&tool)
+}
+
 /// The se tool an agent uses instead of a refused native tool.
-fn instead(host: HookHost, tool: &str) -> String {
+pub(super) fn instead(host: HookHost, tool: &str) -> String {
     let se = |name: &str| match host {
         HookHost::Claude => format!("{CLAUDE_SE_PREFIX}{name}"),
         HookHost::Codex => format!("{CODEX_SE_PREFIX}{name}"),
@@ -92,7 +123,8 @@ fn instead(host: HookHost, tool: &str) -> String {
         "Glob" | "LS" => &["search", "list"],
         "Grep" => &["grep"],
         "LSP" => &["grep", "read"],
-        "Bash" | "PowerShell" | "Monitor" | "exec_command" | "shell" => &["shell"],
+        "Bash" | "PowerShell" | "Monitor" | "exec_command" | "shell" | "local_shell"
+        | "unified_exec" | "write_stdin" => &["shell"],
         "BashOutput" | "TaskOutput" => &["job_status"],
         _ => &["list", "read", "grep", "edit", "shell"],
     };
@@ -110,38 +142,50 @@ fn lockdown_reason(host: HookHost, tool: &str) -> String {
     )
 }
 
-/// Decides one `PreToolUse` input of `host` while the lockdown is on.
-/// `allowed_servers` are the foreign MCP servers the user allowed (names as
-/// configured in the host).
-pub(super) fn decide_tool(host: HookHost, input: &Value, allowed_servers: &[String]) -> Decision {
+/// Refusal of a shell tool while the mask rules are known.
+pub(super) fn shell_reason(host: HookHost, tool: &str) -> String {
+    format!(
+        "Smart Explorer agent lockdown: a mask list protects folders on this device, and a shell can open any file without naming it in the command, so `{tool}` is blocked while the lockdown is on. Use the Smart Explorer tools instead ({}); the Smart Explorer `shell` tool masks protected values in its output.",
+        instead(host, tool)
+    )
+}
+
+/// `WebFetch`: only public web addresses (`hook_web.rs`).
+pub(super) fn web_fetch(tool_input: &Value) -> Decision {
+    match tool_input.get("url").and_then(Value::as_str) {
+        Some(url) => match super::hook_web::check_url(url) {
+            Ok(()) => Decision::Allow,
+            Err(why) => Decision::Deny(format!(
+                "Smart Explorer agent lockdown: WebFetch of `{url}` is blocked ({why}); only public web addresses may be fetched while a mask list protects folders."
+            )),
+        },
+        None => Decision::Deny("Smart Explorer agent lockdown: WebFetch without `url` is blocked.".into()),
+    }
+}
+
+/// Decides one `PreToolUse` input of `host` while the mask state cannot be
+/// read (full lockdown, fail-closed). `allowed_servers` are the foreign MCP
+/// servers the user allowed (names as configured in the host).
+pub(super) fn decide_full(host: HookHost, input: &Value, allowed_servers: &[String]) -> Decision {
     let Some(tool) = input.get("tool_name").and_then(Value::as_str) else {
         return Decision::Deny(
             "Smart Explorer agent lockdown: the tool call names no tool; it is blocked.".into(),
         );
     };
     let tool_input = input.get("tool_input").unwrap_or(&Value::Null);
-    if let Some(rest) = tool.strip_prefix("mcp__") {
-        return decide_mcp(host, tool, rest, input, allowed_servers);
+    if tool.starts_with("mcp__") {
+        return decide_mcp(host, tool, input, allowed_servers);
     }
-    let safe: &[&str] = match host {
-        HookHost::Claude => &CLAUDE_SAFE,
-        HookHost::Codex => &CODEX_SAFE,
-    };
-    if safe.contains(&tool) {
+    if is_safe(host, tool) {
         return Decision::Allow;
     }
     match tool {
-        "WebFetch" => match tool_input.get("url").and_then(Value::as_str) {
-            Some(url) => match super::hook_web::check_url(url) {
-                Ok(()) => Decision::Allow,
-                Err(why) => Decision::Deny(format!(
-                    "Smart Explorer agent lockdown: WebFetch of `{url}` is blocked ({why}); only public web addresses may be fetched while a mask list protects folders."
-                )),
-            },
-            None => Decision::Deny("Smart Explorer agent lockdown: WebFetch without `url` is blocked.".into()),
-        },
-        "ListMcpResourcesTool" | "ReadMcpResourceTool" | "list_mcp_resources"
-        | "list_mcp_resource_templates" | "read_mcp_resource" => {
+        "WebFetch" => web_fetch(tool_input),
+        "ListMcpResourcesTool"
+        | "ReadMcpResourceTool"
+        | "list_mcp_resources"
+        | "list_mcp_resource_templates"
+        | "read_mcp_resource" => {
             let server = tool_input.get("server").and_then(Value::as_str);
             match server {
                 Some(server) if is_se_server(server) || server_allowed(server, allowed_servers) => {
@@ -157,13 +201,25 @@ pub(super) fn decide_tool(host: HookHost, input: &Value, allowed_servers: &[Stri
     }
 }
 
-fn decide_mcp(
+fn decide_mcp(host: HookHost, tool: &str, input: &Value, allowed_servers: &[String]) -> Decision {
+    if mcp_trusted(host, tool, input, allowed_servers) {
+        return Decision::Allow;
+    }
+    Decision::Deny(format!(
+        "Smart Explorer agent lockdown: the MCP tool `{tool}` of another server is blocked while the mask list state cannot be read; the user can allow a server with `se masks servers allow <name>`. Use the Smart Explorer tools instead ({}).",
+        instead(host, tool)
+    ))
+}
+
+/// Whether the MCP tool `tool` is an se tool or one of a server the user
+/// allowed.
+pub(super) fn mcp_trusted(
     host: HookHost,
     tool: &str,
-    rest: &str,
     input: &Value,
     allowed_servers: &[String],
-) -> Decision {
+) -> bool {
+    let rest = tool.strip_prefix("mcp__").unwrap_or(tool);
     let source = input
         .get("mcp_server")
         .and_then(|server| server.get("source"))
@@ -177,7 +233,7 @@ fn decide_mcp(
         HookHost::Codex => tool.starts_with(CODEX_SE_PREFIX),
     };
     if own {
-        return Decision::Allow;
+        return true;
     }
     let server = input
         .get("mcp_server")
@@ -187,15 +243,8 @@ fn decide_mcp(
         .split_once("__")
         .map(|(server, _)| server)
         .unwrap_or(rest);
-    if server.is_some_and(|name| server_allowed(name, allowed_servers))
+    server.is_some_and(|name| server_allowed(name, allowed_servers))
         || server_allowed(by_name, allowed_servers)
-    {
-        return Decision::Allow;
-    }
-    Decision::Deny(format!(
-        "Smart Explorer agent lockdown: the MCP tool `{tool}` of another server is blocked while a mask list protects folders; the user can allow a server with `se masks servers allow <name>`. Use the Smart Explorer tools instead ({}).",
-        instead(host, tool)
-    ))
 }
 
 fn is_se_server(name: &str) -> bool {

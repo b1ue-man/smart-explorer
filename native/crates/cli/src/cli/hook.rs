@@ -1,10 +1,12 @@
 //! `se hook <claude|codex>`: the `PreToolUse` (and Claude Code
 //! `PreSkillShellCommand`) hook of the agent hosts. It decides one tool call
 //! from stdin within milliseconds: while no active mask list has a protected
-//! folder it prints nothing (the host's own permission flow continues);
-//! otherwise, or while the mask state cannot be read, it refuses every tool
-//! except the se tools and tools without file or process access
-//! (`hook_policy.rs`). Output formats: Claude Code and Codex read
+//! folder it prints nothing (the host's own permission flow continues); while
+//! the rules are known it refuses only file accesses in protected folders,
+//! shells as a whole and access to the se app data and installation
+//! (`hook_paths.rs`); while the mask state cannot be read it refuses every
+//! tool except the se tools and tools without file or process access
+//! (`hook_policy::decide_full`). Output formats: Claude Code and Codex read
 //! `hookSpecificOutput.permissionDecision = "deny"` with a non-empty reason
 //! (docs/refs/agenten-sperre-elevation-2026-11-28.md §1.3, §2.1); exit 2 with
 //! the reason on stderr is the fallback when stdout cannot be written.
@@ -19,6 +21,11 @@ pub(super) mod hook_managed;
 #[cfg(test)]
 #[path = "hook_managed_tests.rs"]
 mod hook_managed_tests;
+#[path = "hook_paths.rs"]
+mod hook_paths;
+#[cfg(test)]
+#[path = "hook_paths_tests.rs"]
+mod hook_paths_tests;
 #[path = "hook_policy.rs"]
 mod hook_policy;
 #[path = "hook_servers.rs"]
@@ -44,10 +51,11 @@ pub(super) struct HookArgs {
 }
 
 /// Lockdown as the hook sees it (from `crate::masks`, no key needed).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Lockdown {
+enum Lockdown<'a> {
     Off,
-    On,
+    /// Rules known: refuse only accesses to protected areas.
+    Rules(hook_paths::Areas<'a>),
+    /// State unreadable: refuse every tool except se's (fail-closed).
     Unknown,
 }
 
@@ -57,13 +65,18 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
         .lock()
         .take(MAX_INPUT + 1)
         .read_to_end(&mut input);
-    let lockdown = current_lockdown();
-    let decision = if lockdown == Lockdown::Off {
+    let state = crate::masks::lock_state();
+    let lockdown = match &state {
+        crate::masks::LockState::Off => Lockdown::Off,
+        crate::masks::LockState::Rules(rules) => Lockdown::Rules(hook_paths::Areas::current(rules)),
+        crate::masks::LockState::Unknown => Lockdown::Unknown,
+    };
+    let decision = if matches!(lockdown, Lockdown::Off) {
         Decision::Allow
     } else {
         match read {
             Ok(_) if input.len() as u64 <= MAX_INPUT => {
-                decide_bytes(args.host, lockdown, &input, &allowed_servers())
+                decide_bytes(args.host, &lockdown, &input, &allowed_servers())
             }
             Ok(_) => Decision::Deny(
                 "Smart Explorer agent lockdown: the tool call is too large to check; it is blocked."
@@ -83,11 +96,11 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
 /// Decision for raw hook input bytes; separate from stdin for the tests.
 fn decide_bytes(
     host: HookHost,
-    lockdown: Lockdown,
+    lockdown: &Lockdown<'_>,
     input: &[u8],
     allowed_servers: &[String],
 ) -> Decision {
-    if lockdown == Lockdown::Off {
+    if matches!(lockdown, Lockdown::Off) {
         return Decision::Allow;
     }
     let Ok(value) = serde_json::from_slice::<Value>(input) else {
@@ -100,7 +113,10 @@ fn decide_bytes(
         Some("PreSkillShellCommand") => Decision::Deny(hook_policy::skill_shell_reason()),
         // Events this hook is not registered for are never decided here.
         Some(event) if event != "PreToolUse" => Decision::Allow,
-        _ => hook_policy::decide_tool(host, &value, allowed_servers),
+        _ => match lockdown {
+            Lockdown::Rules(areas) => hook_paths::decide(host, &value, areas, allowed_servers),
+            _ => hook_policy::decide_full(host, &value, allowed_servers),
+        },
     };
     match (decision, lockdown) {
         (Decision::Deny(reason), Lockdown::Unknown) => {
@@ -136,17 +152,6 @@ fn emit(decision: &Decision, event: Option<&str>) -> i32 {
 /// The `PreToolUse` refusal both hosts read.
 fn deny_output(reason: &str) -> Value {
     json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":reason}})
-}
-
-/// Lockdown from the mask store state: `On` while an active list has a
-/// protected folder; `Unknown` (fail-closed) when the state exists but cannot
-/// be read.
-fn current_lockdown() -> Lockdown {
-    match crate::masks::lockdown_state() {
-        crate::masks::LockdownState::Off => Lockdown::Off,
-        crate::masks::LockdownState::On => Lockdown::On,
-        crate::masks::LockdownState::Unknown => Lockdown::Unknown,
-    }
 }
 
 /// Foreign MCP servers the user allowed (`se masks servers`), readable

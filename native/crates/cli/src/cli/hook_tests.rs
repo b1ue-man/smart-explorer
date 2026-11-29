@@ -1,8 +1,17 @@
 //! `se hook`: decisions for the input JSON of Claude Code and Codex
 //! (docs/refs/agenten-sperre-elevation-2026-11-28.md §1.2, §2.1, §2.2).
+use super::hook_paths_tests::{areas, standard};
 use super::hook_policy::{Decision, HookHost};
 use super::{decide_bytes, deny_output, Lockdown};
 use serde_json::{json, Value};
+
+/// The lockdown states a check runs in: rules known (`/p` and `/work/secret`
+/// protected) and state unreadable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Rules,
+    Unknown,
+}
 
 fn input(tool: &str, tool_input: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({
@@ -13,9 +22,14 @@ fn input(tool: &str, tool_input: Value) -> Vec<u8> {
     .unwrap()
 }
 
-fn decide(host: HookHost, lockdown: Lockdown, bytes: &[u8], allowed: &[&str]) -> Decision {
+fn decide(host: HookHost, state: State, bytes: &[u8], allowed: &[&str]) -> Decision {
     let allowed: Vec<String> = allowed.iter().map(|name| name.to_string()).collect();
-    decide_bytes(host, lockdown, bytes, &allowed)
+    let rules = standard();
+    let lockdown = match state {
+        State::Rules => Lockdown::Rules(areas(&rules)),
+        State::Unknown => Lockdown::Unknown,
+    };
+    decide_bytes(host, &lockdown, bytes, &allowed)
 }
 
 fn denied(decision: &Decision) -> &str {
@@ -33,7 +47,10 @@ fn masks_lock_task_hook_off_allows_every_call_and_garbage() {
         b"not json".to_vec(),
     ] {
         for host in [HookHost::Claude, HookHost::Codex] {
-            assert_eq!(decide(host, Lockdown::Off, &bytes, &[]), Decision::Allow);
+            assert_eq!(
+                decide_bytes(host, &Lockdown::Off, &bytes, &[]),
+                Decision::Allow
+            );
         }
     }
 }
@@ -67,7 +84,7 @@ fn masks_lock_task_hook_on_refuses_native_tools_and_names_the_se_tool() {
         ("LS", json!({"path": "/p"}), "__list"),
         (
             "LSP",
-            json!({"operation": "hover", "filePath": "a.rs"}),
+            json!({"operation": "hover", "filePath": "/p/a.rs"}),
             "__read",
         ),
         ("Bash", json!({"command": "cd /p && ls"}), "__shell"),
@@ -75,23 +92,34 @@ fn masks_lock_task_hook_on_refuses_native_tools_and_names_the_se_tool() {
         ("Monitor", json!({"command": "tail -f /p/log"}), "__shell"),
         ("BashOutput", json!({"bash_id": "1"}), "__job_status"),
         ("TaskOutput", json!({"task_id": "1"}), "__job_status"),
-        ("EnterWorktree", json!({}), "Smart Explorer agent lockdown"),
-        ("SomeFutureTool", json!({}), "Smart Explorer agent lockdown"),
     ];
     for (tool, tool_input, expected) in cases {
-        for lockdown in [Lockdown::On, Lockdown::Unknown] {
+        for state in [State::Rules, State::Unknown] {
             let decision = decide(
                 HookHost::Claude,
-                lockdown,
+                state,
                 &input(tool, tool_input.clone()),
                 &[],
             );
             let reason = denied(&decision);
             assert!(reason.contains(expected), "{tool}: {reason}");
-            if lockdown == Lockdown::Unknown {
+            if state == State::Unknown {
                 assert!(reason.contains("fail-closed"), "{tool}: {reason}");
             }
         }
+    }
+    // Tools without a protected path run while the rules are known; with an
+    // unreadable state every tool outside se and the safe list stays blocked.
+    for tool in ["EnterWorktree", "SomeFutureTool"] {
+        let bytes = input(tool, json!({}));
+        assert_eq!(
+            decide(HookHost::Claude, State::Rules, &bytes, &[]),
+            Decision::Allow
+        );
+        assert!(
+            denied(&decide(HookHost::Claude, State::Unknown, &bytes, &[]))
+                .contains("Smart Explorer agent lockdown")
+        );
     }
 }
 
@@ -101,18 +129,30 @@ fn masks_lock_task_hook_on_keeps_se_tools_and_tools_without_file_access() {
         "tool_name":"mcp__plugin_smart-explorer_se__read","tool_input":{"target":"a"},
         "mcp_server":{"name":"plugin:smart-explorer:se","source":"plugin"}});
     let bytes = serde_json::to_vec(&own).unwrap();
+    for state in [State::Rules, State::Unknown] {
+        assert_eq!(
+            decide(HookHost::Claude, state, &bytes, &[]),
+            Decision::Allow
+        );
+    }
+    let mut own_protected = own.clone();
+    own_protected["tool_input"] = json!({"target": "/p/a"});
+    let bytes = serde_json::to_vec(&own_protected).unwrap();
     assert_eq!(
-        decide(HookHost::Claude, Lockdown::On, &bytes, &[]),
+        decide(HookHost::Claude, State::Rules, &bytes, &[]),
         Decision::Allow
     );
-    // The same name from a user-configured server is not the plugin.
-    let mut spoof = own.clone();
+    // The same name from a user-configured server is not the plugin: it is
+    // checked like every foreign tool.
+    let mut spoof = own_protected.clone();
     spoof["mcp_server"]["source"] = json!("user");
     let bytes = serde_json::to_vec(&spoof).unwrap();
-    assert!(matches!(
-        decide(HookHost::Claude, Lockdown::On, &bytes, &[]),
-        Decision::Deny(_)
-    ));
+    for state in [State::Rules, State::Unknown] {
+        assert!(matches!(
+            decide(HookHost::Claude, state, &bytes, &[]),
+            Decision::Deny(_)
+        ));
+    }
     for tool in [
         "TodoWrite",
         "Agent",
@@ -123,20 +163,24 @@ fn masks_lock_task_hook_on_keeps_se_tools_and_tools_without_file_access() {
         "Skill",
         "REPL",
     ] {
-        assert_eq!(
-            decide(HookHost::Claude, Lockdown::On, &input(tool, json!({})), &[]),
-            Decision::Allow,
-            "{tool}"
-        );
+        for state in [State::Rules, State::Unknown] {
+            assert_eq!(
+                decide(HookHost::Claude, state, &input(tool, json!({})), &[]),
+                Decision::Allow,
+                "{tool}"
+            );
+        }
     }
 }
 
 #[test]
 fn masks_lock_task_hook_codex_tools_and_allowed_servers() {
+    // Full lockdown (state unreadable): only se, safe tools and allowed
+    // servers.
     let codex = |tool: &str, allowed: &[&str]| {
         decide(
             HookHost::Codex,
-            Lockdown::On,
+            State::Unknown,
             &input(tool, json!({"command": "x"})),
             allowed,
         )
@@ -170,16 +214,30 @@ fn masks_lock_task_hook_codex_tools_and_allowed_servers() {
         Decision::Deny(_)
     ));
     let named = json!({"hook_event_name":"PreToolUse","tool_name":"mcp__memory__store",
-        "tool_input":{},"mcp_server":{"name":"memory","source":"user"}});
+        "tool_input":{"file":"/p/a"},"mcp_server":{"name":"memory","source":"user"}});
     let bytes = serde_json::to_vec(&named).unwrap();
-    assert_eq!(
-        decide(HookHost::Claude, Lockdown::On, &bytes, &["memory"]),
-        Decision::Allow
-    );
-    assert!(matches!(
-        decide(HookHost::Claude, Lockdown::On, &bytes, &[]),
-        Decision::Deny(_)
-    ));
+    for state in [State::Rules, State::Unknown] {
+        assert_eq!(
+            decide(HookHost::Claude, state, &bytes, &["memory"]),
+            Decision::Allow
+        );
+        assert!(matches!(
+            decide(HookHost::Claude, state, &bytes, &[]),
+            Decision::Deny(_)
+        ));
+    }
+    // Rules known: the Codex shell stays blocked, a foreign tool without a
+    // protected path runs.
+    let rules = |tool: &str| {
+        decide(
+            HookHost::Codex,
+            State::Rules,
+            &input(tool, json!({"command": "x"})),
+            &[],
+        )
+    };
+    assert!(denied(&rules("Bash")).contains("mcp__smart-explorer__shell"));
+    assert_eq!(rules("mcp__filesystem__read_file"), Decision::Allow);
 }
 
 #[test]
@@ -187,7 +245,7 @@ fn masks_lock_task_hook_web_fetch_only_public_addresses() {
     let fetch = |url: &str| {
         decide(
             HookHost::Claude,
-            Lockdown::On,
+            State::Rules,
             &input("WebFetch", json!({"url": url, "prompt": "p"})),
             &[],
         )
@@ -228,7 +286,7 @@ fn masks_lock_task_hook_web_fetch_only_public_addresses() {
     assert!(matches!(
         decide(
             HookHost::Claude,
-            Lockdown::On,
+            State::Rules,
             &input("WebFetch", json!({})),
             &[]
         ),
@@ -240,25 +298,26 @@ fn masks_lock_task_hook_web_fetch_only_public_addresses() {
 fn masks_lock_task_hook_events_resources_and_output_shape() {
     let skill = json!({"hook_event_name":"PreSkillShellCommand","command":"cat /p/a"});
     let bytes = serde_json::to_vec(&skill).unwrap();
-    assert!(denied(&decide(HookHost::Claude, Lockdown::On, &bytes, &[])).contains("skills"));
+    assert!(denied(&decide(HookHost::Claude, State::Rules, &bytes, &[])).contains("skills"));
     let other = serde_json::to_vec(&json!({"hook_event_name":"SessionStart"})).unwrap();
     assert_eq!(
-        decide(HookHost::Claude, Lockdown::On, &other, &[]),
+        decide(HookHost::Claude, State::Rules, &other, &[]),
         Decision::Allow
     );
     assert!(matches!(
-        decide(HookHost::Codex, Lockdown::On, b"{", &[]),
+        decide(HookHost::Codex, State::Rules, b"{", &[]),
         Decision::Deny(_)
     ));
     let no_tool = serde_json::to_vec(&json!({"hook_event_name":"PreToolUse"})).unwrap();
     assert!(matches!(
-        decide(HookHost::Codex, Lockdown::On, &no_tool, &[]),
+        decide(HookHost::Codex, State::Rules, &no_tool, &[]),
         Decision::Deny(_)
     ));
+    // Full lockdown: resources of foreign servers only when allowed.
     let resources = |server: Value, allowed: &[&str]| {
         decide(
             HookHost::Claude,
-            Lockdown::On,
+            State::Unknown,
             &input("ReadMcpResourceTool", json!({"server": server, "uri": "x"})),
             allowed,
         )
