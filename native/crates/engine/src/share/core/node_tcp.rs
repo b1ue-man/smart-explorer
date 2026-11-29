@@ -45,13 +45,13 @@ pub(super) fn stop_all(tcp: &NodeTcp) {
 }
 
 /// Sends a refusal and lets the requester read it: dropping the last handle
-/// closes the connection at once, and a peer receiving CONNECTION_CLOSE may
-/// drop stream data its application has not read (noq `Connection::close`).
+/// closes the connection at once and discards refusal bytes still in flight,
+/// so the connection stays until the requester acknowledged them
+/// (`reply_linger`).
 async fn refuse(connection: &Connection, send: &mut SendStream, detail: String) {
     let refusal = TcpHelloReply::Refused { detail };
     let _ = tokio::time::timeout(Duration::from_secs(2), tcp_wire::send_json(send, &refusal)).await;
-    let _ = send.finish();
-    let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
+    super::reply_linger::finish_and_linger(connection, send, Duration::from_secs(2)).await;
 }
 
 /// Every exit closes the transport, including malformed setup, denied

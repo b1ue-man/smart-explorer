@@ -268,7 +268,7 @@ async fn handle(
     )
     .await?;
     if !authorized {
-        let _ = tokio::time::timeout(DENIAL_LINGER, connection.closed()).await;
+        crate::share::reply_linger::finish_and_linger(&connection, &mut send, DENIAL_LINGER).await;
         return Ok(());
     }
     let hello: ClientHello = guarded(

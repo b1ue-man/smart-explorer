@@ -1496,6 +1496,15 @@ Plan 2026-11-17 P9 „Audio“. Paths below `native/crates/engine/src/screen/` u
   missing `dnsmasq` is the exception: the one-time setup installs it (polkit),
   and after a declined or failed install the probe reports a repair instead of
   asking again on its own.
+- A last reply before closing (a refusal, a denial, an info-only answer) must
+  wait until the peer acknowledged it: closing the connection discards stream
+  bytes still in flight, and a lost packet waits for its retransmission, so a
+  fixed close grace of 1–2 s lost the TCP refusal under load (Windows suite,
+  `exec_task_g6_target_refuses_unlisted_names_alike_before_resolving` saw
+  „connection lost“). Bytes the peer's QUIC stack acknowledged stay readable
+  after the close (noq `RecvStream::poll_read` reads buffered data first).
+  `share/core/reply_linger.rs` `finish_and_linger` finishes the stream, waits
+  for `SendStream::stopped` (at most 10 s) and then for the peer's close.
 
 ## Connections per purpose (source state 2026-11-14, not built, not released)
 

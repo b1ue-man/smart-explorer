@@ -178,6 +178,8 @@ mod exec_policy;
 pub mod node_access;
 #[path = "core/node_routes.rs"]
 mod node_routes;
+#[path = "core/reply_linger.rs"]
+pub mod reply_linger;
 #[path = "os/shared/route_adapter.rs"]
 mod route_adapter;
 #[path = "core/route_cancellation.rs"]

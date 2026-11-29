@@ -188,8 +188,8 @@ pub async fn serve(context: HostContext, viewer: ProvenViewer) -> io::Result<()>
             };
             let ok = start.hello_ok(&metadata, authorization, ApprovalKind::NotRequired, None);
             start.accepted(ok).await?;
-            let _ = start.send.finish();
-            let _ = tokio::time::timeout(CLOSE_GRACE, connection.closed()).await;
+            crate::share::reply_linger::finish_and_linger(&connection, start.send, CLOSE_GRACE)
+                .await;
             return Ok(());
         }
         SessionDecision::Allowed => None,

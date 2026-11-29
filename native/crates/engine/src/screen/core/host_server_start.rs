@@ -65,8 +65,8 @@ impl Start<'_> {
             None => ScreenHelloError::new(code),
         });
         send_hello_reply(&mut *self.send, &refused).await?;
-        let _ = self.send.finish();
-        let _ = tokio::time::timeout(CLOSE_GRACE, self.connection.closed()).await;
+        crate::share::reply_linger::finish_and_linger(self.connection, self.send, CLOSE_GRACE)
+            .await;
         Ok(())
     }
 
