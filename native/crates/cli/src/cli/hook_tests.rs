@@ -125,7 +125,9 @@ fn masks_lock_task_hook_on_refuses_native_tools_and_names_the_se_tool() {
 
 #[test]
 fn masks_lock_task_hook_on_keeps_se_tools_and_tools_without_file_access() {
-    let own = json!({"session_id":"s","hook_event_name":"PreToolUse",
+    // A fixed `cwd`: without one the hook takes the process's directory, on
+    // Windows with its drive, which the drive-less test rules never match.
+    let own = json!({"session_id":"s","cwd":"/work","hook_event_name":"PreToolUse",
         "tool_name":"mcp__plugin_smart-explorer_se__read","tool_input":{"target":"a"},
         "mcp_server":{"name":"plugin:smart-explorer:se","source":"plugin"}});
     let bytes = serde_json::to_vec(&own).unwrap();
@@ -213,7 +215,7 @@ fn masks_lock_task_hook_codex_tools_and_allowed_servers() {
         codex("mcp__filesystem2__read_file", &["filesystem"]),
         Decision::Deny(_)
     ));
-    let named = json!({"hook_event_name":"PreToolUse","tool_name":"mcp__memory__store",
+    let named = json!({"cwd":"/work","hook_event_name":"PreToolUse","tool_name":"mcp__memory__store",
         "tool_input":{"file":"/p/a"},"mcp_server":{"name":"memory","source":"user"}});
     let bytes = serde_json::to_vec(&named).unwrap();
     for state in [State::Rules, State::Unknown] {
