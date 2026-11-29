@@ -449,4 +449,11 @@ Quelle: die offenen Punkte der Paketberichte P1 bis P6 und der Recherche sowie d
   außerhalb der Anführungszeichen, und bei verzögerter Erweiterung laut Registry sind `!` und `^` maskiert. Der Claude-
   Code-Hook verdoppelt zusätzlich die typografischen einfachen Anführungszeichen (U+2018 bis U+201B), die PowerShell
   wie `'` liest. Test `masks_lock_task_windows_hook_commands_run_in_cmd_and_powershell` startet beide Zeilen so, wie die
-  Hosts es tun, aus einem Ordner mit den Sonderzeichen beider Shells. Release v0.5.211 folgt.
+  Hosts es tun, aus einem Ordner mit den Sonderzeichen beider Shells.
+  - Lauf 46225712552 (`6079d11b`) rot im Windows-Job, ebenso `ai-plugin-task` 46225720676 mit demselben Test: cmd.exe
+    meldete nach `& rem` den Status 0 statt 1. `rem` folgt jetzt auf `&&`, die Zeile beginnt mit `` set se_hook=`" <#" ``
+    (cmd.exe liest `<` in Anführungszeichen, ohne Meldung über eine fehlende Datei `#`), und der Test prüft alle Shells
+    in einem Lauf, dazu leeren Standardfehler. Dieselbe Ursache in der Startzeile der Share-Sitzungen auf Windows-Hosts
+    (`& rem` nach der PowerShell): ein `exit 5` käme danach als Status 0 an (abgeleitet aus dem Hook-Befund, nicht
+    gemessen); jetzt `(…) && rem`, Test
+    `shell_session_task_windows_share_start_line_keeps_the_exit_status`. Release v0.5.211 folgt.
