@@ -32,6 +32,14 @@ use crate::daemon::ipc_proof::{self, ProofLine, MAX_PROOF_LINE};
 const MAX_PENDING: usize = 256;
 const PREFIX_BYTES: usize = 16 * 1024;
 const PRELUDE_TIMEOUT: Duration = Duration::from_millis(250);
+/// A connection whose proof the worker answered waits this long for its
+/// request line, as long as an admitted client may take to send it
+/// (`ipc_listener.rs` `PRE_AUTH_READ_TIMEOUT`). The client verifies the
+/// proof and may first negotiate the runtime contract over a second
+/// connection; on a loaded Windows machine that took longer than 250 ms, and
+/// the dropped connection surfaced as WSAECONNRESET (10054, "connection
+/// closed by the remote host") on every Share call of `se mcp`.
+const PROVED_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_BUDGET: usize = 64;
 pub(super) const PRELUDE_WAIT: Duration = Duration::from_millis(10);
 
@@ -89,9 +97,14 @@ impl AdmissionQueue {
         if self.pending.len() == MAX_PENDING {
             self.pending.pop_front();
         }
+        let wait = if proved {
+            PROVED_TIMEOUT
+        } else {
+            PRELUDE_TIMEOUT
+        };
         self.pending.push_back(Pending {
             stream,
-            deadline: Instant::now() + PRELUDE_TIMEOUT,
+            deadline: Instant::now() + wait,
             proved,
         });
     }
@@ -267,12 +280,29 @@ fn answer_proof(stream: &TcpStream, length: usize, nonce: &[u8; 32], token: &str
 pub(super) const REFUSED: &str =
     "Daemon-IPC-Anfrage abgelehnt: die Berechtigung ist ungueltig oder gehoert zu keinem laufenden Laufwerk-Host";
 
-/// Answers a refused capability on the still nonblocking stream. The
-/// request line already received is consumed first (up to its newline, at
-/// most 16 KiB, never waiting), so closing the socket sends FIN and not RST:
-/// an RST makes the client's read fail with WSAECONNRESET (10054) or
-/// ECONNRESET before it sees the answer.
-fn refuse(mut stream: TcpStream) {
+/// Text of an admitted request the worker cannot take now: every
+/// authentication slot is busy (`ipc_listener.rs`
+/// `MAX_PRE_AUTH_CONNECTIONS`).
+pub(super) const BUSY: &str =
+    "Background-Worker ausgelastet: zu viele gleichzeitige Anmeldungen; bitte erneut versuchen";
+pub(super) const BUSY_CODE: &str = "ipc_busy";
+
+fn refuse(stream: TcpStream) {
+    answer_and_close(stream, REFUSED, super::super::ipc::AUTH_REJECTED_CODE);
+}
+
+/// Answers an admitted request that finds every authentication slot busy,
+/// instead of a silently dropped connection (an RST, 10054 on Windows).
+pub(super) fn busy(stream: TcpStream) {
+    answer_and_close(stream, BUSY, BUSY_CODE);
+}
+
+/// Answers on the still nonblocking stream. The request line already
+/// received is consumed first (up to its newline, at most 16 KiB, never
+/// waiting), so closing the socket sends FIN and not RST: an RST makes the
+/// client's read fail with WSAECONNRESET (10054) or ECONNRESET before it sees
+/// the answer.
+fn answer_and_close(mut stream: TcpStream, msg: &str, code: &str) {
     let mut sink = [0u8; 1024];
     let mut consumed = 0usize;
     loop {
@@ -293,8 +323,8 @@ fn refuse(mut stream: TcpStream) {
     let _ = super::super::ipc_protocol::write_response(
         &mut stream,
         &super::super::ipc_protocol::IpcResponse::Err {
-            msg: REFUSED.into(),
-            code: Some(super::super::ipc::AUTH_REJECTED_CODE.into()),
+            msg: msg.into(),
+            code: Some(code.into()),
         },
     );
     let _ = stream.shutdown(Shutdown::Write);
@@ -356,6 +386,10 @@ pub(super) fn constant_time_eq(left: &str, right: &str) -> bool {
         .fold(0u8, |difference, (a, b)| difference | (a ^ b))
         == 0
 }
+
+#[cfg(test)]
+#[path = "ipc_admission_wait_tests.rs"]
+mod wait_tests;
 
 #[cfg(test)]
 mod tests {

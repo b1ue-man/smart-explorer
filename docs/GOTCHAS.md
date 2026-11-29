@@ -50,6 +50,21 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   a single-quoted string and two of them stand for one (`ps_quote`); a user
   folder like `O’Brien` otherwise breaks the Claude Code hook, which then
   blocks every tool (`onFailure: "block"`).
+- **No second IPC round trip between connecting and the request line.** The
+  worker parks a connection after answering its proof and drops it when the
+  request line does not follow in time (`ipc_admission.rs`, 5 s since
+  2026-11-29, before 250 ms); a dropped connection with an unread line is an
+  RST, which Windows reports as 10054 („Eine vorhandene Verbindung wurde vom
+  Remotehost geschlossen“). `se mcp` negotiated RuntimeHello over a second
+  connection inside `write_request`, so every Share call of the agent failed
+  on a loaded laptop while `se` in a shell worked. The accepted negotiation is
+  now reused for the same daemon generation (`runtime_hello.rs`), and full
+  authentication slots answer `ipc_busy` instead of dropping the connection.
+- **Claude Code ≤2.1.331 does not know `PreSkillShellCommand`.** A settings
+  file naming it opens a dialog at start (CHANGELOG 2.1.332); the Claude
+  desktop app embeds such a version. The managed drop-in carries only
+  `PreToolUse` and `disableSkillShellExecution`; the plugin hooks file keeps
+  the event (older hosts skip it there silently).
 
 ## Build / toolchain
 

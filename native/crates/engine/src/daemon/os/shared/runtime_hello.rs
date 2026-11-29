@@ -72,6 +72,37 @@ pub fn client(runtime: &RuntimeIdentity) -> Result<RuntimeHelloReply, String> {
     negotiate(runtime).map(|(answer, _)| answer)
 }
 
+/// An accepted answer and the root the daemon needed.
+type Accepted = (RuntimeHelloReply, Option<String>);
+
+/// The last accepted negotiation of this process. `encode_request` binds a
+/// request with it while the daemon generation published now is the one
+/// that accepted it, so no second round trip lies between the proven
+/// request connection and its line (the worker parks that connection only
+/// for a bounded time, `ipc_admission.rs`). The daemon still checks every
+/// bound request itself (`unwrap_request`); a stale answer is refused there,
+/// never executed.
+static ACCEPTED: std::sync::Mutex<Option<Accepted>> = std::sync::Mutex::new(None);
+
+/// `slot` when the generation `published` now accepted it.
+pub(super) fn remembered_for(slot: &Option<Accepted>, published: Option<&str>) -> Option<Accepted> {
+    let (reply, root) = slot.as_ref()?;
+    (reply.accepted && Some(reply.daemon_generation.as_str()) == published)
+        .then(|| (reply.clone(), root.clone()))
+}
+
+fn negotiated(runtime: &RuntimeIdentity) -> Result<Accepted, String> {
+    let published = super::ipc_storage::read_ipc_generation();
+    let remembered = ACCEPTED
+        .lock()
+        .ok()
+        .and_then(|slot| remembered_for(&slot, published.as_deref()));
+    match remembered {
+        Some(accepted) => Ok(accepted),
+        None => negotiate(runtime),
+    }
+}
+
 /// The accepted answer and the root the daemon needed (`Some` only for a
 /// daemon outside every installation). Every bound request repeats that root.
 fn negotiate(runtime: &RuntimeIdentity) -> Result<(RuntimeHelloReply, Option<String>), String> {
@@ -86,7 +117,11 @@ fn negotiate(runtime: &RuntimeIdentity) -> Result<(RuntimeHelloReply, Option<Str
             continue;
         }
         if answer.accepted {
-            return Ok((answer, root));
+            let accepted = (answer, root);
+            if let Ok(mut slot) = ACCEPTED.lock() {
+                *slot = Some(accepted.clone());
+            }
+            return Ok(accepted);
         }
         if root.is_none()
             && answer.error_code.as_deref()
@@ -179,7 +214,7 @@ pub(super) fn encode_request(request: &IpcRequest) -> std::io::Result<String> {
     let Some(runtime) = crate::mcp_launcher::current_runtime() else {
         return serde_json::to_string(request).map_err(std::io::Error::other);
     };
-    let (accepted, installation_root) = negotiate(&runtime).map_err(std::io::Error::other)?;
+    let (accepted, installation_root) = negotiated(&runtime).map_err(std::io::Error::other)?;
     #[derive(serde::Serialize)]
     struct Bound<'a> {
         t: &'static str,

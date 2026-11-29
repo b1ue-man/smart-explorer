@@ -160,6 +160,7 @@ fn accept_loop(
 
 fn admit_client(stream: TcpStream, host: &ShareHost, token: &str, limiter: &Arc<PreAuthLimiter>) {
     let Some(permit) = limiter.try_acquire() else {
+        admission::busy(stream);
         return;
     };
     let deadline = Instant::now() + PRE_AUTH_READ_TIMEOUT;
