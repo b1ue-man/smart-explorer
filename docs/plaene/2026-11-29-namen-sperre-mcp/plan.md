@@ -222,3 +222,17 @@ Offen: Entscheidung des Nutzers zwischen eigenem lokalem Konto für Agenten und 
 ### D6 Prüfung und Auslieferung
 
 `crates-task` (Teil suite) und `ai-plugin-task` auf dem Kandidaten, dann ein Release.
+
+Verlauf:
+
+- Lauf 1 auf `450daed8` (`crates-task` 46304871335, `ai-plugin-task` 46304883957) rot:
+  - Die gekürzte Serveranleitung nannte das Werkzeug `sessions` nicht mehr. Die MCP-Suite prüft das, also ist es wieder
+    genannt; die Anleitung hat jetzt 2039 Byte.
+  - Unter Windows ist ein Pfad ab der Wurzel ohne Laufwerk (`\p\a`) nicht absolut, deshalb übersprang der Hook ein
+    solches Argument eines fremden MCP-Werkzeugs ohne `cwd`. Jetzt wird es so verglichen, wie es ist; der Pfadtest
+    akzeptiert beide Trenner.
+  - Einmalige Ausreißer in unverändertem Code, die die Läufe nur wiederholen:
+    - `se share grants exec enable` meldete „Direct repair is active“ direkt nach dem Annehmen (Linux-Suite).
+    - `verbindungen_task_exec_negotiates_v3_and_remembers_v2_peers` meldete „connection lost: closed by peer: 0“
+      (Windows).
+- Lauf 2 auf `9cab0675` (`crates-task` 46313418853, `ai-plugin-task` 46313432537).
