@@ -439,3 +439,14 @@ Quelle: die offenen Punkte der Paketberichte P1 bis P6 und der Recherche sowie d
 - `crates-task` 46207202336 (`ee607cdc`) und 46212853560 (`ca4430c7`) grün, beide einschließlich des Windows-Jobs.
   Release v0.5.210 am 2026-11-29: Lauf 46218319068 (`ca4430c7`, Release-Commit `8c250807`) erfolgreich,
   `release-check.sh` bestätigt die 28 Assets, Manifest, Signatur und `latest/download/version.txt` = 0.5.210.
+- Nach v0.5.210 (2026-11-29), Prüfung der Hook-Befehle unter Windows gegen die Codex-Quelle `rust-v0.172.0`: Codex
+  startet `commandWindows` seit mindestens 0.150 in der Sitzungsshell, wenn der Zug genau eine lokale Umgebung hat
+  (Windows: PowerShell, `-NoProfile -Command`), sonst mit `%COMSPEC% /C "…"` (`core/src/session/mod.rs`
+  `build_hooks_config`, `hooks/src/engine/command_runner.rs` `build_command`). Die bisherige Zeile
+  `"<se>" hook codex` ist in PowerShell ein Syntaxfehler, und Codex-Hooks lassen bei einem Fehler durch: die Sperre
+  griff in Codex unter Windows nicht. Jetzt eine Zeile für beide Shells (`hook_install::windows_command`): PowerShell
+  liest den cmd-Teil als Blockkommentar, cmd.exe endet mit `rem` vor dem PowerShell-Teil; im cmd-Teil steht jedes `%`
+  außerhalb der Anführungszeichen, und bei verzögerter Erweiterung laut Registry sind `!` und `^` maskiert. Der Claude-
+  Code-Hook verdoppelt zusätzlich die typografischen einfachen Anführungszeichen (U+2018 bis U+201B), die PowerShell
+  wie `'` liest. Test `masks_lock_task_windows_hook_commands_run_in_cmd_and_powershell` startet beide Zeilen so, wie die
+  Hosts es tun, aus einem Ordner mit den Sonderzeichen beider Shells. Release v0.5.211 folgt.
