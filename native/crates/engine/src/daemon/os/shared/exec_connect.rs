@@ -176,9 +176,10 @@ pub(super) fn start_remote(
                 .state
                 .lock()
                 .map_err(|_| "Share-Worker gesperrt".to_string())?;
-            let service = state.service.clone().ok_or_else(|| {
-                "Share-Server ist nicht konfiguriert oder Auto-Connect ist aus".to_string()
-            })?;
+            let service = state
+                .service
+                .clone()
+                .ok_or_else(|| crate::daemon::SHARE_OFF.to_string())?;
             let (device_id, device_name) = super::target_identity(&state.profiles, &target);
             (service, device_id, device_name)
         };

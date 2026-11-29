@@ -170,9 +170,9 @@ impl ShareHost {
         loop {
             self.reload_now().map_err(io::Error::other)?;
             self.drain_events();
-            let service = self.screen_service().ok_or_else(|| {
-                io::Error::other("Share-Server ist nicht konfiguriert oder Auto-Connect ist aus")
-            })?;
+            let service = self
+                .screen_service()
+                .ok_or_else(|| io::Error::other(crate::daemon::SHARE_OFF))?;
             let _ = service.cmd(crate::share::ShareCmd::Refresh);
             match service.screen_link(target) {
                 Ok(link) => return Ok((service, link)),

@@ -151,7 +151,15 @@ struct WorkerArgs {
 
 #[derive(Subcommand)]
 enum WorkerCommand {
+    #[command(about = "Reload the Share settings in the background worker")]
     Refresh,
+    #[command(
+        about = "Connect: turn automatic connecting on and start the Share service (\"Verbinden\" in the app)"
+    )]
+    Start,
+    #[command(
+        about = "Disconnect: turn automatic connecting off and stop the Share service (\"Trennen\" in the app)"
+    )]
     Stop,
 }
 
@@ -269,6 +277,16 @@ fn worker(command: WorkerCommand) -> Result<(), String> {
             refresh_required()?;
             println!("Share worker refreshed");
         }
+        WorkerCommand::Start => {
+            if !checked_profiles()?.auto_connect {
+                crate::share::ShareProfiles::mutate_persisted(Some(default_home()), |profiles| {
+                    profiles.auto_connect = true;
+                    Ok(())
+                })?;
+            }
+            refresh_required()?;
+            println!("Share worker started");
+        }
         WorkerCommand::Stop => {
             if checked_profiles()?.auto_connect {
                 crate::share::ShareProfiles::mutate_persisted(Some(default_home()), |profiles| {
@@ -330,7 +348,7 @@ fn refresh_required() -> Result<(), String> {
     if crate::daemon::refresh_share_worker_checked()? {
         Ok(())
     } else {
-        Err("Share server is not configured or Auto-Connect is off".to_string())
+        Err(crate::daemon::SHARE_OFF_EN.to_string())
     }
 }
 

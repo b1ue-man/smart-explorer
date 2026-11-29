@@ -261,10 +261,7 @@ pub(crate) fn add_peer(
 fn refresh_worker_state() -> (&'static str, Option<String>) {
     match crate::daemon::refresh_share_worker_checked() {
         Ok(true) => ("refreshed", None),
-        Ok(false) => (
-            "inactive",
-            Some("Share server is not configured or Auto-Connect is off".to_string()),
-        ),
+        Ok(false) => ("inactive", Some(crate::daemon::SHARE_OFF_EN.to_string())),
         Err(error) => ("unavailable", Some(error)),
     }
 }

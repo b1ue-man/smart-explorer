@@ -901,6 +901,21 @@ def stage_share(results, se_binary, work, log_root):
                     time.sleep(0.5)
                 raise AssertionError("the peer never recorded the cancelled incoming exec")
             results.check(stage, "job_cancel ends the peer's contained process", cancel)
+
+            def stop_and_start():
+                # `stop` is the app's "Trennen" (kept off across restarts); `refresh` names the way
+                # back and `start` connects again (user report 2026-11-29).
+                stopped = b.se(se_binary, "share", "worker", "stop", log=logs / "worker.log")
+                ensure(stopped.returncode == 0, stopped.stderr.decode())
+                refreshed = b.se(se_binary, "share", "worker", "refresh", log=logs / "worker.log")
+                ensure(refreshed.returncode != 0 and b"se share worker start" in refreshed.stderr,
+                       refreshed.stderr.decode())
+                started = b.se(se_binary, "share", "worker", "start", log=logs / "worker.log")
+                ensure(started.returncode == 0, started.stderr.decode())
+                poll(lambda: json.loads(b.se(se_binary, "share", "status", "--json",
+                                             log=logs / "worker.log").stdout)["worker"]["connected"],
+                     90, "Share did not connect again after `se share worker start`")
+            results.check(stage, "share worker stop keeps Share off, start connects again", stop_and_start)
         finally:
             session.close()
     finally:

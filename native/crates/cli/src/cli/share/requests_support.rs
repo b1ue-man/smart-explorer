@@ -17,7 +17,7 @@ pub(super) fn worker_refresh() -> WorkerRefresh {
         },
         Ok(false) => WorkerRefresh {
             state: "inactive",
-            error: Some("Share server is not configured or Auto-Connect is off".to_string()),
+            error: Some(crate::daemon::SHARE_OFF_EN.to_string()),
         },
         Err(error) => WorkerRefresh {
             state: "unavailable",

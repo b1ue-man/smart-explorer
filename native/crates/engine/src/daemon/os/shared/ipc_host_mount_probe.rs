@@ -24,7 +24,7 @@ impl ShareHost {
             state.service.clone()
         };
         let Some(service) = service else {
-            return Err("Share-Server ist nicht konfiguriert oder Auto-Connect ist aus".into());
+            return Err(crate::daemon::SHARE_OFF.into());
         };
         service.cmd(crate::share::ShareCmd::Refresh)?;
         loop {

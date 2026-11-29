@@ -410,7 +410,7 @@ fn ensure_share_worker_running() -> Result<(), String> {
     if running {
         Ok(())
     } else {
-        Err("Share server is not configured or Auto-Connect is off".into())
+        Err(crate::daemon::SHARE_OFF_EN.into())
     }
 }
 

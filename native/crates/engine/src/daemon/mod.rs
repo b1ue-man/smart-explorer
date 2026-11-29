@@ -73,6 +73,9 @@ pub use job_handles::job_handle;
 mod ipc_analysis;
 #[path = "os/shared/ipc_backend_extensions.rs"]
 mod ipc_backend_extensions;
+#[path = "os/shared/share_off.rs"]
+mod share_off;
+pub use share_off::{SHARE_OFF, SHARE_OFF_EN};
 #[path = "os/shared/runtime_hello.rs"]
 mod runtime_hello;
 pub use runtime_hello::client as runtime_hello;
