@@ -222,7 +222,26 @@ pub fn classify_io(error: io::Error, start_sent: bool, code: &str) -> ExecClient
             protocol(error, start_sent, code)
         }
         io::ErrorKind::PermissionDenied => authentication(error, code, start_sent),
-        _ => disconnected(error, start_sent),
+        _ => disconnected(lost_text(&error), start_sent),
+    }
+}
+
+/// The text of an I/O error; a lost QUIC connection names its cause (idle
+/// timeout, closed by the peer with code and reason, reset), which the
+/// `ReadError`/`WriteError` text „connection lost“ leaves out.
+fn lost_text(error: &io::Error) -> String {
+    let cause = error.get_ref().and_then(|inner| {
+        if let Some(iroh::endpoint::WriteError::ConnectionLost(lost)) = inner.downcast_ref() {
+            Some(lost.to_string())
+        } else if let Some(iroh::endpoint::ReadError::ConnectionLost(lost)) = inner.downcast_ref() {
+            Some(lost.to_string())
+        } else {
+            None
+        }
+    });
+    match cause {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
     }
 }
 

@@ -299,6 +299,18 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotConnected);
         assert!(error.to_string().contains("connection lost:"));
         assert!(error.to_string().contains("timed out"));
+        // An Exec frame that cannot be written keeps the cause as well.
+        let lost = io::Error::from(iroh::endpoint::WriteError::ConnectionLost(
+            iroh::endpoint::ConnectionError::TimedOut,
+        ));
+        let failure = crate::share::exec_client_messages::classify_io(lost, false, "client_frame");
+        assert_eq!(failure.code, "disconnected");
+        assert!(
+            failure.message.starts_with("connection lost: "),
+            "{}",
+            failure.message
+        );
+        assert!(failure.message.contains("timed out"), "{}", failure.message);
     }
 
     #[test]
