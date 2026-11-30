@@ -318,3 +318,7 @@ Verlauf:
     liefert `background` sofort die `job_id`. Strg+B wirkt in Claude Code laut Doku nur auf Bash und Agenten, nicht
     auf MCP-Aufrufe; Claude Code schiebt aber jeden MCP-Aufruf nach 2 Minuten selbst in den Hintergrund. Die
     Beschreibungen von `shell` und `exec` und der Skill nennen den Hintergrundlauf, damit der Agent ihn wählt.
+  - Suiten: auf `e298db60` war `ai-plugin-task` grün und `crates-task` rot in unverändertem Code
+    (`screen_task_reset_streams_free_slots` unter Windows mit `ConnectionLost`, die Messung im Job `verbindungen`). Auf
+    `1e2c5225` waren `crates-task` 46516882572 und `ai-plugin-task` 46516904951 grün; beide Tests scheiterten kein
+    zweites Mal. D18, D19 und D21 veröffentlicht als v0.5.215 (Release-Lauf 46530503362, Release-Commit `51edd9a0`).
