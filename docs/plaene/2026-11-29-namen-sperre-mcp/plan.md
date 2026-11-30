@@ -254,3 +254,6 @@ Verlauf:
     Ereignis einen Dialog; die verwaltete Datei trägt nur `PreToolUse` und `disableSkillShellExecution`.
 - Lauf 3 auf `5543e675` (`crates-task` 46321392783, `ai-plugin-task` 46321405057) grün.
 - Veröffentlicht als v0.5.212 am 2026-11-30: Release-Lauf 46328629019 (`release.yml`, `source_sha` `5543e675`) grün, Release-Commit `266f8ffb`, Veröffentlichungsprüfung (28 Assets, Signatur, `latest/download/version.txt`) bestanden.
+- D14 (nach v0.5.212 gefunden): `root set` auf einen Share-Peer listete unter `route` jede Verbindung ohne ihr
+  Protokoll, sodass die getrennten Verbindungen für Dateien, Befehle und Bildschirm als gleiche Einträge „Direkt“
+  erschienen. Jetzt nennt jeder Eintrag `protocol` und `connections` (Zahl gleicher Verbindungen).

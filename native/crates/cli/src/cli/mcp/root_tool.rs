@@ -255,20 +255,35 @@ fn peer_route(
             &device.device_id == device_id
         }
     });
-    match found {
-        Some(device) => Value::Array(
-            device
-                .connections
-                .iter()
-                .map(|connection| {
-                    json!({
-                        "label": connection.label,
-                        "state": connection.state,
-                        "path": connection.path_class,
-                    })
-                })
-                .collect(),
-        ),
-        None => json!([]),
+    let Some(device) = found else {
+        return json!([]);
+    };
+    // One entry per protocol and way (files, commands, screen each have their
+    // own connection); equal connections are counted, not repeated.
+    let mut entries: Vec<(Value, usize)> = Vec::new();
+    for connection in &device.connections {
+        let entry = json!({
+            "protocol": connection.protocol,
+            "label": connection.label,
+            "state": connection.state,
+            "path": connection.path_class,
+        });
+        match entries.iter_mut().find(|(seen, _)| *seen == entry) {
+            Some((_, count)) => *count += 1,
+            None => entries.push((entry, 1)),
+        }
     }
+    Value::Array(
+        entries
+            .into_iter()
+            .map(|(mut entry, count)| {
+                entry["connections"] = json!(count);
+                entry
+            })
+            .collect(),
+    )
 }
+
+#[cfg(test)]
+#[path = "root_tool_tests.rs"]
+mod tests;
