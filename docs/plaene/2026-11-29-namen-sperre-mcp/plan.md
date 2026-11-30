@@ -252,4 +252,5 @@ Verlauf:
     `refresh` lädt nur neu. Neu: `se share worker start`; jede Antwort „Share getrennt“ nennt den Weg zurück.
   - D13: Claude Code bis 2.1.331 kennt `PreSkillShellCommand` nicht und öffnet für eine Einstellungsdatei mit dem
     Ereignis einen Dialog; die verwaltete Datei trägt nur `PreToolUse` und `disableSkillShellExecution`.
-- Lauf 3 auf dem Stand nach D11 bis D13.
+- Lauf 3 auf `5543e675` (`crates-task` 46321392783, `ai-plugin-task` 46321405057) grün.
+- Veröffentlicht als v0.5.212 am 2026-11-30: Release-Lauf 46328629019 (`release.yml`, `source_sha` `5543e675`) grün, Release-Commit `266f8ffb`, Veröffentlichungsprüfung (28 Assets, Signatur, `latest/download/version.txt`) bestanden.
