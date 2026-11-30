@@ -1468,7 +1468,16 @@ def stage_plugin(results, se_binary, work, log_root):
         entries = registry["plugins"]["smart-explorer@smart-explorer"]
         user = next(entry for entry in entries if entry["scope"] == "user")
         ensure(user["version"] == version, f"after install: {user}")
+        # An old copy as on the device: its own folder with an older plugin.json and a
+        # server entry of the installed program (Claude Code decides an update by the folder).
+        old = registry_path.parent / "cache" / "smart-explorer" / "smart-explorer" / "0.0.1"
+        (old / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+        (old / ".claude-plugin" / "plugin.json").write_text(json.dumps(
+            {"name": "smart-explorer", "version": "0.0.1", "description": "old copy"}))
+        (old / ".mcp.json").write_text(json.dumps(
+            {"mcpServers": {"se": {"command": "/old/se", "args": ["mcp"]}}}))
         user["version"] = "0.0.1"
+        user["installPath"] = str(old)
         registry_path.write_text(json.dumps(registry))
         refreshed = client.se(se_binary, "plugin", "refresh", timeout=300, log=log)
         ensure(refreshed.returncode == 0, refreshed.stderr.decode(errors="replace")[:800])
