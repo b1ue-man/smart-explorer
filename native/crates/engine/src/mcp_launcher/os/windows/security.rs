@@ -1,6 +1,8 @@
 //! Reject reparse points and write grants outside the trusted principals:
 //! the object's owner, the running account, Administrators, SYSTEM and
-//! TrustedInstaller.
+//! TrustedInstaller; on an ancestor also the package the launcher runs in
+//! (a packaged host such as Claude Desktop from MSIX, see
+//! [`own_package_capability`]).
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
@@ -157,8 +159,7 @@ pub(super) fn make_private_directory(path: &Path) -> Result<(), String> {
     }
     let owner_length = unsafe { GetLengthSid(owner) } as usize;
     let ace = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-    let acl_length =
-        std::mem::size_of::<ACL>() + 2 * ace + owner_length + system_length as usize;
+    let acl_length = std::mem::size_of::<ACL>() + 2 * ace + owner_length + system_length as usize;
     let mut acl = vec![0u64; acl_length.div_ceil(std::mem::size_of::<u64>())];
     let acl_pointer = acl.as_mut_ptr() as *mut ACL;
     let inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
@@ -191,7 +192,10 @@ pub(super) fn make_private_directory(path: &Path) -> Result<(), String> {
         )
     };
     if result != 0 {
-        return Err(format!("runtime_probe_acl_write {}: {result}", path.display()));
+        return Err(format!(
+            "runtime_probe_acl_write {}: {result}",
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -244,7 +248,66 @@ fn trusted_owner(owner: PSID) -> Result<bool, String> {
     Ok(unsafe { EqualSid(owner, user.User.Sid) != 0 } || trusted_installer(owner))
 }
 
+/// The capability SID (`S-1-15-3-…`) of the package this process runs in,
+/// when it has package identity. A packaged host (Claude Desktop, MSIX)
+/// starts the launcher inside its package; Windows then shows the
+/// virtualized `%LOCALAPPDATA%` with the ACL of the package's
+/// `LocalCache\Local`, which grants this SID full access. The grant belongs
+/// to the very package that starts the launcher, so it is no foreign
+/// trustee (user 2026-11-30: se did not start in Claude Desktop, every start
+/// failed with `runtime_ancestor_replace_grant` for that SID).
+fn own_package_capability() -> Option<String> {
+    use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+    use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+    static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| {
+        const INSUFFICIENT_BUFFER: u32 = 122;
+        let mut length = 0u32;
+        // Without package identity: APPMODEL_ERROR_NO_PACKAGE (15700).
+        if unsafe { GetCurrentPackageFamilyName(&mut length, std::ptr::null_mut()) }
+            != INSUFFICIENT_BUFFER
+            || length == 0
+        {
+            return None;
+        }
+        let mut name = vec![0u16; length as usize];
+        if unsafe { GetCurrentPackageFamilyName(&mut length, name.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let family = String::from_utf16_lossy(&name[..length.saturating_sub(1) as usize]);
+        // The AppContainer name of a package is its family name, lower case
+        // as Windows keeps it (`AppContainer\Mappings`).
+        let moniker: Vec<u16> = family
+            .to_lowercase()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut sid = std::ptr::null_mut();
+        if unsafe { DeriveAppContainerSidFromAppContainerName(moniker.as_ptr(), &mut sid) } != 0
+            || sid.is_null()
+        {
+            return None;
+        }
+        let container = sid_text(sid);
+        unsafe { FreeSid(sid) };
+        capability_of_container(&container)
+    })
+    .clone()
+}
+
+/// The capability form of an AppContainer SID: the same identifiers below
+/// `S-1-15-3` instead of `S-1-15-2`.
+fn capability_of_container(container: &str) -> Option<String> {
+    let rest = container.strip_prefix("S-1-15-2-")?;
+    (rest.split('-').count() == 7 && rest.split('-').all(|part| part.parse::<u32>().is_ok()))
+        .then(|| format!("S-1-15-3-{rest}"))
+}
+
 pub(super) fn check_ancestor(path: &Path) -> Result<(), String> {
+    check_ancestor_for(path, own_package_capability().as_deref())
+}
+
+fn check_ancestor_for(path: &Path, own_package: Option<&str>) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_attributes() & 0x400 != 0 {
         return Err(format!("runtime_ancestor_reparse: {}", path.display()));
@@ -255,7 +318,10 @@ pub(super) fn check_ancestor(path: &Path) -> Result<(), String> {
     }
     // An object's owner can change its DACL even without an explicit allow ACE.
     if !trusted_owner(owner)? {
-        return Err(format!("runtime_ancestor_owner_untrusted: {}", path.display()));
+        return Err(format!(
+            "runtime_ancestor_owner_untrusted: {}",
+            path.display()
+        ));
     }
     let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe {
@@ -293,7 +359,7 @@ pub(super) fn check_ancestor(path: &Path) -> Result<(), String> {
             // A standard user's private Temp may be administratively owned
             // while granting that current user full access. Trust the actual
             // token user, never every trustee merely because the owner is trusted.
-            if !trusted_owner(sid)? {
+            if !trusted_owner(sid)? && own_package != Some(sid_text(sid).as_str()) {
                 return Err(format!(
                     "runtime_ancestor_replace_grant: {} (mask={:#010x}, mapped={rights:#010x}, trustee={})",
                     path.display(), ace.Mask, sid_text(sid)

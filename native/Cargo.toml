@@ -310,6 +310,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Authentication_Identity",
     # Handle-bound migration and verification of owner-only private storage.
     "Win32_Security_Authorization",
+    # The AppContainer SID of the package the MCP launcher runs in (a packaged
+    # host such as Claude Desktop, `mcp_launcher/os/windows/security.rs`).
+    "Win32_Security_Isolation",
     # RDP viewer: CredWriteW/CredDeleteW for se-managed GNOME credentials
     # (plan 2026-10-28, design 2.8).
     "Win32_Security_Credentials",

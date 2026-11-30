@@ -144,6 +144,12 @@ pub(super) fn run(args: PluginArgs) -> Result<i32, String> {
         Command::RetireInstallation => Ok(0),
         Command::Refresh => {
             files::refresh()?;
+            if files::read_marker(&files::claude_marketplace_dir()).is_some() {
+                let recorded = claude::sync_recorded_copy();
+                if !recorded.is_string() {
+                    eprintln!("se plugin refresh: Claude Code copy: {recorded}");
+                }
+            }
             Ok(0)
         }
         Command::Install(selection) => {

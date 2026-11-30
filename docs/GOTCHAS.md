@@ -73,6 +73,21 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   every other client 20 000 (Codex cuts at 10 000 tokens), and `read` shows the
   file text unescaped after one JSON line, as the host's own Read does. The
   model of Claude Code sees the `content` text, not `structuredContent`.
+- **Packaged hosts virtualize `%LOCALAPPDATA%`.** Claude Desktop from the
+  Microsoft Store (MSIX) starts plugin servers inside its package; there the
+  ACL of `%LOCALAPPDATA%` is the one of `Packages\<family>\LocalCache\Local`,
+  with full access for the package's capability SID (`S-1-15-3-…`, the
+  AppContainer SID of the family with `3` for `2`). The launcher's ancestor
+  check trusts exactly the package it runs in (`security.rs`,
+  `own_package_capability`); a probe that starts `claude.exe` directly from a
+  shell is not packaged and does not show the failure.
+- **Claude Code keeps its recorded plugin copy.** `claude plugin install` of a
+  folder marketplace copies the plugin into `~/.claude/plugins/cache/…/<version>`;
+  a later `install` keeps it. 2.1.332 loads folder plugins in place, the copy
+  inside Claude Desktop (2.1.330) does not. `se plugin refresh` (after every
+  update and in the background of each MCP start) runs `claude plugin
+  marketplace update` and `claude plugin update` when the recorded version
+  differs.
 
 ## Build / toolchain
 

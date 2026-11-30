@@ -52,6 +52,8 @@ pub(super) fn install(executable: &Path) -> Result<Value, String> {
             installed.detail()
         ));
     }
+    // `plugin install` keeps an older recorded copy as it is.
+    let recorded = sync_recorded_copy_with(&claude);
     Ok(json!({
         "host": "claude",
         "installed": true,
@@ -59,6 +61,7 @@ pub(super) fn install(executable: &Path) -> Result<Value, String> {
         "files": root,
         "tools": format!("mcp__plugin_smart-explorer_{}__<tool>", files::CLAUDE_SERVER),
         "managed_hooks": hook_harden::refresh_if_needed(),
+        "recorded_copy": recorded,
         "next": "Start a new Claude Code session (or run /reload-plugins) to load the Smart Explorer tools.",
     }))
 }
@@ -121,6 +124,77 @@ pub(super) fn status(executable: &Path) -> Value {
     })
 }
 
+/// Brings Claude Code's recorded copy of the plugin to the generated files
+/// (user 2026-11-30: after updates se was missing in the agents, and Claude
+/// Desktop failed to start it). `claude plugin install` copies a plugin of a
+/// folder marketplace into `~/.claude/plugins/cache/…/<version>` and records
+/// that version; a later `install` keeps the old copy. Claude Code 2.1.332
+/// loads a folder plugin in place, but the Claude Code inside Claude Desktop
+/// (2.1.330 on 2026-11-30) and Claude Desktop's shared server pool start the
+/// recorded copy: on one device that was still 0.5.182 with `se mcp` of the
+/// installed program, which every update ends, instead of the launcher that
+/// keeps the connection. `marketplace update` and `plugin update` copy the
+/// current files again. Runs only when the recorded version differs; a user
+/// who removed the plugin is not given it back. Called by `se plugin
+/// refresh` (after every update and in the background of each MCP start).
+pub(super) fn sync_recorded_copy() -> Value {
+    match recorded_version() {
+        None => return json!("not_installed"),
+        Some(version) if version == env!("CARGO_PKG_VERSION") => return json!("current"),
+        Some(_) => {}
+    }
+    match host_cli::find("claude") {
+        Some(claude) => sync_recorded_copy_with(&claude),
+        None => json!("claude_not_found"),
+    }
+}
+
+fn sync_recorded_copy_with(claude: &Path) -> Value {
+    let Some(before) = recorded_version() else {
+        return json!("not_installed");
+    };
+    if before == env!("CARGO_PKG_VERSION") {
+        return json!("current");
+    }
+    let steps: [&[&str]; 2] = [
+        &["plugin", "marketplace", "update", MARKETPLACE],
+        &[
+            "plugin", "update", PLUGIN_ID, "--scope", "user", "-y", "--json",
+        ],
+    ];
+    for step in steps {
+        match host_cli::run(claude, step) {
+            Ok(output) if output.success => {}
+            Ok(output) => {
+                return json!({"from": before, "error": format!("`claude {}` failed ({})", step.join(" "), output.detail())})
+            }
+            Err(error) => return json!({"from": before, "error": error}),
+        }
+    }
+    json!({"from": before, "to": recorded_version()})
+}
+
+/// The version Claude Code recorded for the user-scope plugin.
+fn recorded_version() -> Option<String> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| crate::support_dirs::home_dir().map(|home| home.join(".claude")))?;
+    let text = std::fs::read_to_string(base.join("plugins").join("installed_plugins.json")).ok()?;
+    recorded_in(&serde_json::from_str(&text).ok()?)
+}
+
+/// The user-scope version of `PLUGIN_ID` in an `installed_plugins.json`
+/// (schema 2: `plugins.<id>` is a list of installations per scope).
+fn recorded_in(registry: &Value) -> Option<String> {
+    registry["plugins"][PLUGIN_ID]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["scope"] == "user")?["version"]
+        .as_str()
+        .map(str::to_string)
+}
+
 fn marketplace_is_ours(cli: &std::path::Path, root: &Path) -> Result<bool, String> {
     let listed = host_cli::run(cli, &["plugin", "marketplace", "list", "--json"])?;
     if !listed.success {
@@ -178,6 +252,22 @@ fn same_folder(listed: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_plugin_task_recorded_copy_version_is_read_from_the_user_scope() {
+        let registry = json!({"version": 2, "plugins": {
+            PLUGIN_ID: [
+                {"scope": "project", "version": "0.5.1"},
+                {"scope": "user", "installPath": "C:/x/cache/smart-explorer/smart-explorer/0.5.182", "version": "0.5.182"}
+            ],
+            "other@m": [{"scope": "user", "version": "9"}]
+        }});
+        assert_eq!(recorded_in(&registry).as_deref(), Some("0.5.182"));
+        let project_only = json!({"plugins": {PLUGIN_ID: [{"scope": "project", "version": "1"}]}});
+        assert_eq!(recorded_in(&project_only), None);
+        assert_eq!(recorded_in(&json!({"plugins": {}})), None);
+        assert_eq!(recorded_in(&json!([])), None);
+    }
 
     #[test]
     fn ai_plugin_task_marketplace_listing_old_and_new_forms_name_the_folder() {

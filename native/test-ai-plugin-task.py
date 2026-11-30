@@ -1458,6 +1458,28 @@ def stage_plugin(results, se_binary, work, log_root):
         ensure(hosts["claude"]["plugin_listed"] and hosts["claude"]["files"]["current"], hosts["claude"])
         ensure(hosts["codex"]["server"]["current"] and hosts["codex"]["skill"]["current"], hosts["codex"])
     results.check(stage, "hosts list, validate and report the installation", host_view)
+
+    def recorded_copy_follows():
+        # User 2026-11-30: Claude Code kept its copy of 0.5.182 for weeks (a later
+        # `plugin install` keeps it); the Claude Code in Claude Desktop starts that copy.
+        registry_path = Path(client.env["HOME"]) / ".claude" / "plugins" / "installed_plugins.json"
+        version = client.se(se_binary, "--version", log=log).stdout.decode().split()[-1]
+        registry = json.loads(registry_path.read_text())
+        entries = registry["plugins"]["smart-explorer@smart-explorer"]
+        user = next(entry for entry in entries if entry["scope"] == "user")
+        ensure(user["version"] == version, f"after install: {user}")
+        user["version"] = "0.0.1"
+        registry_path.write_text(json.dumps(registry))
+        refreshed = client.se(se_binary, "plugin", "refresh", timeout=300, log=log)
+        ensure(refreshed.returncode == 0, refreshed.stderr.decode(errors="replace")[:800])
+        again = json.loads(registry_path.read_text())["plugins"]["smart-explorer@smart-explorer"]
+        user = next(entry for entry in again if entry["scope"] == "user")
+        ensure(user["version"] == version, f"after se plugin refresh: {user}")
+        copy = json.loads((Path(user["installPath"]) / ".mcp.json").read_text())
+        ensure(same_path(copy["mcpServers"]["se"]["command"], executable), copy)
+        return f"recorded 0.0.1 -> {user['version']}"
+    results.check(stage, "se plugin refresh brings an older recorded Claude copy to the current files",
+                  recorded_copy_follows)
     results.check(stage, "the registered Claude and Codex hooks run se hook and deny under the lockdown",
                   lambda: check_registered_hooks(marketplace, client, log))
 

@@ -236,3 +236,46 @@ fn install_owner_task_elevated_setup_root_trusts_the_running_account() {
         .unwrap_err()
         .starts_with("runtime_acl_foreign_write_grant:"));
 }
+
+/// User 2026-11-30: se did not start in Claude Desktop (MSIX). Inside its
+/// package Windows shows `%LOCALAPPDATA%` with the package's own full-access
+/// grant; that grant is trusted for the package the launcher runs in, and a
+/// grant for any other package stays rejected.
+#[test]
+fn mcp_launcher_task_packaged_host_grant_is_trusted_only_for_its_own_package() {
+    assert_eq!(
+        capability_of_container(
+            "S-1-15-2-3557520199-3666692283-3112367039-3524159787-2791857073-3163583606-3692855932"
+        )
+        .as_deref(),
+        Some(
+            "S-1-15-3-3557520199-3666692283-3112367039-3524159787-2791857073-3163583606-3692855932"
+        )
+    );
+    for not_container in [
+        "S-1-5-32-545",
+        "S-1-15-3-1-2-3-4-5-6-7",
+        "S-1-15-2-1-2-3",
+        "S-1-15-2-a-b-c-d-e-f-g",
+    ] {
+        assert_eq!(
+            capability_of_container(not_container),
+            None,
+            "{not_container}"
+        );
+    }
+    // The test process has no package identity.
+    assert_eq!(own_package_capability(), None);
+    let own = "S-1-15-3-1-2-3-4-5-6-7";
+    let folder = tempfile::tempdir().unwrap();
+    set_dacl(folder.path(), &format!("(A;OICI;FA;;;{own})"));
+    check_ancestor_for(folder.path(), Some(own)).unwrap();
+    for other in [None, Some("S-1-15-3-7-6-5-4-3-2-1")] {
+        let error = check_ancestor_for(folder.path(), other).unwrap_err();
+        assert!(
+            error.starts_with("runtime_ancestor_replace_grant:"),
+            "{other:?}: {error}"
+        );
+        assert!(error.contains(own), "{error}");
+    }
+}

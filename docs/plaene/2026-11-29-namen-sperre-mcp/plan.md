@@ -284,3 +284,25 @@ Verlauf:
   - Suiten auf `644c719b`: `ai-plugin-task` 46416724893 grün; `crates-task` 46416704271 grün nach Wiederholung eines
     Jobs (einmaliger Ausreißer in unverändertem Code: `content_search_task_host_limit_holds_over_the_whole_search`
     fand 1 statt 2 Treffer). Veröffentlicht als v0.5.214 (Release-Lauf 46440886658, Release-Commit `bcf6e0c9`).
+- Nachträge des Nutzers am 2026-11-30 (Abend):
+  - D5 entschieden: kein eigenes Konto und keine Sandbox für Agenten. Die se-Shell bleibt erhöht nutzbar. Es bleibt bei
+    der Sperre durch die Hooks (D4) und bei den dort genannten Grenzen.
+  - D18 (se startete in Claude Desktop nicht): Claude Desktop aus dem Microsoft Store (MSIX) startet den Starter in
+    seinem Paket. Dort zeigt Windows `%LOCALAPPDATA%` mit der Zugriffsliste von `Packages\<Familie>\LocalCache\Local`,
+    die der Paketkennung (`S-1-15-3-…`) Vollzugriff gibt. `check_ancestor` lehnte das als fremden Schreibzugriff ab
+    (`runtime_ancestor_replace_grant`), Claude meldete „Connection closed“. Claude Code merkt sich solche Fehler
+    15 Minuten für alle Sitzungen, so fiel se danach auch im Terminal aus. Jetzt vertraut der Starter auf Ordnern
+    oberhalb der Installation der Paketkennung des Pakets, in dem er selbst läuft (`GetCurrentPackageFamilyName`,
+    `DeriveAppContainerSidFromAppContainerName`), keiner anderen.
+  - D19 (nach dem Update fehlte se in laufenden Agenten): `claude plugin install` legt eine Kopie des Plugins im Cache
+    von Claude Code an und trägt deren Version ein; ein späteres `install` behält sie. Auf einem Gerät war das seit
+    dem 21.10. die Kopie von 0.5.182 mit `se mcp` des installierten Programms, ein Weg, den jedes Update beendet.
+    Claude Code 2.1.332 lädt ein Ordner-Plugin direkt aus dem Ordner, das Claude Code in Claude Desktop (2.1.330) und
+    dessen Serverpool nehmen die Kopie. Jetzt gleicht `se plugin refresh` die eingetragene Version ab und ruft bei
+    Abweichung `claude plugin marketplace update smart-explorer` und `claude plugin update smart-explorer@smart-explorer
+    --scope user -y` auf. Das läuft ohne Zutun nach jedem Update (Updater und `se update`) und im Hintergrund jedes
+    MCP-Starts; ein vom Nutzer entferntes Plugin bleibt entfernt.
+  - D20 entschieden, Werkzeugliste bleibt: 22 Werkzeuge (50,8 KB) lädt Claude Code sofort. Es sind die Gegenstücke der
+    eigenen Werkzeuge des Hosts für Dateien, Suche, Shell und Jobs sowie `masks` und `connections`. Die übrigen neun
+    (`status`, `se`, `screen`, `screen_window`, `screen_input`, `tcp_forward`, `apps`, `rdp`, `login`) lädt Claude Code
+    erst über die Werkzeugsuche.
