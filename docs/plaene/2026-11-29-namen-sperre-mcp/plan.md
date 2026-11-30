@@ -281,3 +281,6 @@ Verlauf:
     `~/.claude` aus (code.claude.com/docs/en/mcp, geprüft 2026-11-30). Für jeden anderen Client bleiben es 20 000 Byte
     (Codex kürzt bei 10 000 Tokens). `read` liefert im Textblock eine JSON-Zeile mit den übrigen Feldern und danach
     den Text, wie er in der Datei steht. `structuredContent` bleibt vollständig.
+  - Suiten auf `644c719b`: `ai-plugin-task` 46416724893 grün; `crates-task` 46416704271 grün nach Wiederholung eines
+    Jobs (einmaliger Ausreißer in unverändertem Code: `content_search_task_host_limit_holds_over_the_whole_search`
+    fand 1 statt 2 Treffer). Veröffentlicht als v0.5.214 (Release-Lauf 46440886658, Release-Commit `bcf6e0c9`).
