@@ -238,9 +238,10 @@ class McpSession:
     MODERN = "2026-07-28"
 
     def __init__(self, se_binary, client, lifecycle, log_dir, name, extra_env=None,
-                 client_name="se-ai-plugin-suite"):
+                 client_name="se-ai-plugin-suite", capabilities=None):
         self.lifecycle = lifecycle
         self.client_name = client_name
+        self.capabilities = capabilities or {}
         env = dict(client.env)
         env.update(extra_env or {})
         self.stderr_path = Path(log_dir) / f"{name}.stderr.log"
@@ -274,7 +275,7 @@ class McpSession:
         meta = {
             "io.modelcontextprotocol/protocolVersion": self.MODERN,
             "io.modelcontextprotocol/clientInfo": {"name": self.client_name, "version": "1"},
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": self.capabilities,
         }
         meta.update(extra or {})
         return meta
@@ -495,6 +496,63 @@ def stage_mcp(results, se_binary, work, log_root):
         return f"{len(text)} bytes: Claude Code one page, other clients {seen['codex'][0]['next_offset']}-byte pages"
     results.check(stage, "read pages follow the client (Claude Code 45000 bytes, plain text page)",
                   read_pages_follow_the_client)
+
+    def background_runs_are_tasks():
+        # User 2026-11-30: the se shell must run in the background like the host's own shell.
+        # A client with the tasks extension (Claude Code) gets an MCP task and its answer
+        # through tasks/get; one without it gets the job at once.
+        def command(seconds, text):
+            if WINDOWS:
+                return f"Start-Sleep -Seconds {seconds}; Write-Output '{text}'"
+            return f"sleep {seconds}; echo {text}"
+        tasks = {"extensions": {"io.modelcontextprotocol/tasks": {}}}
+        session = McpSession(se_binary, client, "modern", logs, "tasks", capabilities=tasks)
+        try:
+            def settle(task_id, timeout=90):
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    state = session.request("tasks/get", {"taskId": task_id})
+                    if state["status"] != "working":
+                        return state
+                    time.sleep(0.5)
+                raise AssertionError(f"task {task_id} still working after {timeout}s")
+            started = time.time()
+            handle = session.request("tools/call", {"name": "shell", "arguments": {
+                "command": command(3, "background-done"), "background": True}})
+            ensure(handle.get("resultType") == "task" and handle["status"] == "working"
+                   and handle.get("taskId"), handle)
+            ensure(time.time() - started < 3, "background call did not return at once")
+            done = settle(handle["taskId"])
+            ensure(done["status"] == "completed", done)
+            ensure(done["result"]["structuredContent"]["exit_code"] == 0
+                   and "background-done" in json.dumps(done["result"]), done)
+            ensure("_meta" not in done["result"], done)
+            waited = session.request("tools/call", {"name": "shell", "arguments": {
+                "command": command(4, "after-wait"), "wait_seconds": 1}})
+            ensure(waited.get("resultType") == "task", waited)
+            ensure("after-wait" in json.dumps(settle(waited["taskId"])["result"]), "answer of a waited task")
+            quick = session.request("tools/call", {"name": "shell", "arguments": {
+                "command": command(0, "quick")}})
+            ensure(quick.get("resultType", "complete") == "complete"
+                   and "quick" in json.dumps(quick.get("structuredContent")), quick)
+            long = session.request("tools/call", {"name": "shell", "arguments": {
+                "command": command(60, "never"), "background": True}})
+            session.request("tasks/cancel", {"taskId": long["taskId"]})
+            cancelled = settle(long["taskId"], timeout=60)
+            ensure(cancelled["result"]["structuredContent"]["status"] == "cancelled", cancelled)
+        finally:
+            ensure(session.close() == 0, "server exit code")
+        plain = McpSession(se_binary, client, "initialize", logs, "tasks-none")
+        try:
+            started = time.time()
+            job = plain.call("shell", {"command": command(3, "job"), "background": True})
+            ensure(time.time() - started < 3 and job.get("job_id") and job.get("status") == "running", job)
+            ended = plain.call("job_status", {"job_id": job["job_id"], "wait_seconds": 60})
+            ensure(ended.get("status") == "completed" and "job" in json.dumps(ended), ended)
+        finally:
+            ensure(plain.close() == 0, "server exit code")
+    results.check(stage, "shell runs in the background as an MCP task (tasks/get, tasks/cancel), "
+                  "clients without tasks get the job at once", background_runs_are_tasks)
 
     session = McpSession(se_binary, client, "modern", logs, "files")
     base = Path(tempfile.mkdtemp(prefix="se-mcp-files-", dir=work))

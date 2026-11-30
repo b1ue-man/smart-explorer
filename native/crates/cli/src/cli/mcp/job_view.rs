@@ -24,7 +24,19 @@ pub(super) async fn started_job_answer(
     args: &Args<'_>,
     context: &RequestContext<RoleServer>,
 ) -> Result<CallToolResult, String> {
-    let wait = super::wait::wait_duration(args.opt_u64("wait_seconds")?);
+    let wait = args.opt_u64("wait_seconds")?;
+    started_job_answer_after(job, args, wait, context).await
+}
+
+/// [`started_job_answer`] with the wait in seconds given (`None`: the
+/// default wait).
+pub(super) async fn started_job_answer_after(
+    job: &Arc<Job>,
+    args: &Args<'_>,
+    wait_seconds: Option<u64>,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResult, String> {
+    let wait = super::wait::wait_duration(wait_seconds);
     let budget = response::page_budget(args.opt_u64("max_bytes")?);
     if wait_for(job, wait, context).await == Waited::ClientCancelled {
         job.cancel();
@@ -32,6 +44,16 @@ pub(super) async fn started_job_answer(
             "the call was cancelled; its job was cancelled too",
         ));
     }
+    answer_of(job, budget)
+}
+
+/// The answer a call that started `job` gives at its end (the result of a
+/// background task, `task_view.rs`).
+pub(super) fn final_answer(job: &Job) -> Result<CallToolResult, String> {
+    answer_of(job, response::page_budget(None))
+}
+
+fn answer_of(job: &Job, budget: usize) -> Result<CallToolResult, String> {
     let value = job_value(job, &Offsets::default(), budget)?;
     // A job that already failed is the failure of this call (a command that
     // ran and exited non-zero completed; that is not a failure).

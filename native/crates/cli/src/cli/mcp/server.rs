@@ -13,11 +13,12 @@ use super::update_stop::UpdateStop;
 use super::{
     catalog, cli_tool, exec_tool, file_tools, file_write, grep_tool, job_view, mask_layer,
     masks_tool, patch_tool, replace_tool, response, root_tool, screen_tool, search_tool,
-    sessions_tool, shell_tool, status_tools, transfer_tools,
+    sessions_tool, shell_tool, status_tools, task_view, transfer_tools,
 };
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, GetTaskParams,
+    GetTaskResult, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+    ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
@@ -60,6 +61,9 @@ impl ServerHandler for SeServer {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_tool_list_changed()
+                // `shell` and `exec` run in the background as tasks
+                // (`task_view.rs`).
+                .enable_tasks()
                 .build(),
         )
         .with_server_info(
@@ -125,10 +129,34 @@ impl ServerHandler for SeServer {
             return Ok(mask_layer::finish(&masks, response::error(refusal)).into());
         }
         let result = match dispatch(&self.session, &request, &context).await {
-            Ok(result) => result,
+            Ok(CallToolResponse::Complete(result)) => result,
+            // A task handle carries no output; its result is masked when
+            // `tasks/get` returns it.
+            Ok(other) => return Ok(other),
             Err(message) => response::error(message),
         };
         Ok(mask_layer::finish(&masks, result).into())
+    }
+
+    async fn get_task(
+        &self,
+        request: GetTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetTaskResult, McpError> {
+        let session = self.session.clone();
+        tokio::task::spawn_blocking(move || task_view::get(&session, &request.task_id))
+            .await
+            .map_err(|error| McpError::internal_error(error.to_string(), None))?
+            .map_err(|message| McpError::invalid_params(message, None))
+    }
+
+    async fn cancel_task(
+        &self,
+        request: CancelTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        task_view::cancel(&self.session, &request.task_id)
+            .map_err(|message| McpError::invalid_params(message, None))
     }
 }
 
@@ -136,7 +164,7 @@ async fn dispatch(
     session: &Arc<Session>,
     request: &CallToolRequestParams,
     context: &RequestContext<RoleServer>,
-) -> Result<CallToolResult, String> {
+) -> Result<CallToolResponse, String> {
     let observation = matches!(
         request.name.as_ref(),
         "job_status" | "job_cancel" | "status"
@@ -160,7 +188,21 @@ async fn dispatch(
     let args = Args::new(request.arguments.as_ref());
     let owned = request.arguments.clone();
     let session_for_work = session.clone();
-    match request.name.as_ref() {
+    if matches!(request.name.as_ref(), "shell" | "exec") {
+        let shell = request.name == "shell";
+        let job = start(move || {
+            let args = Args::new(owned.as_ref());
+            if shell {
+                shell_tool::start(&session_for_work, &args)
+            } else {
+                exec_tool::start(&session_for_work, &args)
+            }
+        })
+        .await?;
+        operation.take();
+        return task_view::started_job_response(session, &job, &args, context).await;
+    }
+    let answer = match request.name.as_ref() {
         "status" => blocking_observe(move || status_tools::status(&session_for_work)).await,
         "connections" => blocking(status_tools::connections).await,
         "root" => {
@@ -226,22 +268,8 @@ async fn dispatch(
             blocking(move || patch_tool::apply_patch(&session_for_work, &Args::new(owned.as_ref())))
                 .await
         }
-        "shell" => {
-            let job =
-                start(move || shell_tool::start(&session_for_work, &Args::new(owned.as_ref())))
-                    .await?;
-            operation.take();
-            job_view::started_job_answer(&job, &args, context).await
-        }
         "masks" => {
             blocking(move || masks_tool::masks(&session_for_work, &Args::new(owned.as_ref()))).await
-        }
-        "exec" => {
-            let job =
-                start(move || exec_tool::start(&session_for_work, &Args::new(owned.as_ref())))
-                    .await?;
-            operation.take();
-            job_view::started_job_answer(&job, &args, context).await
         }
         "screen" => blocking(move || screen_tool::screen(&Args::new(owned.as_ref()))).await,
         "screen_window" => {
@@ -286,7 +314,8 @@ async fn dispatch(
             }
         }
         other => Err(format!("unknown tool `{other}`")),
-    }
+    };
+    answer.map(CallToolResponse::Complete)
 }
 
 async fn blocking(

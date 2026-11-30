@@ -250,6 +250,11 @@ impl Job {
     }
 
     /// Identity, state and progress, without output pages.
+    /// When the job started (milliseconds since the Unix epoch).
+    pub(super) fn started_ms(&self) -> i64 {
+        self.started_ms
+    }
+
     pub(super) fn summary_value(&self) -> Value {
         let mut value = json!({
             "job_id": self.id,

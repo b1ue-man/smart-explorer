@@ -100,6 +100,8 @@ mod status_tools;
 mod tab_cache;
 #[path = "mcp/targets.rs"]
 mod targets;
+#[path = "mcp/task_view.rs"]
+mod task_view;
 #[path = "mcp/tcp_tool.rs"]
 mod tcp_tool;
 #[path = "mcp/transfer_tools.rs"]

@@ -81,6 +81,8 @@ const UPFRONT: &[&str] = &[
 
 const TARGET: &str = "Smart Explorer target: an absolute local path, `@label:/path` of a saved remote, a saved `sftp://`, `ftp://`, `ftps://` or `webdav://` endpoint (`scheme://user@host:port/path`), `share://direct/<id>/path`, `share://room/<room>/<device>/path`, `gdrive:///path` or `vault://<site>/path`; with a working root (`root`) also a path relative to it (`.` or empty = the root, `..` stays inside). `connections` lists what exists.";
 const WAIT: &str = "Seconds to wait for completion before returning a job_id (default 30). Keep it below your client's tool timeout (Codex: 60 s by default).";
+/// `background` of `shell` and `exec` (`task_view.rs`).
+pub(super) const BACKGROUND: &str = "Run in the background like your own shell's background run: the call returns at once and you go on working. Claude Code shows it as a background task and tells you its result when it ends (no job_status needed); other clients get the job_id at once (follow it with job_status). Without it a command still running after wait_seconds continues in the background the same way.";
 const MAX_BYTES: &str = "Payload budget of this answer in bytes: default and largest 45000 under Claude Code (it moves larger answers into a file), default 20000 elsewhere.";
 
 pub(super) fn tools() -> Vec<Tool> {
@@ -170,6 +172,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 "timeout_seconds": {"type": "integer", "minimum": 1, "description": "Stop the command after this many seconds (default: no limit); in a session this ends the session."},
                 "session": {"type": "string", "description": "Persistent shell session name (letters, digits, '-', '_', '.'): opened on `target` by the first call, reused by later ones; also a session joined with `sessions`. Input goes as `stdin` (keep_stdin_open is not available)."},
                 "attachable": {"type": "boolean", "description": "Only when the call opens a session: let the user's `se shell --attach` and other agents join it (default true)."},
+                "background": {"type": "boolean", "description": BACKGROUND},
                 "wait_seconds": {"type": "integer", "minimum": 0, "description": WAIT},
                 "max_bytes": {"type": "integer", "minimum": 1024, "description": MAX_BYTES}
             }), &[], changes(true, false)),

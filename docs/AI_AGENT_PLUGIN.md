@@ -197,7 +197,18 @@ bisher je Aufruf geöffnet.
 
 ## Lange Vorgänge, Ausgaben, Antwortgrößen
 
-- Ein Aufruf wartet höchstens `wait_seconds` (Standard 30 s = halbe dokumentierte
+- `shell` und `exec` laufen im Hintergrund wie Shell-Aufrufe des Hosts (Plan
+  `docs/plaene/2026-11-29-namen-sperre-mcp/plan.md`, D21): Ein Client mit der Erweiterung
+  `io.modelcontextprotocol/tasks` (Claude Code ab 2.1.319) bekommt mit `background: true` sofort
+  eine MCP-Task (`resultType: "task"`); Claude Code führt sie als Hintergrundaufgabe (`/tasks`)
+  und meldet dem Modell das Ergebnis, sobald der Befehl endet. Ohne `background` wartet der Aufruf
+  `wait_seconds` und antwortet mit einer Task, wenn der Befehl dann noch läuft. `tasks/get` liefert
+  den Stand oder die Antwort, die der Aufruf am Ende gegeben hätte (maskiert), `tasks/cancel`
+  bricht den Befehl ab (`native/crates/cli/src/cli/mcp/task_view.rs`). Ein Client ohne die
+  Erweiterung (Codex) bekommt mit `background: true` sofort die `job_id`. Strg+B schiebt in Claude
+  Code nur Bash und Agenten in den Hintergrund, keine MCP-Aufrufe (Doku `interactive-mode`, geprüft
+  2026-11-30); Claude Code verschiebt aber jeden MCP-Aufruf, der nach 2 Minuten noch läuft.
+- Ein anderer Job-Aufruf wartet höchstens `wait_seconds` (Standard 30 s = halbe dokumentierte
   Codex-Standardfrist von 60 s) und liefert sonst `status: running` mit `job_id`. `job_status`
   liefert Zustand, Fortschritt, Ergebnis und je Ausgabestrom die nächste Seite ab
   `stdout_offset`/`stderr_offset`/`hits_offset`; ohne `job_id` listet es alle Jobs der Sitzung.
@@ -211,10 +222,12 @@ bisher je Aufruf geöffnet.
   entsperrten Tresor nie im Klartext auf der Platte (Ort K49 der Klartextgrenze). Beim Sitzungsende werden laufende Jobs abgebrochen
   und der Ordner gelöscht; Ordner abgestürzter Sitzungen (Sperrdatei frei) entfernt der nächste
   Start.
-- Jede Antwort enthält standardmäßig höchstens 20 000 Byte Nutzinhalt (`max_bytes` hebt das an):
-  Codex kürzt jede Tool-Ausgabe bei 10 000 Token, Claude Code warnt ab 10 000 Token. Das
-  vollständige Ergebnis steht in `structuredContent` (Codex zeigt dem Modell nur diesen Teil) und
-  als JSON-Text.
+- Jede Antwort enthält standardmäßig höchstens 20 000 Byte Nutzinhalt (`max_bytes` hebt das an),
+  unter Claude Code (`clientInfo.name` `claude-code`) 45 000 Byte als Vorgabe und Obergrenze:
+  Codex kürzt jede Tool-Ausgabe bei 10 000 Token, Claude Code lagert ein Textergebnis über
+  50 000 Zeichen oder 25 000 Token in eine Datei aus. Das vollständige Ergebnis steht in
+  `structuredContent` (Codex zeigt dem Modell nur diesen Teil) und als JSON-Text; `read` zeigt im
+  Text eine JSON-Zeile mit den übrigen Feldern und danach den Dateitext, wie er ist (D17).
 - Ein vom Client abgebrochener Aufruf bricht den von ihm gestarteten Job mit ab (der Client kennt
   dessen `job_id` noch nicht); ein abgebrochenes `job_status` lässt den Job laufen.
 

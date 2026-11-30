@@ -306,3 +306,15 @@ Verlauf:
     eigenen Werkzeuge des Hosts für Dateien, Suche, Shell und Jobs sowie `masks` und `connections`. Die übrigen neun
     (`status`, `se`, `screen`, `screen_window`, `screen_input`, `tcp_forward`, `apps`, `rdp`, `login`) lädt Claude Code
     erst über die Werkzeugsuche.
+  - D19 Nachtrag: Die Suite stellte die alte Kopie zuerst nur über das Versionsfeld nach. Claude Code entscheidet
+    `plugin update` aber nach dem Ordner der Kopie: Mit aktuellem Ordner meldet es „already at the latest version“ und
+    lässt das Feld stehen. se vergleicht deshalb die `plugin.json` in der Kopie selbst, und die Suite legt einen alten
+    Kopie-Ordner an wie auf dem Gerät (`e298db60`).
+  - D21 (se-Shell im Hintergrund wie die Shell des Hosts): `shell` und `exec` nehmen `background`. Ein Client mit der
+    Erweiterung `io.modelcontextprotocol/tasks` (Claude Code ab 2.1.319) bekommt dann sofort eine MCP-Task. Ohne
+    `background` antwortet der Aufruf nach `wait_seconds` mit einer Task, wenn der Befehl noch läuft. Claude Code
+    schiebt eine Task in den Hintergrund (`/tasks`) und meldet dem Modell das Ergebnis, wenn sie endet.
+    `tasks/get` liefert den Stand oder die maskierte Antwort, `tasks/cancel` bricht ab. Ohne die Erweiterung (Codex)
+    liefert `background` sofort die `job_id`. Strg+B wirkt in Claude Code laut Doku nur auf Bash und Agenten, nicht
+    auf MCP-Aufrufe; Claude Code schiebt aber jeden MCP-Aufruf nach 2 Minuten selbst in den Hintergrund. Die
+    Beschreibungen von `shell` und `exec` und der Skill nennen den Hintergrundlauf, damit der Agent ihn wählt.
