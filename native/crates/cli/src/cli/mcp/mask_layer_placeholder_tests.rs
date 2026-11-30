@@ -99,6 +99,49 @@ fn masks_placeholder_task_label_placeholders_only_in_grep_and_search_patterns() 
     assert_eq!(Value::Object(restored.unwrap())["content"], "⟦Akte⟧");
 }
 
+/// User 2026-11-30: the se tools must work like the agent's own tools; a
+/// `⟦` that is no placeholder form is text in every input (94 `grep` calls
+/// for `⟦` and notes with `⟦…⟧` had been refused).
+#[test]
+fn masks_placeholder_task_brackets_that_are_no_placeholder_are_text() {
+    let (_dir, _store, layer) = layer();
+    let set = layer.set().unwrap();
+    assert_eq!(set.mask("Mustermann").into_string(), "⟦Name-1⟧");
+    let restored = |tool: &str, arguments: Value| {
+        let (_, restored) = layer
+            .prepare(tool, arguments.as_object().cloned())
+            .unwrap_or_else(|error| panic!("{tool} {arguments}: {error}"));
+        Value::Object(restored.unwrap())
+    };
+    let note = "kein Platzhalter in ⟦ ⟧ oder (⟦…⟧), Form ⟦Label-N⟧, ⟦Wort⟧, ⟦#…⟧";
+    assert_eq!(restored("write", json!({"content": note}))["content"], note);
+    for pattern in ["⟦", "⟦|\\.\\.", "@fremd|⟦"] {
+        for mode in [None, Some("regex")] {
+            let mut arguments = json!({"pattern": pattern});
+            if let Some(mode) = mode {
+                arguments["mode"] = json!(mode);
+            }
+            assert_eq!(restored("grep", arguments)["pattern"], pattern, "{mode:?}");
+        }
+    }
+    // Text in front of a placeholder stays as written; the placeholder
+    // still becomes its value (escaped in a regular expression).
+    let mixed = restored(
+        "grep",
+        json!({"pattern": "⟦a|b⟧ x ⟦Name-1⟧", "mode": "regex"}),
+    );
+    assert_eq!(mixed["pattern"], "⟦a|b⟧ x Mustermann");
+    // What only a placeholder looks like is still checked.
+    for content in ["⟦Name-7⟧", "⟦#3f9a⟧", "⟦Name-1 ohne Ende"] {
+        assert!(
+            layer
+                .prepare("write", json!({"content": content}).as_object().cloned())
+                .is_err(),
+            "{content}"
+        );
+    }
+}
+
 #[test]
 fn masks_placeholder_task_random_placeholders_resolve_in_their_session_only() {
     let (dir, _store, layer) = layer();

@@ -146,7 +146,7 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     let request = request(args)?;
     let target = session.targets.resolve(&spec)?;
     let masks = session.masks.set()?;
-    super::mask_layer_guard::guard(&masks, &target, super::mask_layer_guard::Reach::Tree)?;
+    super::mask_layer_guard::guard(&masks, &target, super::mask_layer_guard::Reach::LookTree)?;
     let by_label = super::mask_layer::label::search_of(&masks, &request.query.pattern)?;
     let masker_set = masks.clone();
     let masker = HitMasker::new(masks, target.backend.clone(), &target.path);

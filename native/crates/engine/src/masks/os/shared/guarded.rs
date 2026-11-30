@@ -70,6 +70,21 @@ pub fn guarded_paths() -> Vec<PathBuf> {
     paths
 }
 
+/// The guarded paths closed to reading as well: se's app data (mask store,
+/// secret store, sessions) and its installation. The agent hosts'
+/// configuration is only closed to changes: reading it (masked, through
+/// the se tools) cannot weaken the hooks, and the hosts keep their own tool
+/// results, plans and skills there (user 2026-11-30: the se tools must work
+/// like the agent's own tools; Claude Code moves a large tool result into a
+/// file under `~/.claude` that the agent could not open).
+pub fn read_guarded_paths() -> Vec<PathBuf> {
+    let mut paths = vec![crate::support_dirs::app_data_dir()];
+    paths.extend(installation_places());
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// se's own installation as seen from the running program, decided once
 /// per process (the image of a process does not move).
 fn installation_places() -> Vec<PathBuf> {

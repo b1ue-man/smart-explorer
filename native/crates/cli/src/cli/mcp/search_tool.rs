@@ -113,7 +113,7 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     let mut options = options(args)?;
     let target = session.targets.resolve(&target_spec)?;
     let masks = session.masks.set()?;
-    super::mask_layer_guard::guard(&masks, &target, super::mask_layer_guard::Reach::Tree)?;
+    super::mask_layer_guard::guard(&masks, &target, super::mask_layer_guard::Reach::LookTree)?;
     let by_label = super::mask_layer::label::search_of(&masks, &options.query)?;
     let limit = options.max_results;
     if by_label.is_some() {

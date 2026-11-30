@@ -58,6 +58,8 @@ pub use self::core::placeholder::{
 pub use self::core::scope::{Scope, ScopeKind};
 pub use self::core::stream::{StreamMasker, STREAM_IDLE_RELEASE};
 pub use self::os::guard::IntegrityGuard;
-pub use self::os::guarded::{guarded_overlap, guarded_paths, refers_to_guarded};
+pub use self::os::guarded::{
+    guarded_overlap, guarded_paths, read_guarded_paths, refers_to_guarded,
+};
 pub use self::os::store::{lockdown_state, MaskStore};
 pub use self::os::store_lock::lock_state;

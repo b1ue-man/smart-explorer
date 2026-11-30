@@ -124,14 +124,10 @@ pub(super) fn read(
             json!({ "size": known_size, "etag": tag }),
         ));
     }
-    Ok(response::ok(page_value(
-        &target.path,
-        known_size,
-        tag,
-        through_link,
-        first,
-        page,
-    )))
+    Ok(response::text_page(
+        page_value(&target.path, known_size, tag, through_link, first, page),
+        "content",
+    ))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

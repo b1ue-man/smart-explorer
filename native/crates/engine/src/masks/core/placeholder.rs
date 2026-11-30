@@ -142,6 +142,37 @@ pub(crate) fn probe_at(bytes: &[u8], pos: usize) -> Probe {
     })
 }
 
+/// Whether the `⟦` at `pos` begins something only a placeholder looks
+/// like: `⟦#` and a hex digit (the random form) or a label, `-` and a digit.
+/// Any other `⟦` of an input is text (user 2026-11-30: the se tools must
+/// work like the agent's own tools, so `⟦ ⟧`, `⟦…⟧` or a lone `⟦` in a
+/// pattern or a note is no error); a shaped one that does not parse is
+/// refused, so a mistyped placeholder never reaches a file as text.
+pub(crate) fn shaped_at(bytes: &[u8], pos: usize) -> bool {
+    let Some(rest) = bytes.get(pos + OPEN.len()..) else {
+        return false;
+    };
+    // A label has at most MAX_LABEL_CHARS characters of up to four bytes.
+    let window = &rest[..rest.len().min(4 * super::model::MAX_LABEL_CHARS + 8)];
+    let text = match std::str::from_utf8(window) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&window[..error.valid_up_to()]).unwrap_or_default(),
+    };
+    let label_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut chars = text.chars();
+    match chars.next() {
+        Some('#') => chars
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        Some(c) if label_char(c) => {
+            let end = text.find(|c: char| !label_char(c)).unwrap_or(text.len());
+            let mut after = text[end..].chars();
+            after.next() == Some('-') && after.next().is_some_and(|c| c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
 /// A UTF-16 placeholder at `pos` (`⟦` in `endian`).
 pub(crate) fn parse_utf16_at(bytes: &[u8], pos: usize, endian: Endian) -> Option<Parsed> {
     match probe_utf16_at(bytes, pos, endian) {
@@ -395,6 +426,27 @@ mod tests {
             "⟦##3f9a1c07⟧",
         ] {
             assert!(parse_at(bad.as_bytes(), 0).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn masks_placeholder_task_only_placeholder_shaped_brackets_count() {
+        for shaped in ["⟦#3f", "⟦#a⟧", "⟦Name-1", "⟦Name-12 x", "⟦Akte_2-0⟧"] {
+            assert!(shaped_at(shaped.as_bytes(), 0), "{shaped}");
+        }
+        for text in [
+            "⟦",
+            "⟦ ⟧",
+            "⟦…⟧",
+            "⟦...⟧",
+            "⟦Label-N⟧",
+            "⟦Name⟧",
+            "⟦#…⟧",
+            "⟦#x⟧",
+            "⟦|\\.",
+            "⟦-1⟧",
+        ] {
+            assert!(!shaped_at(text.as_bytes(), 0), "{text}");
         }
     }
 

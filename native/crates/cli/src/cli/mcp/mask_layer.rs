@@ -374,7 +374,7 @@ fn restore_in(
 ) -> Result<(), Refused> {
     match value {
         Value::String(text) => {
-            if let Some(refused) = label::refusal(tool, at, text) {
+            if let Some(refused) = label::refusal(set, tool, at, text) {
                 return Err(Refused::Other(refused));
             }
             *text = restore_text(set, text, escape).map_err(|error| {
@@ -424,6 +424,15 @@ fn restore_text(set: &MaskSet, text: &str, escape: Escape) -> Result<String, Unm
             return Ok(restored);
         };
         let token = &tail[..close + PLACEHOLDER_CLOSE.len_utf8()];
+        if !crate::masks::is_placeholder_text(token) {
+            // `unmask` refuses a `⟦` shaped like a placeholder; any other
+            // `⟦` is a character of the pattern, and what follows it is
+            // read on as the agent wrote it.
+            set.unmask(token)?;
+            restored.push_str(&escaped("⟦", escape));
+            rest = &tail[PLACEHOLDER_OPEN.len_utf8()..];
+            continue;
+        }
         restored.push_str(&escaped(&set.unmask(token)?, escape));
         rest = &tail[token.len()..];
     }

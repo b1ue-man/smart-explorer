@@ -54,7 +54,7 @@ pub(super) fn target_spec(args: &Args<'_>) -> Result<String, String> {
 
 pub(super) fn list(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
-    check(session, &target, Reach::Entry)?;
+    check(session, &target, Reach::Look)?;
     let mut entries = target
         .backend
         .list_dir(&target.path)
@@ -93,7 +93,7 @@ pub(super) fn list(session: &Session, args: &Args<'_>) -> Result<CallToolResult,
 
 pub(super) fn stat(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
-    check(session, &target, Reach::Entry)?;
+    check(session, &target, Reach::Look)?;
     let meta = target
         .backend
         .stat(&target.path)
@@ -107,7 +107,7 @@ pub(super) fn stat(session: &Session, args: &Args<'_>) -> Result<CallToolResult,
 /// more than the page shows whether the file continues.
 pub(super) fn read(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
-    check(session, &target, Reach::Entry)?;
+    check(session, &target, Reach::Look)?;
     let meta = target
         .backend
         .stat(&target.path)
@@ -183,17 +183,20 @@ pub(super) fn read(session: &Session, args: &Args<'_>) -> Result<CallToolResult,
         Some(size) => next_offset < size,
         None => more || next_offset < end,
     };
-    Ok(response::ok(json!({
-        "path": target.path,
-        "size": known_size,
-        "etag": tag,
-        "through_link": through_link,
-        "offset": offset,
-        "encoding": if base64 { "base64" } else { "text" },
-        "content": content,
-        "next_offset": continues.then_some(next_offset),
-        "lossy": lossy,
-    })))
+    Ok(response::text_page(
+        json!({
+            "path": target.path,
+            "size": known_size,
+            "etag": tag,
+            "through_link": through_link,
+            "offset": offset,
+            "encoding": if base64 { "base64" } else { "text" },
+            "content": content,
+            "next_offset": continues.then_some(next_offset),
+            "lossy": lossy,
+        }),
+        "content",
+    ))
 }
 
 /// Up to `length` bytes from `offset`; backends without ranged reads are read

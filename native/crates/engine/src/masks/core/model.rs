@@ -357,7 +357,8 @@ impl std::error::Error for MaskError {}
 pub enum UnmaskError {
     /// A placeholder no enabled list assigned.
     Unknown(String),
-    /// A `⟦` that starts neither a placeholder nor the escape `⟦⟦`.
+    /// A `⟦` shaped like a placeholder (`⟦#` and a hex digit, or a label,
+    /// `-` and a digit) that is none; every other `⟦` is text.
     Malformed { offset: usize },
     /// The placeholder stands for bytes that are not UTF-8 (only
     /// `unmask_bytes` can restore it).
@@ -375,7 +376,7 @@ impl std::fmt::Display for UnmaskError {
             Self::Unknown(text) => write!(f, "unbekannter Platzhalter {text}"),
             Self::Malformed { offset } => write!(
                 f,
-                "„⟦“ an Byte {offset} beginnt keinen Platzhalter; ein echtes „⟦“ wird als „⟦⟦“ geschrieben"
+                "„⟦“ an Byte {offset} beginnt einen unvollständigen Platzhalter; Platzhalter genau so schreiben, wie Smart Explorer sie zeigte (ein „⟦“, das als Text vor so einer Form steht, wird als „⟦⟦“ geschrieben)"
             ),
             Self::NotText(text) => {
                 write!(f, "Platzhalter {text} steht für Binärdaten, nicht für Text")

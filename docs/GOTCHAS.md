@@ -65,6 +65,14 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   desktop app embeds such a version. The managed drop-in carries only
   `PreToolUse` and `disableSkillShellExecution`; the plugin hooks file keeps
   the event (older hosts skip it there silently).
+- **Claude Code moves large MCP answers into a file.** A text result above
+  50 000 characters or 25 000 tokens lands under `~/.claude/projects/…/tool-results`
+  (code.claude.com/docs/en/mcp, checked 2026-11-30); under a mask list that
+  locks `~/.claude` the agent cannot open it with Read. `response::page_budget`
+  therefore gives the client `claude-code` 45 000 bytes as default and limit,
+  every other client 20 000 (Codex cuts at 10 000 tokens), and `read` shows the
+  file text unescaped after one JSON line, as the host's own Read does. The
+  model of Claude Code sees the `content` text, not `structuredContent`.
 
 ## Build / toolchain
 

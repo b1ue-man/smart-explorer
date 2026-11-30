@@ -177,8 +177,15 @@ impl MaskSet {
                         pos = at + 2 * OPEN.len();
                         continue;
                     }
-                    let parsed = placeholder::parse_at(bytes, at)
-                        .ok_or(UnmaskError::Malformed { offset: at })?;
+                    let Some(parsed) = placeholder::parse_at(bytes, at) else {
+                        if placeholder::shaped_at(bytes, at) {
+                            return Err(UnmaskError::Malformed { offset: at });
+                        }
+                        // Not meant as a placeholder: the `⟦` is text.
+                        out.extend_from_slice(OPEN);
+                        pos = at + OPEN.len();
+                        continue;
+                    };
                     let shown = String::from_utf8_lossy(&bytes[at..at + parsed.len]).into_owned();
                     let value = self.value_of(&parsed, &shown, &mut reloaded)?;
                     if text_only && std::str::from_utf8(&value).is_err() {

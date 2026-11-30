@@ -82,6 +82,13 @@ impl ServerHandler for SeServer {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        // Page sizes follow what this client keeps inline (`response.rs`).
+        response::set_client(
+            context
+                .client_info()
+                .as_ref()
+                .map(|info| info.name.as_str()),
+        );
         if !self.tools.iter().any(|tool| tool.name == request.name) {
             return Err(McpError::invalid_params(
                 format!("unknown tool `{}`", request.name),

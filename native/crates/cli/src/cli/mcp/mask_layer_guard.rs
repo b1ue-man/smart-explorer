@@ -8,6 +8,10 @@
 //!   ([`Reach::Entry`]); `remove`, `copy` and `move` also refuse a target
 //!   that contains one ([`Reach::Tree`]), because they act on everything
 //!   below it.
+//! - Reading tools (`read`, `list`, `stat`, `root`: [`Reach::Look`];
+//!   `grep`, `search`: [`Reach::LookTree`]) are refused only at se's own
+//!   data and programs; the agent hosts' configuration is read like any
+//!   other folder, masked (user 2026-11-30).
 //! - The `se` tool refuses commands that name a guarded place, `se masks`
 //!   (lists are changed only by the user, at a terminal or in the desktop
 //!   app; the agent uses the `masks` tool), the internal elevated helper and
@@ -25,10 +29,15 @@ use std::path::{Path, PathBuf};
 /// What a tool does with its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reach {
-    /// The target itself (list, stat, read, write, edit, mkdir, root).
+    /// Changes the target itself (write, edit, apply_patch, mkdir).
     Entry,
-    /// The target and everything below it (remove, copy, move).
+    /// Changes the target and everything below it (remove, copy, move,
+    /// replace).
     Tree,
+    /// Reads the target itself (list, stat, read, root).
+    Look,
+    /// Reads the target and everything below it (grep, search).
+    LookTree,
 }
 
 /// [`guard`] with the session's active lists.
@@ -41,16 +50,28 @@ pub(super) fn guard(set: &MaskSet, target: &Resolved, reach: Reach) -> Result<()
     if set.is_empty() || !target.backend.is_local() {
         return Ok(());
     }
-    guard_local(&crate::masks::guarded_paths(), Path::new(&target.path), reach).map_err(
-        |place| {
-            format!(
-                "{} {} Smart Explorer's own data or programs or an agent host's configuration ({}); se tools leave these alone while a mask list is active",
-                target.spec,
-                if place.within { "is inside" } else { "contains" },
-                place.path.display()
-            )
-        },
-    )
+    let (places, what) = match reach {
+        Reach::Look | Reach::LookTree => (
+            crate::masks::read_guarded_paths(),
+            "Smart Explorer's own data or programs",
+        ),
+        Reach::Entry | Reach::Tree => (
+            crate::masks::guarded_paths(),
+            "Smart Explorer's own data or programs or an agent host's configuration",
+        ),
+    };
+    guard_local(&places, Path::new(&target.path), reach).map_err(|place| {
+        format!(
+            "{} {} {what} ({}); se tools leave these alone while a mask list is active",
+            target.spec,
+            if place.within {
+                "is inside"
+            } else {
+                "contains"
+            },
+            place.path.display()
+        )
+    })
 }
 
 /// The guarded place a path touches.
@@ -74,7 +95,7 @@ pub(super) fn guard_local(guarded: &[PathBuf], path: &Path, reach: Reach) -> Res
                 within: true,
             });
         }
-        if reach == Reach::Tree && starts_with(&base, &candidate) {
+        if matches!(reach, Reach::Tree | Reach::LookTree) && starts_with(&base, &candidate) {
             return Err(Touched {
                 path: place.clone(),
                 within: false,

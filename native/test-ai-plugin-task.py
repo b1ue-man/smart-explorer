@@ -237,8 +237,10 @@ class McpError(Exception):
 class McpSession:
     MODERN = "2026-07-28"
 
-    def __init__(self, se_binary, client, lifecycle, log_dir, name, extra_env=None):
+    def __init__(self, se_binary, client, lifecycle, log_dir, name, extra_env=None,
+                 client_name="se-ai-plugin-suite"):
         self.lifecycle = lifecycle
+        self.client_name = client_name
         env = dict(client.env)
         env.update(extra_env or {})
         self.stderr_path = Path(log_dir) / f"{name}.stderr.log"
@@ -271,7 +273,7 @@ class McpSession:
             return dict(extra or {})
         meta = {
             "io.modelcontextprotocol/protocolVersion": self.MODERN,
-            "io.modelcontextprotocol/clientInfo": {"name": "se-ai-plugin-suite", "version": "1"},
+            "io.modelcontextprotocol/clientInfo": {"name": self.client_name, "version": "1"},
             "io.modelcontextprotocol/clientCapabilities": {},
         }
         meta.update(extra or {})
@@ -318,7 +320,7 @@ class McpSession:
         if self.lifecycle == "initialize":
             result = self.request("initialize", {
                 "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": {"name": "se-ai-plugin-suite", "version": "1"},
+                "clientInfo": {"name": self.client_name, "version": "1"},
             }, timeout=60)
             ensure(result.get("protocolVersion") == "2025-06-18", f"negotiated {result.get('protocolVersion')}")
             self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -335,7 +337,15 @@ class McpSession:
         structured = result.get("structuredContent")
         ensure(structured is not None, f"{name}: no structuredContent in {result}")
         text = result["content"][0]["text"]
-        ensure(json.loads(text) == structured, f"{name}: text content differs from structuredContent")
+        if name == "read" and not result.get("isError"):
+            # A page of file text reads like the host's own Read: one JSON line
+            # with the other fields, then the text itself, unescaped.
+            head, _, body = text.partition("\n")
+            rest = {key: value for key, value in structured.items() if key != "content"}
+            ensure(json.loads(head) == rest and body == structured["content"],
+                   f"{name}: text page differs from structuredContent")
+        else:
+            ensure(json.loads(text) == structured, f"{name}: text content differs from structuredContent")
         if bool(result.get("isError")) != expect_error:
             raise AssertionError(f"{name} {'succeeded' if expect_error else 'failed'}: {structured}")
         return structured
@@ -453,6 +463,38 @@ def stage_mcp(results, se_binary, work, log_root):
         shell_help = client.se(se_binary, "shell", "--help", log=logs / "cli.log")
         ensure(b"--attachable" in shell_help.stdout and b"--attach" in shell_help.stdout, shell_help.stdout[:400])
     results.check(stage, "sessions tool, exec session refusals, se shell --list and --help", sessions_basics)
+
+    def read_pages_follow_the_client():
+        # User 2026-11-30: the se tools must work like the agent's own tools.
+        # Claude Code keeps 45000 bytes inline (above 50000 characters it moves
+        # an answer into a file), every other client keeps the 20000 bytes.
+        folder = Path(tempfile.mkdtemp(prefix="se-mcp-pages-", dir=work))
+        line = 'int value = "quoted\\path";\t// tab and quote\n'
+        text = line * (30000 // len(line) + 1)
+        (folder / "big.c").write_bytes(text.encode())
+        target = path_text(folder / "big.c")
+        seen = {}
+        for lifecycle, client_name, label in [("modern", "claude-code", "claude"),
+                                              ("initialize", "codex-mcp-client", "codex")]:
+            session = McpSession(se_binary, client, lifecycle, logs, f"pages-{label}", client_name=client_name)
+            try:
+                page = session.call("read", {"target": target})
+                asked = session.call("read", {"target": target, "max_bytes": 60000})
+                lines = session.call("read", {"target": target, "line": 1})
+            finally:
+                ensure(session.close() == 0, "server exit code")
+            seen[label] = (page, asked, lines)
+        page, asked, lines = seen["claude"]
+        ensure(page["content"] == text and page["next_offset"] is None, {k: page[k] for k in ("size", "next_offset")})
+        ensure(asked["content"] == text, "max_bytes above 45000 must still answer the whole 30 KB file")
+        ensure(lines["next_line"] is None and lines["lines"] == text.count("\n"), lines["next_line"])
+        page, asked, lines = seen["codex"]
+        ensure(page["next_offset"] is not None and len(page["content"].encode()) <= 20000, page["next_offset"])
+        ensure(asked["content"] == text, "an explicit max_bytes of 60000 stays allowed outside Claude Code")
+        ensure(lines["next_line"] is not None, "line pages outside Claude Code keep the 20000-byte budget")
+        return f"{len(text)} bytes: Claude Code one page, other clients {seen['codex'][0]['next_offset']}-byte pages"
+    results.check(stage, "read pages follow the client (Claude Code 45000 bytes, plain text page)",
+                  read_pages_follow_the_client)
 
     session = McpSession(se_binary, client, "modern", logs, "files")
     base = Path(tempfile.mkdtemp(prefix="se-mcp-files-", dir=work))

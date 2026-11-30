@@ -32,7 +32,7 @@ pub(super) fn root(session: &Session, args: &Args<'_>) -> Result<CallToolResult,
             super::mask_layer_guard::check(
                 session,
                 &resolved,
-                super::mask_layer_guard::Reach::Entry,
+                super::mask_layer_guard::Reach::Look,
             )?;
             drop(resolved);
             let (root, resolved) = session.targets.set_root(&spec)?;

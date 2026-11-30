@@ -88,6 +88,44 @@ fn mask_guard_task_se_tools_refuse_writes_into_the_installation() {
     assert!(cli_refusal(&empty, &arguments).is_none());
 }
 
+/// User 2026-11-30: reading tools read the agent hosts' configuration
+/// (Claude Code keeps large tool results, plans and skills there), masked;
+/// se's own data and programs stay closed, and no tool changes the hosts'
+/// configuration.
+#[test]
+fn mask_guard_task_reading_tools_read_the_host_configuration() {
+    let (_dir, layer) = layer(&[SECRET]);
+    let set = layer.set().unwrap();
+    let targets = Targets::default();
+    let resolve = |path: &std::path::Path| targets.resolve(&path.to_string_lossy()).unwrap();
+    let closed = crate::masks::read_guarded_paths();
+    let host = crate::masks::guarded_paths()
+        .into_iter()
+        .find(|path| !closed.iter().any(|place| path.starts_with(place)))
+        .expect("an agent host configuration path");
+    let result = resolve(&host.join("projects").join("tool-results").join("r.txt"));
+    for reach in [Reach::Look, Reach::LookTree] {
+        assert!(guard(&set, &result, reach).is_ok(), "{reach:?}");
+    }
+    assert!(guard(&set, &resolve(&host), Reach::LookTree).is_ok());
+    for reach in [Reach::Entry, Reach::Tree] {
+        assert!(guard(&set, &result, reach).is_err(), "{reach:?}");
+    }
+    // The app data (mask store) and the running program stay closed.
+    let store = resolve(&crate::support_dirs::app_data_dir().join("masks"));
+    let program = resolve(&std::env::current_exe().unwrap());
+    for target in [&store, &program] {
+        for reach in [Reach::Look, Reach::LookTree] {
+            let refused = guard(&set, target, reach).unwrap_err();
+            assert!(refused.contains("Smart Explorer's own data"), "{refused}");
+        }
+    }
+    // A walk over a folder that holds the app data is refused as before.
+    let parent = resolve(crate::support_dirs::app_data_dir().parent().unwrap());
+    assert!(guard(&set, &parent, Reach::LookTree).is_err());
+    assert!(guard(&set, &parent, Reach::Look).is_ok());
+}
+
 #[test]
 fn mask_guard_task_the_se_shell_refuses_commands_naming_the_installation() {
     let (_dir, layer) = layer(&[SECRET]);

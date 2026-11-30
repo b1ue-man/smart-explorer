@@ -78,9 +78,19 @@ fn masks_task_unknown_and_malformed_placeholders_are_refused() {
         Err(UnmaskError::Unknown("⟦Name-0⟧".into()))
     );
     assert_eq!(
-        set.unmask("ab ⟦ cd"),
+        set.unmask("ab ⟦Name-1 cd"),
         Err(UnmaskError::Malformed { offset: 3 })
     );
+    assert_eq!(
+        set.unmask("ab ⟦#3f9a cd"),
+        Err(UnmaskError::Malformed { offset: 3 })
+    );
+    // A `⟦` that is no placeholder form is text (user 2026-11-30).
+    for text in ["ab ⟦ cd", "⟦ ⟧ und ⟦…⟧", "Form ⟦Label-N⟧", "⟦", "⟦|\\.\\."] {
+        assert_eq!(set.unmask(text).unwrap(), text, "{text}");
+    }
+    assert_eq!(set.mask("Mustermann").as_str(), "⟦Name-1⟧");
+    assert_eq!(set.unmask("⟦ ⟦Name-1⟧").unwrap(), "⟦ Mustermann");
     assert_eq!(set.unmask("ohne Platzhalter").unwrap(), "ohne Platzhalter");
 }
 

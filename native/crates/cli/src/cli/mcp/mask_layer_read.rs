@@ -194,7 +194,7 @@ pub(super) fn page(
         value["masked"] = json!(true);
         mask_value(set, &mut value);
         value["content"] = json!(content);
-        return Ok(response::masked(value));
+        return Ok(response::masked_text_page(value, "content"));
     }
     let budget = response::page_budget(args.opt_u64("max_bytes")?);
     // base64 grows the payload by a third.
@@ -233,7 +233,7 @@ pub(super) fn page(
     });
     mask_value(set, &mut value);
     value["content"] = json!(content);
-    Ok(response::masked(value))
+    Ok(response::masked_text_page(value, "content"))
 }
 
 /// Bytes the agent wrote as base64 with their placeholders restored, the

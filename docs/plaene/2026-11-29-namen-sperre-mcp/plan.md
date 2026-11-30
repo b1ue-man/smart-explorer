@@ -257,3 +257,27 @@ Verlauf:
 - D14 (nach v0.5.212 gefunden): `root set` auf einen Share-Peer listete unter `route` jede Verbindung ohne ihr
   Protokoll, sodass die getrennten Verbindungen für Dateien, Befehle und Bildschirm als gleiche Einträge „Direkt“
   erschienen. Jetzt nennt jeder Eintrag `protocol` und `connections` (Zahl gleicher Verbindungen).
+  Suiten `crates-task` 46397508318 und `ai-plugin-task` 46397530839 grün auf `02bb1df1`; veröffentlicht als v0.5.213
+  (Release-Lauf 46407468839, Release-Commit `2ba029cb`).
+- Nachtrag des Nutzers am 2026-11-30: „die se tools ham zu funzen wie normale agenten tools“. Anlass war die Vermutung
+  eines Agenten, unter einer Maskenliste werde wegen der se-Werkzeuge kleinteilig gearbeitet. Ausgewertet wurden die
+  Verläufe eines Batches mit 114 Teilagenten. Belegt sind folgende Unterschiede zu den Werkzeugen des Hosts:
+  - 94 `grep`-Aufrufe nach `⟦` und acht `write`/`edit` mit Notizen wie `⟦ ⟧` oder `⟦…⟧` wurden abgelehnt.
+  - `read` lieferte höchstens 20 000 Byte, das Read des Hosts bis zu 25 000 Tokens. 112 von 1576 ganzen Lesevorgängen
+    waren geteilt.
+  - `read` lieferte den Dateitext als JSON-Zeichenkette, in der jedes Zeilenende, Tab und Anführungszeichen
+    escaped ist.
+  - Die Konfiguration der Agenten-Hosts (`~/.claude`) war für die se-Werkzeuge auch zum Lesen gesperrt, auch eine
+    ausgelagerte Datei, die der Host selbst dort ablegt.
+  - Jeder Aufruf schickt den bisherigen Verlauf mit; das gilt für die Werkzeuge des Hosts genauso und liegt nicht an
+    se.
+  - D15: Als Platzhalter gilt in einer Eingabe nur, was so aussieht: `⟦#` mit Hexziffer oder Bezeichnung, `-` und
+    Ziffer. Jedes andere `⟦` ist Text. `⟦Wort⟧` wird nur abgelehnt, wenn `Wort` die Bezeichnung eines aktiven
+    Eintrags ist.
+  - D16: `read`, `list`, `stat`, `root`, `grep` und `search` lesen die Konfiguration der Agenten-Hosts maskiert.
+    Änderungen dort und jeder Zugriff auf die App-Daten und die Installation von se bleiben abgelehnt.
+  - D17: Die Seitengröße folgt dem Client (`clientInfo.name`). Für `claude-code` sind es 45 000 Byte als Vorgabe und
+    Obergrenze, denn Claude Code lagert Ergebnisse über 50 000 Zeichen oder 25 000 Tokens in eine Datei unter
+    `~/.claude` aus (code.claude.com/docs/en/mcp, geprüft 2026-11-30). Für jeden anderen Client bleiben es 20 000 Byte
+    (Codex kürzt bei 10 000 Tokens). `read` liefert im Textblock eine JSON-Zeile mit den übrigen Feldern und danach
+    den Text, wie er in der Datei steht. `structuredContent` bleibt vollständig.

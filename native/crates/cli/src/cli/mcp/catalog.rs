@@ -81,7 +81,7 @@ const UPFRONT: &[&str] = &[
 
 const TARGET: &str = "Smart Explorer target: an absolute local path, `@label:/path` of a saved remote, a saved `sftp://`, `ftp://`, `ftps://` or `webdav://` endpoint (`scheme://user@host:port/path`), `share://direct/<id>/path`, `share://room/<room>/<device>/path`, `gdrive:///path` or `vault://<site>/path`; with a working root (`root`) also a path relative to it (`.` or empty = the root, `..` stays inside). `connections` lists what exists.";
 const WAIT: &str = "Seconds to wait for completion before returning a job_id (default 30). Keep it below your client's tool timeout (Codex: 60 s by default).";
-const MAX_BYTES: &str = "Payload budget of this answer in bytes (default 20000). Agent hosts cut results above about 10000 tokens.";
+const MAX_BYTES: &str = "Payload budget of this answer in bytes: default and largest 45000 under Claude Code (it moves larger answers into a file), default 20000 elsewhere.";
 
 pub(super) fn tools() -> Vec<Tool> {
     let tools = vec![
@@ -103,7 +103,7 @@ pub(super) fn tools() -> Vec<Tool> {
             "Type, size, mtime_ms, provider id/md5 when known, and the `etag` that write/edit accept as `if_match`. Use it instead of `stat` or `ls -l`.",
             json!({"target": {"type": "string", "description": TARGET}}), &[], read_only(true)),
         tool("read", "Read a file",
-            "File content from a byte `offset`, as UTF-8 text (default) or base64; or with `line` (first line, from 1) and/or `lines` (how many) numbered lines as `cat -n` prints them (number, tab, text; CR LF shown as a line end, `crlf` true), continued with `line` = `next_line` (null at the end; `total_lines` once the end was read). Binary files are not dumped as text: request `encoding: \"base64\"` or copy them to a local path. Returns `etag`, `size` and `next_offset` (null at the end). Through a link it reads the file the link points to; `size` and `etag` are then null. With an active mask list the whole file is masked before it is paged (`masked` true): `size`, `offset` and `next_offset` count bytes of the masked text, line numbers stay those of the file. Use it instead of Read or `cat`, for local and remote files.",
+            "File content from a byte `offset`, as UTF-8 text (default) or base64; or with `line` (first line, from 1) and/or `lines` (how many) numbered lines as `cat -n` prints them (number, tab, text; CR LF shown as a line end, `crlf` true), continued with `line` = `next_line` (null at the end; `total_lines` once the end was read). Binary files are not dumped as text: request `encoding: \"base64\"` or copy them to a local path. Returns `etag`, `size` and `next_offset` (null at the end) as one JSON line, then the text as it is in the file. Through a link it reads the file the link points to; `size` and `etag` are then null. With an active mask list the whole file is masked before it is paged (`masked` true): `size`, `offset` and `next_offset` count bytes of the masked text, line numbers stay those of the file. Use it instead of Read or `cat`, for local and remote files.",
             json!({
                 "target": {"type": "string", "description": TARGET},
                 "line": {"type": "integer", "minimum": 1, "description": "First line to read (1-based); numbered output."},
