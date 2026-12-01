@@ -339,3 +339,11 @@ Verlauf:
     Listenänderungen; se lehnte ihn ab, Claude Code versuchte es laufend neu und bekam Änderungen
     der Werkzeugliste nach einem Update nicht mit. se bestätigt den Strom jetzt für
     `toolsListChanged`.
+  - Suite auf `f8d16422`: `crates-task` 46612841434 grün; `ai-plugin-task` 46612864734 rot unter Linux
+    und Windows an einer Stelle: Endete der Job, während sein Aufruf noch wartete, nahm das Ende die
+    ganze Marke mit, die Antwort konnte sie nicht mehr zurückziehen und der Hook meldete das Ende ein
+    zweites Mal. Das Wecken nach dem Ende eines laufenden Jobs bestand. Jetzt gibt das Ende nur die
+    Sperre frei und die Marke bleibt bis zum Zurückziehen (`8dc38f52`).
+  - D18 am echten Host nach v0.5.215: Im Paketkontext von Claude Desktop (MSIX) beantwortet der
+    Starter aus der Plugin-Kopie `initialize` ohne Fehlermeldung; vorher endete derselbe Start mit
+    `runtime_ancestor_replace_grant`.
