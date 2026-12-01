@@ -343,7 +343,12 @@ Verlauf:
     und Windows an einer Stelle: Endete der Job, während sein Aufruf noch wartete, nahm das Ende die
     ganze Marke mit, die Antwort konnte sie nicht mehr zurückziehen und der Hook meldete das Ende ein
     zweites Mal. Das Wecken nach dem Ende eines laufenden Jobs bestand. Jetzt gibt das Ende nur die
-    Sperre frei und die Marke bleibt bis zum Zurückziehen (`8dc38f52`).
+    Sperre frei und die Marke bleibt bis zum Zurückziehen (`8dc38f52`). `ai-plugin-task` 46625769100
+    auf `8dc38f52` grün. D22 und D23 veröffentlicht als v0.5.216 (Release-Lauf 46632989254,
+    Release-Commit `6ca6f222`).
+  - Claude Code führt einen `asyncRewake`-Hook nur im Hintergrund aus, wenn die Sitzung interaktiv ist
+    oder ihre Eingabe als Strom kommt (Terminal, SDK, Claude Desktop); ein schlichtes `claude -p "…"`
+    führt ihn im Vordergrund aus, der Aufruf wartet dann auf das Ende des Jobs (Code von 2.1.332).
   - D18 am echten Host nach v0.5.215: Im Paketkontext von Claude Desktop (MSIX) beantwortet der
     Starter aus der Plugin-Kopie `initialize` ohne Fehlermeldung; vorher endete derselbe Start mit
     `runtime_ancestor_replace_grant`.
