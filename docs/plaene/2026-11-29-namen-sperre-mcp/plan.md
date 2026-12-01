@@ -322,3 +322,20 @@ Verlauf:
     (`screen_task_reset_streams_free_slots` unter Windows mit `ConnectionLost`, die Messung im Job `verbindungen`). Auf
     `1e2c5225` waren `crates-task` 46516882572 und `ai-plugin-task` 46516904951 grün; beide Tests scheiterten kein
     zweites Mal. D18, D19 und D21 veröffentlicht als v0.5.215 (Release-Lauf 46530503362, Release-Commit `51edd9a0`).
+- Prüfung am echten Host nach v0.5.215 (2026-12-01): Claude Code 2.1.332 und 2.1.330 bekamen auf
+  `background: true` die `job_id`, keine Task. Claude Code meldet die Tasks-Erweiterung nur, solange
+  Anthropics Schalter `tengu_glowing_lark` für das Konto an ist (Code von 2.1.332); auf dem Gerät
+  stand er aus. Ohne ihn verschiebt Claude Code auch keinen MCP-Aufruf nach 2 Minuten. se handelte
+  mit Claude Code das Protokoll 2026-07-28 aus.
+  - D22 (Ende eines Hintergrund-Jobs ohne Tasks): Claude Code schickt bei jedem `tools/call` die
+    Kennung des Aufrufs (`_meta["claudecode/toolUseId"]`) und gibt dieselbe einem `PostToolUse`-Hook
+    als `tool_use_id`. Lässt eine Antwort von `shell` oder `exec` ihren Job laufen, hält der Job eine
+    Sperre auf `calls/<Kennung>.lock` im Sitzungsordner und schreibt an seinem Ende
+    `calls/<Kennung>.end`. Der Hook des Plugins (`se hook claude`, `async` und `asyncRewake`) wartet
+    ohne Abfrageschleife auf die Sperre und weckt das Modell mit dem Ende, wie bei einem
+    Bash-Hintergrundlauf. Ein schon gemeldetes Ende (Antwort, Task, `job_status`, `job_cancel`) zieht
+    die Marke zurück.
+  - D23 (`subscriptions/listen`): Claude Code öffnet im Protokoll 2026-07-28 einen Strom für
+    Listenänderungen; se lehnte ihn ab, Claude Code versuchte es laufend neu und bekam Änderungen
+    der Werkzeugliste nach einem Update nicht mit. se bestätigt den Strom jetzt für
+    `toolsListChanged`.

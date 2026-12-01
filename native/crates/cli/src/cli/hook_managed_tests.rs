@@ -37,6 +37,22 @@ fn masks_lock_task_claude_hook_blocks_failures_and_passes_without_se() {
         hooks["PreSkillShellCommand"][0]["hooks"][0],
         claude_handler(Path::new("/opt/se"), false)
     );
+    // D22: the end of a job a `shell`/`exec` call left running wakes the
+    // model through an async hook of the same command.
+    let job = &hooks["PostToolUse"][0];
+    assert_eq!(
+        job["matcher"],
+        json!("^mcp__plugin_smart-explorer_se__(shell|exec)$")
+    );
+    let handler = &job["hooks"][0];
+    assert_eq!(handler["async"], json!(true));
+    assert_eq!(handler["asyncRewake"], json!(true));
+    assert!(handler["timeout"].as_u64().unwrap() < 2_147_483);
+    assert!(handler.get("onFailure").is_none());
+    assert_eq!(
+        handler["command"],
+        claude_handler(Path::new("/opt/se"), false)["command"]
+    );
 }
 
 /// The command really lets a call through when the launcher is gone, and

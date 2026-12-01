@@ -10,6 +10,8 @@
 mod apps_tool;
 #[path = "mcp/args.rs"]
 mod args;
+#[path = "mcp/call_mark.rs"]
+pub(super) mod call_mark;
 #[path = "mcp/catalog.rs"]
 mod catalog;
 #[path = "mcp/cli_tool.rs"]

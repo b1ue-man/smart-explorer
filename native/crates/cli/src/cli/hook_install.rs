@@ -133,13 +133,44 @@ pub(in crate::cli) fn claude_handler(executable: &Path, windows: bool) -> Value 
     }
 }
 
+/// Timeout of the `PostToolUse` job hook, which waits as long as the job
+/// runs. Claude Code arms it as a JavaScript timer, whose delay holds at most
+/// 2^31-1 ms (about 24.8 days); a larger delay fires at once.
+const JOB_HOOK_TIMEOUT_SECONDS: u64 = 2_000_000;
+
+/// The Claude Code `PostToolUse` handler of `shell` and `exec` (D22): it runs
+/// in the background (`async`) and wakes the model when it exits with 2
+/// (`asyncRewake`, Claude Code 2.1.299 and later), that is when the job the
+/// call left running ended (`mcp/call_mark.rs`). A host that knows only
+/// `async` runs it without waking; `onFailure` does not apply to async hooks.
+pub(in crate::cli) fn claude_job_handler(executable: &Path, windows: bool) -> Value {
+    let mut handler = claude_handler(executable, windows);
+    if let Some(object) = handler.as_object_mut() {
+        object.remove("onFailure");
+        object.remove("statusMessage");
+        object.insert("async".into(), json!(true));
+        object.insert("asyncRewake".into(), json!(true));
+        object.insert("timeout".into(), json!(JOB_HOOK_TIMEOUT_SECONDS));
+    }
+    handler
+}
+
+/// Matcher of the job hook: the se `shell` and `exec` tools of the plugin.
+pub(in crate::cli) fn claude_job_matcher() -> String {
+    format!("^{}(shell|exec)$", super::hook_policy::CLAUDE_SE_PREFIX)
+}
+
 /// The `hooks` object of a Claude Code settings or plugin hooks file: every
-/// tool (`*`) and every skill shell command.
+/// tool (`*`) and every skill shell command, and the end of background jobs.
 pub(in crate::cli) fn claude_hooks(executable: &Path, windows: bool) -> Value {
     let handler = claude_handler(executable, windows);
     json!({
         "PreToolUse": [{"matcher": "*", "hooks": [handler.clone()]}],
         "PreSkillShellCommand": [{"matcher": "*", "hooks": [handler]}],
+        "PostToolUse": [{
+            "matcher": claude_job_matcher(),
+            "hooks": [claude_job_handler(executable, windows)],
+        }],
     })
 }
 

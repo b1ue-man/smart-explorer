@@ -81,6 +81,19 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   check trusts exactly the package it runs in (`security.rs`,
   `own_package_capability`); a probe that starts `claude.exe` directly from a
   shell is not packaged and does not show the failure.
+- **Claude Code declares MCP tasks only behind a flag.** The tasks extension
+  (`io.modelcontextprotocol/tasks`) and the move of a running MCP call into
+  the background after 2 minutes need Anthropic's flag `tengu_glowing_lark`
+  (2.1.332, `zC`; cached in `~/.claude.json` under `cachedGrowthBookFeatures`);
+  for one account it was off on 2026-12-01. A `claude -p` probe from a shell
+  shows what the account gets, not what the suite's own client declares. se
+  reports the end of a job a call left running through the plugin's
+  `PostToolUse` hook (`asyncRewake`, `mcp/call_mark.rs`), which works without
+  the flag.
+- **Protocol 2026-07-28 needs `subscriptions/listen` for list changes.** A
+  server that advertises `tools.listChanged` but refuses the listen stream
+  makes Claude Code retry the stream and miss tool list changes; se accepts
+  it for `toolsListChanged` (`server.rs`, `accepted_subscription_filter`).
 - **Claude Code keeps its recorded plugin copy.** `claude plugin install` of a
   folder marketplace copies the plugin into `~/.claude/plugins/cache/…/<version>`;
   a later `install` keeps it. 2.1.332 loads folder plugins in place, the copy

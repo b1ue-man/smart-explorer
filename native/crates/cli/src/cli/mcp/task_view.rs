@@ -11,8 +11,10 @@
 //!
 //! The task is the call's job: `tasks/get` reports it running or returns the
 //! answer the call would have given at the end (masked like every answer),
-//! `tasks/cancel` cancels the job. A client without the extension (Codex)
-//! gets the job answer as before; with `background: true` at once.
+//! `tasks/cancel` cancels the job. A client without the extension (Codex, and
+//! Claude Code while Anthropic's flag `tengu_glowing_lark` is off) gets the
+//! job answer as before; with `background: true` at once. Claude Code then
+//! learns the end through its `PostToolUse` hook (`call_mark.rs`).
 use super::args::Args;
 use super::jobs::{Job, JobRegistry};
 use super::session::Session;
@@ -38,6 +40,25 @@ pub(super) fn client_takes_tasks(context: &RequestContext<RoleServer>) -> bool {
 
 /// The answer of a `shell` or `exec` call that started `job`.
 pub(super) async fn started_job_response(
+    session: &Session,
+    job: &Arc<Job>,
+    args: &Args<'_>,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResponse, String> {
+    let response = respond(session, job, args, context).await;
+    // Only an answer that leaves the job running keeps the call's hook mark
+    // (`call_mark.rs`); a task's end reaches the host through the task.
+    let reported = match &response {
+        Ok(CallToolResponse::Complete(answer)) => !still_running(answer),
+        _ => true,
+    };
+    if reported {
+        super::call_mark::withdraw(job);
+    }
+    response
+}
+
+async fn respond(
     session: &Session,
     job: &Arc<Job>,
     args: &Args<'_>,
@@ -73,6 +94,16 @@ pub(super) async fn started_job_response(
         job,
         TaskStatus::Working,
     ))))
+}
+
+/// Whether `answer` shows its job still running.
+fn still_running(answer: &CallToolResult) -> bool {
+    answer
+        .structured_content
+        .as_ref()
+        .and_then(|value| value.get("status"))
+        .and_then(serde_json::Value::as_str)
+        == Some("running")
 }
 
 /// `tasks/get`: the job's state, or the call's final answer once it ended.

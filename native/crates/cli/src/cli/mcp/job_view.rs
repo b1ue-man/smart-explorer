@@ -107,7 +107,13 @@ pub(super) async fn status_tool(
         hits: args.opt_u64("hits_offset")?.unwrap_or(0),
     };
     let budget = response::page_budget(args.opt_u64("max_bytes")?);
-    Ok(response::masked(job_value(&job, &offsets, budget)?))
+    let value = job_value(&job, &offsets, budget)?;
+    // The model read the end itself: the hook of the starting call stays
+    // silent (`call_mark.rs`).
+    if value["status"] != "running" {
+        super::call_mark::withdraw(&job);
+    }
+    Ok(response::masked(value))
 }
 
 pub(super) fn input_tool(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
@@ -139,6 +145,7 @@ pub(super) async fn cancel_tool(
     context: &RequestContext<RoleServer>,
 ) -> Result<CallToolResult, String> {
     let job = find(session, &args.string("job_id")?)?;
+    super::call_mark::withdraw(&job);
     if job.end().is_none() {
         job.cancel();
         // Give the worker its stop path (an SSH TERM grace ends a remote

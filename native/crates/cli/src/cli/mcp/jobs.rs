@@ -118,6 +118,8 @@ pub(super) struct Job {
     streams: Vec<Stream>,
     /// The mask lists of this session; `None` in tests without them.
     masks: Option<Arc<MaskLayer>>,
+    /// The hook mark of the call that left this job running (`call_mark.rs`).
+    pub(super) mark: Mutex<Option<super::call_mark::CallMark>>,
 }
 
 impl Job {
@@ -238,6 +240,7 @@ impl Job {
                 *slot = Some(end);
             }
         }
+        super::call_mark::job_ended(self);
         self.changed();
     }
 
@@ -360,6 +363,7 @@ impl JobRegistry {
             version,
             streams,
             masks: self.masks.clone(),
+            mark: Mutex::new(None),
         });
         self.jobs
             .lock()

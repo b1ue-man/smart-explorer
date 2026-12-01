@@ -554,6 +554,70 @@ def stage_mcp(results, se_binary, work, log_root):
     results.check(stage, "shell runs in the background as an MCP task (tasks/get, tasks/cancel), "
                   "clients without tasks get the job at once", background_runs_are_tasks)
 
+    def sleep_then(seconds, text):
+        if WINDOWS:
+            return f"Start-Sleep -Seconds {seconds}; Write-Output '{text}'"
+        return f"sleep {seconds}; echo {text}"
+
+    def hook_reports_the_job_end():
+        # D22: Claude Code without the tasks flag gets the job id; its PostToolUse hook
+        # (asyncRewake, `se hook claude`) waits for the job the call left running and wakes the
+        # model with the end, once; an answer that carried the end leaves the hook silent.
+        session = McpSession(se_binary, client, "modern", logs, "hook-end", client_name="claude-code")
+
+        def hook(tool_use_id, timeout=120):
+            payload = json.dumps({"hook_event_name": "PostToolUse", "tool_use_id": tool_use_id,
+                                  "tool_name": "mcp__plugin_smart-explorer_se__shell",
+                                  "tool_input": {}, "tool_response": {}})
+            started = time.time()
+            done = subprocess.run([str(se_binary), "hook", "claude"], input=payload.encode(),
+                                  capture_output=True, env=client.env, timeout=timeout)
+            return done.returncode, done.stderr.decode(errors="replace"), time.time() - started
+
+        try:
+            answer = session.request("tools/call", {"name": "shell", "arguments": {
+                "command": sleep_then(4, "hook-done"), "background": True}},
+                meta={"claudecode/toolUseId": "toolu_suite_background"})
+            ensure(answer["structuredContent"]["status"] == "running", answer)
+            job = answer["structuredContent"]["job_id"]
+            code, text, took = hook("toolu_suite_background")
+            ensure(code == 2 and f"job {job} ended: completed, exit code 0" in text and took > 1.5,
+                   (code, text, took))
+            ensure(hook("toolu_suite_background")[0] == 0, "the end is reported once")
+            quick = session.request("tools/call", {"name": "shell", "arguments": {
+                "command": sleep_then(0, "quick")}}, meta={"claudecode/toolUseId": "toolu_suite_quick"})
+            ensure(quick["structuredContent"]["status"] == "completed", quick)
+            code, text, took = hook("toolu_suite_quick", timeout=30)
+            ensure(code == 0 and not text.strip(), (code, text, took))
+        finally:
+            ensure(session.close() == 0, "server exit code")
+        return f"hook woke after {took:.1f}s for {job}"
+    results.check(stage, "Claude Code's PostToolUse hook reports the end of a job a shell call left running",
+                  hook_reports_the_job_end)
+
+    def listen_takes_tool_changes():
+        # D23: protocol 2026-07-28 delivers tools/list_changed only on subscriptions/listen; se
+        # acknowledges the stream (Claude Code retried a refused listen and missed tool changes).
+        session = McpSession(se_binary, client, "modern", logs, "listen")
+        try:
+            session.send({"jsonrpc": "2.0", "id": "listen-1", "method": "subscriptions/listen",
+                          "params": {"notifications": {"toolsListChanged": True}, "_meta": session._meta()}})
+            deadline = time.time() + 30
+            acks = []
+            while not acks and time.time() < deadline:
+                session.request("tools/list", {})
+                acks = [n for n in session.notifications
+                        if n.get("method") == "notifications/subscriptions/acknowledged"]
+            ensure(acks, f"no acknowledgment: {session.notifications}")
+            ensure(acks[0]["params"]["notifications"].get("toolsListChanged") is True, acks[0])
+            ensure("listen-1" not in session.pending, "the stream must stay open")
+            session.send({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                          "params": {"requestId": "listen-1"}})
+        finally:
+            ensure(session.close() == 0, "server exit code")
+    results.check(stage, "subscriptions/listen is acknowledged for tool list changes",
+                  listen_takes_tool_changes)
+
     session = McpSession(se_binary, client, "modern", logs, "files")
     base = Path(tempfile.mkdtemp(prefix="se-mcp-files-", dir=work))
     try:
@@ -1462,7 +1526,8 @@ def check_registered_hooks(marketplace, client, log):
 
 def strict_validate(claude, plugin, client, log):
     """Claude Code's own schema check of the generated plugin (`--strict`: warnings fail too); the
-    mask-list lockdown hooks must be the two events se writes (plan 2026-11-28, P6)."""
+    hooks must be the three events se writes: the mask-list lockdown (plan 2026-11-28, P6) and the
+    end of background jobs (D22, async with asyncRewake)."""
     validated = run([claude, "plugin", "validate", "--strict", "--json", plugin],
                     env=client.env, log=log, timeout=180)
     text = validated.stdout.decode(errors="replace") + validated.stderr.decode(errors="replace")
@@ -1471,9 +1536,14 @@ def strict_validate(claude, plugin, client, log):
     ensure(report.get("success") is True and not report["manifest"]["errors"]
            and not report["manifest"]["warnings"], text[:2000])
     events = sorted(hook["event"] for hook in report["provides"]["hooks"])
-    ensure(events == ["PreSkillShellCommand", "PreToolUse"], events)
-    ensure(all(hook["matcher"] == "*" and "hook claude" in hook["command"]
+    ensure(events == ["PostToolUse", "PreSkillShellCommand", "PreToolUse"], events)
+    job_matcher = "^mcp__plugin_smart-explorer_se__(shell|exec)$"
+    ensure(all(hook["matcher"] == (job_matcher if hook["event"] == "PostToolUse" else "*")
+               and "hook claude" in hook["command"]
                for hook in report["provides"]["hooks"]), report["provides"]["hooks"])
+    hooks = json.loads((Path(plugin) / "hooks" / "hooks.json").read_text())
+    job = hooks["hooks"]["PostToolUse"][0]["hooks"][0]
+    ensure(job.get("async") is True and job.get("asyncRewake") is True and job.get("timeout", 0) > 86400, job)
 
 
 def stage_plugin(results, se_binary, work, log_root):

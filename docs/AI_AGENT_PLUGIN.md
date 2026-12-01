@@ -207,7 +207,27 @@ bisher je Aufruf geöffnet.
   bricht den Befehl ab (`native/crates/cli/src/cli/mcp/task_view.rs`). Ein Client ohne die
   Erweiterung (Codex) bekommt mit `background: true` sofort die `job_id`. Strg+B schiebt in Claude
   Code nur Bash und Agenten in den Hintergrund, keine MCP-Aufrufe (Doku `interactive-mode`, geprüft
-  2026-11-30); Claude Code verschiebt aber jeden MCP-Aufruf, der nach 2 Minuten noch läuft.
+  2026-11-30). Claude Code meldet die Erweiterung nur, solange Anthropics Schalter
+  `tengu_glowing_lark` für das Konto an ist (Code von 2.1.332, `zC`, geprüft 2026-12-01; auf einem
+  Gerät stand er am 2026-12-01 aus); nur dann verschiebt es auch einen MCP-Aufruf, der nach
+  2 Minuten noch läuft.
+- Ohne die Erweiterung meldet Claude Code das Ende über einen Hook (D22): Claude Code schickt bei
+  jedem `tools/call` die Kennung des Aufrufs in `_meta["claudecode/toolUseId"]`. Lässt eine Antwort
+  von `shell` oder `exec` ihren Job laufen, hält der Job bis zu seinem Ende eine Sperre auf
+  `calls/<Kennung>.lock` im Sitzungsordner und schreibt dann `calls/<Kennung>.end` (Job-ID, Art,
+  Status, Exit-Code; kein Befehlstext, keine Ausgabe). Der `PostToolUse`-Hook des Plugins
+  (`se hook claude`, Matcher `^mcp__plugin_smart-explorer_se__(shell|exec)$`, `async` und
+  `asyncRewake`, seit mindestens Claude Code 2.1.299) wartet ohne Abfrageschleife auf die Sperre
+  und weckt das Modell mit Exit 2 und einem Hinweis auf `job_status`, wie das Ende eines
+  Bash-Hintergrundlaufs. Eine Antwort, eine Task, `job_status` oder `job_cancel`, die das Ende
+  schon zeigten, ziehen die Marke zurück; der Hook bleibt dann still
+  (`native/crates/cli/src/cli/mcp/call_mark.rs`). Die Frist des Hooks (2 000 000 s) liegt unter
+  der Grenze eines JavaScript-Zeitgebers (2^31-1 ms).
+- Protokoll 2026-07-28 stellt `notifications/tools/list_changed` nur auf einem Strom von
+  `subscriptions/listen` zu (D23). se bestätigt diesen Strom für Änderungen der Werkzeugliste;
+  bisher scheiterte er, und Claude Code versuchte ihn laufend neu. Nach einem Update beendet das
+  Relais des Starters den Strom mit der alten Runtime, Claude Code öffnet ihn auf der neuen und
+  liest die Werkzeugliste neu.
 - Ein anderer Job-Aufruf wartet höchstens `wait_seconds` (Standard 30 s = halbe dokumentierte
   Codex-Standardfrist von 60 s) und liefert sonst `status: running` mit `job_id`. `job_status`
   liefert Zustand, Fortschritt, Ergebnis und je Ausgabestrom die nächste Seite ab

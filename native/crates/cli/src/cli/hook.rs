@@ -1,6 +1,8 @@
 //! `se hook <claude|codex>`: the `PreToolUse` (and Claude Code
-//! `PreSkillShellCommand`) hook of the agent hosts. It decides one tool call
-//! from stdin within milliseconds: while no active mask list has a protected
+//! `PreSkillShellCommand`) hook of the agent hosts; in Claude Code also the
+//! `PostToolUse` hook of `shell` and `exec` that reports the end of a job the
+//! call left running (`post_tool_use`, `mcp/call_mark.rs`). For `PreToolUse`
+//! it decides one tool call from stdin within milliseconds: while no active mask list has a protected
 //! folder it prints nothing (the host's own permission flow continues); while
 //! the rules are known it refuses only file accesses in protected folders,
 //! shells as a whole and access to the se app data and installation
@@ -65,6 +67,9 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
         .lock()
         .take(MAX_INPUT + 1)
         .read_to_end(&mut input);
+    if let Some(code) = post_tool_use(&input) {
+        return Ok(code);
+    }
     let state = crate::masks::lock_state();
     let lockdown = match &state {
         crate::masks::LockState::Off => Lockdown::Off,
@@ -91,6 +96,27 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
         .ok()
         .and_then(|value| value["hook_event_name"].as_str().map(str::to_owned));
     Ok(emit(&decision, event.as_deref()))
+}
+
+/// Claude Code `PostToolUse` of `shell` and `exec` (`asyncRewake`, D22): waits
+/// for the end of the job the call left running and wakes the model with it
+/// (exit 2, notice on stderr); exit 0 when the call left no job running.
+/// `None` for every other event.
+fn post_tool_use(input: &[u8]) -> Option<i32> {
+    let value = serde_json::from_slice::<Value>(input).ok()?;
+    if value["hook_event_name"] != "PostToolUse" {
+        return None;
+    }
+    let notice = value["tool_use_id"]
+        .as_str()
+        .and_then(super::mcp::call_mark::wait_for_end);
+    Some(match notice {
+        Some(notice) => {
+            eprintln!("{notice}");
+            2
+        }
+        None => 0,
+    })
 }
 
 /// Decision for raw hook input bytes; separate from stdin for the tests.

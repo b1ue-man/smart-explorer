@@ -11,14 +11,14 @@ use super::jobs::{Job, JobKind};
 use super::session::Session;
 use super::update_stop::UpdateStop;
 use super::{
-    catalog, cli_tool, exec_tool, file_tools, file_write, grep_tool, job_view, mask_layer,
-    masks_tool, patch_tool, replace_tool, response, root_tool, screen_tool, search_tool,
-    sessions_tool, shell_tool, status_tools, task_view, transfer_tools,
+    call_mark, catalog, cli_tool, exec_tool, file_tools, file_write, grep_tool, job_view,
+    mask_layer, masks_tool, patch_tool, replace_tool, response, root_tool, screen_tool,
+    search_tool, sessions_tool, shell_tool, status_tools, task_view, transfer_tools,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, GetTaskParams,
     GetTaskResult, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
-    ServerConfig, Tool,
+    ServerConfig, SubscriptionFilter, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
@@ -158,6 +158,18 @@ impl ServerHandler for SeServer {
         task_view::cancel(&self.session, &request.task_id)
             .map_err(|message| McpError::invalid_params(message, None))
     }
+
+    /// Protocol 2026-07-28 delivers `notifications/tools/list_changed` only on
+    /// a `subscriptions/listen` stream (D23). The catalog of a runtime stays
+    /// fixed; after an update the launcher relay ends the stream with the old
+    /// runtime, the host opens it again on the new one and reads the tool list
+    /// anew. Without this the host's listen failed and it kept retrying.
+    fn accepted_subscription_filter(
+        &self,
+        _requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        Some(SubscriptionFilter::builder().tools_list_changed().build())
+    }
 }
 
 async fn dispatch(
@@ -190,13 +202,20 @@ async fn dispatch(
     let session_for_work = session.clone();
     if matches!(request.name.as_ref(), "shell" | "exec") {
         let shell = request.name == "shell";
+        // Claude Code's id of this call: its `PostToolUse` hook waits for the
+        // end of a job the answer leaves running (`call_mark.rs`).
+        let mark = call_mark::tool_use_id(context);
         let job = start(move || {
             let args = Args::new(owned.as_ref());
-            if shell {
+            let job = if shell {
                 shell_tool::start(&session_for_work, &args)
             } else {
                 exec_tool::start(&session_for_work, &args)
+            }?;
+            if let Some(id) = mark {
+                call_mark::attach(&session_for_work.directory, &id, &job);
             }
+            Ok(job)
         })
         .await?;
         operation.take();
