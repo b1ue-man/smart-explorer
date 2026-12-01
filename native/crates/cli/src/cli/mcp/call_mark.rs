@@ -30,7 +30,9 @@ const CALLS: &str = "calls";
 
 /// The lock a running job holds for the hook of its call.
 pub(super) struct CallMark {
-    lock: File,
+    /// Held while the job runs; released at its end. The mark itself stays,
+    /// so an answer that carried the end can still withdraw its files.
+    lock: Option<File>,
     lock_path: PathBuf,
     end_path: PathBuf,
 }
@@ -87,19 +89,26 @@ fn open(session_dir: &Path, id: &str, job: &Job) -> Result<CallMark, String> {
     )
     .map_err(|e| e.to_string())?;
     Ok(CallMark {
-        lock,
+        lock: Some(lock),
         lock_path,
         end_path: calls.join(format!("{id}.end")),
     })
 }
 
-/// Called once the job ended (`Job::finish`): writes the end and releases
-/// the lock, which wakes the waiting hook.
+/// Called once the job ended (`Job::finish`, or `attach` for a job that ended
+/// first): writes the end and releases the lock, which wakes the waiting
+/// hook. Only the first call writes.
 pub(super) fn job_ended(job: &Job) {
     let Some(end) = job.end() else {
         return;
     };
-    let Some(mark) = job.mark.lock().ok().and_then(|mut slot| slot.take()) else {
+    let Ok(mut slot) = job.mark.lock() else {
+        return;
+    };
+    let Some(mark) = slot.as_mut() else {
+        return;
+    };
+    let Some(lock) = mark.lock.take() else {
         return;
     };
     let record = end_record(job, &end);
@@ -109,10 +118,12 @@ pub(super) fn job_ended(job: &Job) {
     if written.is_err() {
         let _ = std::fs::remove_file(&staged);
     }
-    drop(mark.lock);
+    drop(lock);
 }
 
-/// The call's end was already reported to the model: no hook notice.
+/// The call's end was already reported to the model: no hook notice. This
+/// holds also when the job ended while its call still waited (the end file
+/// then already exists): the hook starts only after the answer.
 pub(super) fn withdraw(job: &Job) {
     let Some(mark) = job.mark.lock().ok().and_then(|mut slot| slot.take()) else {
         return;

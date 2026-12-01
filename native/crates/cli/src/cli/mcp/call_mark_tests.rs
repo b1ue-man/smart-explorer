@@ -52,6 +52,26 @@ fn mcp_task_job_hook_reports_the_end_of_a_job_its_call_left_running() {
     let notice = wait_in(sessions.path(), "toolu_01Quick").unwrap();
     assert!(notice.contains("exec job"), "{notice}");
 
+    // The call's own answer carried the end: silent, also when the job ended
+    // while the call waited for it or before the call was marked.
+    let answered = jobs
+        .create(JobKind::Shell, "w".into(), &["stdout"])
+        .unwrap();
+    attach(&session, "toolu_01Answered", &answered);
+    answered.finish(completed(0));
+    withdraw(&answered);
+    assert_eq!(wait_in(sessions.path(), "toolu_01Answered"), None);
+    let early = jobs.create(JobKind::Exec, "v".into(), &["stdout"]).unwrap();
+    early.finish(completed(0));
+    attach(&session, "toolu_01Early", &early);
+    withdraw(&early);
+    assert_eq!(wait_in(sessions.path(), "toolu_01Early"), None);
+    let calls = session.join("calls");
+    assert!(
+        !calls.join("toolu_01Answered.end").exists() && !calls.join("toolu_01Early.lock").exists(),
+        "withdrawn marks leave no files"
+    );
+
     // An end the model already read (answer, job_status, job_cancel) stays
     // silent, also for a hook that already waits.
     let read = jobs
