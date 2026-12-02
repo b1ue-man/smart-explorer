@@ -346,9 +346,26 @@ Verlauf:
     Sperre frei und die Marke bleibt bis zum Zurückziehen (`8dc38f52`). `ai-plugin-task` 46625769100
     auf `8dc38f52` grün. D22 und D23 veröffentlicht als v0.5.216 (Release-Lauf 46632989254,
     Release-Commit `6ca6f222`).
-  - Claude Code führt einen `asyncRewake`-Hook nur im Hintergrund aus, wenn die Sitzung interaktiv ist
-    oder ihre Eingabe als Strom kommt (Terminal, SDK, Claude Desktop); ein schlichtes `claude -p "…"`
-    führt ihn im Vordergrund aus, der Aufruf wartet dann auf das Ende des Jobs (Code von 2.1.332).
+  - Claude Code führt einen Hook im Hintergrund aus, wenn er `async` trägt; `asyncRewake` allein
+    gilt nur in einer interaktiven Sitzung oder bei Eingabe als Strom (Bedingung
+    `e.async||e.asyncRewake&&(!ge()||…)` im Code von 2.1.332 und 2.1.334). Der Hook des Plugins trägt
+    beide, läuft also in jeder Sitzungsart im Hintergrund. (Berichtigt am 2026-12-02; vorher stand
+    hier, ein schlichtes `claude -p "…"` führe ihn im Vordergrund aus.)
+  - Prüfung mit dem echten Claude Code am 2026-12-02 (Linux, se 0.5.216 aus dem GitHub-Release, Plugin
+    nur für die Sitzung über `--plugin-dir`, eigene XDG-Ordner): Mit Eingabe als Strom (wie Terminal
+    und Claude Desktop) kam `shell` mit `background: true` nach 4–13 ms mit der `job_id` zurück, der
+    Zug endete, und rund 15 s später weckte der Hook das Modell mit „background shell job j1 ended:
+    completed, exit code 0“; das Modell antwortete darauf (Claude Code 2.1.334 und 2.1.260). Mit
+    schlichtem `claude -p "…"` endet Claude Code nach der ersten Antwort und beendet dabei `se mcp`;
+    der Hook meldet dann, dass der Server vor dem Job endete und das Ergebnis verloren ist.
+  - D23 am selben Binary: `server/discover` nennt `2026-07-28` unter `supportedVersions`, und
+    `subscriptions/listen` wird mit `notifications/subscriptions/acknowledged` für `toolsListChanged`
+    bestätigt. Claude Code 2.1.334 handelte auf diesem Linux-Host mit se selbst `2025-11-25` aus
+    (`protocolEra` `legacy`) und öffnete daher keinen Strom; Listenänderungen kommen dort wie bisher
+    unaufgefordert.
+  - Die Prüfung von D22/D23 am echten Windows-Host steht aus: Er bekam 0.5.216 bis 2026-12-02 nicht,
+    weil die automatische Update-Prüfung nur beim Start des Hauptfensters läuft (TODO
+    `UPDATE-AUTOSTART-PRUEFUNG`).
   - D18 am echten Host nach v0.5.215: Im Paketkontext von Claude Desktop (MSIX) beantwortet der
     Starter aus der Plugin-Kopie `initialize` ohne Fehlermeldung; vorher endete derselbe Start mit
     `runtime_ancestor_replace_grant`.

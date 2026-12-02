@@ -221,7 +221,9 @@ bisher je Aufruf geöffnet.
   und weckt das Modell mit Exit 2 und einem Hinweis auf `job_status`, wie das Ende eines
   Bash-Hintergrundlaufs. Eine Antwort, eine Task, `job_status` oder `job_cancel`, die das Ende
   schon zeigten, ziehen die Marke zurück; der Hook bleibt dann still
-  (`native/crates/cli/src/cli/mcp/call_mark.rs`). Die Frist des Hooks (2 000 000 s) liegt unter
+  (`native/crates/cli/src/cli/mcp/call_mark.rs`). Ein schlichtes `claude -p "…"` endet nach seiner
+  ersten Antwort und beendet dabei `se mcp` samt Job; der Hook meldet dann, dass der Server vor dem
+  Job endete und das Ergebnis verloren ist. Die Frist des Hooks (2 000 000 s) liegt unter
   der Grenze eines JavaScript-Zeitgebers (2^31-1 ms).
 - Protokoll 2026-07-28 stellt `notifications/tools/list_changed` nur auf einem Strom von
   `subscriptions/listen` zu (D23). se bestätigt diesen Strom für Änderungen der Werkzeugliste;

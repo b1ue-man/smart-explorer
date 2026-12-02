@@ -89,7 +89,9 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   shows what the account gets, not what the suite's own client declares. se
   reports the end of a job a call left running through the plugin's
   `PostToolUse` hook (`asyncRewake`, `mcp/call_mark.rs`), which works without
-  the flag.
+  the flag. To see that wake-up from a `claude -p` probe, send the prompt with
+  `--input-format stream-json` and keep stdin open; a plain `claude -p "…"`
+  exits after its first answer and stops `se mcp` together with the job.
 - **Protocol 2026-07-28 needs `subscriptions/listen` for list changes.** A
   server that advertises `tools.listChanged` but refuses the listen stream
   makes Claude Code retry the stream and miss tool list changes; se accepts
