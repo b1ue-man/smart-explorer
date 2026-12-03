@@ -1313,7 +1313,7 @@ danach stündlich den Update-Feed ab; es reicht also, dass einer davon läuft, a
 Fenster. Ein neueres Update wird geladen und wie bisher über Signatur und SHA-256 geprüft
 (`se update --background`, Protokoll in `updater.log` im App-Datenordner) und dann **ohne Klick**
 installiert, sobald kein Smart-Explorer-Fenster offen ist und nichts läuft: kein Sync- oder
-Exec-Auftrag beim Hintergrunddienst und kein MCP-Aufruf oder MCP-Job. Danach laufen
+Exec-Auftrag beim Hintergrunddienst, kein MCP-Aufruf oder MCP-Job und keine offene `se shell`-Sitzung. Danach laufen
 Hintergrunddienst und Desktop-Leiste in der neuen Version weiter, ein Fenster öffnet sich nicht;
 KI-Agenten bleiben verbunden. Ist ein Fenster offen, zeigt es „Update bereit“: **Jetzt neu starten**
 installiert sofort, sonst installiert sich das Update beim **Schließen des Fensters**. Ein

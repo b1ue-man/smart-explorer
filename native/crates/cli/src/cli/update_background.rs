@@ -74,7 +74,7 @@ fn staged_or_new(version: &str) -> Result<StagedUpdate, String> {
 
 /// Why the update may not install now: an open explorer window (it installs
 /// when the window closes), a running worker that did not report itself idle,
-/// or a running MCP call or job.
+/// a running MCP call or job, or an open interactive `se shell` session.
 fn install_blocker(apply: bool, installation: &Installation) -> Option<&'static str> {
     if main_window_open() {
         return Some("an explorer window is open");
@@ -84,6 +84,16 @@ fn install_blocker(apply: bool, installation: &Installation) -> Option<&'static 
     }
     if mcp_busy(installation) {
         return Some("an MCP call or job is running");
+    }
+    // An interactive `se shell` terminal would end with the update; it
+    // installs once the terminal closes. Sessions `se mcp` hosts are the
+    // agent's and reopen on its next call.
+    let terminals = crate::cli::shell_session::list_attachable();
+    if terminals
+        .iter()
+        .any(|entry| entry.owner.starts_with("se shell"))
+    {
+        return Some("an se shell session is open");
     }
     None
 }
