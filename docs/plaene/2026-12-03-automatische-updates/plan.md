@@ -118,3 +118,13 @@ Ergebnisse:
 7. Android (E5).
 8. Doku: README, RELEASING, TODO, GOTCHAS, Testregister.
 9. Suite (`crates-task`, `ai-plugin-task`, `android-task`) und Release.
+
+## Nachträge während der Umsetzung (2026-12-03)
+
+- E3 ergänzt: Als „läuft gerade“ zählen beim Worker auch Bildschirmsitzungen und Übertragungsaufträge
+  (`daemon/os/shared/auto_update.rs`, `Activity`), und `se update --background` wartet zusätzlich, solange eine
+  interaktive `se shell`-Sitzung offen ist (Eintrag mit Eigner `se shell` in `<App-Daten>/shell-sessions/`). Sitzungen
+  von `se mcp` halten das Update nicht auf; der nächste Aufruf des Agenten öffnet eine neue.
+- Eingehängte Laufwerke halten das Update nicht auf, weil sie dauerhaft eingehängt sein können; der Hintergrunddienst
+  hängt sie nach dem Update wieder ein wie nach einem Update von Hand. Ein Programm, das in den wenigen Sekunden des
+  Austauschs eine Datei auf einem solchen Laufwerk liest, bekommt einen Fehler.
