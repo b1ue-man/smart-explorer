@@ -369,3 +369,9 @@ Verlauf:
   - D18 am echten Host nach v0.5.215: Im Paketkontext von Claude Desktop (MSIX) beantwortet der
     Starter aus der Plugin-Kopie `initialize` ohne Fehlermeldung; vorher endete derselbe Start mit
     `runtime_ancestor_replace_grant`.
+  - Korrektur 2026-12-03: Diese Prüfung lief über `Invoke-CommandInDesktopPackage`, also *mit*
+    Paketkennung, und war damit kein Beleg für Claude Desktop selbst. Claude Desktop 18.19841 startet
+    sein eingebautes Claude Code ohne Paketkennung (`GetPackageFamilyName` 15700), aber in der
+    Virtualisierung des Pakets; dort scheiterte der Starter von 0.5.216 weiter mit
+    `runtime_ancestor_replace_grant` für die SID von Claude. Behebung D18b im Plan
+    `docs/plaene/2026-12-03-automatische-updates/plan.md`.

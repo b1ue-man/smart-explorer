@@ -9,6 +9,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 #[path = "environment.rs"]
 mod environment;
+#[path = "package.rs"]
+mod package;
 #[path = "persistence.rs"]
 mod persistence;
 #[path = "security.rs"]

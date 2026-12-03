@@ -1,4 +1,7 @@
 //! Actual isolated DACLs; no mutation of the runner's existing ancestors.
+use super::super::package::{
+    capability_of_container, container_of, current_family, nearest_packaged, ProcessFacts,
+};
 use super::*;
 
 fn set_dacl(path: &Path, extra: &str) {
@@ -264,8 +267,56 @@ fn mcp_launcher_task_packaged_host_grant_is_trusted_only_for_its_own_package() {
             "{not_container}"
         );
     }
-    // The test process has no package identity.
-    assert_eq!(own_package_capability(), None);
+    // The observed trustee in Claude Desktop (2026-12-03) is the capability
+    // form of the lower-case family name's AppContainer SID.
+    assert_eq!(
+        container_of("Claude_pzs8sxrjxfjjc")
+            .and_then(|container| capability_of_container(&container))
+            .as_deref(),
+        Some(
+            "S-1-15-3-3557520199-3666692283-3112367039-3524159787-2791857073-3163583606-3692855932"
+        )
+    );
+    // The test process has no package identity of its own.
+    assert_eq!(current_family(), None);
+    // Claude Desktop starts its Claude Code without package identity: the
+    // launcher takes the package of its nearest packaged ancestor.
+    let parents = |pid: u32| match pid {
+        40 => Some(30),
+        30 => Some(20),
+        20 => Some(10),
+        41 => Some(31),
+        42 => Some(0),
+        43 => Some(43),
+        44 => Some(99),
+        _ => None,
+    };
+    let facts = |pid: u32| {
+        let (created, family) = match pid {
+            30 => (90, None),
+            20 => (80, Some("Claude_pzs8sxrjxfjjc")),
+            10 => (70, Some("Other_family")),
+            // A PID reused by a process younger than the child.
+            31 => (120, Some("Claude_pzs8sxrjxfjjc")),
+            _ => return None,
+        };
+        Some(ProcessFacts {
+            created,
+            family: family.map(str::to_string),
+        })
+    };
+    assert_eq!(
+        nearest_packaged(40, 100, parents, facts).as_deref(),
+        Some("Claude_pzs8sxrjxfjjc")
+    );
+    // Reused PID, no parent, a self-parent, an unreadable parent, no entry.
+    for start in [41, 42, 43, 44, 45] {
+        assert_eq!(
+            nearest_packaged(start, 100, parents, facts),
+            None,
+            "{start}"
+        );
+    }
     let own = "S-1-15-3-1-2-3-4-5-6-7";
     let folder = tempfile::tempdir().unwrap();
     set_dacl(folder.path(), &format!("(A;OICI;FA;;;{own})"));

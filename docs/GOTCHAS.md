@@ -78,9 +78,19 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   ACL of `%LOCALAPPDATA%` is the one of `Packages\<family>\LocalCache\Local`,
   with full access for the package's capability SID (`S-1-15-3-…`, the
   AppContainer SID of the family with `3` for `2`). The launcher's ancestor
-  check trusts exactly the package it runs in (`security.rs`,
+  check trusts exactly the package it runs in (`package.rs`,
   `own_package_capability`); a probe that starts `claude.exe` directly from a
-  shell is not packaged and does not show the failure.
+  shell is not packaged and does not show the failure. Claude Desktop
+  18.19841 starts its embedded Claude Code **without** package identity
+  (`GetPackageFamilyName` 15700) but inside that virtualization (checked
+  2026-12-03: its MCP logs lie in the package's `LocalCache`, the launcher saw
+  Claude's SID on `AppData\Local`). The launcher then takes the package of its
+  nearest packaged ancestor process. A replay through
+  `Invoke-CommandInDesktopPackage` runs *with* identity and therefore does not
+  show this case; read the real session's log under
+  `Packages\<family>\LocalCache\Local\claude-cli-nodejs\Cache\<cwd>\mcp-logs-plugin-smart-explorer-se\`
+  instead. A failed start there also blocks se for 15 minutes in every other
+  Claude Code session (`~/.claude/mcp-needs-auth-cache.json`).
 - **Claude Code declares MCP tasks only behind a flag.** The tasks extension
   (`io.modelcontextprotocol/tasks`) and the move of a running MCP call into
   the background after 2 minutes need Anthropic's flag `tengu_glowing_lark`
