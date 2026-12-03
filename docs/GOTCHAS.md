@@ -85,7 +85,8 @@ Hard-won, verified findings. Each cost real debugging. Don't re-tread them.
   (`GetPackageFamilyName` 15700) but inside that virtualization (checked
   2026-12-03: its MCP logs lie in the package's `LocalCache`, the launcher saw
   Claude's SID on `AppData\Local`). The launcher then takes the package of its
-  nearest packaged ancestor process. A replay through
+  nearest packaged ancestor process (confirmed in a real Desktop session with
+  0.5.217 on 2026-12-03). A replay through
   `Invoke-CommandInDesktopPackage` runs *with* identity and therefore does not
   show this case; read the real session's log under
   `Packages\<family>\LocalCache\Local\claude-cli-nodejs\Cache\<cwd>\mcp-logs-plugin-smart-explorer-se\`

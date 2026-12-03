@@ -137,6 +137,8 @@ Ergebnisse:
   47095127646 Hostjob grün, Gerätejob rot mit den fünf älteren Gruppen aus TODO `ANDROID-TASK-GERAET`.
 - Auf dem Weg behoben: der Wettlauf „Direct repair is active“ bei `se share grants exec enable` direkt nach dem Annehmen
   (zweites Auftreten nach 2026-11-29; `daemon/os/shared/direct_repair_wait.rs`) und die Zählung des Android-Hostjobs.
-- D18b ist am echten Gerät erst belegt, wenn das Log einer Sitzung im Claude-Desktop-Fenster mit 0.5.217 einen
-  verbundenen Starter zeigt. Installationen mit 0.5.216 oder älter holen 0.5.217 noch auf dem alten Weg (Hauptfenster,
+- D18b am echten Gerät belegt (2026-12-03, 16:25 UTC): Zwei Sitzungen im Claude-Desktop-Fenster starteten se mit dem
+  Starter aus 0.5.217; das Log jeder Sitzung zeigt „Successfully connected (transport: stdio)“ nach rund 2 s und kein
+  `runtime_ancestor_replace_grant` mehr. Der einzige abgelehnte Start lief mitten im Update noch mit dem Starter aus
+  0.5.216. Installationen mit 0.5.216 oder älter holen 0.5.217 noch auf dem alten Weg (Hauptfenster,
   „Jetzt neu starten“); erst ab 0.5.217 kommen Updates automatisch.
