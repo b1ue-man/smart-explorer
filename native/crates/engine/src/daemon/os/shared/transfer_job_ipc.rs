@@ -44,6 +44,11 @@ fn running() -> MutexGuard<'static, Vec<(String, Arc<AtomicBool>)>> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a transfer job runs in this worker (automatic updates wait).
+pub(super) fn transfers_running() -> bool {
+    !running().is_empty()
+}
+
 /// The registration of one running job; removed when the job ends.
 struct Registered(String);
 

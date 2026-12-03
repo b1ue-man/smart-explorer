@@ -1359,7 +1359,7 @@ at start and then hourly (stamp `auto_update_last.txt` in app data) it starts
 one at a time through `auto_update.lock`, outcome in `updater.log`) checks the feed,
 reuses or creates the signed, hash-bound staging, and installs only when no explorer
 window holds `main_window.lock`, the worker reported itself idle (`--apply`: no sync
-job, no exec job) or no worker runs, no MCP call or job holds `operations.lock`, and no
+job, exec job, transfer job or screen session) or no worker runs, no MCP call or job holds `operations.lock`, and no
 interactive `se shell` session is open (owner `se shell` in `<app data>/shell-sessions/`).
 On a desktop installation it starts the helper with `--install-mode background`:
 after the replacement the helper starts the new app with

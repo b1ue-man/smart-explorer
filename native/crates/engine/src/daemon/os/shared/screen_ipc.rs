@@ -148,6 +148,11 @@ impl ShareHost {
         self.state.lock().ok()?.service.clone()
     }
 
+    /// Whether a screen session of this host runs (automatic updates wait).
+    pub(super) fn screen_sessions_running(&self) -> bool {
+        !self.screen_sessions(None).1.is_empty()
+    }
+
     /// The sessions of this host; with `since`, once they changed after it.
     fn screen_sessions(&self, since: Option<u64>) -> (u64, Vec<SessionView>) {
         let Some(service) = self.screen_service() else {

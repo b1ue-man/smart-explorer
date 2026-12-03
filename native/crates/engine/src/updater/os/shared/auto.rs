@@ -81,6 +81,12 @@ pub fn spawn_if_due(trigger: AutoTrigger) {
     }
 }
 
+/// Whether [`spawn_if_due`] could start anything now (one small file read);
+/// a caller with costly inputs asks first.
+pub fn may_run_now() -> bool {
+    !cfg!(target_os = "android") && due(now_secs(), read_stamp(), RETRY_STAGED)
+}
+
 /// Automatic checks follow the existing switch and the rollback pause.
 pub fn automatic_updates_on() -> bool {
     super::config::startup_check_enabled() && !super::archive::is_auto_update_paused()
