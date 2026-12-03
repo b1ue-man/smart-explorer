@@ -128,3 +128,15 @@ Ergebnisse:
 - Eingehängte Laufwerke halten das Update nicht auf, weil sie dauerhaft eingehängt sein können; der Hintergrunddienst
   hängt sie nach dem Update wieder ein wie nach einem Update von Hand. Ein Programm, das in den wenigen Sekunden des
   Austauschs eine Datei auf einem solchen Laufwerk liest, bekommt einen Fehler.
+
+## Ergebnis
+
+- Veröffentlicht als v0.5.217 am 2026-12-03 (Release-Lauf 47110331788, Release-Commit `2126d608`) aus `5d2c914a`.
+- Suiten auf `5d2c914a`: `crates-task` 47095100917 grün (der End-zu-End-Test der Code-Erneuerung scheiterte einmal bei
+  `host-sees-e2-target-62` und war im zweiten Versuch des Jobs grün), `ai-plugin-task` 47095122710 grün, `android-task`
+  47095127646 Hostjob grün, Gerätejob rot mit den fünf älteren Gruppen aus TODO `ANDROID-TASK-GERAET`.
+- Auf dem Weg behoben: der Wettlauf „Direct repair is active“ bei `se share grants exec enable` direkt nach dem Annehmen
+  (zweites Auftreten nach 2026-11-29; `daemon/os/shared/direct_repair_wait.rs`) und die Zählung des Android-Hostjobs.
+- D18b ist am echten Gerät erst belegt, wenn das Log einer Sitzung im Claude-Desktop-Fenster mit 0.5.217 einen
+  verbundenen Starter zeigt. Installationen mit 0.5.216 oder älter holen 0.5.217 noch auf dem alten Weg (Hauptfenster,
+  „Jetzt neu starten“); erst ab 0.5.217 kommen Updates automatisch.
