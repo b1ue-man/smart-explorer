@@ -173,7 +173,7 @@ Ausgeliefert in v0.5.182 am 2026-10-16 (Nachweis: Suite `luecken-task.yml`, Lauf
 | Einstellung | CLI | Desktop | Android | Ergebnis |
 |---|---|---|---|---|
 | Auto-Update-Pause nach Rollback | `se update --check` zeigt `auto_update\tpaused after a rollback to …` bzw. JSON `auto_update_paused_at` (`N/cli/src/cli/update.rs:315`, `:355-373`) | = | – (kein Rollback) | geschlossen |
-| Beim Start prüfen | `se update --startup-check true\|false` (`N/cli/src/cli/update.rs:72-77`, JSON `startup_check` `:316`) | neu: „Beim Start nach Updates suchen“ (`N/gui/src/app/core/settings_updates.rs:27-39`), wirksam beim Start (`N/gui/src/app/core/init.rs:148`), gespeichert in `update_startup_check.txt` (`N/engine/src/updater/os/shared/config.rs:79-103`) | = („Beim Start prüfen (höchstens 1× am Tag)“, eigene App-Einstellung) | geschlossen; Android behält seinen eigenen Wert, weil das Telefon keine Desktop-Updates bezieht |
+| Automatisch aktualisieren (früher „Beim Start prüfen“) | `se update --startup-check true\|false` (JSON `startup_check`); `se update --background [--apply]` ist der automatische Lauf (versteckt, `N/cli/src/cli/update_background.rs`) | „Automatisch aktualisieren“ (`N/gui/src/app/core/settings_updates.rs`), wirksam für die stündliche Prüfung aller se-Prozesse und die Installation ohne Klick (`N/engine/src/updater/os/shared/auto.rs`), gespeichert in `update_startup_check.txt` | „Automatisch aktualisieren“ (eigene App-Einstellung; stündlicher WorkManager-Lauf `A/update/UpdateWorker.kt`, Installation über `A/update/UpdateInstaller.kt`) | geschlossen (Stand 2026-12-03); Android behält seinen eigenen Wert, weil das Telefon keine Desktop-Updates bezieht |
 | Rollback | – | = | – | Ausnahme (siehe oben) |
 
 ### Integration

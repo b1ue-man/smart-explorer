@@ -967,7 +967,7 @@ Ordnereinstellungen und Laufwerke mit auf; die Desktop-App bietet SMB auf Window
 **Google Drive:** `se connections gdrive status|configure|sign-in|sign-out`. **Integration:**
 `se integration context-menu on|off` (Windows) und in der App **Einstellungen → Integration →
 KI-Agenten** (Status, Installieren, Entfernen, Konfiguration für andere MCP-Clients, wie
-`se plugin`). **Updates:** „Beim Start nach Updates suchen“ bzw. `se update --startup-check
+`se plugin`). **Updates:** „Automatisch aktualisieren“ bzw. `se update --startup-check
 true|false`; `se update --check` nennt eine Auto-Update-Pause nach einem Rollback. Übersicht mit
 Belegen: [docs/oberflaechen/einstellungen.md](docs/oberflaechen/einstellungen.md).
 
@@ -1305,12 +1305,20 @@ Telefon installieren (Sideload). Details, Updates und Grenzen stehen unten unter
 
 ## 🔄 Updates bekommen — *das hier eintragen*
 
-Die App prüft bei **jedem Start** automatisch auf eine neuere Version (abschaltbar unter
-**Einstellungen → Updates → Beim Start nach Updates suchen** oder mit
-`se update --startup-check false`). Sie lädt
-und prüft ein gefundenes Update, ändert aber noch keine installierte Datei. Erst
-„Jetzt neu starten" startet die Installation; „Später" bewahrt das geprüfte
-Staging und fragt beim nächsten Start wieder. Dafür muss **eine Update-Quelle**
+Smart Explorer **aktualisiert sich selbst** (seit dem Plan 2026-12-03; abschaltbar unter
+**Einstellungen → Updates → Automatisch aktualisieren** oder mit
+`se update --startup-check false`). Jeder laufende se-Prozess (Hintergrunddienst, Desktop-Leiste,
+`se mcp` eines KI-Agenten, Worker einer Terminal-Installation, Hauptfenster) fragt beim Start und
+danach stündlich den Update-Feed ab; es reicht also, dass einer davon läuft, auch ohne geöffnetes
+Fenster. Ein neueres Update wird geladen und wie bisher über Signatur und SHA-256 geprüft
+(`se update --background`, Protokoll in `updater.log` im App-Datenordner) und dann **ohne Klick**
+installiert, sobald kein Smart-Explorer-Fenster offen ist und nichts läuft: kein Sync- oder
+Exec-Auftrag beim Hintergrunddienst und kein MCP-Aufruf oder MCP-Job. Danach laufen
+Hintergrunddienst und Desktop-Leiste in der neuen Version weiter, ein Fenster öffnet sich nicht;
+KI-Agenten bleiben verbunden. Ist ein Fenster offen, zeigt es „Update bereit“: **Jetzt neu starten**
+installiert sofort, sonst installiert sich das Update beim **Schließen des Fensters**. Ein
+unsigniertes Update (eigener Feed ohne Manifest, alte Releases) installiert sich nie automatisch; es
+braucht weiter die Bestätigung im Fenster. Dafür muss **eine Update-Quelle**
 gesetzt sein. Der **Installer macht das schon** — bei der portablen EXE trägst
 du sie einmal selbst ein:
 
@@ -1320,9 +1328,8 @@ du sie einmal selbst ein:
 > https://github.com/b1ue-man/smart-explorer
 > ```
 >
-> **→ „Speichern" klicken. Fertig.** Beim nächsten Start (oder „Jetzt prüfen")
-> stellt die App die neueste Version aus den GitHub Releases geprüft bereit und
-> fragt vor Installation/Neustart nach.
+> **→ „Speichern" klicken. Fertig.** Ab dann holt Smart Explorer die neueste Version
+> aus den GitHub Releases geprüft und installiert sie wie oben beschrieben.
 
 Technisch lädt die App `version.txt` des neuesten Releases über
 `https://github.com/b1ue-man/smart-explorer/releases/latest/download/` und danach
@@ -1367,7 +1374,8 @@ antwortet. Lief vor dem Update ein Hintergrund-Worker, startet `se update` einer
   dessen Ein- und Ausgabe). Er ersetzt alle drei nach dem Ende von `se update`,
   stoppt vorher den Hintergrund-Worker, wartet auf offene App-Fenster und startet
   danach Smart Explorer (wie **Jetzt neu starten**). Smart Explorer vorher
-  schließen. Unter Linux ohne grafische Sitzung (`DISPLAY`/`WAYLAND_DISPLAY` leer)
+  schließen. Die automatische Variante (`se update --background`) startet danach nur
+  Hintergrunddienst und Desktop-Leiste, kein Fenster, und braucht keine grafische Sitzung. Unter Linux ohne grafische Sitzung (`DISPLAY`/`WAYLAND_DISPLAY` leer)
   lehnt `se update` das ab, bevor es etwas lädt, denn der Neustart der App würde
   dort scheitern.
 
@@ -1414,11 +1422,14 @@ GitHub-Releases ab v0.5.163.
    Signaturzertifikats steht in [`android/release-cert.sha256`](android/release-cert.sha256)
    (vergleichbar mit `apksigner verify --print-certs`).
 
-**Updates:** Die App prüft beim Start (höchstens einmal täglich, abschaltbar)
-und unter **Einstellungen → Updates → Jetzt prüfen** denselben Update-Feed wie
-der Desktop. Eine neue Version wird geladen, per SHA-256 geprüft und dem
-System-Installer übergeben; dafür braucht Smart Explorer selbst die Erlaubnis
-„Unbekannte Apps installieren“. Alle Versionen sind mit demselben Schlüssel
+**Updates:** Die App prüft im Hintergrund stündlich (WorkManager, bei Netz; abschaltbar unter
+**Einstellungen → Updates → Automatisch aktualisieren**) und unter **Jetzt prüfen** denselben
+Update-Feed wie der Desktop. Eine neue Version wird geladen, per SHA-256 geprüft und über eine
+Installationssitzung des Systems installiert. Ab Android 12 geschieht das ohne Rückfrage, wenn
+Smart Explorer die Erlaubnis „Unbekannte Apps installieren“ hat; ab Android 14 wartet Android damit,
+bis die App gerade nicht benutzt wird. Unter Android 11 oder ohne die Erlaubnis führt eine
+Benachrichtigung zur Bestätigung. Nach dem Austausch starten Hintergrunddienst und Update-Prüfung
+wie nach einem Neustart des Geräts. Alle Versionen sind mit demselben Schlüssel
 signiert, sonst lehnt Android das Update ab. Eine ältere Version lässt sich
 nicht über eine neuere installieren (kein Rollback).
 

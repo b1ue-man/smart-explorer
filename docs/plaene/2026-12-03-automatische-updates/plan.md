@@ -48,3 +48,73 @@ Ergebnisse:
 - Test: `mcp_launcher_task_packaged_host_grant_is_trusted_only_for_its_own_package` (Ableitung der beobachteten SID aus
   `Claude_pzs8sxrjxfjjc`, Vorfahrensuche mit wiederverwendeter PID, fehlendem und unlesbarem Elternprozess).
 - Prüfung am echten Gerät: Nach dem Update das Log der Desktop-Sitzung lesen (Pfad in `docs/GOTCHAS.md`).
+
+## Recherche (abgerufen 2026-12-03)
+
+- Chromium-Updater (Windows, Nutzerinstallation): geplanter Task stündlich und bei Anmeldung (`--wake`), Prüfabstand
+  4,5 h; läuft Chrome, legt das Setup `new_chrome.exe` ab und tauscht beim nächsten Start ohne Klick
+  (`chrome/updater/win/setup/setup_util.cc` 696-740, `chrome/installer/setup/install_worker.cc` 322-345,
+  `chrome/browser/first_run/upgrade_util_win.cc` 536-560).
+- Firefox Background Update Agent: geplanter Task je Nutzer (`\Mozilla\Firefox Background Update …`), alle 7 h; er
+  endet mit Code 21, wenn Firefox läuft, lädt sonst herunter, stellt bereit und installiert ohne Oberfläche und Klick
+  (`toolkit/mozapps/update/BackgroundUpdate.sys.mjs` 82-91, 352-390; `BackgroundTask_backgroundupdate.sys.mjs` 424-455).
+- VS Code: prüft beim Start und dann alle 60 min (`abstractUpdateService.ts` 478); mit Hintergrundupdates unter
+  Windows installiert das Setup still, sobald die App beendet wird (`updateService.win32.ts` 400-447, 619-625).
+- Velopack 1.2.161: ohne ausdrückliches Anwenden wird ein geladenes Update beim nächsten Start angewendet.
+- Android (`PackageInstaller.SessionParams.setRequireUserAction`, AOSP `computeUserActionRequirement`): ab API 31 ohne
+  Nutzeraktion, wenn „Unbekannte Apps installieren“ für die App erlaubt ist, sie `UPDATE_PACKAGES_WITHOUT_USER_ACTION`
+  erklärt, sich selbst aktualisiert (`isSelfUpdate`) und das Ziel-SDK reicht; 30-s-Sperre je App. API 34:
+  `InstallConstraints.GENTLE_UPDATE` verschiebt die Installation, solange die App benutzt wird. Ohne erfüllte
+  Bedingungen meldet die Sitzung `STATUS_PENDING_USER_ACTION`; der Start der Bestätigung braucht dann eine Aktivität oder
+  einen Benachrichtigungs-Tap. Beispiele: Neo Store 1.3.3 (`SessionInstaller.kt`, `InstallWorker.kt` mit WorkManager),
+  F-Droid 1.23.2 (`SessionInstallManager.java` 124-139).
+- Selbsteintragung in Agenten: Keine der geprüften Lösungen trägt sich still bei der Installation ein. Docker Desktop
+  (MCP Toolkit, „Connect“ je Client), JetBrains (Settings › Tools › MCP Server › „Auto-Configure“ je Client), add-mcp
+  (`npx add-mcp … -a <agent>`), Figma (Eintrag von Hand), Claude Desktop Extensions (`.mcpb` per Doppelklick und
+  „Install“). Still wirkt nur `managed-settings.json` eines Administrators (Claude Code). se hat den etablierten Weg
+  bereits: `se plugin install|uninstall` und die Einstellungsseite der KI-Plugins je Host
+  (`native/crates/gui/src/app/core/settings_ai_plugin.rs`). Es wird keine weitere Selbsteintragung gebaut; bestehende
+  Einträge hält das Update weiter aktuell (D19).
+- MSIX: Laut Microsoft starten Kindprozesse eines gepackten Programms standardmäßig außerhalb des Pakets
+  (`PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY`, `…_BREAKAWAY_ENABLE_PROCESS_TREE`); libuv setzt keine solche Richtlinie.
+  Der Befund am Gerät (ohne Kennung, aber virtualisiert) ist nicht dokumentiert; eine API, die einem Prozess ohne
+  Kennung sein Paket nennt, gibt es nicht. D18b nimmt deshalb das Paket des nächsten Vorfahren mit Kennung.
+
+## Entscheidungen
+
+- E1 Auslöser: Jeder dauerhaft laufende se-Prozess prüft, ob eine automatische Prüfung fällig ist (Hintergrunddienst,
+  `se`-Worker einer Terminal-Installation, Desktop-Leiste, `se mcp`, Hauptfenster). Fällig ist sie beim Start und danach
+  stündlich; eine Prüfung ist ein Abruf von `version.txt`. Kein zusätzlicher geplanter Task: Hintergrunddienst und
+  Desktop-Leiste starten bei der Anmeldung, und ohne laufenden se-Prozess prüft der nächste Start. Die Schalter
+  „Beim Start nach Updates suchen“ (jetzt: automatisch nach Updates suchen) und der Rollback-Pin gelten weiter.
+- E2 Ablauf: Der Auslöser startet `se update --background` (eine Sperre, eine Zeitmarke). Es prüft den Feed, lädt und
+  bestätigt die Dateien wie bisher (Signatur, SHA-256). Ein unsignierter Feed, der eine Zustimmung je Version braucht,
+  wird nicht automatisch installiert; das Hauptfenster fragt wie bisher.
+- E3 Installieren ohne Klick: wenn kein Hauptfenster offen ist und nichts läuft. Der Hintergrunddienst startet die
+  Installation nur, wenn bei ihm kein Sync-Auftrag und kein Shell-/Exec-Auftrag läuft (`--apply`). Läuft kein
+  Hintergrunddienst, installiert `se update --background` selbst; ein laufender MCP-Aufruf verschiebt die Installation
+  (`operations.lock`). Der Helfer startet danach Hintergrunddienst und Desktop-Leiste neu, kein Fenster
+  (`--install-mode background`, App-Start `--updated --resume-background`). Ist das Hauptfenster offen, zeigt es
+  „Update bereit“ wie bisher; schließt der Nutzer das Fenster, wird ohne Klick installiert (wie VS Code).
+- E4 Terminal-Installation: derselbe Ablauf über den bestehenden Austausch von `se` mit Worker-Übergabe.
+- E5 Android: periodische Prüfung mit WorkManager, Download wie bisher, Installation über eine
+  `PackageInstaller`-Sitzung mit `USER_ACTION_NOT_REQUIRED` (API 31+), `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, ab
+  API 34 `GENTLE_UPDATE`; braucht Android eine Bestätigung (API 30, fehlende Erlaubnis), führt eine Benachrichtigung
+  dorthin. Nach dem Austausch startet `MY_PACKAGE_REPLACED` den Hintergrunddienst wie nach einem Neustart.
+
+## Meilensteine
+
+1. D18b Starter (erledigt, `40850b94`).
+2. Helfer: `--install-mode background` (`smart_explorer_updater/args.rs`, `mcp.rs`, `failure.rs`); App-Start und
+   Rückfall ohne Fenster. Erwartet: nach dem Austausch laufen Hintergrunddienst und Desktop-Leiste der neuen Version,
+   kein Fenster; bei einem Fehler die alte Version ebenso.
+3. App: `--resume-background` bestätigt den Start, startet Hintergrunddienst (wenn eingeschaltet) und Desktop-Leiste
+   (wenn eingeschaltet) und endet.
+4. Engine: `updater/os/shared/auto.rs` mit Fälligkeit, Zeitmarke, Sperre, Fensterkennung und Start von
+   `se update --background`.
+5. CLI: `se update --background [--apply]`.
+6. Auslöser: Hintergrunddienst/Worker (mit Leerlaufprüfung), `se mcp`, Desktop-Leiste, Hauptfenster (stündliche
+   Prüfung, Installieren beim Schließen).
+7. Android (E5).
+8. Doku: README, RELEASING, TODO, GOTCHAS, Testregister.
+9. Suite (`crates-task`, `ai-plugin-task`, `android-task`) und Release.

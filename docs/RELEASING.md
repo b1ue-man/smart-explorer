@@ -1347,8 +1347,32 @@ the feed also ships the terminal companion (`se.exe` on Windows, `se` on Linux).
 For a newer version, the app downloads all four OS-specific payloads into app
 data, verifies their required SHA-256 files, and durably records one staging
 manifest. No installed file or process changes during this check. The dialog's
-**Later** action keeps that exact verified staging for the next launch;
-**Discard** removes it. Only explicit **Restart now** consent starts the helper.
+**Later** action keeps that exact verified staging; **Discard** removes it;
+**Restart now** starts the helper with the window (`--install-mode gui_ack`).
+
+**Automatic updates (plan `docs/plaene/2026-12-03-automatische-updates`).** Every
+long-running se process (the `--sync-daemon` worker, the terminal worker, the
+`--desktop-shell`, `se mcp`, the explorer window) calls
+`updater::auto::spawn_if_due` (`native/crates/engine/src/updater/os/shared/auto.rs`):
+at start and then hourly (stamp `auto_update_last.txt` in app data) it starts
+`se update --background` detached. That run (`native/crates/cli/src/cli/update_background.rs`,
+one at a time through `auto_update.lock`, outcome in `updater.log`) checks the feed,
+reuses or creates the signed, hash-bound staging, and installs only when no explorer
+window holds `main_window.lock`, the worker reported itself idle (`--apply`: no sync
+job, no exec job) or no worker runs, and no MCP call or job holds `operations.lock`.
+On a desktop installation it starts the helper with `--install-mode background`:
+after the replacement the helper starts the new app with
+`--updated --resume-background`, which acknowledges the start, restarts the daemon
+(when background sync is on) and the desktop shell (when it is on) and opens no
+window; a failure restores the previous app with `--update-rollback --resume-background`.
+A terminal-only installation uses the existing in-place `se` replacement with its
+worker handoff. Closing the explorer window with a staged update starts the same
+background helper. Unsigned releases that need per-version consent are never
+installed automatically. The switch „Automatisch aktualisieren“
+(`update_startup_check.txt`, `se update --startup-check`) and the rollback pin turn
+all of it off. Android checks hourly through WorkManager and installs through a
+`PackageInstaller` session (`USER_ACTION_NOT_REQUIRED` from API 31, `GENTLE_UPDATE`
+from API 34).
 On Linux every staged payload gets mode 0755 after its SHA-256 check: a
 download is created without execute bits, and the staged helper is started
 directly.
