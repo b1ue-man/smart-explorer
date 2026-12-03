@@ -99,6 +99,8 @@ mod ipc_host;
 pub(crate) use ipc_host::load_share_server;
 #[path = "os/shared/auto_update.rs"]
 mod auto_update;
+#[path = "os/shared/direct_repair_wait.rs"]
+mod direct_repair_wait;
 #[path = "os/shared/ipc_host_commands.rs"]
 mod ipc_host_commands;
 #[path = "os/shared/ipc_host_events.rs"]

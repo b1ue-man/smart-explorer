@@ -283,7 +283,7 @@ impl ShareHost {
             .exec_grant_lock
             .lock()
             .map_err(|_| "Exec-Grant mutation lock is poisoned".to_string())?;
-        self.reload_now_locked()?;
+        crate::daemon::direct_repair_wait::after_direct_repair(|| self.reload_now_locked())?;
         if load_pending()?.is_some() {
             return self
                 .state
