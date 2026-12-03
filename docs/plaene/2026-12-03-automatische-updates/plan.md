@@ -140,5 +140,8 @@ Ergebnisse:
 - D18b am echten Gerät belegt (2026-12-03, 16:25 UTC): Zwei Sitzungen im Claude-Desktop-Fenster starteten se mit dem
   Starter aus 0.5.217; das Log jeder Sitzung zeigt „Successfully connected (transport: stdio)“ nach rund 2 s und kein
   `runtime_ancestor_replace_grant` mehr. Der einzige abgelehnte Start lief mitten im Update noch mit dem Starter aus
-  0.5.216. Installationen mit 0.5.216 oder älter holen 0.5.217 noch auf dem alten Weg (Hauptfenster,
+  0.5.216.
+- Die stündliche Prüfung läuft am echten Windows-Gerät: `updater.log` zeigt nach dem Update im Abstand von einer Stunde
+  „auto: 0.5.217 is current“. Den Einbau einer neuen Version auf diesem Weg zeigt erst das nächste Release.
+- Installationen mit 0.5.216 oder älter holen 0.5.217 noch auf dem alten Weg (Hauptfenster,
   „Jetzt neu starten“); erst ab 0.5.217 kommen Updates automatisch.
