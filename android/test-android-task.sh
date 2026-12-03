@@ -266,11 +266,11 @@ run_g1() {
   step "G1 android_task_ tests on the Linux host (${#g1_tests[@]} expected)"
   g1_source_check
   local log="$log_root/g1-android-task-tests.log"
-  # The filter also matches two tests of later batches whose names contain android_task_
-  # (speed_task_android_task_*, vault_task_android_task_*; crates-task runs them); --skip keeps the
-  # count exact.
+  # The filter also matches tests of later batches whose names contain android_task_
+  # (speed_task_android_task_*, vault_task_android_task_*, dns_android_task_*; crates-task runs
+  # them); --skip keeps the count exact.
   (cd "$native_dir" && cargo test --locked --no-fail-fast --workspace --exclude smart_explorer_android --exclude smart_explorer --lib android_task_ -- --test-threads=1 \
-    --skip speed_task_android_task_ --skip vault_task_android_task_) 2>&1 | tee "$log"
+    --skip speed_task_android_task_ --skip vault_task_android_task_ --skip dns_android_task_) 2>&1 | tee "$log"
   verify_test_log "$log" "${#g1_tests[@]}" "${g1_tests[@]}"
 }
 
