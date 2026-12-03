@@ -80,9 +80,10 @@ fn startup_check_path() -> PathBuf {
     appdata_dir().join("update_startup_check.txt")
 }
 
-/// Whether the desktop app looks for updates when it starts ("Beim Start nach
-/// Updates suchen"; Android has its own "Beim Start prüfen"). On unless the
-/// user turned it off; a rollback pin pauses it separately.
+/// Whether se updates itself automatically („Automatisch aktualisieren“,
+/// `se update --startup-check`; Android has its own switch): the check at
+/// start and hourly and the install once nothing is in use (`auto.rs`). On
+/// unless the user turned it off; a rollback pin pauses it separately.
 pub fn startup_check_enabled() -> bool {
     std::fs::read_to_string(startup_check_path())
         .map(|value| value.trim() != "0")

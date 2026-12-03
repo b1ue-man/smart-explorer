@@ -159,6 +159,30 @@ pub(super) fn process_alive(_pid: u32) -> bool {
     true
 }
 
+/// Starts `se update --background` for an automatic update: no window, no
+/// console, outside the starter's job, so the stop of the process that asked
+/// (the daemon) does not end it.
+pub(super) fn spawn_background(cli: &Path, args: &[&str]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let start = |flags: u32| {
+        std::process::Command::new(cli)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags)
+            .spawn()
+    };
+    start(DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| start(DETACHED_PROCESS | CREATE_NO_WINDOW))
+        .map(|_| ())
+        .map_err(|error| format!("se update --background starten: {error}"))
+}
+
 pub(super) fn spawn_update_helper(
     helper: &Path,
     helper_sha256: &str,

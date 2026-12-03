@@ -85,16 +85,7 @@ impl App {
         self.update_rx = None;
         match msg {
             UpdateMsg::Finished => {}
-            UpdateMsg::Staged(bundle) => {
-                let version = bundle.version().to_string();
-                self.notice = Some((
-                    format!("Update auf v{} bereit (Neustart wendet es an)", version),
-                    std::time::Instant::now(),
-                ));
-                self.update_release_available = None;
-                self.update_ready = Some(ReadyUpdate::Staged(bundle));
-                self.show_update_dialog = true;
-            }
+            UpdateMsg::Staged(bundle) => self.show_staged_update(bundle),
             UpdateMsg::UpToDate { feed_version } => {
                 self.notice = Some((
                     format!(
@@ -126,6 +117,46 @@ impl App {
             UpdateMsg::BackgroundError(e) => {
                 self.push_app_error("Automatische Update-Prüfung", e);
             }
+        }
+    }
+
+    fn show_staged_update(&mut self, bundle: crate::updater::StagedUpdate) {
+        let version = bundle.version().to_string();
+        self.notice = Some((
+            format!("Update auf v{version} bereit (Neustart oder Schließen wendet es an)"),
+            std::time::Instant::now(),
+        ));
+        self.update_release_available = None;
+        self.update_ready = Some(ReadyUpdate::Staged(bundle));
+        self.show_update_dialog = true;
+    }
+
+    /// While the window is open (plan 2026-12-03, E1/E3): ask for the hourly
+    /// automatic check and show an update another se process staged.
+    pub(in crate::app) fn poll_automatic_update(&mut self, ctx: &egui::Context) {
+        const POLL: std::time::Duration = crate::updater::auto::RETRY_STAGED;
+        static NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let now = std::time::Instant::now();
+        {
+            let mut next = NEXT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if next.is_some_and(|at| now < at) {
+                return;
+            }
+            *next = Some(now + POLL);
+        }
+        ctx.request_repaint_after(POLL);
+        crate::updater::auto::spawn_if_due(crate::updater::auto::AutoTrigger::Observer);
+        if self.update_ready.is_some() || self.update_rx.is_some() {
+            return;
+        }
+        let Ok(Some(bundle)) = crate::updater::load_staged_update() else {
+            return;
+        };
+        let newer = crate::updater::is_newer(bundle.version(), env!("CARGO_PKG_VERSION"));
+        if newer && crate::updater::verify_staged_update(&bundle).is_ok() {
+            self.show_staged_update(bundle);
         }
     }
 

@@ -6,6 +6,8 @@ mod archive;
 mod args;
 #[path = "smart_explorer_updater/bookkeeping.rs"]
 mod bookkeeping;
+#[path = "smart_explorer_updater/failure.rs"]
+mod failure;
 #[path = "smart_explorer_updater/hash.rs"]
 mod hash;
 #[path = "smart_explorer_updater/installer.rs"]
@@ -36,6 +38,8 @@ mod replace;
 use archive::archive_current_app;
 use args::{ApplyArgs, ApplyRequest};
 use bookkeeping::PreparedBookkeeping;
+use failure::handle_failure_with;
+pub(crate) use failure::ApplyFailure;
 use hash::verify_sha256;
 use launch::{spawn_display_driver_step, spawn_verified_acknowledged, spawn_verified_detached};
 use logging::{append_log, default_error_file, record_failure};
@@ -80,70 +84,9 @@ fn main() {
         Err(mut failure) => {
             failure.message.extend(mcp::take_rollback_note());
             handle_failure_with(&fallback_error_file, &failure, |recovery| {
-                spawn_verified_detached(
-                    &recovery.executable,
-                    &recovery.sha256,
-                    &["--update-rollback"],
-                )
+                spawn_verified_detached(&recovery.executable, &recovery.sha256, recovery.args)
             });
             std::process::exit(1);
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct ApplyFailure {
-    message: String,
-    recovery: Option<RecoveryLaunch>,
-}
-
-#[derive(Debug)]
-struct RecoveryLaunch {
-    executable: std::path::PathBuf,
-    sha256: String,
-}
-
-impl ApplyFailure {
-    fn with_recovery(message: String, executable: &std::path::Path, sha256: &str) -> Self {
-        Self {
-            message,
-            recovery: Some(RecoveryLaunch {
-                executable: executable.to_path_buf(),
-                sha256: sha256.to_string(),
-            }),
-        }
-    }
-}
-
-impl From<String> for ApplyFailure {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            recovery: None,
-        }
-    }
-}
-
-fn handle_failure_with(
-    path: &std::path::Path,
-    failure: &ApplyFailure,
-    launch: impl FnOnce(&RecoveryLaunch) -> std::io::Result<()>,
-) {
-    let report_error = record_failure(path, &failure.message).err();
-    if let Some(recovery) = &failure.recovery {
-        if let Err(launch_error) = launch(recovery) {
-            let message = format!(
-                "{}; Wiederhergestellte Version {} konnte nicht gestartet werden: {launch_error}{}",
-                failure.message,
-                recovery.executable.display(),
-                report_error
-                    .as_deref()
-                    .map(|error| format!(
-                        "; vorheriger Fehlerstatus konnte nicht geschrieben werden: {error}"
-                    ))
-                    .unwrap_or_default()
-            );
-            let _ = record_failure(path, &message);
         }
     }
 }
@@ -292,8 +235,9 @@ fn apply_update(mut args: ApplyArgs) -> Result<(), ApplyFailure> {
             ));
         }
     };
-    let completion = if args.install_mode == args::InstallMode::GuiAck {
-        spawn_verified_acknowledged(&args.target, &args.staged_sha256, &["--updated"])
+    let completion = if args.install_mode.starts_app() {
+        let start = args.install_mode.app_args();
+        spawn_verified_acknowledged(&args.target, &args.staged_sha256, start)
             .map_err(|error| error.to_string())
     } else {
         installer::verify_completion(&args)
@@ -350,7 +294,7 @@ fn restore_failed_update(
     failure: String,
 ) -> ApplyFailure {
     let rollback_error = transaction.rollback().err();
-    if args.install_mode != args::InstallMode::GuiAck {
+    if !args.install_mode.starts_app() {
         return format!(
             "{failure}; verified installation rollback{}; no GUI or MCP process was started",
             rollback_error
@@ -376,7 +320,8 @@ fn restore_failed_update(
             .map(|error| format!(" (Transaktions-Rollback meldete: {error})"))
             .unwrap_or_default()
     );
-    ApplyFailure::with_recovery(reported, candidate, &args.target_sha256)
+    let rollback = args.install_mode.rollback_args();
+    ApplyFailure::with_recovery_args(reported, candidate, &args.target_sha256, rollback)
 }
 
 fn verified_previous_candidate<'a>(

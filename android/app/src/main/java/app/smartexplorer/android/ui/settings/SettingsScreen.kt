@@ -257,7 +257,8 @@ private fun UpdateSettings() {
     val last by AppPrefs.lastUpdateCheckMs.collectAsStateWithLifecycle()
     SectionHeader("Updates")
     UpdateCard(Modifier.padding(horizontal = 16.dp))
-    ToggleSetting("Beim Start prüfen (höchstens 1× am Tag)", auto, AppPrefs::setAutoUpdateCheck)
+    ToggleSetting("Automatisch aktualisieren", auto, AppPrefs::setAutoUpdateCheck)
+    HintLine("Prüft stündlich; Android installiert ohne Rückfrage, wenn „Unbekannte Apps installieren“ erlaubt ist.")
     HintLine(if (last > 0) "Zuletzt geprüft: ${Format.dateTime(last)}" else "Noch nicht geprüft")
 }
 

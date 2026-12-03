@@ -25,11 +25,17 @@ pub(super) fn take_rollback_note() -> Option<String> {
 /// another update runs: that one stops the app itself.
 pub(super) fn prepare_or_restart(args: &ApplyArgs) -> Result<McpUpdate, super::ApplyFailure> {
     McpUpdate::prepare(args).map_err(|message| {
-        let restart = args.install_mode == super::args::InstallMode::GuiAck
+        let restart = args.install_mode.starts_app()
             && !message.starts_with("update_in_progress")
             && super::hash::verify_sha256(&args.target, &args.target_sha256).is_ok();
         if restart {
-            super::ApplyFailure::with_recovery(message, &args.target, &args.target_sha256)
+            let start = args.install_mode.rollback_args();
+            super::ApplyFailure::with_recovery_args(
+                message,
+                &args.target,
+                &args.target_sha256,
+                start,
+            )
         } else {
             message.into()
         }
@@ -119,11 +125,11 @@ impl McpUpdate {
                     }
                     super::hash::verify_sha256(&args.cli_target, &args.cli_sha256)?;
                     super::hash::verify_sha256(&args.helper_target, &args.helper_sha256)?;
-                    if args.install_mode == super::args::InstallMode::GuiAck {
+                    if args.install_mode.starts_app() {
                         super::launch::spawn_verified_acknowledged(
                             &args.target,
                             &args.staged_sha256,
-                            &["--updated"],
+                            args.install_mode.app_args(),
                         )
                         .map_err(|e| e.to_string())?;
                     } else {

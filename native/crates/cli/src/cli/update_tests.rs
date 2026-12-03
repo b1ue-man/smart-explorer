@@ -20,6 +20,9 @@ fn cli_task_update_parses_check_reinstall_source_and_hidden_completion() {
         "update --complete-install 1.2.3",
         "update --allow-unsigned",
         "update --allow-unsigned --reinstall --json",
+        // Plan 2026-12-03, E2: the automatic run a long-running se starts.
+        "update --background",
+        "update --background --apply",
     ] {
         assert!(parses(accepted), "failed to parse {accepted:?}");
     }
@@ -32,6 +35,10 @@ fn cli_task_update_parses_check_reinstall_source_and_hidden_completion() {
         "update --startup-check maybe",
         "update --check --allow-unsigned",
         "update --complete-install 1.2.3 --allow-unsigned",
+        "update --apply",
+        "update --background --check",
+        "update --background --allow-unsigned",
+        "update --background --json",
     ] {
         assert!(!parses(rejected), "unexpectedly parsed {rejected:?}");
     }
@@ -45,6 +52,7 @@ fn cli_task_update_parses_check_reinstall_source_and_hidden_completion() {
     assert!(help.contains("--reinstall"));
     assert!(help.contains("~/.local/bin/se"));
     assert!(!help.contains("complete-install"));
+    assert!(!help.contains("--background"));
 }
 
 #[test]

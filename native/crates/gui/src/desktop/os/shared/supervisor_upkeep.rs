@@ -39,6 +39,9 @@ fn sorted(mut monitors: Vec<Monitor>) -> Vec<Monitor> {
 impl Shell {
     /// Once a second, after `state.json` and `config.json` were read.
     pub(super) fn upkeep(&mut self) {
+        // Automatic updates (plan 2026-12-03, E1): the desktop shell runs from
+        // the logon on, also where background sync is off.
+        crate::updater::auto::spawn_if_due(crate::updater::auto::AutoTrigger::Observer);
         self.poll_monitors();
         self.redecide_if_due();
         self.sync_gnome();

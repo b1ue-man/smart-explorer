@@ -15,7 +15,7 @@ impl eframe::App for App {
         }
         // DSK-M2: a new update-stop request closes like the user would.
         if super::update_stop_ui::close_requested(ctx) {
-            self.request_sync_exit(super::sync_exit_gate::ExitIntent::Close);
+            self.request_sync_exit(super::sync_exit_gate::ExitIntent::Stop);
         }
         self.update_background(ctx);
         if self.sync_exit_gate_frame(ctx) {
@@ -86,6 +86,7 @@ impl App {
         self.drain_trash();
         self.drain_clip_prepare();
         self.drain_update();
+        self.poll_automatic_update(ctx);
         self.drain_connect();
         self.drain_mount_ui(ctx);
         self.drain_sync();

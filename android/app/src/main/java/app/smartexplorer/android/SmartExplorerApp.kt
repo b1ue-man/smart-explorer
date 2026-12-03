@@ -9,6 +9,7 @@ import app.smartexplorer.android.service.ExecHostNotifier
 import app.smartexplorer.android.service.TaskKeeper
 import app.smartexplorer.android.system.Notifications
 import app.smartexplorer.android.system.WakeKeeper
+import app.smartexplorer.android.update.UpdateSchedule
 import app.smartexplorer.android.widget.DevicesWidgetFeed
 
 /**
@@ -34,6 +35,8 @@ class SmartExplorerApp : Application() {
         TaskKeeper.start(this)
         ExecHostNotifier.start(this)
         BackgroundController.onAppStart(this)
+        // Plan 2026-12-03, E5: hourly automatic update while "automatisch nach Updates suchen" is on.
+        UpdateSchedule.start(this)
         // DSK-M13 (U40-17): only with the widget part on; otherwise it returns at once and nothing runs.
         DevicesWidgetFeed.startIfEnabled(this)
     }

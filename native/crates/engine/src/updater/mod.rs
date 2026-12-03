@@ -2,6 +2,8 @@
 mod apply;
 #[path = "os/shared/archive.rs"]
 mod archive;
+#[path = "os/shared/auto.rs"]
+pub mod auto;
 #[path = "os/shared/cli_swap.rs"]
 mod cli_swap;
 #[path = "os/shared/config.rs"]
@@ -39,7 +41,10 @@ mod terminal;
 #[path = "core/types.rs"]
 mod types;
 
-pub use apply::{apply_staged_update, apply_staged_update_for};
+pub use apply::{
+    apply_staged_update, apply_staged_update_as, apply_staged_update_for,
+    apply_staged_update_for_as, HelperStart,
+};
 #[allow(unused_imports)]
 pub use archive::{
     archive_current_version, cleanup_old_binaries, is_auto_update_paused, list_archived_versions,

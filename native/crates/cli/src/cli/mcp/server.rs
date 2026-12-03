@@ -381,6 +381,15 @@ pub(super) fn serve() -> Result<i32, String> {
     let stop = UpdateStop::arm();
     let session = Arc::new(Session::open()?);
     crate::cli::plugin::refresh_generated_files();
+    // Automatic updates (plan 2026-12-03, E1): at the start and while the
+    // session lasts; the launcher relay keeps the host connected meanwhile.
+    std::thread::Builder::new()
+        .name("se-mcp-auto-update".into())
+        .spawn(|| loop {
+            crate::updater::auto::spawn_if_due(crate::updater::auto::AutoTrigger::Observer);
+            std::thread::sleep(crate::updater::auto::RETRY_STAGED);
+        })
+        .ok();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("se-mcp")

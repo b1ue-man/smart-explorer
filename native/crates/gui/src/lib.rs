@@ -83,6 +83,10 @@ pub fn run_gui() -> eframe::Result<()> {
         updater::cleanup_old_binaries();
         updater::archive_current_version();
     }
+    // An automatic update (plan 2026-12-03, M3) or its rollback: no window.
+    if args.iter().any(|a| a == "--resume-background") {
+        std::process::exit(resume_background(startup_ack_pending));
+    }
 
     #[cfg(windows)]
     if args.iter().any(|a| a == "--unregister") {
@@ -146,6 +150,9 @@ pub fn run_gui() -> eframe::Result<()> {
 
     #[cfg(windows)]
     shell_menu::init_com();
+    // While this window is open an automatic update waits and installs when
+    // the window closes (plan 2026-12-03, E3).
+    let _window_presence = updater::auto::hold_main_window();
 
     app::screen_render_app::run_native(
         "Smart Explorer",
@@ -165,6 +172,30 @@ pub fn run_gui() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// `--updated --resume-background` after an automatic update and
+/// `--update-rollback --resume-background` after its rollback: confirm the
+/// start to the helper, then start the daemon (when background sync is on)
+/// and the desktop shell (when it is on) of this version again. The daemon
+/// starts after the same 5 s the window waits (`frame_update.rs`), while the
+/// helper commits the MCP generation.
+fn resume_background(startup_ack_pending: bool) -> i32 {
+    if startup_ack_pending {
+        if let Err(error) = updater::acknowledge_update_startup() {
+            daemon::log_worker(&format!("update: start not acknowledged: {error}"));
+            return 1;
+        }
+        updater::archive_current_version();
+    }
+    if autostart::is_enabled() {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if let Err(error) = daemon::request_daemon_replacement() {
+            daemon::log_worker(&format!("update: daemon not restarted: {error}"));
+        }
+    }
+    desktop::resume_on_gui_start();
+    0
 }
 
 fn window_icon() -> eframe::egui::IconData {

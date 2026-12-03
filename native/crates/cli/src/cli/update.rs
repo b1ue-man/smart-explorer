@@ -10,8 +10,15 @@ use serde::{Deserialize, Serialize};
 use crate::daemon::WorkerHandoff;
 use crate::updater::{FeedCheck, Installation, ReplacedCli, UnsignedConsent, UnsignedFeed};
 
+#[path = "update_background.rs"]
+mod background;
 #[path = "update_failure.rs"]
 mod failure;
+#[path = "update_report.rs"]
+mod report;
+#[cfg(test)]
+use report::paused_line;
+use report::print;
 
 /// The replaced `se` must answer within this time, including a worker handoff.
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(90);
@@ -79,7 +86,7 @@ pub(super) struct UpdateArgs {
     #[arg(
         long,
         value_name = "true|false",
-        help = "Save whether the desktop app looks for updates when it starts (the app's \"Beim Start nach Updates suchen\"); combine with --check to change nothing else"
+        help = "Save whether se updates itself automatically: a check at start and hourly, the install once nothing is in use (the app's \"Automatisch aktualisieren\"); combine with --check to change nothing else"
     )]
     startup_check: Option<bool>,
     #[arg(
@@ -102,6 +109,17 @@ pub(super) struct UpdateArgs {
     // Run by the new `se` after the commit when a worker ran before the update.
     #[arg(long, hide = true, requires = "complete_install")]
     restart_worker: bool,
+    // Started by a long-running se process for an automatic update (plan
+    // 2026-12-03): check, stage, and install while nothing is in use.
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with_all = ["check", "reinstall", "source", "startup_check", "allow_unsigned", "json", "complete_install"]
+    )]
+    background: bool,
+    // With --background: the daemon or worker found itself idle.
+    #[arg(long, hide = true, requires = "background")]
+    apply: bool,
 }
 
 /// What the freshly installed `se` reports back to the one it replaced.
@@ -133,6 +151,9 @@ pub(super) fn run(args: UpdateArgs) -> Result<i32, String> {
 fn run_update(args: UpdateArgs) -> Result<i32, String> {
     if let Some(expected) = &args.complete_install {
         return complete_install(expected, args.restart_worker);
+    }
+    if args.background {
+        return Ok(background::run(args.apply));
     }
     if let Some(enabled) = args.startup_check {
         crate::updater::set_startup_check(enabled)
@@ -377,116 +398,6 @@ fn restart_worker(installed: &Path, version: &str) -> Result<(), String> {
             "{WORKER_START_FAILED}: no replacement was reported"
         )),
     }
-}
-
-fn print(
-    report: &Report<'_>,
-    status: &str,
-    installed: Option<&Installed>,
-    staged_signature: Option<&str>,
-    json: bool,
-) -> Result<(), String> {
-    let check = report.check;
-    let note = (status == "handed_to_updater").then_some(DESKTOP_NOTE);
-    // `None` when this run installed and staged nothing.
-    let signature = installed
-        .map(|installed| installed.unsigned.map_or("verified", UnsignedFeed::code))
-        .or(staged_signature);
-    if json {
-        let installed = installed.map(|installed| {
-            serde_json::json!({
-                "path": installed.target,
-                "sha256": installed.sha256,
-                "worker": installed.completed.worker,
-                "worker_error": installed.completed.worker_error,
-            })
-        });
-        let value = serde_json::json!({
-            "status": status,
-            "current_version": check.current_version,
-            "feed_version": check.feed_version,
-            "update_available": check.update_available,
-            "source": check.source,
-            "installation": report.installation,
-            "installed": installed,
-            "note": note,
-            "signature": signature,
-            "previous_update_error": report.failure.as_ref().and_then(|f| f.error.as_ref()),
-            "update_failure": report.failure,
-            // The app's "Auto-Update pausiert (zurückgerollt auf v…)".
-            "auto_update_paused_at": crate::updater::pinned_version(),
-            "startup_check": crate::updater::startup_check_enabled(),
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?
-        );
-        return Ok(());
-    }
-    println!("status\t{status}");
-    println!("current_version\t{}", check.current_version);
-    println!("feed_version\t{}", check.feed_version);
-    println!("source\t{}", clean(&check.source));
-    match report.installation {
-        Installation::TerminalOnly { cli } => {
-            println!("installation\tterminal_only\t{}", cli.display());
-        }
-        Installation::Desktop { cli, app } => {
-            let (app, cli) = (app.display(), cli.display());
-            println!("installation\tdesktop\t{app}\tse={cli}");
-        }
-    }
-    if let Some(installed) = installed {
-        let (path, sha256) = (installed.target.display(), &installed.sha256);
-        println!("installed\t{path}\tsha256={sha256}");
-        match (
-            &installed.completed.worker,
-            &installed.completed.worker_error,
-        ) {
-            (Some(handoff), _) => println!("worker\t{}", handoff_code(*handoff)),
-            (None, Some(error)) => println!("worker\terror\t{}", clean(error)),
-            (None, None) => println!("worker\tunknown"),
-        }
-    }
-    if let Some(signature) = signature {
-        println!("signature\t{signature}");
-    }
-    if let Some(note) = note {
-        println!("note\t{note}");
-    }
-    for line in failure::lines(report.failure.as_ref()) {
-        println!("{line}");
-    }
-    if let Some(line) = paused_line(crate::updater::pinned_version().as_deref()) {
-        println!("{line}");
-    }
-    println!(
-        "startup_check\t{}",
-        if crate::updater::startup_check_enabled() {
-            "on"
-        } else {
-            "off"
-        }
-    );
-    Ok(())
-}
-
-/// The app shows an automatic-update pause after a rollback; the terminal
-/// names it the same way.
-fn paused_line(pinned: Option<&str>) -> Option<String> {
-    pinned.map(|version| format!("auto_update\tpaused after a rollback to {}", clean(version)))
-}
-
-fn handoff_code(handoff: WorkerHandoff) -> &'static str {
-    match handoff {
-        WorkerHandoff::NotRunning => "not_running",
-        WorkerHandoff::Current => "current",
-        WorkerHandoff::Replaced => "replaced",
-    }
-}
-
-fn clean(value: &str) -> String {
-    value.replace(['\t', '\r', '\n'], " ")
 }
 
 #[cfg(test)]

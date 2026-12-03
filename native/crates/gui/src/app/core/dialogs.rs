@@ -84,7 +84,7 @@ impl App {
                 }
                 ui.colored_label(
                     theme::muted(ui),
-                    "„Später“ behält ein gestagtes Update unverändert; beim nächsten Start wird erneut gefragt.",
+                    "„Später“ behält das Update; es installiert sich beim Schließen dieses Fensters, ohne erneute Frage.",
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

@@ -152,6 +152,7 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
             }
         }
         super::run_start_reason::tick(&share_host);
+        super::auto_update::tick(&job_supervisor, &share_host);
         if stop_requested(share_host.generation()) {
             stop::stop_daemon(&mut job_supervisor, &share_host, &listener);
             return;

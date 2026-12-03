@@ -11,7 +11,10 @@ mod rdp_exit_gate;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum ExitIntent {
+    /// The user closes the window; a staged update installs on the way out.
     Close,
+    /// A running update asked the window to close (DSK-M2): close only.
+    Stop,
     Update,
 }
 
@@ -45,7 +48,7 @@ impl App {
             self.sync_exit_gate.intent = Some(intent);
             self.sync_exit_gate.update = match intent {
                 ExitIntent::Update => self.update_ready.clone(),
-                ExitIntent::Close => None,
+                ExitIntent::Close | ExitIntent::Stop => None,
             };
         }
     }
@@ -90,7 +93,8 @@ impl App {
                 return true;
             }
             let result = match intent {
-                ExitIntent::Close => self.prepare_for_exit(false).map(|()| {
+                ExitIntent::Close => self.close_window(ctx),
+                ExitIntent::Stop => self.prepare_for_exit(false).map(|()| {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }),
                 ExitIntent::Update => match self.sync_exit_gate.update.clone() {
@@ -140,7 +144,7 @@ impl App {
                     ui.label("Sie können weiterarbeiten oder den Auftrag abbrechen und seinen Abschluss abwarten.");
                     ui.horizontal(|ui| {
                         let label = match intent {
-                            ExitIntent::Close => "Abbrechen und schließen",
+                            ExitIntent::Close | ExitIntent::Stop => "Abbrechen und schließen",
                             ExitIntent::Update => "Abbrechen und neu starten",
                         };
                         cancel = ui.button(label).clicked();
@@ -215,6 +219,42 @@ impl App {
                 ))
             }
         }
+    }
+}
+
+impl App {
+    /// The user closes the window. A staged update installs without a click
+    /// on the way out (plan 2026-12-03, E3; VS Code installs on quit): the
+    /// helper restarts the daemon and the desktop shell, no window. If that
+    /// cannot start, the window closes as before and the update stays staged.
+    fn close_window(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let staged = match &self.update_ready {
+            Some(ReadyUpdate::Staged(bundle)) if crate::updater::auto::automatic_updates_on() => {
+                Some(bundle.clone())
+            }
+            _ => None,
+        };
+        if let Some(bundle) = staged {
+            let start = crate::updater::HelperStart::Background;
+            let launched = crate::updater::verify_staged_update(&bundle)
+                .and_then(|()| self.prepare_for_update_apply())
+                .and_then(|()| crate::updater::apply_staged_update_as(&bundle, start));
+            match launched {
+                Ok(()) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.shutdown_prepared = false;
+                    crate::updater::auto::append_log(&format!(
+                        "auto: install on close not started: {error}"
+                    ));
+                }
+            }
+        }
+        self.prepare_for_exit(false).map(|()| {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        })
     }
 }
 

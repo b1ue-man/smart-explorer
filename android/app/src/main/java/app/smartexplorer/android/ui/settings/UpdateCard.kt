@@ -34,7 +34,8 @@ import app.smartexplorer.android.update.UpdateState
 
 /**
  * Update card (spec F22): check, "Version x.y.z verfügbar [Installieren]", download progress with
- * [Abbrechen], the "Unbekannte Apps installieren" hint and failures such as a broken download.
+ * [Abbrechen], the "Unbekannte Apps installieren" hint, a running or to-be-confirmed install
+ * (PackageInstaller session, plan 2026-12-03, E5) and failures such as a broken download.
  */
 @Composable
 fun UpdateCard(modifier: Modifier = Modifier) {
@@ -71,23 +72,38 @@ fun UpdateCard(modifier: Modifier = Modifier) {
                 }
                 is UpdateState.Downloading -> DownloadProgress(current.taskId)
                 is UpdateState.Ready -> {
-                    if (current.needsPermission) {
-                        Text(
+                    when {
+                        current.installing -> Text(
+                            "Wird installiert – Android ersetzt die App, sobald sie nicht benutzt wird.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        current.needsConfirmation -> Text(
+                            "Android bittet, die Installation zu bestätigen.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        current.needsPermission -> Text(
                             "Zum Installieren braucht Smart Explorer die Erlaubnis „Unbekannte Apps installieren“.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (current.needsPermission) {
-                            OutlinedButton(onClick = { openInstallPermission(context) }) { Text("Erlauben") }
-                        }
-                        Button(onClick = {
-                            when (UpdateChecker.install(context)) {
-                                UpdateInstaller.Outcome.NeedsPermission -> openInstallPermission(context)
-                                UpdateInstaller.Outcome.NoInstaller -> Snackbars.show("Kein System-Installer gefunden.")
-                                else -> Unit
+                    current.error?.let { error ->
+                        Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (current.installing) {
+                        LoadingBar(loading = true)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (current.needsPermission) {
+                                OutlinedButton(onClick = { openInstallPermission(context) }) { Text("Erlauben") }
                             }
-                        }) { Text("Installieren") }
+                            // Same PackageInstaller session as the automatic update, committed at once.
+                            Button(onClick = {
+                                when (UpdateChecker.install(context)) {
+                                    UpdateInstaller.Outcome.NeedsPermission -> openInstallPermission(context)
+                                    else -> Unit
+                                }
+                            }) { Text(if (current.needsConfirmation) "Bestätigen" else "Installieren") }
+                        }
                     }
                 }
                 is UpdateState.Failed -> {
@@ -107,7 +123,7 @@ private fun title(state: UpdateState): String = when (state) {
     is UpdateState.UpToDate -> "Smart Explorer ist aktuell"
     is UpdateState.Available -> "Version ${state.info.latest} verfügbar"
     is UpdateState.Downloading -> "Version ${state.info.latest} wird geladen"
-    is UpdateState.Ready -> "Version ${state.info.latest} bereit"
+    is UpdateState.Ready -> if (state.installing) "Version ${state.info.latest} wird installiert" else "Version ${state.info.latest} bereit"
     is UpdateState.Failed -> if (state.info != null) "Update nicht installiert" else "Prüfung fehlgeschlagen"
 }
 

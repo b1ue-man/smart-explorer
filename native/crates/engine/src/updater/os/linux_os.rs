@@ -185,6 +185,18 @@ pub(super) fn cli_self_replacement() -> Result<(), String> {
     Ok(())
 }
 
+/// Starts `se update --background` for an automatic update, detached from
+/// the starter's pipes and session like the helper (`detach_from_terminal`).
+pub(super) fn spawn_background(cli: &Path, args: &[&str]) -> Result<(), String> {
+    let mut command = std::process::Command::new(cli);
+    command.args(args);
+    detach_from_terminal(&mut command);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("se update --background starten: {error}"))
+}
+
 pub(super) fn spawn_update_helper(
     helper: &Path,
     helper_sha256: &str,

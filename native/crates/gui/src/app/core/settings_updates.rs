@@ -62,10 +62,11 @@ impl App {
         }
         let mut startup_check = crate::updater::startup_check_enabled();
         if ui
-            .checkbox(&mut startup_check, "Beim Start nach Updates suchen")
+            .checkbox(&mut startup_check, "Automatisch aktualisieren")
             .on_hover_text(
-                "Prüft beim Start die Updatequelle und stellt ein neueres Update bereit; \
-                 installiert wird erst nach Bestätigung (wie `se update --startup-check`).",
+                "Prüft beim Start und dann stündlich die Updatequelle, lädt ein neueres \
+                 Update und installiert es, sobald kein Fenster offen ist und nichts läuft, \
+                 oder beim Schließen dieses Fensters (wie `se update --startup-check`).",
             )
             .changed()
         {

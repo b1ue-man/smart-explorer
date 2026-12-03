@@ -97,6 +97,8 @@ mod ipc_client;
 #[path = "os/shared/ipc_host.rs"]
 mod ipc_host;
 pub(crate) use ipc_host::load_share_server;
+#[path = "os/shared/auto_update.rs"]
+mod auto_update;
 #[path = "os/shared/ipc_host_commands.rs"]
 mod ipc_host_commands;
 #[path = "os/shared/ipc_host_events.rs"]
