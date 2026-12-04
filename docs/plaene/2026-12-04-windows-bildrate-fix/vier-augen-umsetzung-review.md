@@ -1,0 +1,457 @@
+# Vier-Augen-Prüfprotokoll der Umsetzung „Windows-Bildrate“ (Tor 2)
+
+| Runde | Datum | Geprüfter Stand | Ergebnis |
+|---|---|---|---|
+| 1 | 2026-12-04 | Umsetzung M1–M6 im Arbeitsbaum | Keine Freigabe: drei Kompilierfehler `B-01` bis `B-03`; elf Abweichungen `A-01` bis `A-11` geprüft und zerstörungsfrei; Beobachtungen `O-01` bis `O-07`. Protokoll unverändert ab Abschnitt 0. |
+| 2 | 2026-12-04 | Arbeitsbaum nach Einarbeitung von `B-01`–`B-03`, `O-01`, `O-02`, `O-05`, `O-06` und Dokumentation von `A-01`–`A-11` in `plan.md` | **Freigabe für Remote-Testsuite und Release** (Abschnitt R2) |
+
+---
+
+## R2. Abschließende Gegenprüfung (Runde 2)
+
+### R2-1. Abnahmeurteil
+
+> [!IMPORTANT]
+> **Freigabe für den einmaligen Lauf von `.github/workflows/crates-task.yml` und danach für genau ein Release über `.github/workflows/release.yml`.** Tor 2 ist damit abgeschlossen.
+>
+> **Befunde und Abweichungen:**
+> - `B-01`, `B-02` und `B-03` sind wie vorgegeben behoben.
+> - `O-01`, `O-02`, `O-05` und `O-06` sind eingearbeitet. Die Einarbeitung ist zerstörungsfrei; der einzige verbleibende Rest ist eine kosmetische Formatabweichung (R2-2).
+> - `A-01` bis `A-11` stehen in `plan.md` §8.2 und decken sich mit Abschnitt 4 dieses Protokolls.
+>
+> **Kompilierbarkeit:** Der gesamte Workspace kompiliert ohne Fehler (R2-3): Linux, `x86_64-pc-windows-gnu` (jeweils alle Ziele) und `-p smart_explorer`.
+>
+> **Keine neuen Fehler:** Die Einarbeitung erzeugt keinen neuen Fehler und keine neue Compiler-Warnung.
+>
+> **Grenzen:**
+> - Es lief kein Test (`AGENTS.md`); die Tests laufen in der Remote-Suite.
+> - Windows wurde als `-gnu` geprüft, nicht als MSVC.
+> - Es gab keine Prüfung für ein Android-Ziel und keine Messung auf Windows-Hardware.
+> - Ein ausbleibender Praxistest blockiert das Release nicht. Er ist im Release-Bericht als ungeprüft auszuweisen.
+
+### R2-2. Nachprüfung der Befunde und Beobachtungen
+
+| Punkt | Urteil | Beleg im Arbeitsbaum |
+|---|---|---|
+| `B-01` | erledigt | [`capture_thread.rs`](../../../native/crates/engine/src/screen/os/windows/capture_thread.rs) `exact_frame`: `let image = image.clone();` vor `state.open_poll = false;`, danach `return Ok(SourceFrame::Frame(image));`. Gleiche Semantik wie vorgegeben. Kompiliert unter Windows (R2-3). |
+| `B-02` | erledigt | [`ipc_listener_tests.rs`](../../../native/crates/engine/src/daemon/os/shared/ipc_listener_tests.rs): `tx.send(nodelay.ok())`, `assert_eq!(client.nodelay().ok(), Some(true))`, `assert_eq!(rx.recv_timeout(…).unwrap(), Some(true))`. Die Prüfaussage (`TCP_NODELAY` auf beiden Seiten) ist unverändert. |
+| `B-03` | erledigt | [`screen_view_epoch.rs:16, 37, 43`](../../../native/crates/mobile/src/mobile/os/shared/domains/screen_view_epoch.rs#L16-L43): `begin_connection`, `note_pong` und `rtt_ms` sind `pub(in super::super)`, wie `send_fallback`/`send` in derselben Datei. Sichtbar ist das nur innerhalb von `screen_view`; die öffentliche Oberfläche wächst nicht. |
+| `O-01` | erledigt | `InputMapper::has_backlog` ist aus [`screen_input_map.rs`](../../../native/crates/gui/src/app/core/screen_input_map.rs) entfernt. Es gibt keinen Aufrufer im Workspace (`grep` ergibt keinen Treffer). Die `dead_code`-Warnung aus Runde 1 tritt im Lauf nicht mehr auf. `plan.md` M5 nennt die Datei. |
+| `O-02` | erledigt bis auf einen kosmetischen Rest | `rustfmt --check --edition 2021` ist ohne Abweichung für `capture_thread.rs`, `host_mode.rs` (jetzt 416 Zeilen), `mf_encoder.rs` (Reihenfolge der `mod`-Zeilen), `screen_view.rs`, `bildkette_win_fps_stats_task_tests.rs`, `bildkette_capture_phase_task_tests.rs`, `chain_meter.rs`, `screen_view_epoch.rs`, `screen_input_map.rs`, `capture_thread_slot.rs`, `mf_encode_trace.rs` und `screen_view_rtt_task_tests.rs`. **Rest:** `ipc_listener_tests.rs:246` wünscht die durch `B-02` umbrochene `assert_eq!`-Zeile wieder einzeilig. Die CI prüft die Formatierung nicht. Kein Release-Hindernis; bei Gelegenheit `rustfmt` auf diese Datei anwenden. |
+| `O-05` | erledigt, Test jetzt aussagekräftig | Siehe Absatz unter dieser Tabelle. |
+| `O-06` | erledigt | [`chain_meter.rs:281-300`](../../../native/crates/engine/src/screen/core/chain_meter.rs#L281-L300): Bei `Δt > CAPTURE_COUNTERS_STALE_US` wird `counters_rates = None` gesetzt, und der neue Stand wird nur zur Basis. Damit erscheint keine über die Pause verdünnte Rate; spätestens mit dem nächsten Stand (etwa 1 s) steht wieder die richtige Rate. Siehe Absatz unter dieser Tabelle. |
+| `O-03`, `O-04`, `O-07` | bewusst nicht eingearbeitet, zulässig | Nicht Teil des Auftrags dieser Runde und nach Runde 1 keine Release-Hindernisse. `O-04` ist in der Remote-Suite durch `--test-threads=1` (`test-crates-task.py:468`) entschärft. |
+
+**`O-05` im Einzelnen** ([`bildkette_capture_phase_task_tests.rs`](../../../native/crates/engine/src/screen/os/windows/bildkette_capture_phase_task_tests.rs)):
+- Der Test stellt einen Takt von etwa 255 ms ein. Das liegt über `MAX_BLOCK` (100 ms) und unter `MAX_INTERVAL`.
+- Er synchronisiert über einen neuen Zähler `gpu_ready` im Fake-Grabber, statt fest zu schlafen. Die zweite GPU-Abholung ist also sicher veröffentlicht, bevor die zweite Abfrage kommt.
+- Gegenprobe ohne den `open_poll`-Weckpfad:
+  1. Nach der zweiten Abfrage schläft `screen-capture` bis kurz vor `due` (≈ 255 ms) in Abschnitten von höchstens `MAX_BLOCK`.
+  2. `exact_frame` setzt bei +100 ms `renew`, und `reopen` erhöht `reopened` auf 1.
+  3. `assert_eq!(reopened, 0)` schlägt dann fehl.
+- Mit dem Weckpfad holt der Faden das Bild 42 sofort ab. Der Test unterscheidet damit alt und neu.
+- Zeitreserve: Der Zubringer liefert nach 10 ms, die Frist liegt bei 100 ms (Faktor 10, wie in `N-08` als zulässig festgelegt).
+- Die Zählerprüfung am Ende ist unverändert (`O-04`, siehe Tabelle).
+
+**`O-06` im Einzelnen** ([`bildkette_win_fps_stats_task_tests.rs`](../../../native/crates/engine/src/screen/core/bildkette_win_fps_stats_task_tests.rs)):
+- **Verträglichkeit mit `R3-2`:** „nicht gemeldet“ erscheint weiterhin erst nach mehr als 2,5 s ohne Stand. Die Grenze 2,5 s selbst wird noch gerechnet; die Abfrage ist `>`, nicht `>=`.
+- **Test, Nachrechnung:**
+  1. Eine Lücke von 3,5 s ergibt `None`.
+  2. Der folgende Stand nach 1 s ergibt (381 − 305) / 1 s = 76/s.
+  3. Ein Zurücksetzen auf 0 innerhalb von höchstens 2,5 s ergibt `Some(0)` (`saturating_sub`), danach wieder 76/s.
+  4. Die Prüfungen 1,013 s, 2-s-Lücke, 2 500 000 µs und 2 500 001 µs aus Runde 1 sind unverändert.
+- **Zerstörungsfreiheit:** Nur die neue Statistikzeile ist betroffen. Keine Steuerentscheidung hängt an diesen Raten.
+
+### R2-3. Kompilierbarkeit (Nachweis)
+
+Alle Läufe auf dem unveränderten Arbeitsbaum, also ohne Kopie und ohne Korrekturen des Prüfers. Bedingungen:
+- `CARGO_INCREMENTAL=0`;
+- `nice -n 15 ionice -c3`;
+- Zielordner `/var/tmp/se-local-check`;
+- Toolchain `cargo 1.97.0`.
+
+| Aufruf | Ergebnis |
+|---|---|
+| `cargo check --workspace --all-targets --keep-going` (Linux; deckt die Crate-Tests aus `cargo test --workspace --exclude smart_explorer_android --exclude smart_explorer` und die Programme ab) | `Finished`, Rückgabewert 0, 0 Fehler |
+| `cargo check --workspace --all-targets --keep-going --target x86_64-pc-windows-gnu` | `Finished`, Rückgabewert 0, 0 Fehler |
+| `cargo check -p smart_explorer --all-targets` (Programme ohne `test-support` der Crate-Dev-Abhängigkeiten) | Rückgabewert 0, 0 Fehler |
+
+**Warnungen:** In den berührten Dateien bleiben nur drei Warnungen. Alle bestanden schon auf `4364530c` und stammen nicht aus dieser Umsetzung:
+- `worker_wire.rs:29` (`StageEncoder` ungenutzt);
+- `worker_wire.rs:36` (`MAX_RECORD_BYTES` ungenutzt);
+- `screen_view_widget.rs:39` (Feld `picture` wird nicht gelesen).
+
+**Bereinigung eigener Prüfdateien:**
+- Alle eigenen Protokolle `/var/tmp/se-local-check/review*.log` aus Runde 1 und Runde 2 sind gelöscht.
+- Die Prüfkopie `/var/tmp/se-local-review-src` aus Runde 1 ist gelöscht.
+- Wegen `CARGO_INCREMENTAL=0` sind keine Inkrementalcaches entstanden (`debug/incremental` und `x86_64-pc-windows-gnu/debug/incremental` je 4 KB).
+- Freier Platz auf `/` danach: 78 GB.
+
+### R2-4. Zerstörungsfreiheit, Dateigrößen, Register, Wirksamkeit
+
+- **Zerstörungsfreiheit:**
+  - Seit Runde 1 haben sich nur `capture_thread.rs`, `ipc_listener_tests.rs`, `screen_view_epoch.rs`, `screen_input_map.rs`, `chain_meter.rs`, `host_mode.rs`, `mf_encoder.rs`, `screen_view.rs`, `bildkette_win_fps_stats_task_tests.rs` und `bildkette_capture_phase_task_tests.rs` geändert. Grundlage: Änderungszeit der Dateien und Durchsicht der Diffs.
+  - `host_mode.rs`, `mf_encoder.rs` und `screen_view.rs` enthalten nur Formatierung bzw. die Reihenfolge der Modulzeilen.
+  - `mf_encoder_restart.rs` ist inhaltlich unverändert gegenüber Runde 1 (`self.trace.reset()`, `A-01`).
+  - Die Bewertungen der Abschnitte 5.2 bis 5.5 aus Runde 1 gelten unverändert: Nebenläufigkeit, Lebensdauern, Oberflächen-Gleichstand, Rückwärtskompatibilität und Schichtgrenzen.
+- **Dateigrößen:** Alle 48 berührten bzw. neuen `.rs`-Dateien liegen unter 500 Zeilen und unter 50 KiB. Die größten:
+
+  | Datei | Zeilen | Bytes |
+  |---|---|---|
+  | `bildkette_chain_task_tests.rs` | 498 | 16 303 |
+  | `mf_encoder.rs` | 496 | 20 007 |
+  | `screen_view_run.rs` | 493 | 19 241 |
+  | `screen_view_widget.rs` | 493 | 19 026 |
+  | `screen_input_map.rs` | 493 | 18 535 |
+  | `screen_view.rs` | 491 | 19 046 |
+  | `os/mod.rs` | 482 | 16 527 |
+  | `host_worker_encode.rs` | 479 | 18 891 |
+
+  Weitere: `capture_thread.rs` 403, `bildkette_capture_phase_task_tests.rs` 352, `bildkette_win_fps_stats_task_tests.rs` 216, `chain_meter.rs` 433. Die größte Bytezahl beträgt 20 007 B. `plan.md` `A-10` stimmt mit diesen Werten überein.
+- **Register:**
+  - `python3 native/test-register.py` meldet: „test register: 7140 tests, every one in the code and every one registered“, Rückgabewert 0.
+  - Es kommen keine Tests hinzu und keine entfallen; Namen und Dateien sind gegenüber Runde 1 gleich.
+  - Die Register-Aussagen zu `win_fps_fix_task_exact_frame_wakes_sleeping_capture_via_open_poll` und `win_fps_fix_task_capture_counters_wire_and_r3_2_elapsed_rates` decken die verschärften Prüfungen inhaltlich ab.
+- **Wirksamkeit** (Modellrechnung, unverändert gegenüber Runde 1):
+  - M1 + M2 beseitigen die Phasenjagd. Bei bewegtem Inhalt steigt die Bildrate von 1–4 B/s auf die Zielrate, zunächst etwa 76 B/s.
+  - M4 entfernt die Verzögerung aus Nagle-Algorithmus und verzögerter Bestätigung auf der lokalen Bild- und Eingabeverbindung (`Latenz p95` unter 50 ms erwartet).
+  - M6 macht die Begrenzungsstelle sichtbar: `Aufnahme-Takt`, `begrenzt durch Quelle` und `Umlaufzeit`. `O-06` hält die Zeile `Aufnahme-Takt` auch nach Pausen frei von verdünnten Raten.
+  - Erwartete Nachweissignatur und Toleranz: Abschnitt 7.
+
+### R2-5. Hinweis zu `plan.md`
+
+Die Statuszeile von `plan.md` lautet schon vor dieser Runde „Tor 2 abgenommen“. Mit diesem Urteil trifft die Aussage jetzt zu. Eine Änderung an `plan.md` ist nicht nötig.
+
+### R2-6. Nächste Schritte (unverändert aus Abschnitt 8)
+
+1. Meilenstein-Commits erstellen und pushen.
+2. Genau ein Lauf von `crates-task.yml` mit mindestens 30 Minuten Timeout; Befunde im selben Kandidaten beheben.
+3. Genau ein Dispatch von `release.yml` mit der vollständigen `main`-SHA bis zur geprüften Veröffentlichung aller 28 Assets.
+
+---
+
+# Protokoll Runde 1 (unverändert)
+
+Prüfgegenstand: die gesamte Umsetzung im Arbeitsbaum (Basis-Commit `4364530c`, `main`, unversioniert; 45 geänderte und 7 neue Dateien) gegen den Action Plan [`plan.md`](plan.md) und die Freigabevorgabe `R3-2` aus [`vier-augen-plan-review.md`](vier-augen-plan-review.md). Prüfer: unabhängiger Zweitprüfer, nicht der Umsetzer. Datum: 2026-12-04.
+
+Schreibumfang dieses Prüfschritts: ausschließlich diese Datei. Quell-, Test-, Oberflächen-, Register- und übrige Plandateien blieben unverändert (`git status` vor und nach der Prüfung gleich).
+
+## 0. Methode und Grenzen
+
+1. **Diff-Abgleich:** Jede geänderte und neue Datei wurde mit `git diff` gegen `4364530c` gelesen und Punkt für Punkt gegen M1 bis M6, Abschnitt 3 (U1–U7, F-01–F-10, N-01–N-09, `R3-2`), Abschnitt 4 (Zerstörungsfreiheit, Oberflächen, Dateigrößen) und Abschnitt 6 (Register, Tests) des Plans gehalten.
+2. **Kompilierprüfung auf dem Server** (zulässig nach `AGENTS.md`, Ausnahme vom 2026-11-28: `cargo check` für Linux und das Windows-Ziel, alle Ziele, niedrige Priorität, Zielordner `/var/tmp/se-local-check` außerhalb des Repositorys):
+   - Lauf A, unveränderter Arbeitsbaum: `cargo check --workspace --all-targets` (Linux) und `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`.
+   - Lauf B, Kopie des Arbeitsbaums außerhalb des Repositorys (`/var/tmp/se-local-review-src`, danach gelöscht) mit den drei minimalen Korrekturen aus Abschnitt 1, `--keep-going`, beide Ziele; zusätzlich `cargo check -p smart_explorer --all-targets` (Programme ohne das `test-support`-Feature der Crate-Dev-Abhängigkeiten).
+3. **Statische Prüfungen:** `python3 native/test-register.py`, `wc -l -c` aller berührten `.rs`-Dateien, `rustfmt --check` auf den berührten Dateien, Durchsicht von `core/` und `os/shared/` auf Plattformimporte und `#[cfg]`.
+4. **Grenzen:** Kein Testlauf (`cargo test` bleibt nach `AGENTS.md` der Remote-Suite vorbehalten). Das Windows-Ziel wurde als `x86_64-pc-windows-gnu` geprüft, nicht als MSVC (der Release-Runner baut MSVC; Unterschiede betreffen Linker und Toolchain, nicht die Rust-Typprüfung). Android wurde nicht für ein Android-Ziel geprüft (Ziel und NDK nicht installiert); die geänderten Android-Dateien (`os/android/chain_info.rs`, `crates/mobile/...`) sind plattformneutral bzw. kompilieren in Lauf B auf dem Linux-Host. Keine Windows-Hardware-Messung.
+5. **Nebenwirkung der Prüfung (offengelegt):** Lauf B füllte das Wurzeldateisystem des Servers kurzzeitig bis auf 50 MB (der vorhandene Cache `/var/tmp/se-local-check` belegte 80 GB). Behoben durch Löschen der reinen Inkrementalcaches (`debug/incremental`, `x86_64-pc-windows-gnu/debug/incremental`, `x86_64-unknown-linux-gnu/debug/incremental`, zusammen 75 GB); danach 80 GB frei. Repository und Produktionsdienste wurden nicht berührt. Empfehlung für künftige lokale Prüfläufe: `CARGO_INCREMENTAL=0`.
+
+---
+
+## 1. Abschließendes Tor-2-Urteil
+
+> [!CAUTION]
+> **Keine Freigabe für Remote-Suite und Release im vorliegenden Stand.** Die Umsetzung kompiliert nicht:
+> - **B-01 (P0):** Die Windows-Produktbibliothek `smart_explorer_engine` kompiliert nicht (Borrow-Fehler in `exact_frame`). Damit bricht jeder Windows-Build ab: Suite, Installer und Release.
+> - **B-02 (P0):** Der neue M4-Test kompiliert auf allen Plattformen nicht (`io::Error` hat kein `PartialEq`).
+> - **B-03 (P0):** Der neue M6-Android-Test kompiliert nicht (private Methoden aus einem Geschwistermodul aufgerufen).
+>
+> Die drei Korrekturen sind je eine bis drei Zeilen und ändern kein Verhalten (Abschnitt 2). Mit genau diesen Korrekturen kompiliert der gesamte Workspace in Lauf B fehlerfrei: Linux und `x86_64-pc-windows-gnu`, alle Ziele, sowie `-p smart_explorer` ohne `test-support`.
+>
+> **Nach Behebung von B-01 bis B-03 gilt die Umsetzung als freigegeben für die Remote-Suite** (`.github/workflows/crates-task.yml`) **und danach für das Release.** Eine weitere Vier-Augen-Runde ist dafür nicht nötig: Die Korrekturen sind mechanisch und hier vollständig vorgegeben. Abschnitt 4 nennt die Planabweichungen; alle sind geprüft und als zerstörungsfrei und wirksam bewertet, keine braucht eine weitere Gegenprüfung.
+
+**Sachliche Bewertung jenseits der Kompilierfehler:**
+- Die Umsetzung entspricht M1 bis M6 einschließlich `N-01` bis `N-09` und `R3-2` inhaltlich vollständig.
+- Die Taktlogik (M2) ist widerspruchsfrei und frei von Doppelabholungen.
+- Die Rückwärtskompatibilität von Netz, Daemon-IPC und Worker-Pipe ist gewahrt.
+- Schichtgrenzen, Dateigrößen und Register sind eingehalten.
+
+**Wirksamkeit (Modellrechnung wie in Tor 1, keine Hardwaremessung):**
+- M1 + M2 heben die Bildrate bei bewegtem Inhalt von 1–4 B/s auf die Zielrate, zunächst etwa 76 B/s.
+- M4 baut die Verzögerung aus Nagle-Algorithmus und verzögerter Bestätigung auf beiden Richtungen der lokalen Verbindung ab.
+- M6 macht die Begrenzungsstelle in der Statistik sichtbar.
+
+Der Praxistest auf zwei Windows-Rechnern bleibt ungeprüft und blockiert das Release nach `AGENTS.md` nicht.
+
+---
+
+## 2. Vor dem Remote-Lauf zu behebende Befunde
+
+| ID | Prio | Fundstelle | Befund (Beleg) | Vorgegebene Korrektur |
+|---|---|---|---|---|
+| **B-01** | **P0** | [`capture_thread.rs:272-276`](../../../native/crates/engine/src/screen/os/windows/capture_thread.rs#L272-L276) (`ThreadedGrabber::exact_frame`) | Lauf A, Windows: `capture_thread.rs:274:21: error[E0502]: cannot borrow 'state' as mutable because it is also borrowed as immutable`. `image` leiht aus `state.last`, danach schreibt `state.open_poll = false`. Betroffen ist die Produktbibliothek (nicht nur Tests): Kein Windows-Programm, kein Installer und kein Release lässt sich bauen. Linux ist nicht betroffen (die Datei wird nur unter Windows übersetzt), deshalb fiel der Fehler bei einer reinen Linux-Prüfung nicht auf. | Das Bild vor dem Schreibzugriff klonen: `let image = image.clone(); state.open_poll = false; return Ok(SourceFrame::Frame(image));`. Gleiche Semantik. In Lauf B geprüft. |
+| **B-02** | **P0** | [`ipc_listener_tests.rs:240, 248, 249`](../../../native/crates/engine/src/daemon/os/shared/ipc_listener_tests.rs#L240-L249) (`win_fps_fix_task_ipc_listener_and_proof_enable_tcp_nodelay`) | Lauf A, Linux und Windows: `error[E0369]: binary operation '==' cannot be applied to type Result<bool, std::io::Error>` (zweimal). `std::io::Error` implementiert kein `PartialEq`. Dadurch kompiliert das Testziel von `smart_explorer_engine` auf keiner Plattform, und die gesamte Engine-Testsuite fällt aus. | Zeile 240: `tx.send(nodelay.ok())`. Zeile 248: `assert_eq!(client.nodelay().ok(), Some(true));`. Zeile 249: `assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), Some(true));`. In Lauf B geprüft. |
+| **B-03** | **P0** | [`screen_view_epoch.rs:16, 37, 43`](../../../native/crates/mobile/src/mobile/os/shared/domains/screen_view_epoch.rs#L16-L43); Aufrufer [`screen_view_rtt_task_tests.rs:56-91`](../../../native/crates/mobile/src/mobile/os/shared/domains/screen_view_rtt_task_tests.rs#L56-L91) | Lauf A, Linux: acht Fehler `error[E0624]: method 'begin_connection' / 'rtt_ms' / 'note_pong' is private`. `epoch` ist ein Kindmodul von `run`, deshalb ist `pub(super)` nur in `run` sichtbar. Der Test liegt aber nach `N-04` in `screen_view::rtt_tests`, einem Geschwister von `run`. Dadurch kompiliert das Testziel von `smart_explorer_mobile` nicht (Teil von `cargo test --workspace --exclude smart_explorer_android --exclude smart_explorer`). | Die drei Methoden auf `pub(in super::super)` heben, wie das bestehende `send_fallback`/`send` in derselben Datei (`:77`, `:88`). In Lauf B geprüft. |
+
+Kein weiterer Kompilierfehler: In Lauf B endeten `cargo check --workspace --all-targets --keep-going` (Linux: `LINUX EXIT 0`, Windows-gnu: `WIN EXIT 0`) und `cargo check -p smart_explorer --all-targets` (`EXIT 0`) fehlerfrei.
+
+---
+
+## 3. Abgleich der Meilensteine M1 bis M6 (einschließlich `R3-2`)
+
+### M1 — `ProcessTimer` im `screen-host-worker`: **planmäßig umgesetzt**
+- [`timer_resolution.rs`](../../../native/crates/engine/src/screen/os/windows/timer_resolution.rs):
+  - `pub struct ProcessTimer { _period: Option<TimerPeriod> }`.
+  - `acquire()` ruft `TimerPeriod::begin()` und `honour_timer_resolution()` auf.
+  - Beim Drop gibt `TimerPeriod::drop` die Periode mit `timeEndPeriod` paarweise frei.
+- [`timer_resolution_other.rs`](../../../native/crates/engine/src/screen/os/shared/timer_resolution_other.rs): leerer Gegenpart.
+- [`host_worker_run.rs:201`](../../../native/crates/engine/src/screen/os/shared/host_worker_run.rs#L201): `let _process_timer = ...` direkt nach dem Abzweig `queries::requested()`, gehalten bis zum Ende von `run()`.
+- `screen_launch.rs` und `os/mod.rs:312-318` sind unverändert.
+- Bei `std::process::exit` (Update-Stopp) entfällt der Drop. Windows gibt die Timerauflösung beim Prozessende selbst frei, deshalb ist das unschädlich.
+- Test `win_fps_fix_task_process_timer_acquires_and_nests_cleanly`: deterministisch (`period_ms >= 1`, Schachtelung), ohne Wanduhrschwelle (F-09).
+
+### M2 — Phasenjagd-freie Taktung, `exact_frame`, `timeout_ms`, Zähler: **planmäßig umgesetzt, bis auf B-01**
+
+**Modultrennung:** [`capture_thread_slot.rs`](../../../native/crates/engine/src/screen/os/windows/capture_thread_slot.rs) (227 Zeilen) enthält:
+- `Meta`, `Slot` (neu: `open_poll`, `taken_at`), `Shared`, `lock`, `wait`, `idle`, `release`, `publish`;
+- die Atomzähler `CaptureCounters` (`acquires`, `frames`, `empty_polls`, `active`).
+
+Die Zähler werden in `start()` zurückgesetzt und aktiviert (`reset_counters`). Deaktiviert werden sie, wenn der Faden nicht startet, und in `Drop` nach `join`.
+
+**Priorität und Weckung:**
+- `raise_priority()` steht am Anfang von `run()` (`capture_thread.rs:80`).
+- `capture_picture`:
+  - trägt `poll_at` in `cadence` ein;
+  - bei `fresh.take()`: `open_poll = false`, `taken_at = Some(poll_at)`;
+  - ohne frisches Bild: `open_poll = true` und `notify_all`, wenn nicht gelesen wird;
+  - bei `Unchanged`: `note_empty_poll`.
+- `exact_frame` setzt beim Eintritt `open_poll = true` und ruft `notify_all`. Das `renew` nach `MAX_BLOCK` ist unverändert.
+- Vor `capture_waiting_picture` folgen `note_acquire()` und `open_poll = false`. `publish` zählt `frames`.
+
+**`N-01`:** `taken_at` geht vor jedem `step` in `schedule.served(taken_at)` ein ([`capture_thread.rs:97-99`](../../../native/crates/engine/src/screen/os/windows/capture_thread.rs#L97-L99)). [`Schedule::step`](../../../native/crates/engine/src/screen/os/windows/dxgi_wait.rs#L119-L178) liefert bei `open_poll` sofort `Acquire { wait: interval.min(MAX_BLOCK), due: Some(last) }`. **`served < last` gibt es nicht.** Gegenprüfung des Ablaufs:
+1. Eine bediente Abfrage meldet `served = cadence.last`.
+2. Der nächste Fälligkeitszeitpunkt `last + interval` liegt immer danach.
+3. Eine Abfrage bei `due + ε` findet `fresh` vor und löst keinen zweiten Abruf aus.
+4. Ein Abruf im Zweig `open_poll` endet mit `served(last)`. Der nächste `step` ohne offene Abfrage zielt auf `last + interval`.
+
+**Vorlauf und Rundung:**
+- `wake_slop` im Vorlauf: `lead = max_cost + max_wake_slop`, begrenzt auf `MAX_INTERVAL`; in `step` zusätzlich auf `interval`.
+- `idle` misst die Überschreitung nur bei abgelaufener Wartezeit, nicht beim vorzeitigen Wecken.
+- `timeout_ms` per `div_ceil(1_000_000)`, `0 → 0`.
+- `served(due)` folgt auch nach einem `Unchanged`, wenn die Wartezeit mindestens 1 ms betrug.
+
+**Tests:**
+- Bestandstest `bildkette_task_win_capture_schedule_reads_before_due` ist auf `step(…, false)` angepasst.
+- Neue Datei [`bildkette_capture_phase_task_tests.rs`](../../../native/crates/engine/src/screen/os/windows/bildkette_capture_phase_task_tests.rs):
+  - (a) Simulation über 120 Zyklen mit Weckraster 15,625 ms, 1 ms + 0–1 ms Weckverspätung und ±1 ms Abfrage-Jitter. Erwartet ist genau ein Abruf je Zyklus. Die Abbruchschranke `guard <= cycles × 8` erkennt eine Dauer-Schlafjagd.
+  - (b) Grenzwerte von `timeout_ms` wie im Plan.
+  - (c) `exact_frame` über beobachtbaren Zustand (`reopened == 0`, CPU-Bild `42`, `acquires` gestiegen).
+
+### M3 — Teilstufenmessung: **planmäßig umgesetzt**
+- [`mf_encode_trace.rs`](../../../native/crates/engine/src/screen/os/windows/mf_encode_trace.rs) (188 Zeilen):
+  - ausgelagertes `await_input`;
+  - Ringpuffer mit 64 Proben ohne Heap-Allokation im Bildpfad (die Formatierung der Protokollzeile allokiert nur im gedrosselten Ausgabefall);
+  - Nearest-Rank-`p50`/`p95`;
+  - Ausgabe alle 120 Bilder, höchstens alle 5 s.
+- [`mf_encoder.rs`](../../../native/crates/engine/src/screen/os/windows/mf_encoder.rs) misst `need_input_us`, `sample_submit_us`, `have_output_us` (Summe aller `next_event`-Wartezeiten nach der Eingabe) und `process_output_us`.
+- `EVENT_DEADLINE = 2 s` und `EVENT_POLL` sind unverändert; `amf_encode.rs` ist nicht berührt. Der Test prüft `EVENT_DEADLINE == 2 s`.
+- `deliver` ist nach [`host_worker_encoding.rs`](../../../native/crates/engine/src/screen/os/shared/host_worker_encoding.rs) verschoben, bytegleich.
+- `prepare_owned_us` wird ab `encode_us >= 8 000` höchstens alle 5 s protokolliert (`log_slow_encode`).
+- Die Rechenwerte des Tests stimmen (Nachrechnung: Fenster 57–120, Rang 32 → 880, Rang 61 → 1170).
+
+### M4 — `TCP_NODELAY` und gebündeltes `write_relay`: **planmäßig umgesetzt, bis auf B-02**
+- `set_nodelay(true)` direkt nach `accept()` ([`ipc_listener.rs:136`](../../../native/crates/engine/src/daemon/os/shared/ipc_listener.rs#L136)) und nach `connect_timeout` ([`ipc_proof.rs:168`](../../../native/crates/engine/src/daemon/os/shared/ipc_proof.rs#L168)).
+- [`write_relay`](../../../native/crates/engine/src/daemon/os/shared/ipc_protocol_screen_relay.rs#L126-L146):
+  - bis 4096 B Kopf und Nutzlast in einem Stapelpuffer (4101 B) mit einem `write_all`;
+  - darüber `write_all(&head[5])` plus `write_all(payload)`;
+  - danach `flush`.
+- Die Bytes auf dem Draht sind gleich; das bestätigt der Spy-Test mit Rücklesung über `read_relay_budgeted` (0, 1, 128, 4096 / 4097, 16 384 B).
+
+### M5 — `ViewWidget::flush`: **planmäßig umgesetzt**
+- `flush(&mut self, session)` leert alle fertigen Batches.
+- `release_input` und der reguläre Eingabepfad rufen `flush(session)` auf.
+- `request_repaint` bei Rückstand entfällt folgerichtig, weil nach `flush` kein Rückstand bleibt.
+- `ViewerSession::send` ist ein unbegrenzter Kanal (`outbox.send`), es geht also keine Eingabe verloren.
+- `screen_d3d11_window.rs` ist unverändert. 493 Zeilen (Ziel: unter 496).
+
+### M6 — `fps_limit`, Umlaufzeit, 1-Hz-Aufnahmezähler, `R3-2`: **planmäßig umgesetzt, bis auf B-03**
+
+**`fps_limit`** ([`chain_meter.rs:108-122`](../../../native/crates/engine/src/screen/core/chain_meter.rs#L108-L122)):
+- Rangfolge `source`/`link` → `encode_time` → `viewer`, nur mit bestehenden Feldern und Kennungen.
+- Test mit den Werten aus Primärbeleg A: `source`, `link`, `encode_time`, `viewer`.
+- Der Bestandstest bleibt gültig (Nachweis in Tor 1, R2-2 Ä-10).
+
+**Umlaufzeit:**
+- `pong_rtt_ms` in `core/metrics.rs` über `ClockSync::on_pong`, gerundet, `None` bei rückwärts laufender Uhr.
+- Desktop: `HostFrame::Pong` setzt `info.rtt_ms`; `new_epoch` setzt es zurück.
+- Android: `AtomicU32` mit `u32::MAX` als Kennwert, Rücksetzen in `begin_connection`, `note_pong`. Alle vier Aufrufer von `stats_fields(…, rtt_ms)` sind nachgeführt.
+- Es gibt kein neues Relay-Tag (F-05 vermieden).
+
+**Aufnahmezähler:**
+- `ChainReport` hat drei neue optionale Felder mit `serde(default, skip_serializing_if)`.
+- Neue Struktur `CaptureThreadTotals`.
+- Worker-Pipe:
+  - `CAPTURE_COUNTERS = 31` mit `tag_limit … => Some(24)` (`N-02`);
+  - `send_capture_counters` über `write_message`;
+  - `decode_capture_counters` mit Längenprüfung.
+- `StreamWire`: `#[serde(default)] capture_counters`; der Daemon setzt `true` ([`host_worker_stream.rs:198`](../../../native/crates/engine/src/screen/os/shared/host_worker_stream.rs#L198)).
+- Versand aus `capture_loop` neben `flush_cursor` höchstens einmal je Sekunde, unabhängig von gesendeten Bildern (`N-03`).
+
+**`R3-2`, Nachweis vollständig:**
+1. Der Daemon stempelt jeden Rahmen in [`host_worker_reader.rs:143-152`](../../../native/crates/engine/src/screen/os/shared/host_worker_reader.rs#L143-L152) beim Lesen mit `now_us()`. Die Warteschlange ist auf 8 Einträge begrenzt.
+2. `ChainMeter::on_capture_counters` rechnet `Δ × 1 000 000 / Δt_µs` mit `saturating_sub` in `u128`, begrenzt auf `u32`. Bei `Δt = 0` bleibt die alte Rate erhalten.
+3. `report_at` zeigt die Raten bis einschließlich 2,5 s nach dem letzten Stand, danach `None`.
+4. `Pipeline::second` ([`host_mode.rs:340-346`](../../../native/crates/engine/src/screen/core/host_mode.rs#L340-L346)) leert `drain_chain` auch in Sekunden ohne Bild. Die Sperrreihenfolge ist wie in `host_capture.rs:106` Messwerk → `StreamClient` → Zählerwarteschlange, deshalb gibt es kein Verklemmungsrisiko.
+5. Der Test prüft 1,013 s (76/s), eine 2-s-Lücke (weiter angezeigt, danach 76/s statt doppelter Rate), die Grenze 2 500 000 µs (angezeigt) gegen 2 500 001 µs (`None`) sowie das Zurücksetzen auf 0 (`Some(0)`, danach wieder 76/s).
+6. Das Testbild löscht die drei Felder in `publish`.
+
+**Oberflächen:** siehe Abschnitt 5.3.
+
+---
+
+## 4. Abweichungen vom Action Plan und ihre Bewertung
+
+Jede Abweichung ist geprüft. Keine betrifft Architektur, Draht- oder Pipe-Format oder bestehendes Verhalten. Keine braucht deshalb eine weitere Vier-Augen-Runde.
+
+| Nr. | Abweichung | Zerstörungsfreiheit | Wirksamkeit |
+|---|---|---|---|
+| A-01 | M3: [`mf_encoder_restart.rs`](../../../native/crates/engine/src/screen/os/windows/mf_encoder_restart.rs) ruft `self.trace.reset()` beim Neustart des Kodierers. Die Datei steht nicht in der M3-Dateiliste, nur in Plan §8. | Eine Zeile, nur Diagnosezustand. | Verhindert, dass Proben vor dem Neustart in die Perzentile danach eingehen. Sinnvoll. |
+| A-02 | M3: Die gedrosselte Ausgabe von `prepare_owned_us` liegt als `log_slow_encode` in `host_worker_encoding.rs`, nicht in `host_worker_encode.rs`. Ausgegeben werden zusätzlich `convert_us` und `encode_us`. | Nur Ort und Umfang der Protokollzeile. Höchstens eine Zeile alle 5 s. | Hält `host_worker_encode.rs` bei 479 Zeilen (Plan: unter 480). Die zusätzlichen Werte dienen der Klärung von F-06. |
+| A-03 | M4: Der Socket-Test liegt in `ipc_listener_tests.rs` (nur in Plan §8 genannt, nicht in der M4-Dateiliste). | Nur Test. | Wie geplant (`nodelay` auf beiden Seiten), nach B-02. |
+| A-04 | M2: In `capture_picture` wird `notify_all` nur beim Übergang `open_poll: false → true` gerufen, nicht bei jeder leeren Abfrage. | Der Wartende wurde beim ersten Setzen schon geweckt. Weitere Aufrufe wären wirkungslos. | Gleiche Wirkung, weniger Aufrufe. |
+| A-05 | M2: `exact_frame` setzt `open_poll` bei jedem Aufwachen erneut auf `true` und am Ende auf `false` (bei Fehler, Bild, Pause und Fristende). | Kein offener Zustand bleibt zurück. Siehe Beobachtung O-03. | Hält die Abholung während des gesamten Wartens auf das exakte Bild offen, wie Ä-07 verlangt. |
+| A-06 | M2: `command(reset)` (`reopen`, Deaktivieren) löscht zusätzlich `open_poll` und `taken_at`. | Verhindert eine Abholung für eine alte Sitzung. | Folgerichtig. |
+| A-07 | M2: Zusätzlich deaktiviert `deactivate_counters()` die Zähler, wenn der Aufnahmefaden nicht startet, und in `Drop` nach `join`. | Liefert `None` statt eingefrorener Werte. | Erfüllt `N-03` (niemals Alt-Wert). |
+| A-08 | M6: `on_capture_counters` behält bei `Δt = 0` die letzte Rate und stempelt sie neu. Die Ereigniswarteschlange im Daemon ist auf 8 Stände begrenzt. | Schutz gegen Division durch null und unbegrenztes Wachstum. | Kein Einfluss auf die Rate (Stände gehen höchstens einmal je Sekunde ein, `drain` mindestens einmal je Sekunde). |
+| A-09 | M6: In [`bildkette_chain_task_tests.rs`](../../../native/crates/engine/src/screen/os/shared/bildkette_chain_task_tests.rs) wurden zwei mehrzeilige Doc-Kommentare zu je einer Zeile gekürzt, damit die Datei mit dem neuen Feld `capture_counters: false` bei 498 Zeilen bleibt. | Nur Kommentar. Die Beschreibung des Rig-Parameters `control` entfiel; der Inhalt bleibt aus dem Code lesbar. | Erfüllt die Dateigrößengrenze. |
+| A-10 | Abweichung zwischen Planbudget (Tabelle 4.3) und Ist bei den Zeilenzahlen: `capture_thread.rs` 402 (Plan ~340), `mf_encoder.rs` 496 (Plan ~470), Phasentest 337 (Plan ~170). | Alle unter 500 Zeilen und unter 50 KiB. | `mf_encoder.rs` hat noch 3 Zeilen Reserve. Jede weitere Änderung dort braucht vorher eine Auslagerung (`AGENTS.md`). |
+| A-11 | Plan §8 meldet „Vollständig umgesetzt … bereit für Tor 2“, obwohl der Stand unter Windows nicht kompiliert (B-01) und zwei Testziele nicht kompilieren (B-02, B-03). | Betrifft nur die Aussage im Plan. | Nach Behebung von B-01 bis B-03 trifft die Aussage zu. Die Plan-Statuszeile ist beim Commit nachzuführen. |
+
+---
+
+## 5. Hochkritische Querschnittsprüfung
+
+### 5.1 Kompilierbarkeit auf allen Zielplattformen und Testaufrufen
+
+| Aufruf (`AGENTS.md`) | Stand im Arbeitsbaum | Stand nach B-01 bis B-03 |
+|---|---|---|
+| Windows (`x86_64-pc-windows-gnu`), `--workspace --all-targets` | **Fehler** in `smart_explorer_engine` (lib): B-01; Testziel: B-02. Nachfolgende Crates wurden wegen des Abbruchs nicht geprüft. | fehlerfrei (Lauf B) |
+| Linux, `--workspace --all-targets` (entspricht `cargo test --workspace --exclude smart_explorer_android --exclude smart_explorer` plus den beiden Programm-Crates) | **Fehler**: `smart_explorer_engine` (lib test) B-02, `smart_explorer_mobile` (lib test) B-03 | fehlerfrei (Lauf B) |
+| `cargo check -p smart_explorer --all-targets` (Programme ohne `test-support`) | nicht separat geprüft | fehlerfrei (Lauf B) |
+| Android-Ziel | nicht prüfbar (kein Ziel, kein NDK) | Die geänderten Android-Pfade sind plattformneutral und kompilieren auf dem Host. `os/android/chain_info.rs` ist trivial (liefert `None`). Restrisiko: gering; die Suite prüft es auf ihrem Android-Runner (`--part android`). |
+
+**`test-support`-Grenze:** Die Änderung führt keine Testhelfer ein, die eine höhere Crate nutzt.
+- Neue Testmodule hängen an `#[cfg(test)]`.
+- `ProcessTimer::period_ms` ist `#[cfg(test)]`.
+- `report_at` und `on_capture_counters` sind öffentliche Produktfunktionen und brauchen kein Feature.
+
+**Warnungen:** Genau eine neue Warnung stammt aus der Änderung: `screen_input_map.rs:136: method 'has_backlog' is never used` (Folge von M5). Die Suite verweigert Warnungen nicht (kein `-D warnings`, kein `clippy` in `crates-task.yml`). Die Warnungen in `worker_wire.rs:29/36` und `screen_view_widget.rs:39` bestanden schon auf `4364530c`. → Beobachtung O-01.
+
+**Formatierung:** `rustfmt --check` meldet Abweichungen in `capture_thread.rs:275`, `host_mode.rs:339`, `mf_encoder.rs:54` (Reihenfolge der `mod`-Zeilen), `screen_view.rs:484` und `bildkette_win_fps_stats_task_tests.rs:124/169`. Die CI prüft die Formatierung nicht. → Beobachtung O-02 (kosmetisch). `host_mode.rs` würde durch die Formatierung um 4 Zeilen auf 416 wachsen, weiter unter 500.
+
+### 5.2 Nebenläufigkeit und Lebensdauern
+
+- **Aufnahmefaden:**
+  - Alle Zustandswechsel an `open_poll`/`taken_at` laufen unter `shared.slot`.
+  - Der Abruf selbst läuft ohne diese Sperre (unter `shared.grabber`), wie bisher.
+  - Das in Tor 1 (R3-3) beschriebene schmale Fenster zwischen Abrufbeginn und `reading = true` besteht weiter und erzeugt höchstens einen zusätzlichen Abruf. Die Grenze von zwei Bildern bleibt (`release()` unverändert).
+- **Kein Leerlauf-Spin:**
+  - `open_poll` wird vor jedem Abruf gelöscht und nur von Verbraucherabfragen (höchstens im Sitzungstakt) oder von `exact_frame` gesetzt.
+  - `AcquireNextFrame` wartet ereignisgesteuert, und `timeout_ms` liefert für positive Wartezeiten mindestens 1.
+  - Ausnahme siehe O-03.
+- **Zähler:** prozessglobal, `Relaxed` für Zählwerte, `Release`/`Acquire` für `active`. Die Annahme „ein `ThreadedGrabber` je Worker“ (`N-09`) ist in der Produktion belegt:
+  - `host_worker_prepare.rs` lehnt ein zweites `Prepare` ab („worker source was already prepared“);
+  - `planned.take()` erlaubt genau ein `Activate`;
+  - `thread::start` wird nur aus `WindowsSource::activated` gerufen.
+  Folge für Tests: siehe O-04.
+- **Worker-Ausgabe:** `flush_capture_counters` schreibt unter `shared.output` wie `flush_cursor` und `deliver`. Jeder Rahmen wird vollständig unter der Sperre geschrieben, deshalb vermischen sich keine Rahmen.
+- **Daemon:** Der Leser-Faden schreibt in die `Counters`-Warteschlange. `drain_stream_chain` entnimmt nach Freigabe der `StreamClient`-Sperre. Die Sperrreihenfolge ist durchgehend Messwerk → Client → Warteschlange, ohne Umkehrung.
+- **Lebensdauern:**
+  - `ProcessTimer` lebt so lange wie `run()`.
+  - `TimerPeriod` wird paarweise freigegeben.
+  - Der Stapelpuffer in `write_relay` ist 4101 B groß (unkritisch für Fadenstapel).
+  - Die Borrow-Konflikte sind ausschließlich B-01.
+
+### 5.3 Oberflächen-Gleichstand nach `docs/oberflaechen/bildschirm.md`
+
+| Oberfläche | Umsetzung | `bildschirm.md` |
+|---|---|---|
+| Desktop-Betrachter und Fernfenster (`view_lines`) | Zeile `Aufnahme-Takt: Kompositor … B/s, Abholungen …/s, leere Abfragen …/s` bzw. `Aufnahme-Takt: nicht gemeldet` direkt unter `Aufnahme …`; `Umlaufzeit N ms` aus `PONG`; `fps_limit` in neuer Rangfolge | Abschnitt 4 nachgeführt (Feldtabelle, Zeilenliste, Rangfolge `fps_limit`); die Zeile „Desktop / Umlaufzeit zeigt –“ der Lückenliste ist zu Recht entfernt |
+| CLI `se screen sessions` / `bench` (Text und JSON), MCP über `se` | Text: drei Felder hinten an `chain_text` (Präfixprüfungen bleiben gültig); JSON automatisch über `ChainReport` | nachgeführt |
+| Android-Kernereignis `stats` | `rttMs` gefüllt, `chain.captureCompositorFps` / `captureAcquiresFps` / `captureEmptyPollsFps` / `fpsLimit` | ehrlich nachgeführt (`N-07`): Die Kotlin-App hat weiterhin keine Statistik-Ansicht |
+| Tab 9 „Geräte & Freigaben“ | Bedienung unverändert; `TCP_NODELAY` wirkt über `accept_loop` und `connect_with_token` | keine Änderung nötig |
+
+Gleichstand ist gegeben. Die bestehende Android-Anzeigelücke ist dokumentiert und wird weder größer noch kleiner.
+
+### 5.4 Rückwärtskompatibilität
+
+- **Netz (`HostStats`/`ChainReport`):** Die neuen Felder sind optional und werden bei `None` weggelassen. `ChainReport` hat kein `deny_unknown_fields`. Ältere Betrachter ignorieren die Felder; ältere Gastgeber liefern `None` → „nicht gemeldet“.
+- **Daemon-IPC:** keine Bytes geändert, kein neues Relay-Tag.
+- **Worker-Pipe:**
+  - Neuer Daemon mit altem Worker: Der alte Worker ignoriert `capture_counters` (kein `deny_unknown_fields`) und sendet nie Tag 31 → `None`.
+  - Alter Daemon mit neuem Worker: `capture_counters` fehlt → `serde(default) = false` → der Worker sendet nichts, der alte Daemon sieht also kein unbekanntes Tag.
+  - Beide Richtungen sind im Test belegt (`legacy` ohne Feld → `false`).
+- **`fps_limit`:** gleiche Kennungen und Übersetzungen, nur Anzeige (keine Steuerentscheidung, Tor 1 R2-2).
+
+### 5.5 Schichtgrenzen (`core/`, `os/shared/`)
+
+- **`core/`** (`chain_meter.rs`, `frame_timing.rs`, `metrics.rs`, `host_mode.rs`, `worker_wire.rs`, `worker_request_wire.rs`, neuer Test): keine Plattformimporte, kein `#[cfg(windows)]`/`target_os`. `host_mode.rs` erreicht den Worker nur über die Schnittstelle `HostStage::drain_chain`.
+- **`os/shared/`** (`host_worker_*`, `timer_resolution_other.rs`, `bildkette_chain_task_tests.rs`): kein FFI, keine OS-Crates. Der Zugriff auf die Zähler läuft über `crate::screen::os::capture_counters()`, ausgewählt über das bestehende `cfg_attr`-Paar in `os/mod.rs:468-472`.
+- **Windows-spezifisch** bleibt in `os/windows/`. Die Crate-Schichten sind nicht berührt.
+
+### 5.6 Dateigrößen (`< 500 Zeilen`, `< 50 KiB`)
+
+Alle 47 berührten bzw. neuen `.rs`-Dateien liegen darunter (`wc -l -c`). Die größten:
+
+| Datei | Zeilen | Bytes |
+|---|---|---|
+| `bildkette_chain_task_tests.rs` | 498 | 16 303 |
+| `mf_encoder.rs` | 496 | 20 007 |
+| `screen_view_run.rs` | 493 | 19 241 |
+| `screen_view_widget.rs` | 493 | 19 026 |
+| `screen_view.rs` | 491 | 19 046 |
+| `os/mod.rs` | 482 | 16 527 |
+| `host_worker_encode.rs` | 479 | 18 891 |
+
+Die größte Bytezahl beträgt 20 007 B. Mit den Korrekturen B-01 bis B-03 wachsen `capture_thread.rs` um 1 Zeile (403) und die anderen beiden Dateien um 0 Zeilen.
+
+### 5.7 Testregister
+
+- `python3 native/test-register.py` meldet: „test register: 7140 tests, every one in the code and every one registered“, Rückgabewert 0.
+- Elf neue Tests sind mit `behalten⇥K5⇥Windows-Bildrate-Fix 2026-12-04 (<Meilenstein>) …⇥crates-task` eingetragen.
+- Die geänderten Tests sind nachgeführt: `bildkette_task_stats_limits_name_the_holding_station`, `bildkette_task_win_capture_schedule_reads_before_due`, `bildkette_task_stats_viewer_lines_name_every_station`, `screen_task_android_view_bridge_shapes` und `delivery_task_cli_chain_text_names_transport_and_measured_rate`.
+- Der verschobene Test `wahlgilt_named_codec_offers_no_tiles_to_the_host` hat jetzt die neue Datei als `Datei`.
+- Die Kategorien der Bestandstests (`K4`, `K1`) sind erhalten.
+
+---
+
+## 6. Beobachtungen ohne Release-Blockade
+
+Diese Punkte können im selben Kandidaten mit behoben werden. Für die Freigabe sind sie nicht erforderlich.
+
+| ID | Prio | Beobachtung | Empfehlung |
+|---|---|---|---|
+| O-01 | P3 | `ScreenInputMap::has_backlog` (`screen_input_map.rs:136`) ist seit M5 unbenutzt. Das erzeugt eine neue `dead_code`-Warnung. | Methode entfernen oder `#[cfg(test)]`, falls ein Test sie braucht (zurzeit keiner). |
+| O-02 | P3 | `rustfmt`-Abweichungen in sechs Stellen (Abschnitt 5.1). | Beim Commit `rustfmt` auf genau diese Dateien anwenden (kein CI-Gate). |
+| O-03 | P2 | Während `exact_frame` (höchstens `MAX_BLOCK + FIRST_FRAME_WAIT`, selten: nur bei einem Schlüsselbild aus einem GPU-Bild nach W1) erneuert `exact_frame` `open_poll` nach jeder Veröffentlichung, auch nach `Unchanged`. Bei schneller Zeigerbewegung kehrt `AcquireNextFrame` vorzeitig mit „nur Zeiger“ zurück. Daraus entsteht für diese Zeitspanne eine erhöhte Abrufrate (bis zur Zeiger-Update-Rate). Funktional korrekt, nur kurzzeitig mehr CPU. | Keine Änderung nötig. Bei Bedarf `open_poll` in `exact_frame` nur nach einer Bildveröffentlichung erneuern. |
+| O-04 | P2 | Test (c) prüft am Ende die prozessglobalen Zähler (`capture_counters().expect(…)`, `acquires >= 3`). In der Remote-Suite laufen Crate-Tests mit `--test-threads=1` (`test-crates-task.py:468`), dort ist das deterministisch. Bei einem lokalen `cargo test` mit parallelen Testfäden können andere Tests mit `thread::start` (`bildkette_capture_thread_task_tests.rs`, `bildkette_input_task_tests.rs`) die Zähler zurücksetzen oder per `Drop` deaktivieren → möglicher Fehlschlag. | Die Zählerprüfung in Test (c) über einen gemeinsamen Test-Mutex der `thread::start`-Tests absichern oder auf `if let Some(totals)` abschwächen. |
+| O-05 | P3 | Test (c) unterscheidet alt und neu nur schwach: Auch ohne `open_poll` hätte der Faden bei einem Takt von etwa 80 ms vor `MAX_BLOCK` (100 ms) abgerufen. Den Kern von U1 und N-01 belegt Test (a) deterministisch. | Optional: Takt über 100 ms einstellen, damit nur der `open_poll`-Weckpfad vor `renew` greift. |
+| O-06 | P3 | Nach einer längeren Pause der Aufnahmestufe (`> 2,5 s`, z. B. `quiet`) bildet der erste Stand danach die Rate über die ganze Pause. Er zeigt für eine Sekunde einen zu niedrigen Wert; danach stimmt die Rate. `R3-2` schreibt dazu nichts vor. | Optional: in `on_capture_counters` `counters_prev` verwerfen, wenn `Δt > CAPTURE_COUNTERS_STALE_US`. |
+| O-07 | P3 | Desktop und Android behalten die letzte Umlaufzeit, wenn `PONG` ausbleibt, bis zum nächsten Epochenwechsel. | Unkritisch (die Pings laufen dauerhaft im `PING_INTERVAL`). |
+
+Kein weiterer neu gefundener Fehler im bestehenden Code. U7 (NVENC/LTR) bleibt planmäßig ohne Eingriff.
+
+---
+
+## 7. Erwartete Nachweissignatur nach dem Release (unverändert aus Plan 6.2, mit Toleranz aus R3-3)
+
+| Zustand | Kompositor | Abholungen | gesendet | begrenzt durch |
+|---|---|---|---|---|
+| bewegter Inhalt | ≈ Ziel | ≈ Ziel, kleiner Überschuss zulässig; ein Verhältnis Abholungen/gesendet nahe 2 wäre ein Befund | ≈ Ziel (zunächst ~76 B/s) | `Kodierzeit` oder `Wunsch des Betrachters` |
+| ruhiger Bildschirm | ≈ 0 | ≈ Takt | ≈ 0 | `Quelle` |
+
+Zusätzlich erwartet:
+- `Latenz p95` unter 50 ms;
+- `Umlaufzeit` als Millisekundenwert;
+- Zeilen `screen encoder … stages` im Host-Protokoll (M3), mit denen sich die offene Ursache der 12,9 ms Kodierzeit (U2/F-06) klären lässt.
+
+Ein fehlender Live-Lauf ist im Release-Bericht als ungeprüft auszuweisen.
+
+## 8. Reihenfolge bis zum Release
+
+1. B-01, B-02 und B-03 wie in Abschnitt 2 vorgegeben beheben. Optional O-01, O-02 und O-04 im selben Kandidaten.
+2. Plan-Statuszeile (`plan.md` Kopf und §8) auf „Tor 2 abgenommen nach Behebung B-01 bis B-03“ nachführen.
+3. `python3 native/test-register.py` ausführen (ändert sich durch die Korrekturen nicht).
+4. Meilenstein-Commits erstellen und pushen.
+5. Genau ein Lauf von `.github/workflows/crates-task.yml`; Befunde im selben Kandidaten beheben.
+6. Genau ein Dispatch von `.github/workflows/release.yml` mit der vollständigen `main`-SHA.
