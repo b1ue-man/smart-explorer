@@ -244,6 +244,15 @@ pub(super) fn chain_text(chain: &ChainReport) -> String {
         ),
         format!("measured_kbps={}", count(chain.measured_kbps)),
         format!("measured_age_ms={}", count(chain.measured_age_ms)),
+        format!(
+            "capture_compositor_fps={}",
+            fps(chain.capture_compositor_fps)
+        ),
+        format!("capture_acquires_fps={}", fps(chain.capture_acquires_fps)),
+        format!(
+            "capture_empty_polls_fps={}",
+            fps(chain.capture_empty_polls_fps)
+        ),
     ]
     .join("\t")
 }

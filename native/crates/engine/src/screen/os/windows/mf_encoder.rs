@@ -56,6 +56,8 @@ mod bildkette_gpu_task_tests;
 pub(super) mod d3d_input;
 #[path = "mf_encoder_plain.rs"]
 mod plain;
+#[path = "mf_encode_trace.rs"]
+mod trace;
 #[path = "d3d_video_convert.rs"]
 pub(super) mod video_convert;
 
@@ -100,6 +102,8 @@ pub(super) struct AsyncEncoder {
     /// D8: the last parameter sets and those of the output type.
     parameter_sets: Option<Vec<u8>>,
     sequence_header: Option<Vec<u8>>,
+    /// Throttled sub-stage timing ring (plan 2026-12-04, M3).
+    trace: trace::EncodeTrace,
 }
 
 // SAFETY: as `SyncEncoder`: one thread at a time, free-threaded objects of
@@ -221,6 +225,7 @@ impl AsyncEncoder {
             peak,
             parameter_sets: None,
             sequence_header,
+            trace: trace::EncodeTrace::default(),
         })
     }
 
@@ -257,27 +262,6 @@ impl AsyncEncoder {
         }
     }
 
-    /// Waits for `METransformNeedInput` unless a credit is left.
-    fn await_input(&mut self, deadline: Instant) -> io::Result<()> {
-        while self.credits == 0 {
-            match self.next_event(deadline)? {
-                Event::NeedInput => {
-                    self.credits = self
-                        .credits
-                        .checked_add(1)
-                        .ok_or_else(|| io::Error::other("MF input credit overflow"))?
-                }
-                Event::HaveOutput => {
-                    return Err(io::Error::other(
-                        "the hardware encoder gave a picture without its frame",
-                    ))
-                }
-                Event::Other => (),
-            }
-        }
-        Ok(())
-    }
-
     fn encode_once(
         &mut self,
         grant: &CaptureGrant,
@@ -286,7 +270,10 @@ impl AsyncEncoder {
         maximum: usize,
     ) -> io::Result<CapturedEncodedFrame> {
         let deadline = Instant::now() + EVENT_DEADLINE;
+        let t_need = Instant::now();
         self.await_input(deadline)?;
+        let need_input_us = trace::micros(t_need.elapsed());
+        let t_submit = Instant::now();
         let duration = UNITS_PER_SECOND / i64::from(self.setup.fps.max(1));
         let time = self
             .frames
@@ -304,43 +291,63 @@ impl AsyncEncoder {
         unsafe { self.transform.ProcessInput(0, &sample, 0)? };
         self.credits -= 1;
         drop(sample);
+        let sample_submit_us = trace::micros(t_submit.elapsed());
         let mut bytes = AdmittedBytes::buffer(grant, CaptureOwner::CodecOutput, maximum as u64)?;
+        let mut have_output_us = 0u64;
         loop {
-            match self.next_event(deadline)? {
+            let t_wait = Instant::now();
+            let event = self.next_event(deadline)?;
+            have_output_us = have_output_us.saturating_add(trace::micros(t_wait.elapsed()));
+            match event {
                 Event::NeedInput => {
                     self.credits = self
                         .credits
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("MF input credit overflow"))?
                 }
-                Event::HaveOutput => match mf_capture_output::process_output(
-                    &self.transform,
-                    grant,
-                    self.setup.size.bgra_len(),
-                )? {
-                    Output::Sample(sample) => {
-                        // The input texture is consumed with its output.
-                        if let Some(gpu) = self.gpu.as_mut() {
-                            gpu.finish();
+                Event::HaveOutput => {
+                    let t_out = Instant::now();
+                    match mf_capture_output::process_output(
+                        &self.transform,
+                        grant,
+                        self.setup.size.bgra_len(),
+                    )? {
+                        Output::Sample(sample) => {
+                            // The input texture is consumed with its output.
+                            if let Some(gpu) = self.gpu.as_mut() {
+                                gpu.finish();
+                            }
+                            let keyframe = is_keyframe(&sample);
+                            self.long_term_output(&sample, keyframe, request.frame_id)?;
+                            mf_capture_output::append_unit_sample(
+                                &mut bytes,
+                                &sample,
+                                self.setup.codec,
+                                &mut self.parameter_sets,
+                                self.sequence_header.as_deref(),
+                            )?;
+                            let wanted = request.keyframe || self.restarted;
+                            let (codec, size) = (self.setup.codec, self.setup.size);
+                            let finished =
+                                mf_capture_output::finish(bytes, codec, size, keyframe, wanted)?;
+                            let process_output_us = trace::micros(t_out.elapsed());
+                            self.trace.record(
+                                trace::StageSample {
+                                    need_input_us,
+                                    sample_submit_us,
+                                    have_output_us,
+                                    process_output_us,
+                                },
+                                &self.setup.name,
+                            );
+                            return Ok(finished);
                         }
-                        let keyframe = is_keyframe(&sample);
-                        self.long_term_output(&sample, keyframe, request.frame_id)?;
-                        mf_capture_output::append_unit_sample(
-                            &mut bytes,
-                            &sample,
-                            self.setup.codec,
-                            &mut self.parameter_sets,
-                            self.sequence_header.as_deref(),
-                        )?;
-                        let wanted = request.keyframe || self.restarted;
-                        let (codec, size) = (self.setup.codec, self.setup.size);
-                        return mf_capture_output::finish(bytes, codec, size, keyframe, wanted);
+                        Output::NeedInput => (),
+                        Output::StreamChange => {
+                            return Err(io::Error::other("the encoder changed its output type"))
+                        }
                     }
-                    Output::NeedInput => (),
-                    Output::StreamChange => {
-                        return Err(io::Error::other("the encoder changed its output type"))
-                    }
-                },
+                }
                 Event::Other => (),
             }
         }

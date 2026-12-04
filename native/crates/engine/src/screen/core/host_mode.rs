@@ -338,7 +338,14 @@ impl Pipeline {
             honour: Some(self.rate.honour()),
         };
         let (chain, stations) = {
-            let meter = super::super::chain_meter::lock(&self.chain);
+            let mut meter = super::super::chain_meter::lock(&self.chain);
+            if let Some(host) = self
+                .stage
+                .as_mut()
+                .and_then(|stage| stage.source.host_stage())
+            {
+                host.drain_chain(&mut meter);
+            }
             (meter.report(&rates), meter.stations())
         };
         let stats = HostStats {

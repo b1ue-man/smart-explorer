@@ -235,6 +235,23 @@ pub struct ChainReport {
     /// Why the direct TCP link is missing, in German (`TcpLinkFailure`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tcp_failure: Option<String>,
+    /// Compositor pictures delivered per second on the host's capture thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_compositor_fps: Option<u32>,
+    /// Capture acquisition attempts per second on the host's capture thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_acquires_fps: Option<u32>,
+    /// Consumer polls that returned `Unchanged` per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_empty_polls_fps: Option<u32>,
+}
+
+/// Cumulative counters of the host process's capture thread (plan 2026-12-04).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureThreadTotals {
+    pub acquires: u64,
+    pub frames: u64,
+    pub empty_polls: u64,
 }
 
 /// The capture API a session uses.

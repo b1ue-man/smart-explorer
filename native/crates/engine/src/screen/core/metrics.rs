@@ -228,6 +228,14 @@ impl ClockSync {
     }
 }
 
+/// Round-trip time of `pong` in milliseconds (rounded to the nearest ms),
+/// without the host's turnaround; `None` when clocks run backwards.
+pub fn pong_rtt_ms(pong: &Pong, received_us: u64) -> Option<u32> {
+    let sample = ClockSync::default().on_pong(pong, received_us)?;
+    let ms = sample.rtt_us.saturating_add(500) / 1_000;
+    Some(u32::try_from(ms).unwrap_or(u32::MAX))
+}
+
 /// Time from a disruption (reset, decode error, lost picture stream) to the
 /// next good frame.
 #[derive(Clone, Debug, Default)]

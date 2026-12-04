@@ -4,7 +4,7 @@
 //! closed queue (`screenPull` answers −2) and the removal from the table.
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -85,6 +85,8 @@ pub(super) struct ViewSession {
     /// Added to the host's group ids of the current connection (a rebuilt
     /// host session counts from 1 again, `screen_view_epoch.rs`).
     gop_offset: AtomicU64,
+    /// Latest round-trip time from `HostFrame::Pong` (`u32::MAX`: unknown).
+    rtt_ms: AtomicU32,
 }
 
 impl ViewSession {
@@ -161,6 +163,7 @@ fn new_session(mode: SessionMode) -> Arc<ViewSession> {
         delivery: AtomicBool::new(false),
         connections: AtomicU64::new(0),
         gop_offset: AtomicU64::new(0),
+        rtt_ms: AtomicU32::new(u32::MAX),
     });
     lock(&SESSIONS).insert(id, session.clone());
     session
@@ -440,7 +443,7 @@ fn on_host_frame(
         HostFrame::Stats(stats) => {
             let runs = super::delivery::host_runs_delivery(&stats);
             session.delivery.store(runs, Ordering::SeqCst);
-            emit(id, "stats", stats_fields(&stats));
+            emit(id, "stats", stats_fields(&stats, session.rtt_ms()));
         }
         HostFrame::VisibilityAck(ack) => emit(
             id,
@@ -470,7 +473,7 @@ fn on_host_frame(
             let fields = json!({ "code": error.code, "detail": error.detail });
             emit(id, "error", fields);
         }
-        HostFrame::Pong(_) => {}
+        HostFrame::Pong(pong) => session.note_pong(&pong, now_us()),
         HostFrame::CursorShape(shape) => emit(id, "cursorShape", session.cursor.shape(&shape)),
         HostFrame::CursorPosition(position) => {
             if let Some(shape) = session.cursor.repeat() {

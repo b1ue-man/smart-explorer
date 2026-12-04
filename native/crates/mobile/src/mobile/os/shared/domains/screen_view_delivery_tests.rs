@@ -42,16 +42,19 @@ fn delivery_task_android_bridge_parses_transport() {
     });
     assert!(host_runs_delivery(&stats));
     // The carrier fields reach the app in camelCase (`ScreenViewDelivery.kt`).
-    let fields = super::super::json_shapes::stats_fields(&HostStats {
-        chain: Some(ChainReport {
-            udp_path: Some("direct".into()),
-            udp_lost_pictures: Some(3),
-            tcp_path: Some("relay".into()),
-            tcp_failure: Some("TCP direkt nicht möglich: x".into()),
-            ..ChainReport::default()
-        }),
-        ..HostStats::default()
-    });
+    let fields = super::super::json_shapes::stats_fields(
+        &HostStats {
+            chain: Some(ChainReport {
+                udp_path: Some("direct".into()),
+                udp_lost_pictures: Some(3),
+                tcp_path: Some("relay".into()),
+                tcp_failure: Some("TCP direkt nicht möglich: x".into()),
+                ..ChainReport::default()
+            }),
+            ..HostStats::default()
+        },
+        None,
+    );
     assert_eq!(fields["path"], "direct");
     assert_eq!(fields["chain"]["udpPath"], "direct");
     assert_eq!(fields["chain"]["udpLostPictures"], 3);

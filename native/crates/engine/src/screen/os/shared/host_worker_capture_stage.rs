@@ -12,6 +12,7 @@ pub(super) fn capture_loop(shared: Arc<Shared>) {
     crate::screen::os::worker_thread::raise_priority();
     let waiter = crate::screen::os::worker_thread::PreciseWait::default();
     let mut due: Option<Instant> = None;
+    let mut last_counters_sent: Option<Instant> = None;
     loop {
         let job = {
             let mut state = shared.lock();
@@ -81,7 +82,35 @@ pub(super) fn capture_loop(shared: Arc<Shared>) {
         if let Err(error) = super::super::run::flush_cursor(&shared.output) {
             eprintln!("screen host process: {error}");
         }
+        if let Err(error) = flush_capture_counters(&shared, &mut last_counters_sent) {
+            eprintln!("screen host process: {error}");
+        }
     }
+}
+
+fn flush_capture_counters(shared: &Shared, last_sent: &mut Option<Instant>) -> io::Result<()> {
+    let wanted = shared
+        .lock()
+        .order
+        .as_ref()
+        .is_some_and(|order| order.capture_counters);
+    if !wanted {
+        *last_sent = None;
+        return Ok(());
+    }
+    if last_sent.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        return Ok(());
+    }
+    let Some(totals) = crate::screen::os::capture_counters() else {
+        return Ok(());
+    };
+    let mut output = shared
+        .output
+        .lock()
+        .map_err(|_| io::Error::other("worker output poisoned"))?;
+    crate::screen::core::worker_wire::send_capture_counters(&mut *output, totals)?;
+    *last_sent = Some(Instant::now());
+    Ok(())
 }
 
 fn wrap(worker: &Worker, reply: WorkerReply) -> WorkerReply {

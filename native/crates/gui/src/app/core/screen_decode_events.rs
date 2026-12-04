@@ -254,6 +254,7 @@ impl DecodeState {
         drop(self.layout_hold.take());
         self.shared.forget_first_stream();
         self.shared.cancel_presentation();
+        self.shared.update(|info| info.rtt_ms = None);
         // The new host session knows no visibility report and counts its
         // frames from one (H2: the old floor refused every new frame): the
         // last report goes to it again, and the gate waits for its answer.
@@ -365,8 +366,13 @@ impl DecodeState {
             | HostFrame::FamilySnapshot(_)
             | HostFrame::FamilyOperation(_)
             | HostFrame::FamilyInput(_) => {}
-            // The relay answers `PING` and reports the clock itself.
-            HostFrame::Pong(_) => {}
+            HostFrame::Pong(pong) => {
+                let rtt = crate::screen::core::metrics::pong_rtt_ms(
+                    &pong,
+                    crate::screen::core::gop_stream::now_us(),
+                );
+                self.shared.update(|info| info.rtt_ms = rtt);
+            }
             HostFrame::VisibilityAck(ack) => {
                 self.shared
                     .visibility_ack(ack.geometry_generation, ack.min_frame_id);

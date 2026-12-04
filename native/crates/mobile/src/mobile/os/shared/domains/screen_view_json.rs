@@ -102,12 +102,12 @@ pub(super) fn accepted_fields_with_limits(
     fields
 }
 
-/// The fields of the `stats` event; the relay reports no round trip, so
-/// `rttMs` is `null`.
-pub(super) fn stats_fields(stats: &HostStats) -> Value {
+/// The fields of the `stats` event; `rttMs` comes from the latest `PONG`
+/// (`null` before the first valid round trip).
+pub(super) fn stats_fields(stats: &HostStats, rtt_ms: Option<u32>) -> Value {
     let mut fields = camel(serde_json::to_value(stats).unwrap_or(Value::Null));
     if let Some(map) = fields.as_object_mut() {
-        map.insert("rttMs".into(), Value::Null);
+        map.insert("rttMs".into(), json!(rtt_ms));
     }
     fields
 }

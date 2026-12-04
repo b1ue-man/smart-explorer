@@ -71,6 +71,9 @@ fn bildkette_task_stats_viewer_lines_name_every_station() {
         tcp_path: None,
         tcp_link: None,
         tcp_failure: None,
+        capture_compositor_fps: Some(60),
+        capture_acquires_fps: Some(61),
+        capture_empty_polls_fps: Some(0),
     };
     let station = Some(StationUs {
         p50_us: 1_500,
@@ -99,6 +102,7 @@ fn bildkette_task_stats_viewer_lines_name_every_station() {
     let lines = chain_lines(&info);
     for expected in [
         "Aufnahme Windows Graphics Capture (Rückfall: dxgi_unsupported)",
+        "Aufnahme-Takt: Kompositor 60 B/s, Abholungen 61/s, leere Abfragen 0/s",
         "Umwandlung GPU, Rücklesungen 0",
         "Zeiger im Bild nein, Aufnahmerate begrenzt ja",
         "Bildrate 60 von 120 B/s, begrenzt durch Kodierzeit",
@@ -146,4 +150,63 @@ fn bildkette_task_viewer_counts_repeated_pictures() {
     let shared = super::super::screen_session::Shared::new(false, 0);
     shared.update(|info| info.latency.on_repeated());
     assert_eq!(shared.info().latency.repeated, 1);
+}
+
+#[test]
+fn win_fps_fix_task_desktop_pong_rtt_and_unreported_capture_takt() {
+    use std::io;
+    use std::sync::Arc;
+
+    use crate::daemon::{RateCeilingState, StreamEvent};
+    use crate::screen::core::gop_stream::now_us;
+    use crate::screen::core::wire_binary::GopHeader;
+    use crate::screen::core::wire_control::{Pong, ViewerFrame};
+    use crate::screen::core::wire_hello::ScreenHelloOk;
+
+    let lines = chain_lines(&info(stats(Some(ChainReport::default()), None)));
+    assert!(
+        lines.contains(&"Aufnahme-Takt: nicht gemeldet".to_string()),
+        "{lines:#?}"
+    );
+
+    let shared = super::super::screen_session::Shared::new(false, 0);
+    let send = Arc::new(|_frame: &ViewerFrame| Ok::<(), io::Error>(()));
+    let decoder: super::super::screen_session::DecoderOpener =
+        Arc::new(|_header: &GopHeader| Err(io::Error::other("no decoder")));
+    let mut state =
+        super::super::screen_decode_thread::DecodeState::new(shared.clone(), decoder, send, false);
+    let hello: ScreenHelloOk = serde_json::from_value(serde_json::json!({
+        "authorization": { "view": "allow", "control": "off" },
+        "platform": "windows",
+        "encoders": [],
+        "monitors": [],
+        "limits": [],
+        "approval": "once",
+    }))
+    .unwrap();
+    let accepted = || StreamEvent::Accepted {
+        hello: hello.clone(),
+        path: "direct".into(),
+        rate_ceiling: RateCeilingState::Automatic,
+        set_decoders: false,
+    };
+    assert!(!state.on_event(accepted()));
+    assert_eq!(shared.info().rtt_ms, None);
+
+    let now = now_us();
+    let pong = Pong {
+        sequence: 1,
+        ping_sent_us: now.saturating_sub(14_000),
+        received_us: 100_000,
+        sent_us: 102_000,
+    };
+    assert!(!state.on_event(StreamEvent::Host(
+        crate::screen::core::wire_control::HostFrame::Pong(pong)
+    )));
+    let rtt = shared.info().rtt_ms.expect("pong updates desktop rtt_ms");
+    assert!((11..=500).contains(&rtt), "unexpected rtt_ms={rtt}");
+
+    // Rebuilding the host session behind the relay starts a new epoch and clears stale RTT.
+    assert!(!state.on_event(accepted()));
+    assert_eq!(shared.info().rtt_ms, None);
 }

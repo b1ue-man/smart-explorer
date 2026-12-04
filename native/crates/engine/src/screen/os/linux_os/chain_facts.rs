@@ -6,7 +6,9 @@
 //! process packs them into its stream mark (`host_worker_encode.rs`); the
 //! daemon takes them into `HostStats::chain` like the Windows facts.
 use crate::screen::core::capture_route::{self, CaptureRoute, CaptureRouteReport};
-use crate::screen::core::frame_timing::{CaptureFacts, CaptureFallback, CapturePath};
+use crate::screen::core::frame_timing::{
+    CaptureFacts, CaptureFallback, CapturePath, CaptureThreadTotals,
+};
 
 /// What the capture of this process reports of itself; `None` fields are
 /// „not reported“ (before the first format, in a process without capture).
@@ -37,6 +39,11 @@ pub(crate) fn facts_of(report: &CaptureRouteReport) -> CaptureFacts {
 /// this platform reports none yet.
 pub fn capture_fallback_bits() -> u64 {
     0
+}
+
+/// Capture-thread counters are specific to the Windows grabber (`None` on Linux).
+pub fn capture_counters() -> Option<CaptureThreadTotals> {
+    None
 }
 
 #[cfg(test)]

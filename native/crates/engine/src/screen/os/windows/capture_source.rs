@@ -384,6 +384,7 @@ impl ScreenSource for WindowsSource {
 
 #[path = "capture_thread.rs"]
 mod thread;
+pub(super) use thread::capture_counters;
 
 #[cfg(test)]
 #[path = "capture_state_tests.rs"]
@@ -392,6 +393,10 @@ mod tests;
 #[cfg(test)]
 #[path = "bildkette_capture_task_tests.rs"]
 mod bildkette_tests;
+
+#[cfg(test)]
+#[path = "bildkette_capture_phase_task_tests.rs"]
+mod bildkette_phase_tests;
 
 #[cfg(test)]
 #[path = "bildkette_capture_thread_task_tests.rs"]

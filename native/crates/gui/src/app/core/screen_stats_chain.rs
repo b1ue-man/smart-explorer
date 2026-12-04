@@ -102,8 +102,19 @@ fn stage_lines(chain: &ChainReport) -> Vec<String> {
     };
     let count = |value: Option<u64>| value.map_or(NOT_REPORTED.to_string(), |n| n.to_string());
     let fps = |value: Option<u32>| value.map_or("–".to_string(), |n| n.to_string());
+    let capture_takt = match (
+        chain.capture_compositor_fps,
+        chain.capture_acquires_fps,
+        chain.capture_empty_polls_fps,
+    ) {
+        (Some(frames), Some(acquires), Some(empty)) => format!(
+            "Aufnahme-Takt: Kompositor {frames} B/s, Abholungen {acquires}/s, leere Abfragen {empty}/s"
+        ),
+        _ => format!("Aufnahme-Takt: {NOT_REPORTED}"),
+    };
     vec![
         format!("Aufnahme {capture}"),
+        capture_takt,
         format!(
             "Umwandlung {convert}, Rücklesungen {}",
             count(chain.readbacks)

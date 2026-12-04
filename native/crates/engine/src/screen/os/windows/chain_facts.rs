@@ -55,3 +55,8 @@ pub(super) fn conversion_cause(reason: CpuReason) -> Option<CaptureFallback> {
 pub fn capture_fallback_bits() -> u64 {
     fallback_bits()
 }
+
+/// Cumulative capture-thread counters of the active Windows grabber (`None` before `start`).
+pub fn capture_counters() -> Option<frame_timing::CaptureThreadTotals> {
+    super::capture_source::capture_counters()
+}

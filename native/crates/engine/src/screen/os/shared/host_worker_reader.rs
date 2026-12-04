@@ -14,9 +14,11 @@ use super::capture_broker::CaptureBroker;
 use crate::screen::core::{
     capture_transport,
     cursor_overlay::{self, CursorFeed},
+    frame_timing::CaptureThreadTotals,
     worker_capture_wire::{self as wire, GrantReply, GrantRequest, Reduction},
     worker_wire::{self, WorkerReply},
 };
+use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -28,6 +30,8 @@ type Answer = io::Result<Option<WorkerReply>>;
 /// Input the process refused after its answer (review 2026-11-19): the
 /// reader keeps the latest until the daemon's input sink takes it.
 pub(super) type Refused = Arc<Mutex<Option<crate::screen::core::wire_control::ControlBlock>>>;
+/// Unsolicited capture-thread counter snapshots with their arrival time (µs).
+pub(super) type Counters = Arc<Mutex<VecDeque<(CaptureThreadTotals, u64)>>>;
 /// An answer of the picture stream with its mark.
 pub(super) type StreamAnswer = io::Result<Option<(worker_wire::StreamMark, WorkerReply)>>;
 pub(super) struct WorkerReader {
@@ -56,7 +60,7 @@ impl WorkerReader {
         mut output: impl Read + Send + 'static,
         input: Arc<Mutex<std::process::ChildStdin>>,
         broker: Arc<CaptureBroker>,
-        (cursor, refused, floor): (Arc<CursorFeed>, Refused, Arc<AtomicU64>),
+        (cursor, refused, floor, counters): (Arc<CursorFeed>, Refused, Arc<AtomicU64>, Counters),
         stream: mpsc::Sender<StreamAnswer>,
     ) -> io::Result<Self> {
         let (sender, answers) = mpsc::sync_channel(1);
@@ -134,6 +138,17 @@ impl WorkerReader {
                             worker_wire::ENCODER_FLOOR => {
                                 let bps = worker_wire::decode_encoder_floor(&payload)?;
                                 floor.store(bps, Ordering::Release);
+                                Ok(Some(None))
+                            }
+                            worker_wire::CAPTURE_COUNTERS => {
+                                let totals = worker_wire::decode_capture_counters(&payload)?;
+                                let arrived_us = crate::screen::core::gop_stream::now_us();
+                                let mut queue =
+                                    counters.lock().unwrap_or_else(PoisonError::into_inner);
+                                if queue.len() >= 8 {
+                                    queue.pop_front();
+                                }
+                                queue.push_back((totals, arrived_us));
                                 Ok(Some(None))
                             }
                             // Neither is a refusal of earlier input.

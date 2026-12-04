@@ -52,6 +52,8 @@ pub struct StreamOrder {
     /// P9: the quality target of sharp mode (`StreamHint::quality_target`);
     /// a change opens a new encoder.
     pub quality_target: Option<u8>,
+    /// Plan 2026-12-04 M6: asks the host process to emit `CAPTURE_COUNTERS`.
+    pub capture_counters: bool,
 }
 
 /// Pictures a host process may encode ahead of their credit.
@@ -72,6 +74,8 @@ struct StreamWire {
     last_good: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality_target: Option<u8>,
+    #[serde(default)]
+    capture_counters: bool,
 }
 
 fn produce_wire(request: &StageRequest) -> ProduceWire {
@@ -177,6 +181,7 @@ impl WorkerRequest {
                     recover_serial: order.recover_serial,
                     last_good: order.last_good,
                     quality_target: order.quality_target,
+                    capture_counters: order.capture_counters,
                 })?,
             ),
             Self::Capture {
@@ -222,6 +227,7 @@ impl WorkerRequest {
                     recover_serial: wire.recover_serial,
                     last_good: wire.last_good,
                     quality_target: wire.quality_target.filter(|q| (1..=51).contains(q)),
+                    capture_counters: wire.capture_counters,
                 }))
             }
             CAPTURE => {

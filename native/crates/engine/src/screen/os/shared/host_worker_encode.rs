@@ -16,7 +16,7 @@ use crate::screen::core::capture_bytes::AdmittedBytes;
 use crate::screen::core::capture_transport;
 use crate::screen::core::codec_registry::OpenedEncoder;
 use crate::screen::core::ref_recovery::Recovery;
-use crate::screen::core::worker_wire::{send_mark, StreamMark};
+use crate::screen::core::worker_wire::StreamMark;
 
 /// Opens the encoder for a stream; the codecs of this user, or a test's.
 pub(in crate::screen::os) trait EncoderOpener: Send + Sync {
@@ -55,7 +55,7 @@ impl EncoderOpener for Registry {
 pub(super) struct Held {
     /// The picture outlives the write of its serialization, as in `PRODUCE`.
     _reply: WorkerReply,
-    bytes: AdmittedBytes,
+    pub(super) bytes: AdmittedBytes,
     pub(super) keyframe: bool,
     frame_id: u64,
     capture_us: u64,
@@ -66,7 +66,7 @@ pub(super) struct Held {
     on_gpu: bool,
 }
 
-enum Answer {
+pub(super) enum Answer {
     Picture(Held),
     Plain(WorkerReply),
 }
@@ -240,31 +240,7 @@ pub(super) fn fail(shared: &Shared, reply: WorkerReply) {
         let answer = Answer::Plain(reply);
         (mark(&state, &answer), answer)
     };
-    deliver(shared, pending.0, pending.1);
-}
-
-/// Writes `mark` and `answer` under one output lock; the answer is dropped
-/// after the lock is gone (its release can write to the daemon).
-fn deliver(shared: &Shared, mut mark: StreamMark, answer: Answer) {
-    let written = (|| -> io::Result<()> {
-        let mut output = shared
-            .output
-            .lock()
-            .map_err(|_| io::Error::other("worker output poisoned"))?;
-        // Station `worker_handoff` starts here (BK0).
-        mark.handed_us = crate::screen::core::gop_stream::now_us();
-        send_mark(&mut *output, &mark)?;
-        match &answer {
-            Answer::Picture(held) => capture_transport::send_prepared(&mut *output, &held.bytes),
-            Answer::Plain(reply) => send_reply(&mut *output, reply),
-        }
-    })();
-    drop(answer);
-    if let Err(error) = written {
-        // The daemon is gone; the end of the input ends this process.
-        eprintln!("screen host process: {error}");
-        shared.lock().failed = true;
-    }
+    encoding::deliver(shared, pending.0, pending.1);
 }
 
 /// The encoding stage.
@@ -316,7 +292,7 @@ pub(super) fn encode_loop(shared: Arc<Shared>) {
         };
         drop(gone);
         if let Some((mark, answer)) = deliver_now {
-            deliver(&shared, mark, answer);
+            encoding::deliver(&shared, mark, answer);
         }
         let mut state = shared.lock();
         state.encoding = false;
@@ -336,6 +312,7 @@ pub(in crate::screen::os) struct Encoding {
     sharp: bool,
     confirmed: u64, // the newest frame the viewer confirmed (Gemini 8/3.1)
     owed: bool,     // a captured picture was refused for now (round 9 H5)
+    slow_logged: Option<Instant>,
 }
 
 #[path = "host_worker_encoding.rs"]
@@ -467,13 +444,16 @@ impl Encoding {
             ..reference
         }
         .wrap(picture);
+        let prep_started = Instant::now();
         let prepared = (|| -> io::Result<Option<AdmittedBytes>> {
             let grant = capture_transport::picture_grant(&reply)?
                 .ok_or_else(|| io::Error::other("worker picture has no grant"))?;
             let id = shared.remote.id_for(&grant)?;
             capture_transport::prepare_owned(&reply, id, &grant)
         })();
+        let prepare_owned_us = micros(prep_started.elapsed());
         let encode_us = micros(started.elapsed());
+        self.log_slow_encode(encode_us, convert_us, prepare_owned_us);
         match prepared {
             Ok(Some(bytes)) => Ok(Held {
                 _reply: reply,

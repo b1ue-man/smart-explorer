@@ -80,19 +80,30 @@ pub(in crate::screen::os) enum Step {
 pub(in crate::screen::os) struct Schedule {
     served: Option<Instant>,
     costs: [Duration; COSTS],
-    next: usize,
+    next_cost: usize,
+    wake_slop: [Duration; COSTS],
+    next_slop: usize,
 }
 
 impl Schedule {
     /// One capture from the start of its read until the picture was ready.
     pub(in crate::screen::os) fn record_cost(&mut self, cost: Duration) {
-        self.costs[self.next] = cost.min(MAX_INTERVAL);
-        self.next = (self.next + 1) % COSTS;
+        self.costs[self.next_cost] = cost.min(MAX_INTERVAL);
+        self.next_cost = (self.next_cost + 1) % COSTS;
     }
 
-    /// How long before a request the read starts: the longest recent read.
+    /// Overshoot of `Condvar::wait_timeout` past its planned wake instant.
+    pub(in crate::screen::os) fn record_wake_slop(&mut self, slop: Duration) {
+        self.wake_slop[self.next_slop] = slop.min(MAX_INTERVAL);
+        self.next_slop = (self.next_slop + 1) % COSTS;
+    }
+
+    /// How long before a request the read starts: longest recent read plus
+    /// longest recent timer wake overshoot.
     pub(in crate::screen::os) fn lead(&self) -> Duration {
-        self.costs.iter().copied().max().unwrap_or_default()
+        let max_cost = self.costs.iter().copied().max().unwrap_or_default();
+        let max_wake_slop = self.wake_slop.iter().copied().max().unwrap_or_default();
+        max_cost.saturating_add(max_wake_slop).min(MAX_INTERVAL)
     }
 
     /// A picture for the request due at `due` is ready; the next read is
@@ -102,8 +113,15 @@ impl Schedule {
     }
 
     /// The step at `now`. Without a known cadence every compositor picture
-    /// is taken (the first requests of a session).
-    pub(in crate::screen::os) fn step(&self, now: Instant, cadence: &Cadence) -> Step {
+    /// is taken (the first requests of a session). When `open_poll` is set,
+    /// an unserved consumer poll or `exact_frame` waits right now and is
+    /// answered immediately without sleeping.
+    pub(in crate::screen::os) fn step(
+        &self,
+        now: Instant,
+        cadence: &Cadence,
+        open_poll: bool,
+    ) -> Step {
         let unknown = Step::Acquire {
             wait: MAX_BLOCK,
             due: None,
@@ -111,6 +129,12 @@ impl Schedule {
         let (Some(last), Some(interval)) = (cadence.last(), cadence.interval()) else {
             return unknown;
         };
+        if open_poll {
+            return Step::Acquire {
+                wait: interval.min(MAX_BLOCK),
+                due: Some(last),
+            };
+        }
         let Some(mut due) = last.checked_add(interval) else {
             return unknown;
         };
@@ -142,7 +166,8 @@ impl Schedule {
                 due: Some(due),
             };
         }
-        let start = due.checked_sub(self.lead()).unwrap_or(now);
+        let lead = self.lead().min(interval);
+        let start = due.checked_sub(lead).unwrap_or(now);
         if now < start {
             return Step::Sleep((start - now).min(MAX_BLOCK));
         }
@@ -153,7 +178,12 @@ impl Schedule {
     }
 }
 
-/// The `AcquireNextFrame` timeout of a wait, in whole milliseconds.
+/// The `AcquireNextFrame` timeout of a wait, rounded up to whole milliseconds
+/// so a sub-millisecond wait never collapses into `AcquireNextFrame(0)`.
 pub(in crate::screen::os) fn timeout_ms(wait: Duration) -> u32 {
-    u32::try_from(wait.as_millis()).unwrap_or(u32::MAX)
+    if wait.is_zero() {
+        0
+    } else {
+        u32::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX)
+    }
 }

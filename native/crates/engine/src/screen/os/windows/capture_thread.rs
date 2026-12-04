@@ -27,7 +27,7 @@
 //! of the next picture (`d3d_input::request_exact`), on a still screen of a
 //! new capture session.
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -41,72 +41,13 @@ use crate::screen::core::frame_budget::FrameLimits;
 use crate::screen::core::host_backend::SourceFrame;
 use crate::screen::core::pixel_convert::FrameSize;
 use crate::screen::core::session_state::SessionState;
-use crate::screen::os::capture_dxgi::wait::{Cadence, Schedule, Step, MAX_BLOCK};
+use crate::screen::os::capture_dxgi::wait::{Schedule, Step, MAX_BLOCK};
 use crate::screen::os::mf_encoder::d3d_input;
 
-/// What the request side reads without waiting for the native objects.
-#[derive(Clone)]
-struct Meta {
-    size: FrameSize,
-    generation: u64,
-    limits: FrameLimits,
-    grant: Option<CaptureGrant>,
-    available: bool,
-    path: Option<CapturePath>,
-}
-
-impl Meta {
-    fn of(grabber: &dyn Grabber) -> Self {
-        Self {
-            size: grabber.size(),
-            generation: grabber.reference_generation(),
-            limits: grabber.frame_limits(),
-            grant: grabber.capture_grant(),
-            available: grabber.source_available(),
-            path: grabber.path(),
-        }
-    }
-}
-
-struct Slot {
-    /// The newest picture, not handed out yet.
-    fresh: Option<Picture>,
-    /// The newest picture, for key frames.
-    last: Option<Picture>,
-    paused: Option<SessionState>,
-    error: Option<io::Error>,
-    /// A readback runs; its picture follows within milliseconds.
-    reading: bool,
-    active: bool,
-    stop: bool,
-    /// Make the capture session anew and take its first picture (merge W1).
-    renew: bool,
-    /// Pictures published so far (a still image waits for a newer one).
-    published: u64,
-    cadence: Cadence,
-    meta: Meta,
-}
-
-struct Shared {
-    slot: Mutex<Slot>,
-    changed: Condvar,
-    grabber: Mutex<Box<dyn Grabber>>,
-}
-
-fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn wait<'a>(
-    changed: &Condvar,
-    slot: MutexGuard<'a, Slot>,
-    timeout: Duration,
-) -> MutexGuard<'a, Slot> {
-    changed
-        .wait_timeout(slot, timeout)
-        .map(|(slot, _)| slot)
-        .unwrap_or_else(|error| error.into_inner().0)
-}
+#[path = "capture_thread_slot.rs"]
+mod slot;
+pub(in crate::screen::os) use slot::capture_counters;
+use slot::{idle, lock, publish, release, wait, Meta, Shared, Slot};
 
 /// `grabber` capturing on its own thread; if the thread cannot start, the
 /// returned grabber captures per request as before.
@@ -117,20 +58,9 @@ pub(super) fn start(
 ) -> Box<dyn Grabber> {
     let meta = Meta::of(grabber.as_ref());
     update_report(|report| report.path = meta.path);
+    slot::reset_counters();
     let shared = Arc::new(Shared {
-        slot: Mutex::new(Slot {
-            fresh: None,
-            last: None,
-            paused: None,
-            error: None,
-            reading: false,
-            active: true,
-            stop: false,
-            renew: false,
-            published: 0,
-            cadence: Cadence::default(),
-            meta,
-        }),
+        slot: Mutex::new(Slot::new(meta)),
         changed: Condvar::new(),
         grabber: Mutex::new(grabber),
     });
@@ -140,105 +70,50 @@ pub(super) fn start(
         .spawn(move || run(&worker, probe, window))
         .map_err(|error| eprintln!("screen capture thread did not start: {error}"))
         .ok();
+    if thread.is_none() {
+        slot::deactivate_counters();
+    }
     Box::new(ThreadedGrabber { shared, thread })
 }
 
-/// Sleeps up to `pause`; commands and the end wake it.
-fn idle(shared: &Shared, pause: Duration) {
-    let slot = lock(&shared.slot);
-    if !slot.stop {
-        drop(wait(&shared.changed, slot, pause));
-    }
-}
-
-/// Right before a readback: drops a picture nobody took and tells whether
-/// the previous picture was handed out.
-fn release(shared: &Shared) -> bool {
-    let mut slot = lock(&shared.slot);
-    slot.reading = true;
-    let delivered = slot.fresh.is_none();
-    if !delivered {
-        slot.fresh = None;
-        slot.last = None;
-    }
-    delivered
-}
-
-/// Hands one capture result to the request side; true for a new picture.
-fn publish(shared: &Shared, result: io::Result<SourcePicture>, meta: Meta) -> bool {
-    let mut slot = lock(&shared.slot);
-    slot.reading = false;
-    if slot.meta.generation != meta.generation {
-        // A new capture session (rebuilt, or Graphics Capture after Desktop
-        // Duplication): pictures of the old one are not repeated.
-        slot.fresh = None;
-        slot.last = None;
-    }
-    let mut picture = false;
-    match result {
-        Ok(SourcePicture::Frame(image)) => {
-            slot.last = Some(image.clone());
-            slot.fresh = Some(image);
-            slot.paused = None;
-            slot.published = slot.published.wrapping_add(1);
-            picture = true;
-        }
-        Ok(SourcePicture::Unchanged) => {}
-        Ok(SourcePicture::Paused(state)) => {
-            slot.fresh = None;
-            slot.last = None;
-            slot.paused = Some(state);
-        }
-        Err(error) => slot.error = Some(error),
-    }
-    let path = meta.path;
-    let changed_path = slot.meta.path != path;
-    slot.meta = meta;
-    drop(slot);
-    shared.changed.notify_all();
-    if changed_path {
-        update_report(|report| {
-            report.path = path;
-            if path != Some(CapturePath::GraphicsCapture) {
-                report.rate_capped = false;
-            }
-        });
-    }
-    picture
-}
-
 fn run(shared: &Shared, mut probe: Box<dyn StateProbe + Send>, window: bool) {
+    crate::screen::os::worker_thread::raise_priority();
     crate::screen::os::mf_common::ensure_com();
     let mut schedule = Schedule::default();
     let mut interval_set: Option<(Duration, Option<CapturePath>)> = None;
     loop {
         let (step, interval, renew) = {
-            let mut slot = lock(&shared.slot);
+            let mut state = lock(&shared.slot);
             loop {
-                if slot.stop {
+                if state.stop {
                     return;
                 }
                 // An error waits until a request took it.
-                if slot.active && slot.error.is_none() {
+                if state.active && state.error.is_none() {
                     break;
                 }
-                slot = wait(&shared.changed, slot, MAX_BLOCK);
+                state = wait(&shared.changed, state, MAX_BLOCK);
+            }
+            if let Some(taken_at) = state.taken_at.take() {
+                schedule.served(taken_at);
             }
             (
-                schedule.step(Instant::now(), &slot.cadence),
-                slot.cadence.interval(),
-                std::mem::take(&mut slot.renew),
+                schedule.step(Instant::now(), &state.cadence, state.open_poll),
+                state.cadence.interval(),
+                std::mem::take(&mut state.renew),
             )
         };
         if !matches!(state_before_capture(window, probe.as_mut()), Ok(None)) {
             lock(&shared.slot).renew |= renew;
-            idle(shared, MAX_BLOCK);
+            let _ = idle(shared, MAX_BLOCK);
             continue;
         }
         let (timeout, due) = match (renew, step) {
             (true, _) => (MAX_BLOCK, None), // a later step takes a late one
             (false, Step::Sleep(pause)) => {
-                idle(shared, pause);
+                if let Some(slop) = idle(shared, pause) {
+                    schedule.record_wake_slop(slop);
+                }
                 continue;
             }
             (false, Step::Acquire { wait, due }) => (wait, due),
@@ -261,18 +136,27 @@ fn run(shared: &Shared, mut probe: Box<dyn StateProbe + Send>, window: bool) {
                 update_report(|report| report.rate_capped = !honored);
             }
         }
+        slot::note_acquire();
+        lock(&shared.slot).open_poll = false;
+        let acquire_started = Instant::now();
         let mut read_started = None;
         let result = grabber.capture_waiting_picture(false, timeout, &mut || {
             read_started = Some(Instant::now());
             release(shared)
         });
+        let unchanged = matches!(result, Ok(SourcePicture::Unchanged));
         let meta = Meta::of(grabber.as_ref());
         drop(grabber);
         let ready = Instant::now();
+        let waited = ready.saturating_duration_since(acquire_started);
         if publish(shared, result, meta) {
             if let Some(started) = read_started {
                 schedule.record_cost(ready.saturating_duration_since(started));
             }
+            if let Some(due) = due {
+                schedule.served(due);
+            }
+        } else if unchanged && waited >= Duration::from_millis(1) {
             if let Some(due) = due {
                 schedule.served(due);
             }
@@ -309,18 +193,20 @@ impl ThreadedGrabber {
         let mut grabber = lock(&self.shared.grabber);
         let result = command(grabber.as_mut());
         let meta = Meta::of(grabber.as_ref());
-        let mut slot = lock(&self.shared.slot);
+        let mut state = lock(&self.shared.slot);
         if reset {
-            slot.fresh = None;
-            slot.last = None;
-            slot.paused = None;
-            slot.error = None;
+            state.fresh = None;
+            state.last = None;
+            state.paused = None;
+            state.error = None;
+            state.open_poll = false;
+            state.taken_at = None;
         }
-        slot.meta = meta;
+        state.meta = meta;
         if let Some(active) = active {
-            slot.active = active;
+            state.active = active;
         }
-        drop(slot);
+        drop(state);
         drop(grabber);
         self.shared.changed.notify_all();
         result
@@ -371,37 +257,45 @@ impl Grabber for ThreadedGrabber {
         }
         let start = Instant::now();
         let end = start + MAX_BLOCK + FIRST_FRAME_WAIT;
-        let mut slot = lock(&self.shared.slot);
-        let seen = slot.published;
+        let mut state = lock(&self.shared.slot);
+        let seen = state.published;
+        state.open_poll = true;
+        self.shared.changed.notify_all();
         let mut renewed = false;
         loop {
-            if let Some(error) = slot.error.take() {
-                drop(slot);
+            if let Some(error) = state.error.take() {
+                state.open_poll = false;
+                drop(state);
                 self.shared.changed.notify_all();
                 return Err(error);
             }
-            if slot.published != seen {
-                if let Some(Picture::Cpu(image)) = &slot.last {
-                    return Ok(SourceFrame::Frame(image.clone()));
+            if state.published != seen {
+                if let Some(Picture::Cpu(image)) = &state.last {
+                    let image = image.clone();
+                    state.open_poll = false;
+                    return Ok(SourceFrame::Frame(image));
                 }
             }
-            if let Some(state) = slot.paused.filter(|state| *state != SessionState::Starting) {
-                return Ok(SourceFrame::Paused(state));
+            if let Some(paused) = state.paused.filter(|s| *s != SessionState::Starting) {
+                state.open_poll = false;
+                return Ok(SourceFrame::Paused(paused));
             }
             let now = Instant::now();
             if !renewed && now >= start + MAX_BLOCK {
                 renewed = true;
-                slot.renew = true;
+                state.renew = true;
                 d3d_input::request_exact();
                 self.shared.changed.notify_all();
             }
             if now >= end {
+                state.open_poll = false;
                 return Ok(SourceFrame::Paused(SessionState::Starting));
             }
+            state.open_poll = true;
             let until = if renewed { end } else { start + MAX_BLOCK };
-            slot = wait(
+            state = wait(
                 &self.shared.changed,
-                slot,
+                state,
                 until.saturating_duration_since(now),
             );
         }
@@ -429,37 +323,47 @@ impl Grabber for ThreadedGrabber {
             return result;
         }
         let mut deadline = Instant::now() + FIRST_FRAME_WAIT;
-        let mut slot = lock(&self.shared.slot);
-        slot.cadence.record(Instant::now());
+        let mut state = lock(&self.shared.slot);
+        let poll_at = Instant::now();
+        state.cadence.record(poll_at);
         loop {
-            if let Some(error) = slot.error.take() {
-                drop(slot);
+            if let Some(error) = state.error.take() {
+                drop(state);
                 self.shared.changed.notify_all();
                 return Err(error);
             }
-            if let Some(image) = slot.fresh.take() {
+            if let Some(image) = state.fresh.take() {
+                state.open_poll = false;
+                state.taken_at = Some(poll_at);
                 return Ok(SourcePicture::Frame(image));
             }
             let now = Instant::now();
-            if keyframe && slot.last.as_ref().is_some_and(|last| !last.held()) {
+            if keyframe && state.last.as_ref().is_some_and(|last| !last.held()) {
                 // Merge W1: the kept picture lay in a retired NV12 ring; a
                 // new capture session delivers the key frame's picture.
-                slot.last = None;
-                slot.renew = true;
+                state.last = None;
+                state.renew = true;
                 deadline = now + FIRST_FRAME_WAIT;
                 self.shared.changed.notify_all();
             }
-            if !slot.reading || now >= deadline {
-                if let Some(last) = &slot.last {
+            if !state.open_poll {
+                state.open_poll = true;
+                if !state.reading {
+                    self.shared.changed.notify_all();
+                }
+            }
+            if !state.reading || now >= deadline {
+                if let Some(last) = &state.last {
                     return Ok(if keyframe {
                         SourcePicture::Frame(last.clone())
                     } else {
+                        slot::note_empty_poll();
                         SourcePicture::Unchanged
                     });
                 }
-                match slot.paused {
-                    Some(state) if state != SessionState::Starting => {
-                        return Ok(SourcePicture::Paused(state))
+                match state.paused {
+                    Some(paused) if paused != SessionState::Starting => {
+                        return Ok(SourcePicture::Paused(paused))
                     }
                     _ if now >= deadline => {
                         return Ok(SourcePicture::Paused(SessionState::Starting))
@@ -467,7 +371,7 @@ impl Grabber for ThreadedGrabber {
                     _ => {}
                 }
             }
-            slot = wait(&self.shared.changed, slot, deadline - now);
+            state = wait(&self.shared.changed, state, deadline - now);
         }
     }
 
@@ -489,6 +393,7 @@ impl Drop for ThreadedGrabber {
         if let Some(thread) = self.thread.take() {
             // The thread blocks at most `MAX_BLOCK` in one native wait.
             let _ = thread.join();
+            slot::deactivate_counters();
         }
     }
 }

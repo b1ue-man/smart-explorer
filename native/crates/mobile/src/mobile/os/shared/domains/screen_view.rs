@@ -484,5 +484,8 @@ fn close(args: &Value) -> Result<Value, ApiError> {
 }
 
 #[cfg(test)]
+#[path = "screen_view_rtt_task_tests.rs"]
+mod rtt_tests;
+#[cfg(test)]
 #[path = "screen_view_tests.rs"]
 mod tests;

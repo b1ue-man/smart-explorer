@@ -379,6 +379,44 @@ fn bildkette_task_stats_limits_name_the_holding_station() {
     };
     assert_eq!(line.rate_limit(), "link");
 
+    // Primary Evidence A (2026-12-04): 1 B/s sent at 76/120 B/s must report `source`
+    // (or `link` under back pressure), never `encode_time` before reaching cadence.
+    let evidence_a = RateFacts {
+        wanted_fps: 120,
+        capacity_fps: Some(76),
+        target_fps: 76,
+        sent_fps: 1,
+        back_pressure: false,
+        ..base
+    };
+    assert_eq!(evidence_a.fps_limit(), "source");
+    assert_eq!(
+        RateFacts {
+            back_pressure: true,
+            ..evidence_a
+        }
+        .fps_limit(),
+        "link"
+    );
+    assert_eq!(
+        RateFacts {
+            sent_fps: 76,
+            ..evidence_a
+        }
+        .fps_limit(),
+        "encode_time"
+    );
+    assert_eq!(
+        RateFacts {
+            capacity_fps: Some(140),
+            target_fps: 120,
+            sent_fps: 120,
+            ..evidence_a
+        }
+        .fps_limit(),
+        "viewer"
+    );
+
     // Read-backs count from the session's start; a CPU picture is `cpu`.
     let mut meter = ChainMeter::default();
     meter.set_readbacks(10);

@@ -2,7 +2,36 @@
 //! opening it as `Worker::encoder_for` does, the OpenH264 switch and the
 //! crash hook of the tests. Split from `host_worker_encode.rs`.
 use super::*;
+use crate::screen::core::capture_transport;
 use crate::screen::core::codec_registry::TILES_NAME;
+use crate::screen::core::worker_wire::{send_mark, StreamMark};
+
+const SLOW_ENCODE_US: u64 = 8_000;
+const SLOW_LOG_GAP: Duration = Duration::from_secs(5);
+
+/// Writes `mark` and `answer` under one output lock; the answer is dropped
+/// after the lock is gone (its release can write to the daemon).
+pub(super) fn deliver(shared: &Shared, mut mark: StreamMark, answer: Answer) {
+    let written = (|| -> io::Result<()> {
+        let mut output = shared
+            .output
+            .lock()
+            .map_err(|_| io::Error::other("worker output poisoned"))?;
+        // Station `worker_handoff` starts here (BK0).
+        mark.handed_us = crate::screen::core::gop_stream::now_us();
+        send_mark(&mut *output, &mark)?;
+        match &answer {
+            Answer::Picture(held) => capture_transport::send_prepared(&mut *output, &held.bytes),
+            Answer::Plain(reply) => send_reply(&mut *output, reply),
+        }
+    })();
+    drop(answer);
+    if let Err(error) = written {
+        // The daemon is gone; the end of the input ends this process.
+        eprintln!("screen host process: {error}");
+        shared.lock().failed = true;
+    }
+}
 
 impl Encoding {
     pub(in crate::screen::os) fn new(opener: Arc<dyn EncoderOpener>) -> Self {
@@ -16,7 +45,31 @@ impl Encoding {
             sharp: false,
             confirmed: 0,
             owed: false,
+            slow_logged: None,
         }
+    }
+
+    pub(super) fn log_slow_encode(
+        &mut self,
+        encode_us: u64,
+        convert_us: u64,
+        prepare_owned_us: u64,
+    ) {
+        if encode_us < SLOW_ENCODE_US {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .slow_logged
+            .is_some_and(|last| now.saturating_duration_since(last) < SLOW_LOG_GAP)
+        {
+            return;
+        }
+        self.slow_logged = Some(now);
+        eprintln!(
+            "screen encoder: slow frame encode_us={encode_us} \
+             convert_us={convert_us} prepare_owned_us={prepare_owned_us}"
+        );
     }
 
     /// B-36 (Gemini 8/3.1): the running encoder learns the newest frame the

@@ -25,6 +25,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 use super::frame_budget::FrameLimits;
+use super::frame_timing::CaptureThreadTotals;
 use super::host_stage::{StageEncoder, StageFrame, StageRequest};
 use super::input_model::InputEvent;
 use super::negotiate::{CodecChoice, CodecKind, H264Profile};
@@ -80,6 +81,10 @@ pub const INPUT_REFUSED: u8 = 29;
 /// changes; the daemon compares it with the viewer's ceiling
 /// (`HostStage::floor_notice`). No answer to a request.
 pub const ENCODER_FLOOR: u8 = 30;
+/// Unsolicited (plan 2026-12-04 M6): cumulative capture-thread counters
+/// (`acquires`, `frames`, `empty_polls`, 3 × `u64` big-endian) sent at most
+/// once per second when requested via `StreamOrder::capture_counters`.
+pub const CAPTURE_COUNTERS: u8 = 31;
 /// Version of the picture stream this program serves; 0 is `PRODUCE` only.
 pub const STREAM_VERSION: u32 = 1;
 
@@ -110,6 +115,7 @@ pub fn tag_limit(tag: u8) -> Option<usize> {
         | INPUT_REFUSED => Some(MAX_CONTROL_BYTES),
         STREAMED => Some(StreamMark::BYTES),
         ENCODER_FLOOR => Some(8),
+        CAPTURE_COUNTERS => Some(24),
         CLOSE => Some(0),
         SET_CAPTURE_ACTIVE | CAPTURE_ACTIVE => Some(1),
         UNCHANGED => Some(8),
@@ -392,6 +398,33 @@ pub fn decode_encoder_floor(payload: &[u8]) -> io::Result<u64> {
         .try_into()
         .map_err(|_| invalid("encoder floor is 8 bytes"))?;
     Ok(u64::from_be_bytes(bytes))
+}
+
+/// Writes the cumulative capture-thread counters, unasked (host process side).
+pub fn send_capture_counters(
+    writer: &mut impl Write,
+    totals: CaptureThreadTotals,
+) -> io::Result<()> {
+    let mut buf = [0u8; 24];
+    buf[..8].copy_from_slice(&totals.acquires.to_be_bytes());
+    buf[8..16].copy_from_slice(&totals.frames.to_be_bytes());
+    buf[16..24].copy_from_slice(&totals.empty_polls.to_be_bytes());
+    write_message(writer, CAPTURE_COUNTERS, &buf)
+}
+
+/// Reads the payload of `CAPTURE_COUNTERS` (daemon side).
+pub fn decode_capture_counters(payload: &[u8]) -> io::Result<CaptureThreadTotals> {
+    if payload.len() != 24 {
+        return Err(invalid("capture counters are 24 bytes"));
+    }
+    let mut reader = BeReader::new(payload);
+    let totals = CaptureThreadTotals {
+        acquires: reader.u64()?,
+        frames: reader.u64()?,
+        empty_polls: reader.u64()?,
+    };
+    reader.finish()?;
+    Ok(totals)
 }
 
 /// Writes one request (daemon side).

@@ -98,6 +98,9 @@ fn delivery_task_cli_chain_text_names_transport_and_measured_rate() {
         measured_kbps: Some(48_200),
         measured_age_ms: Some(3_400),
         rate_limit: Some("measured".into()),
+        capture_compositor_fps: Some(76),
+        capture_acquires_fps: Some(77),
+        capture_empty_polls_fps: Some(1),
         ..ChainReport::default()
     };
     let text = super::super::output::chain_text(&chain);
@@ -106,6 +109,9 @@ fn delivery_task_cli_chain_text_names_transport_and_measured_rate() {
         "delivery=reliable",
         "measured_kbps=48200",
         "measured_age_ms=3400",
+        "capture_compositor_fps=76",
+        "capture_acquires_fps=77",
+        "capture_empty_polls_fps=1",
     ] {
         assert!(
             text.split('\t').any(|field| field == part),
@@ -113,7 +119,14 @@ fn delivery_task_cli_chain_text_names_transport_and_measured_rate() {
         );
     }
     let older = super::super::output::chain_text(&ChainReport::default());
-    for part in ["delivery=-", "measured_kbps=-", "measured_age_ms=-"] {
+    for part in [
+        "delivery=-",
+        "measured_kbps=-",
+        "measured_age_ms=-",
+        "capture_compositor_fps=-",
+        "capture_acquires_fps=-",
+        "capture_empty_polls_fps=-",
+    ] {
         assert!(
             older.split('\t').any(|field| field == part),
             "{part}: {older}"

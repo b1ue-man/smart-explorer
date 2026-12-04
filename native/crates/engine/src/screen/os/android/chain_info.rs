@@ -4,7 +4,7 @@
 //! and takes these facts in `BridgeSource::drain_chain` (`bridge_source.rs`).
 //! Pointer and rate cap: the app reports neither, so they stay „not
 //! reported“.
-use crate::screen::core::frame_timing::{CaptureFacts, CapturePath};
+use crate::screen::core::frame_timing::{CaptureFacts, CapturePath, CaptureThreadTotals};
 
 /// MediaProjection, nothing else reported.
 pub fn capture_facts() -> CaptureFacts {
@@ -19,4 +19,9 @@ pub fn capture_facts() -> CaptureFacts {
 /// this platform reports none yet.
 pub fn capture_fallback_bits() -> u64 {
     0
+}
+
+/// Capture-thread counters are specific to the Windows grabber (`None` on Android).
+pub fn capture_counters() -> Option<CaptureThreadTotals> {
+    None
 }

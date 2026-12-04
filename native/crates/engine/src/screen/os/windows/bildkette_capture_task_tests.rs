@@ -129,7 +129,7 @@ fn bildkette_task_win_capture_schedule_reads_before_due() {
     let mut cadence = Cadence::default();
     // Unknown cadence: every compositor picture.
     assert_eq!(
-        schedule.step(ms(0), &cadence),
+        schedule.step(ms(0), &cadence, false),
         Step::Acquire {
             wait: MAX_BLOCK,
             due: None
@@ -141,11 +141,11 @@ fn bildkette_task_win_capture_schedule_reads_before_due() {
     assert_eq!(schedule.lead(), Duration::from_millis(2));
     // Next request at 20: sleep until 18, then wait at most until 20.
     assert_eq!(
-        schedule.step(ms(12), &cadence),
+        schedule.step(ms(12), &cadence, false),
         Step::Sleep(Duration::from_millis(6))
     );
     assert_eq!(
-        schedule.step(ms(18), &cadence),
+        schedule.step(ms(18), &cadence, false),
         Step::Acquire {
             wait: Duration::from_millis(2),
             due: Some(ms(20))
@@ -154,13 +154,13 @@ fn bildkette_task_win_capture_schedule_reads_before_due() {
     // Served: the next read is for the request at 30.
     schedule.served(ms(20));
     assert_eq!(
-        schedule.step(ms(19), &cadence),
+        schedule.step(ms(19), &cadence, false),
         Step::Sleep(Duration::from_millis(9))
     );
     // Overslept the start (read at 28 for 30, woke at 33): the request at
     // 30 is still open and is served late, not skipped for the one at 40.
     assert_eq!(
-        schedule.step(ms(33), &cadence),
+        schedule.step(ms(33), &cadence, false),
         Step::Acquire {
             wait: Duration::from_millis(10),
             due: Some(ms(30))
@@ -168,7 +168,7 @@ fn bildkette_task_win_capture_schedule_reads_before_due() {
     );
     // Long after the last request: the request of the current interval.
     assert_eq!(
-        schedule.step(ms(1_005), &cadence),
+        schedule.step(ms(1_005), &cadence, false),
         Step::Acquire {
             wait: Duration::from_millis(10),
             due: Some(ms(1_000))

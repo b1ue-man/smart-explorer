@@ -1,5 +1,4 @@
-//! Task suite „Bildkette“ BK3 (plan 2026-11-14 B-27 to B-29): host-process
-//! stream with a counting source and delayed tile encoder.
+//! Task suite „Bildkette“ BK3 (plan 2026-11-14 B-27 to B-29): host-process stream tests.
 use super::*;
 use crate::screen::core::capture_admission::{
     CaptureGeneration, CaptureOwner, CapturePlan, SourceKey,
@@ -175,8 +174,7 @@ fn plan(source: SourceKey) -> CapturePlan {
     plan
 }
 
-/// A worker with the counting source and a stream whose encoder takes
-/// `delay` per picture; `control` lets the session inject input.
+/// A worker with the counting source and a stream whose encoder takes `delay` per picture.
 fn rig(delay: Duration, control: bool) -> Rig {
     let admission = capture_test_support::session(None);
     let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -268,6 +266,7 @@ fn order(granted: u64, ahead: u32, key_serial: u64) -> StreamOrder {
         recover_serial: 0,
         last_good: 0,
         quality_target: None,
+        capture_counters: false,
     }
 }
 

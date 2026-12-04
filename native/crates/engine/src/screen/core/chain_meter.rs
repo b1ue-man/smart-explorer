@@ -8,12 +8,16 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::frame_timing::{CaptureFacts, ChainReport, HostStations, SkewedUs, StationUs};
+use super::frame_timing::{
+    CaptureFacts, CaptureThreadTotals, ChainReport, HostStations, SkewedUs, StationUs,
+};
 use super::registry::SessionView;
 use super::wire_control::HostStats;
 
 /// Samples per station: the latest ones.
 pub const STATION_WINDOW: usize = 1024;
+/// How long the latest capture-thread rates stay shown without a new snapshot (R3-2).
+pub const CAPTURE_COUNTERS_STALE_US: u64 = 2_500_000;
 
 /// The latest samples of one station (µs, signed for clock differences).
 #[derive(Clone, Debug, Default)]
@@ -103,16 +107,16 @@ pub struct RateFacts {
 impl RateFacts {
     /// What holds the cadence below a higher rate.
     pub fn fps_limit(&self) -> &'static str {
+        // Fewer pictures than the cadence: the line pushed back, or the
+        // source delivered no change (a still screen sends nothing).
+        if u64::from(self.sent_fps) * 4 < u64::from(self.target_fps) * 3 {
+            return if self.back_pressure { "link" } else { "source" };
+        }
         if self
             .capacity_fps
             .is_some_and(|capacity| capacity < self.wanted_fps)
         {
             return "encode_time";
-        }
-        // Fewer pictures than the cadence: the line pushed back, or the
-        // source delivered no change (a still screen sends nothing).
-        if u64::from(self.sent_fps) * 4 < u64::from(self.target_fps) * 3 {
-            return if self.back_pressure { "link" } else { "source" };
         }
         "viewer"
     }
@@ -156,6 +160,8 @@ pub struct ChainMeter {
     readbacks: Option<u64>,
     readbacks_base: Option<u64>,
     continued: u64,
+    counters_prev: Option<(CaptureThreadTotals, u64)>,
+    counters_rates: Option<((u32, u32, u32), u64)>,
 }
 
 /// The meter shared by pipeline, stage and session.
@@ -271,6 +277,28 @@ impl ChainMeter {
         self.continued += 1;
     }
 
+    /// Unsolicited capture-thread counters read by the daemon at `arrived_us` (R3-2, O-06).
+    pub fn on_capture_counters(&mut self, totals: CaptureThreadTotals, arrived_us: u64) {
+        if let Some((prev, prev_us)) = self.counters_prev {
+            let dt_us = arrived_us.saturating_sub(prev_us);
+            if dt_us > CAPTURE_COUNTERS_STALE_US {
+                self.counters_rates = None;
+            } else if dt_us > 0 {
+                let rate = |delta: u64| -> u32 {
+                    let per_sec = u128::from(delta) * 1_000_000 / u128::from(dt_us);
+                    u32::try_from(per_sec).unwrap_or(u32::MAX)
+                };
+                let frames = rate(totals.frames.saturating_sub(prev.frames));
+                let acquires = rate(totals.acquires.saturating_sub(prev.acquires));
+                let empty = rate(totals.empty_polls.saturating_sub(prev.empty_polls));
+                self.counters_rates = Some(((frames, acquires, empty), arrived_us));
+            } else if let Some((rates, _)) = self.counters_rates {
+                self.counters_rates = Some((rates, arrived_us));
+            }
+        }
+        self.counters_prev = Some((totals, arrived_us));
+    }
+
     /// Station times measured so far; `None` without any.
     pub fn stations(&self) -> Option<HostStations> {
         let stations = HostStations {
@@ -289,12 +317,20 @@ impl ChainMeter {
 
     /// The stages and limits of the session.
     pub fn report(&self, rates: &RateFacts) -> ChainReport {
+        self.report_at(rates, super::gop_stream::now_us())
+    }
+
+    /// The stages and limits of the session at `now_us` (R3-2).
+    pub fn report_at(&self, rates: &RateFacts, now_us: u64) -> ChainReport {
         let facts = self.facts;
         let convert = match (facts.on_gpu, self.readbacks_delta()) {
             (Some(true), Some(0) | None) => Some("gpu"),
             (Some(_), _) => Some("cpu"),
             (None, _) => None,
         };
+        let capture_rates = self.counters_rates.and_then(|(computed, arrived_us)| {
+            (now_us.saturating_sub(arrived_us) <= CAPTURE_COUNTERS_STALE_US).then_some(computed)
+        });
         ChainReport {
             capture_path: facts.path.map(|path| path.key().to_string()),
             // P9: a CPU-pixel reason only beside `convert cpu`; a Windows
@@ -337,6 +373,9 @@ impl ChainMeter {
             tcp_path: None,
             tcp_link: None,
             tcp_failure: None,
+            capture_compositor_fps: capture_rates.map(|(frames, _, _)| frames),
+            capture_acquires_fps: capture_rates.map(|(_, acquires, _)| acquires),
+            capture_empty_polls_fps: capture_rates.map(|(_, _, empty)| empty),
         }
     }
 
@@ -370,6 +409,9 @@ pub fn publish(view: &mut SessionView, stats: &mut HostStats, requested: bool) {
         if let Some(chain) = stats.chain.as_mut() {
             chain.capture_path = Some(super::frame_timing::CapturePath::TestPicture.key().into());
             chain.capture_fallback = None;
+            chain.capture_compositor_fps = None;
+            chain.capture_acquires_fps = None;
+            chain.capture_empty_polls_fps = None;
         }
     }
     view.chain = stats.chain.clone();
@@ -386,3 +428,6 @@ pub fn publish(view: &mut SessionView, stats: &mut HostStats, requested: bool) {
 #[cfg(test)]
 #[path = "bildkette_stats_task_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "bildkette_win_fps_stats_task_tests.rs"]
+mod win_fps_stats_tests;

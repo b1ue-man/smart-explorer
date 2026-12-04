@@ -42,6 +42,7 @@ impl AsyncEncoder {
             }
         }
         self.credits = 0;
+        self.trace.reset();
         start(&self.transform, &self.setup, self.bitrate)?;
         self.sequence_header = mf_capture_output::sequence_header(&self.transform);
         Ok(())

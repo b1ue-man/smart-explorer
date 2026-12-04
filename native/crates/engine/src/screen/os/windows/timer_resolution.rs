@@ -102,6 +102,25 @@ fn honour_timer_resolution() {
     }
 }
 
+/// Holds the finest system timer resolution and disables timer-resolution
+/// power throttling for this process until drop (plan 2026-12-04, M1).
+pub struct ProcessTimer {
+    _period: Option<TimerPeriod>,
+}
+
+impl ProcessTimer {
+    pub fn acquire() -> Self {
+        let period = TimerPeriod::begin();
+        honour_timer_resolution();
+        Self { _period: period }
+    }
+
+    #[cfg(test)]
+    fn period_ms(&self) -> Option<u32> {
+        self._period.as_ref().map(TimerPeriod::period_ms)
+    }
+}
+
 /// A waitable timer, high-resolution where the system offers it.
 fn waitable_timer() -> Option<(HANDLE, bool)> {
     for (flags, high) in [(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, true), (0, false)] {
@@ -233,5 +252,19 @@ mod tests {
                     .expect("a tick within one second");
             }
         });
+    }
+
+    /// Windows (plan 2026-12-04, M1): `ProcessTimer::acquire` holds a valid
+    /// finest timer period (`period_ms >= 1`) and releases nested guards
+    /// cleanly on drop.
+    #[test]
+    fn win_fps_fix_task_process_timer_acquires_and_nests_cleanly() {
+        let outer = ProcessTimer::acquire();
+        let first = outer.period_ms().expect("Windows reports a timer period");
+        assert!(first >= 1);
+        let inner = ProcessTimer::acquire();
+        assert_eq!(inner.period_ms(), Some(first));
+        drop(inner);
+        drop(outer);
     }
 }

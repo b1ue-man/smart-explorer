@@ -7,12 +7,14 @@
 //! epoch at the second `accepted` event (`ScreenSession.kt`). The requested
 //! key frame of the connection before no longer holds a new request back.
 use super::*;
-use crate::screen::core::wire_control::KeyframeRequest;
+use crate::screen::core::metrics::pong_rtt_ms;
+use crate::screen::core::wire_control::{KeyframeRequest, Pong};
 
 impl ViewSession {
     /// The relay accepted a connection: from the second one on, the group
     /// ids of the new host session follow the highest one seen so far.
-    pub(super) fn begin_connection(&self) {
+    pub(in super::super) fn begin_connection(&self) {
+        self.rtt_ms.store(u32::MAX, Ordering::SeqCst);
         if self.connections.fetch_add(1, Ordering::SeqCst) == 0 {
             return;
         }
@@ -29,6 +31,18 @@ impl ViewSession {
     /// The id the app sees for group `host` of the current connection.
     pub(super) fn viewer_gop(&self, host: u64) -> u64 {
         host.saturating_add(self.gop_offset.load(Ordering::SeqCst))
+    }
+
+    /// Records the round-trip time of `pong` (`u32::MAX` marks absence).
+    pub(in super::super) fn note_pong(&self, pong: &Pong, received_us: u64) {
+        let raw = pong_rtt_ms(pong, received_us).map_or(u32::MAX, |ms| ms.min(u32::MAX - 1));
+        self.rtt_ms.store(raw, Ordering::SeqCst);
+    }
+
+    /// Latest round-trip time in milliseconds, or `None` before a valid `PONG`.
+    pub(in super::super) fn rtt_ms(&self) -> Option<u32> {
+        let raw = self.rtt_ms.load(Ordering::SeqCst);
+        (raw != u32::MAX).then_some(raw)
     }
 
     /// `frame` with the host's own group id, `None` for a frame that names a

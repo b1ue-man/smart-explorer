@@ -198,6 +198,7 @@ pub(super) fn run() -> i32 {
             }
         });
     }
+    let _process_timer = super::super::timer_resolution::ProcessTimer::acquire();
     let _stop =
         match crate::daemon::spawn_update_stop_watch(crate::daemon::UPDATE_STOP_POLL, || {
             std::process::exit(crate::daemon::EXIT_UPDATE_STOP)

@@ -45,6 +45,7 @@ pub(super) struct StreamClient {
     facts: Option<(CaptureFacts, u64)>,
     /// P9: the step and result code of the capture's fallback, if any.
     fallback: Option<crate::screen::core::capture_fallback::FallbackDetail>,
+    counters: super::reader::Counters,
 }
 
 impl StreamClient {
@@ -79,10 +80,22 @@ impl StreamClient {
 
 impl SourceFacts {
     /// What the reader thread publishes besides answers: the pointer, a
-    /// refusal of earlier input and the encoder's lowest bit rate.
-    pub(super) fn unasked(&self) -> (Arc<Feed>, super::reader::Refused, Arc<AtomicU64>) {
-        let (cursor, refused) = (self.cursor.clone(), self.refused.clone());
-        (cursor, refused, self.floor.clone())
+    /// refusal of earlier input, the encoder's floor and capture counters.
+    pub(super) fn unasked(
+        &self,
+    ) -> (
+        Arc<Feed>,
+        super::reader::Refused,
+        Arc<AtomicU64>,
+        super::reader::Counters,
+    ) {
+        let counters = self.client().counters.clone();
+        (
+            self.cursor.clone(),
+            self.refused.clone(),
+            self.floor.clone(),
+            counters,
+        )
     }
 
     fn client(&self) -> MutexGuard<'_, StreamClient> {
@@ -106,14 +119,24 @@ impl WorkerSource {
 
     /// Hands the station samples and facts of the answers to `meter` (BK0).
     pub(super) fn drain_stream_chain(&self, meter: &mut ChainMeter) {
-        let mut client = self.facts.client();
-        for (station, micros) in client.chain.drain(..) {
-            meter.record_us(station, micros);
-        }
-        if let Some((facts, readbacks)) = client.facts.take() {
-            meter.set_facts(facts);
-            meter.set_fallback_detail(client.fallback);
-            meter.set_readbacks(readbacks);
+        let counters = {
+            let mut client = self.facts.client();
+            for (station, micros) in client.chain.drain(..) {
+                meter.record_us(station, micros);
+            }
+            if let Some((facts, readbacks)) = client.facts.take() {
+                meter.set_facts(facts);
+                meter.set_fallback_detail(client.fallback);
+                meter.set_readbacks(readbacks);
+            }
+            client.counters.clone()
+        };
+        for (totals, arrived_us) in counters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            meter.on_capture_counters(totals, arrived_us);
         }
     }
 
@@ -172,6 +195,7 @@ impl WorkerSource {
                 recover_serial: client.recover_serial,
                 last_good: client.last_good,
                 quality_target: hint.quality_target,
+                capture_counters: true,
             }
         };
         let granted = order.granted;
