@@ -5,6 +5,94 @@
 | 1 | 2026-12-04 | Umsetzung M1–M6 im Arbeitsbaum | Keine Freigabe: drei Kompilierfehler `B-01` bis `B-03`; elf Abweichungen `A-01` bis `A-11` geprüft und zerstörungsfrei; Beobachtungen `O-01` bis `O-07`. Protokoll unverändert ab Abschnitt 0. |
 | 2 | 2026-12-04 | Arbeitsbaum nach Einarbeitung von `B-01`–`B-03`, `O-01`, `O-02`, `O-05`, `O-06` und Dokumentation von `A-01`–`A-11` in `plan.md` | **Freigabe für Remote-Testsuite und Release** (Abschnitt R2) |
 | 3 | 2026-12-04 | Arbeitsbaum über `d4025c1c` mit den Nachbesserungen nach Remote-Suite-Lauf `47392223559` (`host_pipeline_actor_wait.rs`, `bildkette_chain_credit_task_tests.rs`, `bildkette_capture_phase_task_tests.rs`, `plan.md`, `docs/tests/register.tsv`) | **Keine Freigabe im unveränderten Arbeitsbaum: ein P0-Kompilierfehler `B-04`** (privater `MonitorInfo`-Import in `bildkette_chain_credit_task_tests.rs:81`); Produktfix, `Grid15Ms625`-Präzisierung, Plan- und Registernachführung sind inhaltlich zerstörungsfrei und wirksam; **nach mechanischer Import-Korrektur `B-04` freigegeben für Bestätigungslauf der Remote-Suite und Release** (Abschnitt R3) |
+| 4 | 2026-12-04 | Gesamtstand `4364530c` → Arbeitsbaum über `f5b96913` (`main`): Commit `f5b96913` (`host_pipeline_actor_wait.rs`, `bildkette_chain_credit_task_tests.rs` mit behobenem `B-04`) und unversionierte Änderungen nach Remote-Suite-Lauf `47413216976` (`dxgi_wait.rs` mit `Cadence::jitter`, 24-Proben-Fenster, `wake_slop`; `bildkette_capture_phase_task_tests.rs`; `plan.md`; `docs/tests/register.tsv`) | **Freigabe für den Bestätigungslauf von `.github/workflows/crates-task.yml` und danach für genau ein Release über `.github/workflows/release.yml`.** Kein Sperrbefund; `B-04` behoben; neue Beobachtungen `O-09` bis `O-11` ohne Sperrwirkung (Abschnitt R4) |
+
+---
+
+## R4. Gesamtabnahme des Umsetzungsstands über `f5b96913` (Runde 4)
+
+Prüfgegenstand:
+1. Der gesamte Umsetzungsstand von Basis-Commit `4364530c` bis zum aktuellen Arbeitsbaum (57 Dateien laut `git diff --stat 4364530c`) gegen [`plan.md`](plan.md).
+2. Im Einzelnen neu gegenüber Runde 2 (`d4025c1c`):
+   - Commit `f5b96913`: [`host_pipeline_actor_wait.rs`](../../../native/crates/engine/src/screen/core/host_pipeline_actor_wait.rs) (`PipelineActor::settle`), [`bildkette_chain_credit_task_tests.rs`](../../../native/crates/engine/src/screen/core/bildkette_chain_credit_task_tests.rs) (mit behobenem `B-04`), `bildkette_capture_phase_task_tests.rs` (`Grid15Ms625`-Präzisierung), `plan.md`, `register.tsv`.
+   - Unversionierter Arbeitsbaum (`git status --short`: genau vier Dateien): [`dxgi_wait.rs`](../../../native/crates/engine/src/screen/os/windows/dxgi_wait.rs), [`bildkette_capture_phase_task_tests.rs`](../../../native/crates/engine/src/screen/os/windows/bildkette_capture_phase_task_tests.rs), [`plan.md`](plan.md) (Kopfzeile, M2-Punkt 3, Prüfergebnis, §8.2 `A-10`, neuer §8.4), [`docs/tests/register.tsv`](../../tests/register.tsv) (Zeile des Tests `win_fps_fix_task_capture_schedule_defeats_phase_chase_and_jitter`).
+3. Die in Runde 1 bis 3 geprüften Teile (M1 bis M6, `B-01` bis `B-03`, `A-01` bis `A-11`, `O-01` bis `O-08`) wurden auf unveränderten Stand gegen die damaligen Urteile abgeglichen; seit Runde 3 hat sich daran außer den oben genannten Dateien nichts geändert (`git diff --stat d4025c1c` und `git status --short`).
+
+Schreibumfang dieser Gegenprüfung: ausschließlich diese Datei. `git status --short` vor und nach der Prüfung bis auf diese Datei identisch. Prüfhilfen lagen außerhalb des Repositorys (Simulationsprogramm unter `/root/.gemini/antigravity-cli/brain/6e025ecd-ab8c-422f-98ea-c71f484a644c/scratch/simcheck`, Zielordner `/var/tmp/se-local-check` und `/var/tmp/se-local-simcheck`).
+
+### R4-1. Abnahmeurteil
+
+> [!IMPORTANT]
+> **Freigabe für genau einen Bestätigungslauf von `.github/workflows/crates-task.yml` (Mindest-Timeout 30 Minuten) und danach für genau ein Release über `.github/workflows/release.yml` mit der vollständigen `main`-SHA.** Es besteht kein Sperrbefund (kein P0, kein P1).
+>
+> - **Kompilierbarkeit:** Der unveränderte Arbeitsbaum kompiliert ohne Fehler auf Linux (`--workspace --all-targets`), auf `x86_64-pc-windows-gnu` (`--workspace --all-targets`) und als `-p smart_explorer --all-targets`, jeweils Rückgabewert `0`, `0` Warnungen in den Runde-4-Dateien (R4-5).
+> - **`B-04`:** behoben, exakt wie in R3-2 vorgegeben (`bildkette_chain_credit_task_tests.rs:79-81`).
+> - **Wirksamkeit des neuen `Cadence::jitter`-Fixes:** Eine wörtliche Übertragung von `dxgi_wait.rs` (alt = `f5b96913`, neu = Arbeitsbaum) und der Testfunktion `simulate` in ein eigenständiges Programm reproduziert den Windows-Fehlschlag aus Lauf `47413216976` exakt (alt: `PollJitter1Ms` `119` Abholungen / `80` ausgelieferte Bilder / `40` Leerabfragen) und bestätigt für den neuen Stand alle Erwartungswerte des Tests (R4-2). Ausgelieferte Bilder bei realem Poll-Jitter steigen von `80/120` auf `119/120` (±1 ms) und von `86/120` auf `118/120` (p95 3,3 ms).
+> - **Zerstörungsfreiheit:** Der Fix ändert ausschließlich die Vorlaufzeit `lead` im Zweig ohne offene Abfrage und die Medianbildung von `Cadence::interval`; die Schutzgarantien `N-01` (keine Doppelabholung, `served`-Untergrenze), `F-03` (`timeout_ms >= 1`) und die Begrenzung `lead <= interval` bleiben unberührt. Bestandstests `bildkette_task_win_capture_cadence_follows_requests` und `bildkette_task_win_capture_schedule_reads_before_due` erfüllen ihre unveränderten Erwartungen auch mit der neuen Medianbildung (in der Simulation nachgerechnet, R4-3).
+> - **Plan- und Registerkonsistenz:** `plan.md` und `register.tsv` stimmen mit dem Code überein; `python3 native/test-register.py` meldet `7141 tests`, Rückgabewert `0` (R4-5).
+> - **Beobachtungen ohne Sperrwirkung:** `O-09` (Graphics-Capture-`MinUpdateInterval` folgt dem unverzerrten Median), `O-10` (vorübergehender Vollvorlauf nach Ratenanstieg oder Einzel-Wiederholabfrage), `O-11` (veraltete Modulkommentare) (R4-4).
+> - **Grenzen:** Kein lokaler `cargo test` (`AGENTS.md`); die Testfunktion `simulate` wurde außerhalb des Repositorys auf Linux ausgeführt, nicht der Windows-Testlauf selbst. MSVC, Android-Ziele und reale Zwei-Rechner-Windows-Hardware wurden nicht geprüft; der Praxistest ist im Release-Bericht als ungeprüft auszuweisen und blockiert das Release nach `AGENTS.md` nicht. Die Angabe „2746 Engine-Tests grün“ in `plan.md` §8.4 stammt aus dem Remote-Lauf `47413216976` und wurde hier nicht erneut nachgeprüft.
+
+### R4-2. Wirksamkeitsnachweis des `Cadence::jitter`-Fixes (Simulation)
+
+Methode: `dxgi_wait.rs` des Arbeitsbaums und von `f5b96913` wurden wörtlich übernommen; ersetzt wurden nur `pub(in crate::screen::os)` durch `pub` und `FIRST_FRAME_WAIT` durch seinen Wert `Duration::from_secs(1)` (`capture_source.rs:37`). Die Funktion `simulate` (Zeilen `39-164` von `bildkette_capture_phase_task_tests.rs`) wurde unverändert per `include!` gegen beide Fassungen übersetzt (`cargo 1.97.0`, `--release`, niedrige Priorität). Die Simulation enthält keine Wanduhrabhängigkeit; alle Zeiten sind relativ zu einem `Instant`.
+
+| Modus (120 Zyklen) | Neu: Abholungen / ausgeliefert / leer | Testerwartung | Alt (`f5b96913`): Abholungen / ausgeliefert / leer |
+|---|---|---|---|
+| `Grid15Ms625` (ohne `ProcessTimer`) | `118 / 106 / 14` | `118`, `106` | `118 / 106 / 14` |
+| `HighRes1Ms` | `120 / 118 / 2` | `120`, `118`, leer `<= 2` | `120 / 117 / 3` |
+| `PollJitter1Ms` (±1 ms) | `120 / 119 / 1` | `120`, `119`, leer `<= 2` | **`119 / 80 / 40`** (= Fehlschlag aus Lauf `47413216976`) |
+| `PollJitterReal3Ms3` (p95 3,3 ms) | `120 / 118 / 2` | `120`, `118`, leer `<= 2` | `120 / 86 / 34` |
+
+- Die alte Fassung ergibt genau die in `plan.md` §8.4 beschriebene Signatur (`119` statt `120`, `40` Leerabfragen, `80` ausgelieferte, also `39` überschriebene Bilder). Die Übertragung bildet das Windows-Verhalten damit getreu ab.
+- **Langlauf ohne Drift** (neue Fassung): `1200` Zyklen ergeben `1200/1195/5` (`HighRes1Ms`), `1200/1197/3` (`PollJitter1Ms`), `1200/1198/2` (`PollJitterReal3Ms3`) und `1198/1073/127` (`Grid15Ms625`); keine Schlafjagd (`guard`-Schranke nie verletzt), keine Doppelabholung (Abholungen `<=` Zyklen).
+- **Bedeutung für die Bildrate:** Auf dem Pfad mit `ProcessTimer` (M1 erwirbt ihn in jedem `screen-host-worker`) liefert die Aufnahme nach dem Fix bei realem Poll-Jitter `98–99 %` der angefragten Bilder rechtzeitig aus statt `67–72 %`. Zusammen mit M1/M2 (1–4 B/s → Zielrate) und M4 (TCP_NODELAY) ist die Wirkung auf die Bildrate massiv und auf die Steuerlatenz positiv. Der Fall ohne `ProcessTimer` bleibt bei `106/120` ausgelieferten Bildern (88 %) und tritt nur ein, wenn `timeBeginPeriod` scheitert.
+
+### R4-3. Zerstörungsfreiheit und Randfälle des `dxgi_wait.rs`-Fixes
+
+1. **Begrenzung und Doppelabholung:** `cadence.jitter()` ist stets `<= interval` (Rückgabe `interval.saturating_sub(min_gap)` mit `min_gap <= interval`), und `lead = self.lead().saturating_add(cadence.jitter()).min(interval)` (`dxgi_wait.rs:221`) bleibt wie bisher auf `interval` begrenzt. Damit gilt weiterhin `start = due - lead >= last` (`last` = letzte Anfrage); die Anhebung von `due` über `self.served` und `open_after` (`:198-212`) und der Zweig `open_poll` (`:184-189`) sind unverändert. Eine Doppelabholung ist strukturell ausgeschlossen wie in Runde 1 (`N-01`) belegt.
+2. **Neue Medianbildung von `Cadence::interval` (`:65-81`):** Ab `4` Proben Mittelwert der beiden mittleren Werte der jüngsten `8` Abstände, darunter wie bisher unterer Median. Nachgerechnet:
+   - `bildkette_task_win_capture_cadence_follows_requests` (Abstände `10, 10, 10, 20, 10` ms nach Burst-Filter) → `10 ms`; Pause `5 s` → `MAX_INTERVAL`. Unverändert erfüllt.
+   - `bildkette_task_win_capture_schedule_reads_before_due` (eine Probe, `jitter() == 0` wegen `len < 2`) → alle sieben Erwartungen unverändert erfüllt.
+   - `bildkette_task_win_capture_thread_sets_the_frame_interval` (Erwartung `5..=60 ms` bei 10-ms-Abfragen) ist von der Medianform nicht berührt.
+   - Der Ringpuffer (`JITTER_WINDOW = 24`, `head`, `len`) läuft nach 100 Abständen korrekt um (`interval() == 10 ms`, `jitter() == 0`). Die frühere `Vec`-Allokation je `interval()`-Aufruf entfällt; `Cadence` bleibt `Clone + Default` (Arrays bis 32 Elemente).
+3. **Randfälle von `Cadence::jitter` (`:86-114`), in der Simulation geprüft:**
+   - Burst `< MIN_INTERVAL`, einzeln übersprungener Takt, Ratenabsenkung `120 → 30 B/s` (jeder Zwischenschritt) und Pause `5 s`: `jitter() == 0`. Das entspricht den neuen Testerwartungen.
+   - Ratenanstieg `30 → 120 B/s` und eine einzelne Wiederholabfrage `2 ms` nach einer regulären Abfrage ergeben einen vorübergehenden Vollvorlauf (`O-10`), ohne Bildverlust und ohne Doppelabholung.
+4. **`wake_slop` über `JITTER_WINDOW = 24`:** `lead()` nimmt das Maximum über 24 statt 8 Weckverspätungen. Eine einzelne Weckspitze wirkt dadurch etwa 0,3 s statt 0,1 s nach (früheres Aufwachen, durch `min(interval)` begrenzt). Das kostet keine Bilder; der Faden wartet ereignisgesteuert in `AcquireNextFrame` bzw. auf `FrameArrived`.
+5. **Rechenaufwand je Schritt:** höchstens zwei `interval()`-Aufrufe (Sortieren von 8 Werten auf dem Stapel) und eine Schleife über 24 Werte unter der Slot-Sperre in `capture_thread.rs:100-104`; vernachlässigbar gegenüber einem Bildintervall.
+6. **Commit `f5b96913`:** `PipelineActor::settle` ist inhaltlich identisch mit dem in R3-3 als zerstörungsfrei und wirksam bewerteten Stand (Diff `d4025c1c..f5b96913` nur `ok @ WorkCompletion::Snapshot(Ok(())) => ok` samt Kommentar). Der Unit-Test kompiliert jetzt (R4-5).
+
+### R4-4. Neue Beobachtungen (ohne Sperrwirkung)
+
+| ID | Prio | Fundstelle | Befund | Bewertung / Empfehlung |
+|---|---|---|---|---|
+| `O-09` | P2 | [`capture_thread.rs:102, 132-137`](../../../native/crates/engine/src/screen/os/windows/capture_thread.rs#L100-L138) → `capture_wgc.rs:298-301` → `capture_retirement.rs:161-166` (`SetMinUpdateInterval`) | `state.cadence.interval()` wird auch als `MinUpdateInterval` der Graphics-Capture-Sitzung gesetzt. Die neue unverzerrte Medianbildung liefert unter symmetrischem Jitter den wahren Abfrageabstand statt des bisher tendenziell kleineren unteren Medians. Wenn die Pipeline genau mit der Bildwiederholrate des Monitors anfragt (z. B. 60 B/s bei 60 Hz), liegt `MinUpdateInterval` dadurch näher an oder knapp über dem Bildwiederholabstand, und Windows kann einzelne Kompositorbilder auslassen. | Kein Sperrgrund: Der Hauptpfad für Monitore ist Desktop Duplication (Graphics Capture ist dort Rückfall, B-12); bei der Zielrate 76 B/s (`13,158 ms < 16,667 ms`) tritt der Effekt nicht auf; der alte untere Median hatte dieselbe Grenzlage, nur seltener. Empfehlung für eine spätere Runde: für `set_frame_interval` einen Abschlag (z. B. `interval * 7 / 8`) oder den kleinsten jüngsten Abstand verwenden. |
+| `O-10` | P3 | [`dxgi_wait.rs:86-114`](../../../native/crates/engine/src/screen/os/windows/dxgi_wait.rs#L86-L114) | Nach einem Ratenanstieg (`30 → 120 B/s`) liefert `jitter()` für die ersten drei kurzen Abstände `25 ms`; eine einzelne Wiederholabfrage `2 ms` nach einer regulären Abfrage bei 76 B/s ergibt `jitter() == 11,158 ms` für die folgenden `24` Abstände (≈ 0,3 s). In beiden Fällen sättigt `lead` auf `interval`: Der Faden holt direkt nach der letzten Anfrage ab und wartet ereignisgesteuert bis `due`. | Kein Bildverlust und keine Doppelabholung (R4-3, Punkt 1); im ungünstigsten Fall ist das ausgelieferte Bild bis zu einem Intervall älter (Latenz, nicht Bildrate). Wiederholabfragen unter 1 ms werden wie bisher verworfen. `plan.md` M2-Punkt 3 beschreibt den Schutz gegen frühere höhere Raten zutreffend, erwähnt den Ratenanstieg aber nicht; kein Korrekturbedarf vor dem Release. |
+| `O-11` | P3 | `bildkette_capture_phase_task_tests.rs:1-4`, `bildkette_chain_credit_task_tests.rs:5-6` | Der Modulkommentar der Phasentests nennt nur „±1 ms poll jitter“, nicht den neuen Modus `PollJitterReal3Ms3` und die Auslieferungsprüfung; `O-08` (veralteter Satz „Not registered yet“) besteht fort. | Rein dokumentarisch; kann bei Gelegenheit geglättet werden. |
+
+### R4-5. Kompilierbarkeit, Formatierung, Dateigrößen, Register- und Plankonsistenz
+
+1. **Kompilierprüfung auf dem Server** (unveränderter Arbeitsbaum, `CARGO_INCREMENTAL=0`, `nice -n 15 ionice -c3`, Zielordner `/var/tmp/se-local-check`, `cargo 1.97.0`, Gesamtdauer 5 min):
+
+   | Aufruf | Ergebnis |
+   |---|---|
+   | `cargo check --workspace --all-targets --keep-going` (Linux) | `Finished`, Rückgabewert `0`, `0` Fehler |
+   | `cargo check --workspace --all-targets --keep-going --target x86_64-pc-windows-gnu` | `Finished`, Rückgabewert `0`, `0` Fehler |
+   | `cargo check -p smart_explorer --all-targets` | `Finished`, Rückgabewert `0`, `0` Fehler |
+
+   In `dxgi_wait.rs`, `bildkette_capture_phase_task_tests.rs`, `host_pipeline_actor_wait.rs`, `bildkette_chain_credit_task_tests.rs`, `capture_thread.rs`, `capture_thread_slot.rs` und `host_capture_snapshot.rs` erscheint keine Warnung. Die gemeldeten Warnungen liegen ausschließlich in nicht berührten Dateien.
+2. **Formatierung:** `rustfmt --check --edition 2021` für `dxgi_wait.rs`, `bildkette_capture_phase_task_tests.rs`, `host_pipeline_actor_wait.rs` und `bildkette_chain_credit_task_tests.rs`: Rückgabewert `0`.
+3. **Dateigrößen (`wc -l -c`):** `dxgi_wait.rs` `241` Zeilen / `9 721` Bytes, `bildkette_capture_phase_task_tests.rs` `422` / `14 851`, `host_pipeline_actor_wait.rs` `245` / `9 602`, `bildkette_chain_credit_task_tests.rs` `202` / `8 225`. Alle unter `500` Zeilen und `50 KiB`; deckungsgleich mit `plan.md` M2-Prüfergebnis (`241 Z.`, `422 Z.`) und §8.2 `A-10`.
+4. **Register:** `python3 native/test-register.py` → `test register: 7141 tests, every one in the code and every one registered`, Rückgabewert `0`. Die geänderte Zeile für `win_fps_fix_task_capture_schedule_defeats_phase_chase_and_jitter` hält das 6-Spalten-Schema ein und nennt genau die geprüften Werte (`118/106`, `120/118`, `120/119`, `120/118`, `jitter() == 0` bei Burst, übersprungenem Takt und Ratenabsenkung `120 → 30 B/s`); alle stimmen mit Test und Simulation überein.
+5. **Plan:** Kopfzeile (Läufe `47392223559` und `47413216976`, `B-01`–`B-04`), M2-Punkt 3 (`Cadence`-Fenster, Median, `jitter`, `wake_slop` über `JITTER_WINDOW`, `lead`-Formel), Prüfergebnis M2, §8.2 `A-10` und §8.4 (Befund, Ursache, Behebung, Testwerte) stimmen mit `dxgi_wait.rs:11-15, 58-114, 136-158, 221` und dem Test überein. Abweichung vom freigegebenen Action Plan: die `Cadence::jitter`-Erweiterung selbst; sie ist als automatisch aufgenommener Befund in §8.4 dokumentiert und mit dieser Runde nach dem Vier-Augen-Prinzip auf Zerstörungsfreiheit (R4-3) und Wirksamkeit (R4-2) gegengeprüft.
+6. **Aufräumen:** Keine Inkrementalcaches (`debug/incremental` leer), `/var/tmp/se-local-check` unverändert `9.0G`, freier Platz auf `/` `390G`. Der Zielordner der Simulation `/var/tmp/se-local-simcheck` wurde nach der Prüfung gelöscht.
+
+### R4-6. Reihenfolge bis zum Release
+
+1. Die vier unversionierten Änderungen und dieses Protokoll als Nachbesserungs-Commit auf `main` committen und pushen.
+2. Genau ein bestätigender Lauf von `.github/workflows/crates-task.yml` auf Remote-CI (Mindest-Timeout 30 Minuten). Ein dort neu auftretender Befund bleibt im selben Kandidaten und derselben Version.
+3. Nach grünem Suite-Lauf genau ein Dispatch von `.github/workflows/release.yml` mit der vollständigen `main`-SHA bis zur geprüften Veröffentlichung aller 28 Release-Assets; der Praxistest auf zwei Windows-Rechnern ist im Release-Bericht als ungeprüft auszuweisen.
 
 ---
 

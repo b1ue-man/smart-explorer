@@ -25,9 +25,18 @@ enum WakeMode {
     HighRes1Ms,
     /// `ProcessTimer` 1 ms ceiling wait with ±1 ms consumer poll jitter around `due` (`N-01`).
     PollJitter1Ms,
+    /// `ProcessTimer` 1 ms ceiling wait with Primärbeleg A jitter (`p50 0.9 ms, p95 3.3 ms`).
+    PollJitterReal3Ms3,
 }
 
-fn simulate(mode: WakeMode, cycles: usize) -> usize {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SimOutcome {
+    acquires: usize,
+    delivered: usize,
+    empty_polls: usize,
+}
+
+fn simulate(mode: WakeMode, cycles: usize) -> SimOutcome {
     let base = Instant::now();
     let interval = Duration::from_micros(13_158);
     let cost = Duration::from_micros(450);
@@ -45,20 +54,26 @@ fn simulate(mode: WakeMode, cycles: usize) -> usize {
     let mut taken_at: Option<Instant> = None;
     let mut thread_now = start + cost;
     let mut acquires = 0usize;
+    let mut delivered = 0usize;
+    let mut empty_polls = 0usize;
 
     let poll_time = |index: usize| -> Instant {
         let nominal = start + interval * (index as u32);
-        match mode {
+        let delta = match mode {
             WakeMode::PollJitter1Ms => {
                 let offsets_us: [i64; 6] = [950, -900, 1_000, -1_000, 0, 650];
-                let delta = offsets_us[index % offsets_us.len()];
-                if delta >= 0 {
-                    nominal + Duration::from_micros(delta as u64)
-                } else {
-                    nominal - Duration::from_micros((-delta) as u64)
-                }
+                offsets_us[index % offsets_us.len()]
             }
-            _ => nominal,
+            WakeMode::PollJitterReal3Ms3 => {
+                let offsets_us: [i64; 8] = [900, -900, 3_300, -3_300, 400, -850, 2_100, -1_900];
+                offsets_us[index % offsets_us.len()]
+            }
+            WakeMode::Grid15Ms625 | WakeMode::HighRes1Ms => 0,
+        };
+        if delta >= 0 {
+            nominal + Duration::from_micros(delta as u64)
+        } else {
+            nominal - Duration::from_micros((-delta) as u64)
         }
     };
 
@@ -70,7 +85,7 @@ fn simulate(mode: WakeMode, cycles: usize) -> usize {
                 let tick_us = elapsed_us.div_ceil(15_625).max(1) * 15_625;
                 base + Duration::from_micros(tick_us)
             }
-            WakeMode::HighRes1Ms | WakeMode::PollJitter1Ms => {
+            WakeMode::HighRes1Ms | WakeMode::PollJitter1Ms | WakeMode::PollJitterReal3Ms3 => {
                 let rounded_ms = pause.as_nanos().div_ceil(1_000_000) as u64;
                 let slop_us = ((step_idx * 373) % 1_001) as u64;
                 from + Duration::from_millis(rounded_ms) + Duration::from_micros(slop_us)
@@ -91,9 +106,11 @@ fn simulate(mode: WakeMode, cycles: usize) -> usize {
             cadence.record(at);
             if fresh {
                 fresh = false;
+                delivered += 1;
                 open_poll = false;
                 taken_at = Some(at);
             } else {
+                empty_polls += 1;
                 open_poll = true;
             }
         }
@@ -138,33 +155,76 @@ fn simulate(mode: WakeMode, cycles: usize) -> usize {
             }
         }
     }
-    acquires
+    assert_eq!(delivered + empty_polls, cycles);
+    SimOutcome {
+        acquires,
+        delivered,
+        empty_polls,
+    }
 }
 
 #[test]
 fn win_fps_fix_task_capture_schedule_defeats_phase_chase_and_jitter() {
     let cycles = 120;
     // Without `ProcessTimer` (15.625 ms system grid > 13.158 ms frame interval), M2 eliminates
-    // phase chase and double acquires (`118` of `120` cycles while `wake_slop` saturates to
-    // `interval`), whereas M1 (`ProcessTimer` 1 ms grid) achieves `120/120` from cycle 1.
-    let grid_acquires = simulate(WakeMode::Grid15Ms625, cycles);
+    // phase chase and double acquires (`118` acquires and `106` delivered frames while
+    // `wake_slop` saturates to `interval`), vs `1..=4` before M2.
+    let grid = simulate(WakeMode::Grid15Ms625, cycles);
     assert!(
-        (cycles - 4..=cycles).contains(&grid_acquires),
-        "15.625 ms grid: expected phase-chase-free rate in {}..={cycles}, got {grid_acquires}",
+        (cycles - 4..=cycles).contains(&grid.acquires),
+        "15.625 ms grid: expected phase-chase-free acquires in {}..={cycles}, got {grid:?}",
         cycles - 4
     );
-    assert_eq!(grid_acquires, 118);
+    assert_eq!(grid.acquires, 118);
+    assert_eq!(grid.delivered, 106);
 
-    for (label, mode) in [
-        ("1 ms high-res + wake slop", WakeMode::HighRes1Ms),
-        ("+-1 ms consumer poll jitter", WakeMode::PollJitter1Ms),
+    for (label, mode, expected_delivered) in [
+        ("1 ms high-res + wake slop", WakeMode::HighRes1Ms, 118),
+        ("+-1 ms consumer poll jitter", WakeMode::PollJitter1Ms, 119),
+        (
+            "p95 3.3 ms consumer poll jitter",
+            WakeMode::PollJitterReal3Ms3,
+            118,
+        ),
     ] {
-        let acquires = simulate(mode, cycles);
+        let out = simulate(mode, cycles);
         assert_eq!(
-            acquires, cycles,
-            "{label}: expected exactly 1 acquire per consumer cycle"
+            out.acquires, cycles,
+            "{label}: expected 1 acquire per cycle: {out:?}"
+        );
+        assert_eq!(
+            out.delivered, expected_delivered,
+            "{label}: expected full steady-state delivery after cold warmup: {out:?}"
+        );
+        assert!(
+            out.empty_polls <= 2,
+            "{label}: steady state must not accumulate empty polls: {out:?}"
         );
     }
+
+    // Burst (< MIN_INTERVAL), single skipped tick, and rate slowdown (120 -> 30 B/s)
+    // must never invent phantom consumer jitter.
+    let origin = Instant::now();
+    let mut steady = Cadence::default();
+    for ms in [0u64, 10, 20, 20, 30, 50, 60] {
+        steady.record(origin + Duration::from_millis(ms));
+    }
+    assert_eq!(steady.interval(), Some(Duration::from_millis(10)));
+    assert_eq!(steady.jitter(), Duration::ZERO);
+
+    let mut slowdown = Cadence::default();
+    let mut at = origin;
+    slowdown.record(at);
+    for _ in 0..12 {
+        at += Duration::from_micros(8_333);
+        slowdown.record(at);
+    }
+    for _ in 0..6 {
+        at += Duration::from_micros(33_333);
+        slowdown.record(at);
+        assert_eq!(slowdown.jitter(), Duration::ZERO);
+    }
+    assert_eq!(slowdown.interval(), Some(Duration::from_micros(33_333)));
 }
 
 #[test]

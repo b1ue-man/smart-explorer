@@ -8,9 +8,12 @@
 //! call (tests `bildkette_task_win_capture_*`).
 use std::time::{Duration, Instant};
 
-/// Request gaps remembered for the interval estimate [P].
+/// Request gaps remembered for the interval median [P].
 const GAPS: usize = 8;
-/// Capture costs remembered for the lead time [P].
+/// Recent request gaps and wake overshoots remembered for jitter and timer
+/// slop (~0.3 s at 76 B/s, covering p95 scheduler spikes).
+const JITTER_WINDOW: usize = 24;
+/// Capture costs remembered for the readback lead [P].
 const COSTS: usize = 8;
 /// Shortest frame interval the cadence yields: 1 ms, far above every display
 /// refresh rate (`core/pacing.rs` caps the pipeline at 240 pictures/s).
@@ -28,8 +31,9 @@ pub(in crate::screen::os) const MAX_BLOCK: Duration = Duration::from_millis(100)
 #[derive(Clone, Debug, Default)]
 pub(in crate::screen::os) struct Cadence {
     last: Option<Instant>,
-    gaps: [Option<Duration>; GAPS],
-    next: usize,
+    gaps: [Duration; JITTER_WINDOW],
+    head: usize,
+    len: usize,
 }
 
 impl Cadence {
@@ -39,8 +43,9 @@ impl Cadence {
             let gap = at.saturating_duration_since(last);
             // Two requests at once (a retry) say nothing about the rate.
             if gap >= MIN_INTERVAL {
-                self.gaps[self.next] = Some(gap.min(MAX_INTERVAL));
-                self.next = (self.next + 1) % GAPS;
+                self.gaps[self.head] = gap.min(MAX_INTERVAL);
+                self.head = (self.head + 1) % JITTER_WINDOW;
+                self.len = (self.len + 1).min(JITTER_WINDOW);
             }
         }
         self.last = Some(at);
@@ -50,15 +55,62 @@ impl Cadence {
         self.last
     }
 
-    /// The frame interval the pipeline asks at: the lower median of the
-    /// remembered gaps (one skipped tick or one burst does not move it).
+    fn recent_gap(&self, back: usize) -> Duration {
+        self.gaps[(self.head + JITTER_WINDOW - 1 - back) % JITTER_WINDOW]
+    }
+
+    /// The frame interval the pipeline asks at: the median of the last `GAPS`
+    /// remembered gaps (one skipped tick or one burst does not move it, and
+    /// symmetric poll jitter around the period does not bias an even window).
     pub(in crate::screen::os) fn interval(&self) -> Option<Duration> {
-        let mut gaps: Vec<Duration> = self.gaps.iter().flatten().copied().collect();
-        if gaps.is_empty() {
+        let count = self.len.min(GAPS);
+        if count == 0 {
             return None;
         }
-        gaps.sort_unstable();
-        Some(gaps[(gaps.len() - 1) / 2].clamp(MIN_INTERVAL, MAX_INTERVAL))
+        let mut sorted = [Duration::ZERO; GAPS];
+        for (slot, back) in sorted[..count].iter_mut().zip(0..count) {
+            *slot = self.recent_gap(back);
+        }
+        sorted[..count].sort_unstable();
+        let mid = if count >= 4 {
+            (sorted[(count - 1) / 2] + sorted[count / 2]) / 2
+        } else {
+            sorted[(count - 1) / 2]
+        };
+        Some(mid.clamp(MIN_INTERVAL, MAX_INTERVAL))
+    }
+
+    /// How much shorter than `interval()` a recent request gap of the current
+    /// cadence was, so a late poll (`+jitter`) followed by an early poll
+    /// (`-jitter`) does not arrive before the capture thread wakes.
+    pub(in crate::screen::os) fn jitter(&self) -> Duration {
+        let Some(interval) = self.interval() else {
+            return Duration::ZERO;
+        };
+        if self.len < 2 {
+            return Duration::ZERO;
+        }
+        let mut min_gap = interval;
+        let mut short_streak = 0usize;
+        let mut streak_min = interval;
+        for back in 0..self.len {
+            let gap = self.recent_gap(back);
+            if gap.saturating_mul(4) < interval.saturating_mul(3) {
+                short_streak += 1;
+                streak_min = streak_min.min(gap);
+                if short_streak >= GAPS / 2 {
+                    break;
+                }
+            } else {
+                if short_streak > 0 {
+                    min_gap = min_gap.min(streak_min);
+                    short_streak = 0;
+                    streak_min = interval;
+                }
+                min_gap = min_gap.min(gap);
+            }
+        }
+        interval.saturating_sub(min_gap)
     }
 }
 
@@ -81,7 +133,7 @@ pub(in crate::screen::os) struct Schedule {
     served: Option<Instant>,
     costs: [Duration; COSTS],
     next_cost: usize,
-    wake_slop: [Duration; COSTS],
+    wake_slop: [Duration; JITTER_WINDOW],
     next_slop: usize,
 }
 
@@ -95,7 +147,7 @@ impl Schedule {
     /// Overshoot of `Condvar::wait_timeout` past its planned wake instant.
     pub(in crate::screen::os) fn record_wake_slop(&mut self, slop: Duration) {
         self.wake_slop[self.next_slop] = slop.min(MAX_INTERVAL);
-        self.next_slop = (self.next_slop + 1) % COSTS;
+        self.next_slop = (self.next_slop + 1) % JITTER_WINDOW;
     }
 
     /// How long before a request the read starts: longest recent read plus
@@ -166,7 +218,7 @@ impl Schedule {
                 due: Some(due),
             };
         }
-        let lead = self.lead().min(interval);
+        let lead = self.lead().saturating_add(cadence.jitter()).min(interval);
         let start = due.checked_sub(lead).unwrap_or(now);
         if now < start {
             return Step::Sleep((start - now).min(MAX_BLOCK));
