@@ -156,17 +156,13 @@ impl ViewWidget {
     }
 
     /// Sends everything the mapper holds, in batches.
-    fn flush(&mut self, session: &ViewerSession, all: bool) -> bool {
+    fn flush(&mut self, session: &ViewerSession) {
         let Some(mapper) = self.mapper.as_mut() else {
-            return false;
+            return;
         };
         while let Some(batch) = mapper.take_batch() {
             session.send(ViewerFrame::Input(batch));
-            if !all {
-                break;
-            }
         }
-        mapper.has_backlog()
     }
 
     /// Lifts whatever the host still holds down for this viewer, first.
@@ -174,7 +170,7 @@ impl ViewWidget {
         if let Some(mapper) = self.mapper.as_mut() {
             mapper.release_all();
         }
-        self.flush(session, true);
+        self.flush(session);
     }
 
     pub fn source_changed(&mut self, session: &ViewerSession) {
@@ -491,9 +487,7 @@ impl ViewWidget {
                 );
             }
         }
-        if self.flush(session, false) {
-            ui.ctx().request_repaint();
-        }
+        self.flush(session);
         (locals, escape)
     }
 }

@@ -133,10 +133,6 @@ impl InputMapper {
         }
     }
 
-    pub fn has_backlog(&self) -> bool {
-        !self.backlog.is_empty()
-    }
-
     /// Everything the host holds down for this viewer is lifted.
     pub fn release_all(&mut self) {
         self.flush_move();

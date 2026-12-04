@@ -133,6 +133,7 @@ fn accept_loop(
         let pending = poll_admission();
         match listener.accept() {
             Ok((stream, peer)) => {
+                let _ = stream.set_nodelay(true);
                 // The connection that woke a shutdown is never served.
                 if stopping.load(Ordering::Acquire) {
                     return;

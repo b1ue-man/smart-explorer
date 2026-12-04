@@ -165,6 +165,7 @@ pub(super) fn connect_with_token(
 ) -> Result<TcpStream, ProofFailure> {
     let mut stream =
         TcpStream::connect_timeout(addr, timeout).map_err(ProofFailure::Unreachable)?;
+    let _ = stream.set_nodelay(true);
     let budget = timeout.max(Duration::from_millis(500));
     let ready = (|| {
         stream.set_read_timeout(Some(budget))?;

@@ -119,7 +119,10 @@ pub fn decode_relay_record(payload: &[u8]) -> std::io::Result<(GopHeader, FrameR
     Ok((header, record))
 }
 
-/// Writes one relay frame.
+const INLINE_RELAY_LIMIT: usize = 4096;
+
+/// Writes one relay frame: payloads up to 4096 B go out in a single write
+/// with their 5-byte head, larger ones in two writes (5-byte head + payload).
 pub fn write_relay(
     writer: &mut impl std::io::Write,
     tag: u8,
@@ -127,9 +130,18 @@ pub fn write_relay(
 ) -> std::io::Result<()> {
     let len = u32::try_from(payload.len())
         .map_err(|_| std::io::Error::other("screen relay frame is too large"))?;
-    writer.write_all(&[tag])?;
-    writer.write_all(&len.to_be_bytes())?;
-    writer.write_all(payload)?;
+    let mut head = [0u8; 5];
+    head[0] = tag;
+    head[1..].copy_from_slice(&len.to_be_bytes());
+    if payload.len() <= INLINE_RELAY_LIMIT {
+        let mut buf = [0u8; 5 + INLINE_RELAY_LIMIT];
+        buf[..5].copy_from_slice(&head);
+        buf[5..5 + payload.len()].copy_from_slice(payload);
+        writer.write_all(&buf[..5 + payload.len()])?;
+    } else {
+        writer.write_all(&head)?;
+        writer.write_all(payload)?;
+    }
     writer.flush()
 }
 
@@ -158,4 +170,54 @@ pub fn read_relay_budgeted(
     let mut payload = vec![0u8; len];
     reader.read_exact(&mut payload)?;
     Ok((head[0], payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct WriteSpy {
+        calls: Vec<usize>,
+        bytes: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl std::io::Write for WriteSpy {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.calls.push(buf.len());
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn win_fps_fix_task_write_relay_coalesces_header_and_roundtrips() {
+        for len in [0usize, 1, 128, 4096] {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let mut spy = WriteSpy::default();
+            write_relay(&mut spy, RELAY_RECORD, &payload).unwrap();
+            assert_eq!(spy.calls, vec![5 + len], "len={len}");
+            assert_eq!(spy.flushes, 1);
+            let mut cursor = std::io::Cursor::new(spy.bytes);
+            let (tag, decoded) = read_relay_budgeted(&mut cursor, 65_536, 65_536).unwrap();
+            assert_eq!((tag, decoded), (RELAY_RECORD, payload));
+        }
+
+        for len in [4097usize, 16_384] {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 253) as u8).collect();
+            let mut spy = WriteSpy::default();
+            write_relay(&mut spy, RELAY_RECORD, &payload).unwrap();
+            assert_eq!(spy.calls, vec![5, len], "len={len}");
+            assert_eq!(spy.flushes, 1);
+            let mut cursor = std::io::Cursor::new(spy.bytes);
+            let (tag, decoded) = read_relay_budgeted(&mut cursor, 65_536, 65_536).unwrap();
+            assert_eq!((tag, decoded), (RELAY_RECORD, payload));
+        }
+    }
 }

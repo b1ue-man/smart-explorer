@@ -214,3 +214,42 @@ fn accepted_ipc_stream_is_forced_back_to_blocking() {
     );
     drop(client);
 }
+
+#[test]
+fn win_fps_fix_task_ipc_listener_and_proof_enable_tcp_nodelay() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+
+    const TOKEN: &str = "nodelay-task-daemon-token-0123456789abcdef";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let loop_stopping = Arc::clone(&stopping);
+    let (tx, rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        super::accept_loop(
+            &listener,
+            Duration::from_millis(20),
+            &loop_stopping,
+            &|| false,
+            |mut stream, _peer| {
+                stream.set_nonblocking(false).unwrap();
+                let nodelay = stream.nodelay();
+                crate::daemon::ipc_proof::answer_for_test(&mut stream, TOKEN).unwrap();
+                let _ = tx.send(nodelay.ok());
+                loop_stopping.store(true, Ordering::Release);
+            },
+            || false,
+        );
+    });
+    let client =
+        crate::daemon::ipc_proof::connect_token(&addr, Duration::from_secs(3), TOKEN).unwrap();
+    assert_eq!(client.nodelay().ok(), Some(true));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+        Some(true)
+    );
+    stopping.store(true, Ordering::Release);
+    server.join().unwrap();
+}
