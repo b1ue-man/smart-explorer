@@ -55,7 +55,10 @@ impl PipelineActor {
                 if overtaken {
                     completion = match completion {
                         WorkCompletion::Tick(_) => WorkCompletion::Tick(Ok(Produced::Reset)),
-                        WorkCompletion::Snapshot(_) => WorkCompletion::Snapshot(Err(
+                        // A snapshot that already called `gop.finish()` (`Ok(())`) has reached
+                        // the viewer; re-queuing it would emit a duplicate snapshot stream.
+                        ok @ WorkCompletion::Snapshot(Ok(())) => ok,
+                        WorkCompletion::Snapshot(Err(_)) => WorkCompletion::Snapshot(Err(
                             PipelineError::capture(io::Error::from(io::ErrorKind::Interrupted)),
                         )),
                     };

@@ -56,3 +56,147 @@ fn bildkette_task_chain_session_tick_no_longer_rounds_a_self_paced_rate() {
     assert!(session.contains("self.pipeline.credit_freed()"));
     assert!(session.contains("self.pipeline.begin_chained()"));
 }
+
+#[test]
+fn win_fps_fix_task_overtaken_snapshot_requeues_only_on_error_not_after_finish() {
+    use std::io;
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::screen::core::host_backend::{
+        ScreenEncoder, ScreenHostBackend, ScreenSource, SourceFrame, SourceRefusal,
+    };
+    use crate::screen::core::host_pipeline::{
+        Pipeline, PipelineActor, PipelineError, WorkCompletion,
+    };
+    use crate::screen::core::input_model::{InputCapabilities, InputEvent};
+    use crate::screen::core::negotiate::{
+        negotiate_for_contract, CodecChoice, CodecOffer, CodecPreference,
+    };
+    use crate::screen::core::pixel_convert::FrameSize;
+    use crate::screen::core::screen_metadata_runtime_fixtures as fixtures;
+    use crate::screen::core::window_list::{ListSource, MonitorInfo, SourceId, WindowList};
+    use crate::screen::core::wire_control::ControlBlock;
+    use crate::screen::core::wire_hello::HostPlatform;
+
+    struct TestSource;
+    impl ScreenSource for TestSource {
+        fn size(&self) -> FrameSize {
+            FrameSize::new(640, 360)
+        }
+        fn capture(&mut self, _frame_id: u64, _keyframe: bool) -> io::Result<SourceFrame> {
+            Err(io::Error::other("unused"))
+        }
+    }
+
+    struct TestBackend;
+    impl ScreenHostBackend for TestBackend {
+        fn platform(&self) -> HostPlatform {
+            HostPlatform::Windows
+        }
+        fn graphical_session(&self) -> bool {
+            true
+        }
+        fn monitors(&self) -> Vec<MonitorInfo> {
+            Vec::new()
+        }
+        fn encoders(&self) -> Vec<CodecOffer> {
+            vec![CodecOffer::tiles()]
+        }
+        fn input(&self) -> InputCapabilities {
+            InputCapabilities::default()
+        }
+        fn limits(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn windows(&self) -> io::Result<WindowList> {
+            Ok(WindowList {
+                windows: Vec::new(),
+                apps: Vec::new(),
+                list_source: ListSource::Unknown,
+                limits: Vec::new(),
+            })
+        }
+        fn open_source(
+            &self,
+            _source: &SourceId,
+            _wanted: Option<FrameSize>,
+        ) -> Result<Box<dyn ScreenSource>, SourceRefusal> {
+            Err(SourceRefusal::new("unused"))
+        }
+        fn open_encoder(
+            &self,
+            _choice: &CodecChoice,
+            _size: FrameSize,
+        ) -> io::Result<Box<dyn ScreenEncoder>> {
+            Err(io::Error::other("unused"))
+        }
+        fn inject(&self, _events: &[InputEvent]) -> Result<(), ControlBlock> {
+            Ok(())
+        }
+    }
+
+    fixtures::run(true, async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let link = fixtures::link().await;
+            let tiles = [CodecOffer::tiles()];
+            let choice = negotiate_for_contract(&tiles, &tiles, CodecPreference::Auto, None)[0];
+            let pipeline = Pipeline::new(
+                Arc::new(TestBackend),
+                Box::new(TestSource),
+                choice,
+                &link.host,
+                30,
+                None,
+                Arc::new(AtomicU32::new(0)),
+            );
+            let mut actor = PipelineActor::new(pipeline, link.host.clone());
+            let full = Some(FrameSize::new(640, 360));
+            let small = Some(FrameSize::new(320, 200));
+
+            // 1. Overtaken `Snapshot(Err(_))` maps to `Interrupted` and re-queues `job_snapshot`.
+            let p = actor.pipeline.take().unwrap();
+            actor.job_epoch = actor.work.epoch();
+            actor.job_snapshot = Some(full);
+            actor.work.interrupt();
+            let err = PipelineError::capture(io::Error::other("aborted before finish"));
+            actor.settle(Ok((p, WorkCompletion::Snapshot(Err(err)))));
+            assert!(actor.completion.is_none());
+            assert_eq!(actor.pending.snapshot, Some(full));
+            assert_eq!(actor.job_snapshot, None);
+
+            // 2. Overtaken `Snapshot(Ok(()))` (already sent via `gop.finish()`) stays `Ok(())`
+            // and never re-queues `job_snapshot` (nor overwrites a newly queued snapshot).
+            actor.pending.snapshot = None;
+            let p = actor.pipeline.take().unwrap();
+            actor.job_epoch = actor.work.epoch();
+            actor.job_snapshot = Some(full);
+            actor.work.interrupt();
+            actor.settle(Ok((p, WorkCompletion::Snapshot(Ok(())))));
+            assert!(matches!(
+                actor.completion.take(),
+                Some(WorkCompletion::Snapshot(Ok(())))
+            ));
+            assert_eq!(actor.pending.snapshot, None);
+            assert_eq!(actor.job_snapshot, None);
+
+            actor.pending.snapshot = Some(small);
+            let p = actor.pipeline.take().unwrap();
+            actor.job_epoch = actor.work.epoch();
+            actor.job_snapshot = Some(full);
+            actor.work.interrupt();
+            actor.settle(Ok((p, WorkCompletion::Snapshot(Ok(())))));
+            assert!(matches!(
+                actor.completion.take(),
+                Some(WorkCompletion::Snapshot(Ok(())))
+            ));
+            assert_eq!(actor.pending.snapshot, Some(small));
+
+            drop(actor);
+            link.close().await;
+        })
+        .await
+        .expect("snapshot overtake test deadline");
+    });
+}

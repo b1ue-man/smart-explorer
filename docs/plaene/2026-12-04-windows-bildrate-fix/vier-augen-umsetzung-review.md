@@ -4,6 +4,115 @@
 |---|---|---|---|
 | 1 | 2026-12-04 | Umsetzung M1–M6 im Arbeitsbaum | Keine Freigabe: drei Kompilierfehler `B-01` bis `B-03`; elf Abweichungen `A-01` bis `A-11` geprüft und zerstörungsfrei; Beobachtungen `O-01` bis `O-07`. Protokoll unverändert ab Abschnitt 0. |
 | 2 | 2026-12-04 | Arbeitsbaum nach Einarbeitung von `B-01`–`B-03`, `O-01`, `O-02`, `O-05`, `O-06` und Dokumentation von `A-01`–`A-11` in `plan.md` | **Freigabe für Remote-Testsuite und Release** (Abschnitt R2) |
+| 3 | 2026-12-04 | Arbeitsbaum über `d4025c1c` mit den Nachbesserungen nach Remote-Suite-Lauf `47392223559` (`host_pipeline_actor_wait.rs`, `bildkette_chain_credit_task_tests.rs`, `bildkette_capture_phase_task_tests.rs`, `plan.md`, `docs/tests/register.tsv`) | **Keine Freigabe im unveränderten Arbeitsbaum: ein P0-Kompilierfehler `B-04`** (privater `MonitorInfo`-Import in `bildkette_chain_credit_task_tests.rs:81`); Produktfix, `Grid15Ms625`-Präzisierung, Plan- und Registernachführung sind inhaltlich zerstörungsfrei und wirksam; **nach mechanischer Import-Korrektur `B-04` freigegeben für Bestätigungslauf der Remote-Suite und Release** (Abschnitt R3) |
+
+---
+
+## R3. Gegenprüfung der Nachbesserungen nach Remote-Suite-Lauf `47392223559` (Runde 3)
+
+Prüfgegenstand: die fünf unversionierten Arbeitsbaum-Änderungen über Commit `d4025c1c` (`main`) nach Remote-Suite-Lauf `47392223559` (`windows-2025`):
+1. [`host_pipeline_actor_wait.rs`](../../../native/crates/engine/src/screen/core/host_pipeline_actor_wait.rs) (`PipelineActor::settle`),
+2. [`bildkette_chain_credit_task_tests.rs`](../../../native/crates/engine/src/screen/core/bildkette_chain_credit_task_tests.rs) (`win_fps_fix_task_overtaken_snapshot_requeues_only_on_error_not_after_finish`),
+3. [`bildkette_capture_phase_task_tests.rs`](../../../native/crates/engine/src/screen/os/windows/bildkette_capture_phase_task_tests.rs) (`win_fps_fix_task_capture_schedule_defeats_phase_chase_and_jitter`),
+4. [`plan.md`](plan.md) (Kopfzeile, M2-Prüfergebnis (a), `A-10`, `A-11` und §8.3),
+5. [`docs/tests/register.tsv`](../../tests/register.tsv) (Zeilen `7132` und `7142`).
+
+Schreibumfang dieser Gegenprüfung: ausschließlich diese Datei (`git status --short` vor und nach der Prüfung abgesehen von `vier-augen-umsetzung-review.md` identisch).
+
+### R3-1. Abnahmeurteil
+
+> [!CAUTION]
+> **Keine Freigabe im vorliegenden unveränderten Arbeitsbaum: Kompilierfehler `B-04` (P0) verhindert das Übersetzen von `smart_explorer_engine (lib test)` auf Linux und Windows.**
+>
+> - **`B-04` (P0):** In [`bildkette_chain_credit_task_tests.rs:81`](../../../native/crates/engine/src/screen/core/bildkette_chain_credit_task_tests.rs#L81) importiert der neue Test `MonitorInfo` aus `crate::screen::core::wire_hello`, wo `MonitorInfo` nur privat per `use super::window_list::{MonitorInfo, SourceId};` (`wire_hello.rs:16`) eingebunden ist (`error[E0603]: struct import 'MonitorInfo' is private`, Rückgabewert `101` auf Linux und `x86_64-pc-windows-gnu`). Damit würde der Bestätigungslauf von `.github/workflows/crates-task.yml` beim Übersetzen der Engine-Tests abbrechen.
+> - **Inhaltliche Gegenprüfung (Produktcode, Tests, Plan, Register):** Sämtliche fachlichen Änderungen sind **zerstörungsfrei, wirksam, format- und größenkonform sowie registerkonsistent**:
+>   - Der Fix in `PipelineActor::settle` (`host_pipeline_actor_wait.rs:58-63`) beseitigt den `Snapshot`-Doppelversand nach `gop.finish()`, erhält das Retry-Verhalten für jeden vor `gop.finish()` abgebrochenen `Snapshot(Err(_))` vollständig und führt in `host_session.rs` sowie `PipelineActor::apply` zu keiner Regression (R3-3).
+>   - Die Präzisierung für `WakeMode::Grid15Ms625` (`118` von `120` Abholungen in `cycles - 4..=cycles`) in `bildkette_capture_phase_task_tests.rs:146-167` gibt die tatsächliche Arithmetik von `Schedule::step` auf dem 15,625-ms-Systemraster ohne `ProcessTimer` exakt wieder und trennt den Beitrag von M2 (`1–4` → `118/120`, keine Phasenjagd, keine Doppelabholung) sauber vom Beitrag von M1 (`118/120` → `120/120` ab Zyklus 1) (R3-4).
+>   - `plan.md` und `docs/tests/register.tsv` (`7141` Tests, `python3 native/test-register.py` Rückgabewert `0`) stimmen exakt mit dem Code überein (R3-5).
+> - **Bedingte Freigabe ohne weitere Vier-Augen-Runde:** Die Korrektur von `B-04` verschiebt ausschließlich `MonitorInfo` um zwei Zeilen in den bereits direkt darüber stehenden `window_list`-Import (R3-2), ändert kein Verhalten und keine Zeilenzahl (`202` Zeilen, `rustfmt --check` fehlerfrei) und kompiliert in Lauf B auf Linux und `x86_64-pc-windows-gnu` mit Rückgabewert `0` und `0` neuen Warnungen (R3-5). **Unmittelbar nach Einarbeitung von `B-04` ist der Stand freigegeben für den Bestätigungslauf von `.github/workflows/crates-task.yml` und danach für genau ein Release über `.github/workflows/release.yml`.**
+
+### R3-2. Vor dem Bestätigungslauf zu behebender Befund (`B-04`) und Randbeobachtung (`O-08`)
+
+| ID | Prio | Fundstelle | Befund (Beleg) | Vorgegebene Korrektur |
+|---|---|---|---|---|
+| **`B-04`** | **P0** | [`bildkette_chain_credit_task_tests.rs:79-81`](../../../native/crates/engine/src/screen/core/bildkette_chain_credit_task_tests.rs#L79-L81) (`win_fps_fix_task_overtaken_snapshot_requeues_only_on_error_not_after_finish`) | Lauf A (`CARGO_INCREMENTAL=0`, Linux und `x86_64-pc-windows-gnu`, jeweils `--workspace --all-targets --keep-going`): `error[E0603]: struct import 'MonitorInfo' is private` bei `use crate::screen::core::wire_hello::{HostPlatform, MonitorInfo};`. Öffentlich definiert ist `pub struct MonitorInfo` in [`window_list.rs:82`](../../../native/crates/engine/src/screen/core/window_list.rs#L82). Betroffen ist ausschließlich das Testziel `smart_explorer_engine (lib test)`; `smart_explorer_engine (lib)` und `-p smart_explorer --all-targets` kompilieren bereits fehlerfrei. | In `bildkette_chain_credit_task_tests.rs:79-81` `MonitorInfo` in den vorhandenen `window_list`-Import aufnehmen:<br>`use crate::screen::core::window_list::{ListSource, MonitorInfo, SourceId, WindowList};`<br>`use crate::screen::core::wire_control::ControlBlock;`<br>`use crate::screen::core::wire_hello::HostPlatform;`<br>Zeilenzahl bleibt `202`, `rustfmt --check --edition 2021` fehlerfrei, Lauf B auf Linux und `x86_64-pc-windows-gnu` jeweils Rückgabewert `0` und `0` Warnungen in den R3-Dateien. |
+| `O-08` | P3 (ohne Sperrwirkung) | [`bildkette_chain_credit_task_tests.rs:5-6`](../../../native/crates/engine/src/screen/core/bildkette_chain_credit_task_tests.rs#L5-L6) | Vorbestehender Modulkommentar aus Basis-Commit `4364530c` lautet weiterhin `Not registered yet (docs/tests/register.tsv): the manager adds the rows.`, obwohl alle drei Tests dieser Datei in `docs/tests/register.tsv` eingetragen sind (`test-register.py` Rückgabewert `0`). | Kein Release-Hindernis; kann unverändert bleiben oder bei Gelegenheit geglättet werden. |
+
+### R3-3. Gegenprüfung 1: `Snapshot`-Doppelversand-Fix in `PipelineActor::settle` und neuer Unit-Test
+
+1. **Ursachen- und Wirksamkeitsbeweis (`host_capture_snapshot.rs` + `host_pipeline_actor_wait.rs` + `node_screen_still_tests.rs`):**
+   - In [`Pipeline::snapshot_epoch`](../../../native/crates/engine/src/screen/core/host_capture_snapshot.rs#L62-L187) endet jeder Abbruch- oder Fehlerpfad vor dem Stromabschluss mit `Err(...)` (`:69-73`, `:93-98`, `:109-115`, `:157-160`, `:171-176` mit `gop.reset()`, `:182-185` mit `gop.reset()`).
+   - Ausschließlich im Erfolgszweig `:178-180` (`Ok(_) => { gop.finish(); Ok(()) }`) — unmittelbar nachdem `:171` `!work.current(work_epoch)` noch als `false` geprüft hatte — ruft `GopWriter::finish` (`gop_stream.rs:481-483`) `self.send.finish()` auf dem `StreamKind::Snapshot`-QUIC-Uni-Strom auf. Damit sind sämtliche Datensätze einschließlich FIN unumkehrbar an den QUIC-Sendepuffer übergeben.
+   - Fällt ein `work.interrupt()` in das Fenster zwischen `:171`/`:179` und `PipelineActor::settle` — insbesondere durch `self.watch_route()` direkt am Beginn von `PipelineActor::poll()` ([`host_pipeline_actor.rs:207`](../../../native/crates/engine/src/screen/core/host_pipeline_actor.rs#L207), noch vor dem Pollen von `self.job` in `:210`) beim Loopback-Routenwechsel in [`node_screen_still_tests.rs:103-140`](../../../native/crates/engine/src/share/core/node_screen_still_tests.rs#L103-L140) — gilt in `settle` (`host_pipeline_actor_wait.rs:54`) `overtaken == true`.
+   - Vor dem Fix überschrieb `WorkCompletion::Snapshot(_)` in `:58` auch `Ok(())` mit `Err(Interrupted)` und reihte `self.job_snapshot` (`640×360`) in `:79` erneut in `self.pending.snapshot` ein, sodass der Gastgeber vor der zweiten Betrachteranforderung (`max_size = Some(320×200)`) ein zweites `640×360`-Standbild schickte (`node_screen_still_tests.rs:132`).
+   - Mit `ok @ WorkCompletion::Snapshot(Ok(())) => ok` (`host_pipeline_actor_wait.rs:60`) bleibt `completion` auf `Ok(())`, `cancelled` (`:67-72`) ist `false`, `self.job_snapshot` wird geleert (`:81`), `self.pending.snapshot` wird nicht erneut belegt, und `self.completion` liefert regulär `Some(WorkCompletion::Snapshot(Ok(())))`. Der Doppelversand ist damit an seiner Wurzel beseitigt.
+
+2. **Zerstörungsfreiheit — Vollständiger Erhalt des Retry-Verhaltens bei abgebrochenem `Snapshot(Err(_))`:**
+   - Wurde der Snapshot tatsächlich vor `gop.finish()` durch `interrupt()` abgebrochen (`ErrorKind::Interrupted` aus `snapshot_epoch:70, 95, 110, 173`) oder scheiterte er während eines gleichzeitigen `interrupt()` mit einem beliebigen Fehler `Err(_)`, trifft in `host_pipeline_actor_wait.rs:61-63` der Zweig `WorkCompletion::Snapshot(Err(_))` zu und bildet das Ergebnis wie bisher auf `WorkCompletion::Snapshot(Err(PipelineError::capture(io::Error::from(io::ErrorKind::Interrupted))))` ab.
+   - Dadurch wird `cancelled = true` (`:67-72`); sofern `!self.stopped && self.pending.snapshot.is_none()` gilt (`:73-80`), übernimmt `self.pending.snapshot = self.job_snapshot.take()` den abgebrochenen Auftrag für den nächsten Bilddurchlauf (ohne eine inzwischen eingetroffene neuere `Snapshot`-Anforderung in `self.pending.snapshot` zu überschreiben), und `if !cancelled` (`:82-84`) unterdrückt `self.completion`, sodass der Betrachter keinen fälschlichen `HostFrame::Error` erhält.
+   - Bei `overtaken == false` und `Snapshot(Err(failure))` bleibt `cancelled == false` (Prüfung aller `capture_snapshot`-Implementierungen in `host_backend.rs:118`, `host_worker_source.rs:299`, `host_worker_main.rs:384`, `portal_session.rs:454`, `host_admission.rs:207` und `capture_prepared_lifetime.rs:170`: keine liefert ohne `WorkControl::interrupt()` ein `io::ErrorKind::Interrupted`), sodass echte Aufnahmefehler unverändert über `self.completion` als `HostFrame::Error` an den Betrachter gemeldet werden.
+
+3. **Zerstörungsfreiheit — Keine Regression in `host_session.rs` und `PipelineActor::apply`:**
+   - In [`Session::produce_with`](../../../native/crates/engine/src/screen/core/host_session.rs#L330-L370) führt `Some(WorkCompletion::Snapshot(Ok(())))` zu `completed = true` und `next = None`: Es wird kein Fehlerrahmen gesendet (`:336`), bei aktiver Fensterfamilie läuft wie bei jedem regulären Abschluss `family_snapshot(false)` (`:355-365`), und anschließend startet `begin_chained()` bzw. `begin_tick()` (`:366-370`) den nächsten Bildauftrag (einschließlich eines gegebenenfalls bereits in `pending.snapshot` wartenden Folge-Standbilds).
+   - Sowohl in `PipelineActor::poll()` (`host_pipeline_actor.rs:212-215`) als auch in `PipelineActor::finished()` (`host_pipeline_actor_wait.rs:210-212`) folgt auf `settle` unmittelbar `self.apply()`. Alle vom überholenden Ereignis gesetzten `pending`-Einträge (`route_reset`, `source`, `expect`, `mode`, `visible`, `active`, `invalidate`, `rebind`, `keyframe`, `layout_keyframe`) werden unverändert auf `pipeline` angewendet, und `self.blocked = self.stopped` (`:307`) gibt den Akteur wieder frei. Da `snapshot_epoch:121` beim Öffnen des Standbildstroms bereits `self.reset_stream()` ausgeführt hat (`gop.is_none()`, `keyframe_due == true`), beginnt auch nach einem `watch_route()`-Überholer der nächste Video-Tick mit einem frischen Schlüsselbild in einer neuen Gruppe.
+   - Der Zweig `WorkCompletion::Tick(_)` bei `overtaken == true` (`Ok(Produced::Reset)`) und der `JoinError`-Zweig (`:86-93`) sind unverändert.
+
+4. **Aussagekraft und Determinismus des neuen Tests (`bildkette_chain_credit_task_tests.rs:60-202`):**
+   - Der Test prüft `PipelineActor::settle` direkt und ohne Wanduhr-Schlafzeiten (lediglich ein äußeres `tokio::time::timeout(Duration::from_secs(10), ...)` um den Loopback-Verbindungsaufbau) in allen drei relevanten Fällen:
+     1. Überholtes `Snapshot(Err(_))` → `completion.is_none()`, `pending.snapshot == Some(full)`, `job_snapshot == None`.
+     2. Überholtes `Snapshot(Ok(()))` bei leerem `pending.snapshot` → `completion` liefert `Some(WorkCompletion::Snapshot(Ok(())))`, `pending.snapshot == None`, `job_snapshot == None`.
+     3. Überholtes `Snapshot(Ok(()))` bei bereits eingereihtem Folgeauftrag `pending.snapshot = Some(small)` → `completion` liefert `Some(WorkCompletion::Snapshot(Ok(())))`, `pending.snapshot` behält `Some(small)`.
+   - Nach Behebung von `B-04` kompiliert und deckt dieser Test die Fehlerursache deterministisch ab.
+
+### R3-4. Gegenprüfung 2: Präzisierung der `Grid15Ms625`-Prüfaussage in `bildkette_capture_phase_task_tests.rs`
+
+- **Unabhängige Nachrechnung von `simulate(WakeMode::Grid15Ms625, 120)` ([`bildkette_capture_phase_task_tests.rs:30-168`](../../../native/crates/engine/src/screen/os/windows/bildkette_capture_phase_task_tests.rs#L30-L168)) gegen [`dxgi_wait.rs`](../../../native/crates/engine/src/screen/os/windows/dxgi_wait.rs#L103-L178):**
+  - Bei 76 B/s beträgt das Verbraucherintervall `interval = 13 158 µs` (`cost = 450 µs`), während ein einzelnes Weckquant des groben Systemrasters ohne `ProcessTimer` `15 625 µs` (`> interval`) lang ist.
+  - Liegt bereits ein frisches Bild im Slot (`fresh == true`), entnimmt der nächste Verbraucher-Poll dieses Bild planmäßig ohne `notify_all` (`capture_thread.rs:325-330`, in `simulate` abgebildet durch `!fresh` in Zeile `112`), sodass `Step::Sleep` bis zum nächsten `15 625 µs`-Systemtick durchschläft.
+  - Während `wake_slop` in den ersten Zyklen von `0` über `450 µs` und `8 301 µs` bis `>= 13 158 µs` anwächst, überholt das `15 625 µs`-Raster genau zweimal ein `13 158 µs`-Intervall (`2` ausgelassene Zyklen).
+  - Sobald `lead = self.lead().min(interval)` (`dxgi_wait.rs:106, 169`) auf `interval` (`13 158 µs`) sättigt, gilt nach jedem bedienten Takt `start = due - interval = last <= now`: `Schedule::step` gibt kein `Step::Sleep` mehr aus, sondern geht direkt in das ereignisgesteuerte `Step::Acquire` (`AcquireNextFrame`), womit sämtliche verbleibenden Zyklen bis Zyklus `120` ohne Phasenjagd und ohne Doppelabholung exakt einmal bedient werden (`118` von `120` insgesamt).
+  - Mit `ProcessTimer` (M1, `WakeMode::HighRes1Ms` und `WakeMode::PollJitter1Ms`) bleibt das Prüfergebnis unverändert `120 == 120` ab Zyklus 1.
+- **Bewertung:** Die Präzisierung schwächt keine Schutzgarantie (`N-01` Doppelabholungsfreiheit, `F-03` `timeout_ms >= 1`, `guard <= cycles * 8` gegen Schlafjagd) ab, sondern korrigiert eine im ursprünglichen Test zu eng gefasste Erwartung für den isolierten M2-Fall ohne `ProcessTimer` (`118/120` statt `1–4` vor M2) und weist zugleich den eigenständigen Zusatznutzen von M1 (`118/120` → `120/120`) nach.
+
+### R3-5. Kompilierbarkeit, Dateigrößen, Formatierung, Schichtgrenzen und Registerkonsistenz
+
+1. **Kompilierprüfung auf dem Server (`CARGO_INCREMENTAL=0`, `nice -n 15 ionice -c3`, Zielordner `/var/tmp/se-local-check`, `cargo 1.97.0`):**
+
+   | Lauf & Aufruf | Ergebnis |
+   |---|---|
+   | **Lauf A (unveränderter Arbeitsbaum):** `cargo check --workspace --all-targets --keep-going` (Linux) | **Rückgabewert `101`**: genau 1 Fehler (`B-04`: `E0603` privater `MonitorInfo`-Import in `bildkette_chain_credit_task_tests.rs:81`) in `smart_explorer_engine (lib test)`; alle übrigen Crates und Ziele im Workspace fehlerfrei |
+   | **Lauf A (unveränderter Arbeitsbaum):** `cargo check --workspace --all-targets --keep-going --target x86_64-pc-windows-gnu` | **Rückgabewert `101`**: identischer einzelner Fehler (`B-04`) in `smart_explorer_engine (lib test)`; `smart_explorer_engine (lib)` und alle übrigen Crates und Ziele fehlerfrei |
+   | **Lauf A (unveränderter Arbeitsbaum):** `cargo check -p smart_explorer --all-targets` | `Finished`, **Rückgabewert `0`**, `0` Fehler |
+   | **Lauf B (isolierte Kopie `/var/tmp/se-local-review-src` mit Korrektur `B-04`, danach gelöscht):** `cargo check -p smart_explorer_engine --all-targets` (Linux) | `Finished`, **Rückgabewert `0`**, `0` Fehler, `0` Warnungen in den R3-Dateien |
+   | **Lauf B (isolierte Kopie `/var/tmp/se-local-review-src` mit Korrektur `B-04`, danach gelöscht):** `cargo check -p smart_explorer_engine --all-targets --target x86_64-pc-windows-gnu` | `Finished`, **Rückgabewert `0`**, `0` Fehler, `0` Warnungen in den R3-Dateien |
+
+   - **Bereinigung und Plattenplatz:** Keine eigenen Protokolldateien in `/var/tmp/se-local-check/` angelegt; die temporäre Prüfkopie `/var/tmp/se-local-review-src` wurde unmittelbar per `EXIT`-Trap entfernt (`! -e /var/tmp/se-local-review-src` bestätigt). `debug/incremental` und `x86_64-pc-windows-gnu/debug/incremental` stehen wegen `CARGO_INCREMENTAL=0` weiter bei je `4.0K` (`/var/tmp/se-local-check` gesamt `9.0G`, freier Platz auf `/` `74G`).
+
+2. **Dateigrößen (`< 500 Zeilen`, `< 50 KiB`), Formatierung und Schichtgrenzen:**
+   - Alle **50** seit Basis-Commit `4364530c` geänderten bzw. neuen `.rs`-Dateien liegen unter `500 Zeilen` (Maximum: `bildkette_chain_task_tests.rs` mit `498` Zeilen) und unter `50 KiB` (Maximum: `mf_encoder.rs` mit `20 007` Bytes).
+   - Die drei in Runde 3 geänderten `.rs`-Dateien messen:
+     - `host_pipeline_actor_wait.rs`: `245` Zeilen / `9 602` Bytes,
+     - `bildkette_chain_credit_task_tests.rs`: `202` Zeilen / `8 227` Bytes (mit Korrektur `B-04`: `202` Zeilen / `8 225` Bytes),
+     - `bildkette_capture_phase_task_tests.rs`: `362` Zeilen / `12 794` Bytes.
+     Dies stimmt exakt mit den Angaben in `plan.md` `A-10` (`:399`) überein; eine erneute Anpassung von `plan.md` für `B-04` ist nicht erforderlich.
+   - `rustfmt --check --edition 2021` läuft für alle drei geänderten `.rs`-Dateien (sowie in Lauf B für die um `B-04` korrigierte Datei) ohne Abweichung durch.
+   - `host_pipeline_actor_wait.rs` und `bildkette_chain_credit_task_tests.rs` in `screen/core/` sind vollständig frei von Plattformimporten, FFI und `#[cfg(windows/linux/android)]`.
+
+3. **Register- und Plankonsistenz:**
+   - `python3 native/test-register.py` meldet: `test register: 7141 tests, every one in the code and every one registered` (Rückgabewert `0`; Zuwachs von `7140` auf `7141` durch `win_fps_fix_task_overtaken_snapshot_requeues_only_on_error_not_after_finish`).
+   - Beide geänderten bzw. neuen Zeilen in `docs/tests/register.tsv` (`:7132` und `:7142`) halten das 6-Spalten-Schema (`Datei`, `Test`, `behalten`, `K5`, `Schützt`, `crates-task`) ein und geben den geprüften Schutzgegenstand präzise wieder.
+   - `plan.md` führt den Befund aus Remote-Suite-Lauf `47392223559` in Kopfzeile, M2-Prüfergebnis (a), `A-10`, `A-11` (`255-ms-Takt`) und §8.3 widerspruchsfrei nach.
+
+4. **Grenzen dieser Prüfung:**
+   - Gemäß `AGENTS.md` wurde lokal kein `cargo test` ausgeführt; der Laufzeitnachweis der 7141 Tests einschließlich `win_fps_fix_task_overtaken_snapshot_requeues_only_on_error_not_after_finish`, `screen_task_ipc_still_snapshot_roundtrip` und `win_fps_fix_task_capture_schedule_defeats_phase_chase_and_jitter` erfolgt im Bestätigungslauf von `.github/workflows/crates-task.yml`.
+   - Windows wurde lokal gegen `x86_64-pc-windows-gnu` typgeprüft (MSVC baut auf dem Remote-Runner); Android-NDK-Ziele und reale Zwei-Rechner-Windows-Hardware wurden lokal nicht geprüft (kein Release-Blocker nach `AGENTS.md`).
+
+### R3-6. Reihenfolge bis zum Release
+
+1. `B-04` in [`bildkette_chain_credit_task_tests.rs:79-81`](../../../native/crates/engine/src/screen/core/bildkette_chain_credit_task_tests.rs#L79-L81) exakt wie in R3-2 angegeben beheben.
+2. Nachbesserungs-Commit erstellen und auf `main` pushen.
+3. Genau ein bestätigender Lauf von `.github/workflows/crates-task.yml` auf Remote-CI (Mindest-Timeout 30 Minuten).
+4. Nach grünem Suite-Lauf genau ein Dispatch von `.github/workflows/release.yml` mit der vollständigen `main`-SHA bis zur geprüften Veröffentlichung aller 28 Release-Assets.
 
 ---
 

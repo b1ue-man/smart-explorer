@@ -144,8 +144,18 @@ fn simulate(mode: WakeMode, cycles: usize) -> usize {
 #[test]
 fn win_fps_fix_task_capture_schedule_defeats_phase_chase_and_jitter() {
     let cycles = 120;
+    // Without `ProcessTimer` (15.625 ms system grid > 13.158 ms frame interval), M2 eliminates
+    // phase chase and double acquires (`118` of `120` cycles while `wake_slop` saturates to
+    // `interval`), whereas M1 (`ProcessTimer` 1 ms grid) achieves `120/120` from cycle 1.
+    let grid_acquires = simulate(WakeMode::Grid15Ms625, cycles);
+    assert!(
+        (cycles - 4..=cycles).contains(&grid_acquires),
+        "15.625 ms grid: expected phase-chase-free rate in {}..={cycles}, got {grid_acquires}",
+        cycles - 4
+    );
+    assert_eq!(grid_acquires, 118);
+
     for (label, mode) in [
-        ("15.625 ms grid", WakeMode::Grid15Ms625),
         ("1 ms high-res + wake slop", WakeMode::HighRes1Ms),
         ("+-1 ms consumer poll jitter", WakeMode::PollJitter1Ms),
     ] {
