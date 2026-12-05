@@ -90,7 +90,7 @@ impl Totals {
 pub(super) struct Shared<'a> {
     pub(super) query: &'a ContentQuery,
     pub(super) access: &'a FsAccess,
-    cancel: &'a AtomicBool,
+    pub(super) cancel: &'a AtomicBool,
     /// Every walker stops: at `max_hits`, when the stream ended or a portion
     /// could not be sent.
     pub(super) halt: AtomicBool,
@@ -144,13 +144,13 @@ impl Shared<'_> {
         self.limited() && !self.cancel.load(Ordering::Relaxed)
     }
 
-    /// Takes up to `wanted` hit lines from the budget of `max_hits`; the one
-    /// that exhausts it sets the limit.
-    fn reserve(&self, wanted: u64) -> u64 {
+    /// Takes up to `wanted` hit lines from the budget of `max_hits`; answers
+    /// `(granted, reached)` where `reached` marks the reservation at the limit.
+    fn reserve(&self, wanted: u64) -> (u64, bool) {
         let max = self.query.max_hits;
         if max == 0 {
             self.totals.hits.fetch_add(wanted, Ordering::Relaxed);
-            return wanted;
+            return (wanted, false);
         }
         let mut granted = 0;
         let mut reached = false;
@@ -166,7 +166,7 @@ impl Shared<'_> {
             self.limited.store(true, Ordering::Relaxed);
             self.halt.store(true, Ordering::Relaxed);
         }
-        granted
+        (granted, reached)
     }
 }
 
@@ -237,14 +237,14 @@ impl<'s, 'a> Sink<'s, 'a> {
                     return;
                 }
                 let wanted = lines.iter().filter(|line| !line.context).count() as u64;
-                let granted = self.shared.reserve(wanted);
-                if granted < wanted {
-                    if granted == 0 {
-                        return;
-                    }
-                    lines.truncate(cut(&lines, granted));
-                    last = true;
+                let (granted, reached) = self.shared.reserve(wanted);
+                if granted == 0 && wanted > 0 {
+                    return;
                 }
+                if granted < wanted {
+                    lines.truncate(cut(&lines, granted));
+                }
+                last |= reached;
                 if last {
                     self.shared.matched.fetch_add(1, Ordering::Relaxed);
                 }

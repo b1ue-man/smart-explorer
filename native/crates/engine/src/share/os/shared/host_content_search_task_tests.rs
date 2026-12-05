@@ -144,6 +144,76 @@ fn content_search_task_host_limit_holds_over_the_whole_search() {
     assert!(events
         .iter()
         .any(|event| matches!(event, FsContentEvent::Hits { last: true, .. })));
+
+    // Multi-subfolder parallel contention: when `max_hits` is reached on one
+    // worker, no sibling thread in `ordered_walk` may abort the walk before
+    // every worker flushed its already-reserved `Hits` events.
+    let many_dir = tempfile::tempdir().unwrap();
+    let many_root = many_dir.path().canonicalize().unwrap().join("Many");
+    std::fs::create_dir_all(&many_root).unwrap();
+    for folder_idx in 0..16u32 {
+        let sub = many_root.join(format!("d{folder_idx:02}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for file_idx in 0..3u32 {
+            std::fs::write(
+                sub.join(format!("f{file_idx}.txt")),
+                b"needle one\nplain\nneedle two\n",
+            )
+            .unwrap();
+        }
+    }
+    std::fs::write(many_root.join("top.txt"), NEEDLE).unwrap();
+    let many_access = FsAccess::dynamic(ShareExportConfig {
+        roots: vec![SharedRoot::new("Many", text(&many_root)).with_access(ExportAccess::ReadOnly)],
+        ..Default::default()
+    });
+    for round in 0..24usize {
+        let limit = [1u64, 2, 5, 13][round % 4];
+        let mut q = ContentQuery::text("needle");
+        q.max_hits = limit;
+        let (events, summary) = search(&many_access, "/Many", &q);
+        let file_hits = hits(&events);
+        assert_eq!(
+            file_hits.values().sum::<u64>(),
+            limit,
+            "round {round} (limit {limit}): {events:?}"
+        );
+        assert_eq!(summary.hits, limit, "round {round}");
+        assert!(summary.limited, "round {round}");
+        assert_eq!(
+            summary.files_matched,
+            file_hits.len() as u64,
+            "round {round}: {events:?}"
+        );
+        let mut closed = BTreeMap::new();
+        for event in &events {
+            if let FsContentEvent::Hits { rel, last, .. } = event {
+                closed.insert(rel.clone(), *last);
+            }
+        }
+        assert!(
+            closed.values().all(|last| *last),
+            "round {round}: every matched file must close with last=true: {events:?}"
+        );
+    }
+
+    // Exact chunk boundary (`FLUSH_LINES = 128`): exhausting `max_hits = 128`
+    // on a non-final 128-line chunk still marks `last = true` and counts the file.
+    let big_body = "needle\n".repeat(140);
+    std::fs::write(many_root.join("aaa_big.txt"), big_body.as_bytes()).unwrap();
+    let mut chunk_query = ContentQuery::text("needle");
+    chunk_query.max_hits = 128;
+    chunk_query.subfolders = false;
+    chunk_query.filters = "aaa_big.txt".into();
+    let (events, summary) = search(&many_access, "/Many", &chunk_query);
+    assert_eq!(hits(&events).values().sum::<u64>(), 128, "{events:?}");
+    assert_eq!(summary.hits, 128);
+    assert_eq!(summary.files_matched, 1);
+    assert!(summary.limited);
+    assert!(matches!(
+        events.last(),
+        Some(FsContentEvent::Hits { last: true, .. })
+    ));
 }
 
 #[test]

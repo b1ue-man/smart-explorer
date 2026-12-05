@@ -64,10 +64,10 @@ pub(super) fn search(
     ignores: IgnoreChain,
 ) -> io::Result<()> {
     let excluded = crate::share::storage_roots::excluded();
-    let result = crate::agent_proto::ordered_walk(
+    crate::agent_proto::ordered_walk(
         vec![Job::Folder(root, physical, rel.to_string(), level, ignores)],
         crate::agent_proto::walk_threads(),
-        &shared.halt,
+        shared.cancel,
         || Reader {
             sink: Sink::new(shared),
             tools: compiled(shared.query),
@@ -83,15 +83,14 @@ pub(super) fn search(
             Job::Files(directory, items) => {
                 for item in items {
                     file(&directory, item, reader)?;
+                    if reader.sink.shared().limited() {
+                        break;
+                    }
                 }
                 Ok(())
             }
         },
-    );
-    match result {
-        Err(_) if shared.ended_at_limit() => Ok(()),
-        other => other,
-    }
+    )
 }
 
 fn tools<'r>(
@@ -209,10 +208,11 @@ fn folder(
             portion_bytes = 0;
         }
     }
-    if !portion.is_empty() {
+    if !portion.is_empty() && !shared.stopped() {
         local.push(Job::Files(directory, portion));
     }
-    Ok(())
+    shared.check()?;
+    reader.sink.failure()
 }
 
 /// Searches one listed file, opened as a regular file relative to its held
