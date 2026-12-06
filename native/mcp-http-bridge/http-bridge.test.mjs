@@ -840,8 +840,13 @@ test('HTTP security controls, status codes, JSON-RPC id=0 / batch and env config
         },
         (res) => {
           stopWriting = true;
-          res.resume();
-          finishOk(res.statusCode);
+          const resChunks = [];
+          res.on('data', (d) => resChunks.push(d));
+          res.on('end', () => {
+            const text = Buffer.concat(resChunks).toString('utf8');
+            req.destroy();
+            finishOk({ status: res.statusCode, text });
+          });
         },
       );
       req.on('error', (err) => {
@@ -869,7 +874,8 @@ test('HTTP security controls, status codes, JSON-RPC id=0 / batch and env config
       };
       pump();
     });
-    assert.equal(status413, 413);
+    assert.equal(status413.status, 413);
+    assert.equal(JSON.parse(status413.text).error, 'Payload Too Large');
 
     // Env config defaults & overrides
     const defaults = loadConfigFromEnv({});

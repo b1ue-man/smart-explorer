@@ -13,6 +13,9 @@ import {
 import { isValidJsonRpcId } from './stdio-child.mjs';
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const PAYLOAD_TOO_LARGE_BODY = Buffer.from(JSON.stringify({ error: 'Payload Too Large' }), 'utf8');
+const MAX_OVERFLOW_DRAIN_BYTES = 2 * 1024 * 1024;
+const OVERFLOW_DRAIN_TIMEOUT_MS = 250;
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 function parsePositiveInt(raw, fallback, min, max = Number.MAX_SAFE_INTEGER) {
@@ -61,6 +64,54 @@ function createAuthChecker(expectedToken) {
   };
 }
 
+function sendPayloadTooLarge(req, res) {
+  res.writeHead(413, {
+    'Content-Type': 'application/json',
+    'Content-Length': String(PAYLOAD_TOO_LARGE_BODY.length),
+    Connection: 'close',
+  });
+  if (req.complete || req.readableEnded) {
+    res.end(PAYLOAD_TOO_LARGE_BODY);
+    return;
+  }
+  // Flush the complete 413 response before ending so Node's resOnFinish does not
+  // synchronously destroy the socket while unread request bytes remain (which
+  // triggers TCP RST / ECONNRESET on Windows before the client reads 413).
+  res.write(PAYLOAD_TOO_LARGE_BODY);
+  let drained = 0;
+  let finished = false;
+  const finish = (forceDestroy) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    req.removeListener('data', onDrain);
+    req.removeListener('end', onEnd);
+    req.removeListener('error', onClose);
+    res.removeListener('close', onClose);
+    if (!res.writableEnded) {
+      res.end();
+    }
+    if (forceDestroy) {
+      req.destroy();
+    }
+  };
+  const onDrain = (chunk) => {
+    drained += chunk.length;
+    if (drained > MAX_OVERFLOW_DRAIN_BYTES) {
+      finish(true);
+    }
+  };
+  const onEnd = () => finish(false);
+  const onClose = () => finish(false);
+  const timer = setTimeout(() => finish(true), OVERFLOW_DRAIN_TIMEOUT_MS);
+  timer.unref?.();
+  req.on('data', onDrain);
+  req.once('end', onEnd);
+  req.once('error', onClose);
+  res.once('close', onClose);
+  req.resume();
+}
+
 function readBoundedBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -80,6 +131,7 @@ function readBoundedBody(req, maxBytes) {
     const onData = (chunk) => {
       totalBytes += chunk.length;
       if (totalBytes > maxBytes) {
+        chunks.length = 0;
         req.pause();
         const err = new Error('Payload Too Large');
         err.code = 'PAYLOAD_TOO_LARGE';
@@ -190,13 +242,7 @@ export function createBridgeServer(options = {}) {
     if (contentLengthHeader !== undefined) {
       const declaredBytes = Number.parseInt(String(contentLengthHeader), 10);
       if (Number.isFinite(declaredBytes) && declaredBytes > MAX_BODY_BYTES) {
-        req.pause();
-        res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
-        res.end(JSON.stringify({ error: 'Payload Too Large' }), () => {
-          res.socket?.end();
-          const closeTimer = setTimeout(() => req.destroy(), 250);
-          closeTimer.unref?.();
-        });
+        sendPayloadTooLarge(req, res);
         return;
       }
     }
@@ -206,12 +252,7 @@ export function createBridgeServer(options = {}) {
       rawBody = await readBoundedBody(req, MAX_BODY_BYTES);
     } catch (err) {
       if (err && err.code === 'PAYLOAD_TOO_LARGE') {
-        res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
-        res.end(JSON.stringify({ error: 'Payload Too Large' }), () => {
-          res.socket?.end();
-          const closeTimer = setTimeout(() => req.destroy(), 250);
-          closeTimer.unref?.();
-        });
+        sendPayloadTooLarge(req, res);
         return;
       }
       res.writeHead(400, { 'Content-Type': 'application/json' });

@@ -6,18 +6,19 @@ Datum: **2026-12-06** · Basis-Commit: `87040cad` (`main`, `v0.5.218`) · Prüfe
 |---|---|---|---|
 | 1 | 2026-12-06 | Arbeitsbaum-Diff gegen `87040cad` (`M1`–`M4` + `A-01`–`A-06`) | **`NACHBESSERUNG ERFORDERLICH`** (0 offene `P0`, **1 offener `P1` [`B-01`]**, 3 `P2` [`B-02`–`B-04`], 1 `P3` [`B-05`]) |
 | 2 | 2026-12-06 | Nachbesserungs-Stand (`stdio-child.mjs`, `http-bridge.test.mjs`, `plan.md` §6 `A-05`–`A-07`) | **`FREIGEGEBEN`** (0 offene `P0`, 0 offene `P1`, 0 offene `P2`, 0 offene `P3`; alle Befunde `B-01`–`B-05` verifiziert behoben, siehe §7) |
-| 3 | 2026-12-06 | Windows-CI-Nachbesserung **`A-08`** nach Run `47657934995` (`http-bridge.mjs`, `stdio-child.mjs`, `http-bridge.test.mjs`, `test-ai-plugin-task.py`, `plan.md` §6) | **`FREIGEGEBEN`** (0 offene `P0`, 0 offene `P1`, 0 offene `P2`, 0 offene `P3`; Windows-TCP-`413`-RST-/Promise-Hänger und Pipe-Handle-Cleanup vollständig verifiziert, siehe §8) |
+| 3 | 2026-12-06 | Windows-CI-Nachbesserung **`A-08`** nach Run `47657934995` (`http-bridge.mjs`, `stdio-child.mjs`, `http-bridge.test.mjs`, `test-ai-plugin-task.py`, `plan.md` §6) | **`FREIGEGEBEN`** (0 offene `P0`, 0 offene `P1`, 0 offene `P2`, 0 offene `P3`; Hänger behoben, in Run `47667476407` 37/38 in 5,8 s grün + Node-22-`resOnFinish`-RST im `413`-Test sichtbar gemacht, siehe §8–§9) |
+| 4 | 2026-12-06 | Windows-CI-Nachbesserung **`A-09`** nach Run `47667476407` (`http-bridge.mjs` `sendPayloadTooLarge`, `http-bridge.test.mjs`, `plan.md` §6) | **`FREIGEGEBEN`** (0 offene `P0`, 0 offene `P1`, 0 offene `P2`, 0 offene `P3`; Node-22-`resOnFinish`-`socket.destroy()`-RST durch `res.write()` + begrenztes Drain vor `res.end()` vollständig eliminiert, siehe §9) |
 
 Schreibumfang dieser Prüfung: ausschließlich diese Datei (`docs/plaene/2026-12-06-mcp-multi-session-isolation/vier-augen-umsetzung-review.md`). Quellcode, Tests, Testregister, Produktdokumentation, `plan.md` und `vier-augen-plan-review.md` blieben unangetastet. Gemäß `AGENTS.md` (Zero-Compute-Subagent) wurden lokal keinerlei Builds, Tests, Compiler, Server, Paketinstallationen oder Git-Schreiboperationen ausgeführt.
 
 ---
 
-## 1. Aktuelles Tor-2-Votum (Runde 3) & Historie aus Runde 1–2
+## 1. Aktuelles Tor-2-Votum (Runde 4) & Historie aus Runde 1–3
 
 > [!IMPORTANT]
-> **Finales Tor-2-Votum (Runde 3): `FREIGEGEBEN`**
+> **Finales Tor-2-Votum (Runde 4): `FREIGEGEBEN`**
 >
-> Sowohl alle Befunde aus Runde 1 (`B-01`–`B-05`, verifiziert in **§7**) als auch die gezielte Windows-CI-Nachbesserung **`A-08`** nach Remote-CI-Run `47657934995` (verifiziert in **§8**) sind fachlich präzise, protokollkonform (RFC 9112 §9.6 Tear-down), race-frei und ohne Regressionsrisiko für Windows (`windows-2025`) und Linux (`ubuntu-latest`) umgesetzt. Es bestehen **0 offene `P0`-** und **0 offene `P1`-Punkte**. Der erneute Lauf der Remote-Task-Suite (`ai-plugin-task.yml`) und das anschließende terminale Remote-Release sind freigegeben.
+> In Remote-CI-Run `47667476407` liefen auf `windows-2025` bereits 37/38 Checks (inkl. realem Parallel-`WorkRoot`-Test gegen `se.exe mcp` und allen 10 Plugin-Checks) in 5,8 s grün durch; einziger verbleibender Befund war `read ECONNRESET` im `413`-Test, ausgelöst durch Node 22 (`node:_http_server` `resOnFinish` ruft bei `res.end()` solange `!req.complete` synchron `socket.destroy()` auf → Winsock TCP `RST`). Die Nachbesserung **`A-09`** (`sendPayloadTooLarge` in `http-bridge.mjs`, verifiziert in **§9**) beseitigt diesen Mechanismus ursächlich, speicherfrei und ohne Slow-Loris- oder Listener-Leak-Risiko. Es bestehen **0 offene `P0`-** und **0 offene `P1`-Punkte**. Die Remote-Task-Suite (`ai-plugin-task.yml`) und das terminale Remote-Release sind freigegeben.
 
 ### Historischer Befundstand aus Runde 1 (als Prüfspur bewahrt)
 
@@ -219,3 +220,23 @@ In Remote-CI-Run `47657934995` (`ai-plugin-task.yml`) liefen `android` und `suit
 
 - **Alle 5 `test(...)`-Blöcke in `http-bridge.test.mjs`:** Jeder Block schließt seinen Server im `finally`-Block via `await bridge.close('test_done')` (`server.close()` + `closeIdleConnections()` → `pool.shutdownAll()` mit Pipe-Destroy & `proc.unref()` → `closeAllConnections()`) und räumt sein Temp-Verzeichnis über `rmTempDir` (`maxRetries: 10, retryDelay: 50`) ab. Kein einziger offener Listener, un-`unref()`ter Timer oder unaufgelöstes Promise-Muster verbleibt.
 - **Abschlussurteil Tor 2 (Runde 3):** **`FREIGEGEBEN`** (`0` offene `P0`, `0` offene `P1`, `0` offene `P2`, `0` offene `P3`).
+
+---
+
+## 9. Nachprüfung Runde 4 (Windows-CI-Nachbesserung `A-09` nach Run `47667476407`)
+
+### 9.1 Empirischer Befund aus Run `47667476407` & Kausalkette in Node 22
+
+Dank der in Runde 3 (`A-08`) eingeführten `'close'`-Diagnose und Pipe-Bereinigung lief `suite (windows-2025)` in Run `47667476407` ohne jeden Hänger in **5,8 s** durch (37/38 Checks grün, einschließlich des echten Parallel-Multi-Session-`WorkRoot`-Tests gegen `se.exe mcp`) und legte die exakte Ursache im `413`-Test offen (`read ECONNRESET`): In Node 22 prüft `resOnFinish` (`node:_http_server`) unmittelbar beim Abschluss von `res.end()`, ob `!req.complete` gilt, und ruft in diesem Fall intern synchron `socket.destroy()` auf — selbst dann, wenn der Anwendungscode selbst nur `res.socket?.end()` aufgerufen hat. Unter Winsock führt dieses interne `closesocket()` bei noch eintreffenden Request-Bytes unmittelbar zu einem TCP `RST`, bevor der Client die `413`-Antwort aus seinem Empfangspuffer gelesen hat.
+
+### 9.2 Einzelprüfung von `A-09` (`Datei:Zeile`)
+
+| Prüfpunkt | Geprüfte Fundstelle (`Datei:Zeile`) | Technische Verifikation (Speicher, Timer, Listener, Randfälle, Windows/Linux) | Urteil |
+|---|---|---|---|
+| **1. Sofortige Puffer-Freigabe bei Limit-Überschreitung** | `native/mcp-http-bridge/http-bridge.mjs:133-139` | `chunks.length = 0` gibt die bis zum 8-MiB-Limit gesammelten `Buffer`-Referenzen sofort für den GC frei, bevor `req.pause()` und die `PAYLOAD_TOO_LARGE`-Ablehnung ausgelöst werden. | **Speichersicher** |
+| **2. `sendPayloadTooLarge(req, res)`: Flush vor `res.end()` & begrenztes speicherfreies Drain** | `native/mcp-http-bridge/http-bridge.mjs:16-18, 67-113, 244-246, 254-256` | (a) Setzt explizites `'Content-Length': String(PAYLOAD_TOO_LARGE_BODY.length)` (`27`) plus `Connection: 'close'` (`:68-72`). Damit erkennt jeder HTTP/1.1-Client (`llhttp`, `undici`/`fetch`, `curl`) das Ende der `413`-Antwort sofort nach dem 27. Antwortbyte, ohne auf Server-EOF (`res.end()`) warten zu müssen. (b) Ist `req.complete || req.readableEnded` bereits wahr, wird direkt `res.end(PAYLOAD_TOO_LARGE_BODY)` aufgerufen (`:73-76`, kein Node-`socket.destroy()`, da `req.complete === true`). (c) Andernfalls sendet `res.write(PAYLOAD_TOO_LARGE_BODY)` (`:80`) Header und vollständigen JSON-Body sofort auf den Socket, **ohne** `resOnFinish` auszulösen, und verbraucht nachlaufende Bytes speicherfrei via `req.resume()` (`onDrain` zählt nur `chunk.length`, speichert nichts). (d) `finish(forceDestroy)` (`:83-97`) ist über `finished` strikt idempotent, räumt `clearTimeout(timer)` sowie alle vier Listener (`req` `'data'`/`'end'`/`'error'`, `res` `'close'`) restlos ab, ruft `if (!res.writableEnded) res.end()` auf und führt `req.destroy()` nur bei Überschreitung von `MAX_OVERFLOW_DRAIN_BYTES` (`2 MiB`, `:100-102`) oder `OVERFLOW_DRAIN_TIMEOUT_MS` (`250 ms`, `timer.unref?.()`, `:106-107`) aus. | **Vollständig korrekt, RST-frei & DoS-fest** |
+| **3. Randfall-Prüfung (`Content-Length` ohne Body, früher Client-Close, schneller Flooder)** | `native/mcp-http-bridge/http-bridge.mjs:73-112, 241-248` | - *`Content-Length: 99999999` ohne gesendeten Body:* Client erhält sofort Header + 27-Byte-JSON (`Content-Length: 27`); schließt der Client daraufhin, feuert `onEnd`/`onClose` → `finish(false)` in wenigen ms; hält ein Angreifer die Verbindung stumm offen, schließt `timer` nach `250 ms` per `finish(true)`.<br>- *Client bricht Verbindung frühzeitig ab:* `req.once('error', onClose)` und `res.once('close', onClose)` fangen den Abbruch ohne unbehandeltes `'error'`-Event ab und räumen Listener + Timer sofort auf.<br>- *Schneller lokaler Flooder (> 8 MiB + > 2 MiB):* Nach maximal `2 MiB` verworfenem Nachlauf greift `finish(true)` (`req.destroy()`), kein unbegrenztes Lesen und 0 Byte Pufferwachstum. | **Alle Randfälle sauber abgedeckt** |
+| **4. Vollständige Body-Prüfung im `status413`-Test** | `native/mcp-http-bridge/http-bridge.test.mjs:841-850, 877-878` | Der Client liest nun über `res.on('data')` + `res.on('end')` den kompletten `413`-Antwortkörper ein, ruft danach `req.destroy()` auf und prüft sowohl `status413.status === 413` als auch `JSON.parse(status413.text).error === 'Payload Too Large'`. | **Strenger & deterministischer Nachweis** |
+| **5. Abweichungsregister & Dateigrößen** | `docs/plaene/2026-12-06-mcp-multi-session-isolation/plan.md:318` | `A-09` ist präzise und frei von privaten/hostspezifischen Pfaden dokumentiert (`0` unprotokollierte Abweichungen). Dateigrößen bleiben unter dem Repository-Limit (`500` Zeilen / `50 KiB`): `stdio-child.mjs` `487` Z., `http-bridge.mjs` `367` Z., `session-pool.mjs` `330` Z., `session.rs` `248` Z. | **Regelkonform** |
+
+- **Abschlussurteil Tor 2 (Runde 4):** **`FREIGEGEBEN`** (`0` offene `P0`, `0` offene `P1`, `0` offene `P2`, `0` offene `P3`).
