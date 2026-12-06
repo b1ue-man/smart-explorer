@@ -8,8 +8,94 @@ REPO="${SMART_EXPLORER_REPO:-b1ue-man/smart-explorer}"
 REF="${SMART_EXPLORER_REF:-main}"
 RELEASE_TAG="${SMART_EXPLORER_RELEASE_TAG:-latest}"
 REQUIRE_RELEASE_ASSETS="${SMART_EXPLORER_REQUIRE_RELEASE_ASSETS:-0}"
-INSTALL_DIR="${SMART_EXPLORER_INSTALL_DIR:-$HOME/.local/opt/smart-explorer}"
-BIN_DIR="${SMART_EXPLORER_BIN_DIR:-$HOME/.local/bin}"
+
+is_world_traversable() {
+  wt_cur="$1"
+  while [ -n "$wt_cur" ]; do
+    if [ -e "$wt_cur" ]; then
+      wt_mode="$(stat -c '%a' "$wt_cur" 2>/dev/null || printf '')"
+      case "$wt_mode" in
+        ''|*[!0-7]*) return 1 ;;
+      esac
+      if [ $(( (0$wt_mode & 001) )) -eq 0 ]; then
+        return 1
+      fi
+    fi
+    if [ "$wt_cur" = "/" ]; then
+      return 0
+    fi
+    wt_next="$(dirname -- "$wt_cur")"
+    if [ "$wt_next" = "$wt_cur" ]; then
+      return 0
+    fi
+    wt_cur="$wt_next"
+  done
+  return 0
+}
+
+is_clean_root_parent() {
+  cr_cur="$1"
+  [ -d "$cr_cur" ] || return 1
+  while [ -n "$cr_cur" ]; do
+    [ ! -L "$cr_cur" ] || return 1
+    cr_uid="$(stat -c '%u' "$cr_cur" 2>/dev/null || printf '')"
+    [ "$cr_uid" = 0 ] || return 1
+    cr_mode="$(stat -c '%a' "$cr_cur" 2>/dev/null || printf '')"
+    case "$cr_mode" in
+      ''|*[!0-7]*) return 1 ;;
+    esac
+    if [ $(( (0$cr_mode & 022) )) -ne 0 ] || [ $(( (0$cr_mode & 001) )) -eq 0 ]; then
+      return 1
+    fi
+    if [ "$cr_cur" = "/" ]; then
+      return 0
+    fi
+    cr_next="$(dirname -- "$cr_cur")"
+    if [ "$cr_next" = "$cr_cur" ]; then
+      return 0
+    fi
+    cr_cur="$cr_next"
+  done
+  return 0
+}
+
+pick_root_install_dir() {
+  for pr_parent in /usr/libexec /opt /usr/local/lib; do
+    if is_clean_root_parent "$pr_parent"; then
+      pr_target="$pr_parent/smart-explorer"
+      if [ ! -e "$pr_target" ] && [ ! -L "$pr_target" ]; then
+        printf '%s\n' "$pr_target"
+        return 0
+      fi
+      if is_clean_root_parent "$pr_target"; then
+        printf '%s\n' "$pr_target"
+        return 0
+      fi
+    fi
+  done
+  printf '%s\n' "/usr/libexec/smart-explorer"
+}
+
+IS_ROOT=0
+if [ "$(id -u 2>/dev/null || printf 1)" = 0 ]; then
+  IS_ROOT=1
+fi
+ROOT_SYSTEM_DEFAULT=0
+if [ -n "${SMART_EXPLORER_INSTALL_DIR:-}" ]; then
+  INSTALL_DIR="$SMART_EXPLORER_INSTALL_DIR"
+elif [ "$IS_ROOT" = 1 ] && { [ "${HOME:-}" = "/root" ] || ! is_world_traversable "${HOME:-/root}"; }; then
+  INSTALL_DIR="$(pick_root_install_dir)"
+  ROOT_SYSTEM_DEFAULT=1
+else
+  INSTALL_DIR="$HOME/.local/opt/smart-explorer"
+fi
+if [ -n "${SMART_EXPLORER_BIN_DIR:-}" ]; then
+  BIN_DIR="$SMART_EXPLORER_BIN_DIR"
+elif [ "$ROOT_SYSTEM_DEFAULT" = 1 ] && [ -d /usr/local/bin ]; then
+  BIN_DIR="/usr/local/bin"
+else
+  BIN_DIR="$HOME/.local/bin"
+fi
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 APP_DIR="$DATA_HOME/applications"
 ICON_DIR="$DATA_HOME/icons/hicolor/256x256/apps"
@@ -81,6 +167,11 @@ fi
 if [ "$WITH_DESKTOP" = 1 ] && [ "$NO_GUI_START" = 1 ]; then
   echo "smart-explorer install: --with-desktop cannot enable/start the desktop with --no-gui-start" >&2
   exit 2
+fi
+if [ "$IS_ROOT" = 1 ] && [ "$CLI_ONLY" != 1 ] && ! is_world_traversable "$INSTALL_DIR"; then
+  printf '%s\n' "WARNING: $INSTALL_DIR lies beneath a directory that non-root users cannot traverse (for example 0700 /root)." >&2
+  printf '%s\n' "WARNING: When root streams the active seat0 desktop session, Smart Explorer drops privileges to that session's user and cannot execute $APP_BIN there." >&2
+  printf '%s\n' "WARNING: Install into a root-owned 0755 system directory such as /usr/libexec/smart-explorer (SMART_EXPLORER_INSTALL_DIR=/usr/libexec/smart-explorer)." >&2
 fi
 
 cleanup() {
