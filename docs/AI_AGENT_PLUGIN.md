@@ -237,11 +237,15 @@ bisher je Aufruf geöffnet.
 - Während des Wartens gehen bei vorhandenem `progressToken` alle 10 s Fortschrittsmeldungen
   hinaus (Claude Code setzt damit seine 30-min-Leerlauffrist zurück).
 - Ausgaben werden vollständig in Dateien der Sitzung geschrieben
-  (`<App-Daten>/smart_explorer/mcp/sessions/<pid>-<zeit>/`); es gibt wie bei `se exec` keine
+  (`<App-Daten>/smart_explorer/mcp/sessions/<pid>-<zeit>-<nr>/`); es gibt wie bei `se exec` keine
   Standardgrenze für Laufzeit oder Ausgabe. Die Dateien enthalten nur Chiffrat: jeder angehängte
   Block ist ein AES-256-GCM-Datensatz unter einem Schlüssel, der nur im Speicher dieses Jobs liegt
-  (`native/src/cli/mcp/spool.rs`). So bleibt auch die Ausgabe von `se cat vault://…` aus einem
-  entsperrten Tresor nie im Klartext auf der Platte (Ort K49 der Klartextgrenze). Beim Sitzungsende werden laufende Jobs abgebrochen
+  (`native/crates/cli/src/cli/mcp/spool.rs`). So bleibt auch die Ausgabe von `se cat vault://…` aus einem
+  entsperrten Tresor nie im Klartext auf der Platte (Ort K49 der Klartextgrenze). Parallele Starts
+  mehrerer `se mcp`-Instanzen synchronisieren das Anlegen, das Sperren von `session.lock` und das
+  Aufräumen verwaister Ordner über die Geschwister-Sperrdatei `<App-Daten>/smart_explorer/mcp/sessions.lock`
+  neben `sessions/`, damit `sessions/` nach dem Ende aller Sitzungen vollständig leer bleibt
+  (`native/crates/cli/src/cli/mcp/session.rs`). Beim Sitzungsende werden laufende Jobs abgebrochen
   und der Ordner gelöscht; Ordner abgestürzter Sitzungen (Sperrdatei frei) entfernt der nächste
   Start.
 - Jede Antwort enthält standardmäßig höchstens 20 000 Byte Nutzinhalt (`max_bytes` hebt das an),
@@ -674,6 +678,42 @@ einer Meldung und erhält den Deinstallationseintrag für die Wiederholung.
 Fremde Dateien und Benutzerprofile bleiben erhalten. Ein begonnenes Entfernen
 sperrt neue Starts aus der betroffenen MCP-Installation und wird nach einem
 Teilfehler gegen dieselben ursprünglichen Dateihashes fortgesetzt.
+
+## HTTP-Bridge für parallele MCP-Sessions
+
+Für HTTP-basierte MCP-Clients und Multi-Agent-Gateways stellt das Repository unter
+`native/mcp-http-bridge/` eine abhängigkeitsfreie Node.js-Bridge (`>= 20`, ESM) bereit
+(`http-bridge.mjs`, `session-pool.mjs`, `stdio-child.mjs`, Tests in `http-bridge.test.mjs`).
+
+- **Prozess-pro-Session-Isolation:** Jede logische HTTP-Session erhält einen eigenen `se mcp`-Kindprozess
+  im verwalteten Pool. Dadurch bleiben `WorkRoot` (`root`), offene Tab-/Login-Verbindungen (`TabCache`),
+  Jobs/Spools, persistente Shells (`ShellRegistry`), Masken-Platzhalter (`MaskLayer`),
+  Masken-Integritätssperre, Client-Seitenbudget (`clientInfo`) und Login-Viewer vollständig voneinander
+  getrennt. Parallele Erstaufrufe derselben Session teilen sich genau einen Start (`initPromise`).
+- **Session-Auflösung (Präzedenz):** `X-CH-Agent-Session-Id` > `Mcp-Session-Id` (sendet ein Client die
+  Kennung der Fallback-Session zurück, bleibt er auf `__default__`) > `X-Hub-Gateway-Session` >
+  frisch vergebene `Mcp-Session-Id` (UUID) bei `initialize` ohne Session-Header > Fallback-Session
+  `__default__`. Ungültige, leerzeichenhaltige oder widersprüchliche kommagetrennte Session-Header
+  lehnt die Bridge vor jeder Pool-Änderung mit HTTP `400` (JSON-RPC `-32600`) ab.
+- **Pool-Grenzen & Lebenszyklus:** `MCP_MAX_SESSIONS` (Standard `16`, geklemmt `1..64`),
+  `MCP_SESSION_IDLE_MS` (Standard `1800000` ms = 30 min), `MCP_REAPER_INTERVAL_MS` (Standard `60000` ms),
+  `MCP_REQUEST_TIMEOUT_MS` (Standard `180000` ms), `MCP_SHUTDOWN_GRACE_MS` (Standard `15000` ms),
+  `MCP_PREWARM_DEFAULT` (Standard `true`; nimmt `__default__` vom Leerlauf-Reaping aus). Ist der Pool
+  voll, verdrängt die Bridge nur die älteste **inaktive** Session (LRU); laufen auf allen Plätzen gerade
+  Aufträge, antwortet sie mit HTTP `503` (`Retry-After: 2`, JSON-RPC `-32000`) ohne laufende Aufträge
+  abzubrechen. `DELETE /mcp` beendet die adressierte explizite Session sofort (`204`). Beim Beenden eines
+  Kindprozesses schließt die Bridge zuerst `stdin` (regulärer `se mcp`-Shutdown inkl. `session.close`),
+  wartet bis `MCP_SHUTDOWN_GRACE_MS` und eskaliert erst danach auf `SIGTERM` und `SIGKILL`.
+  `notifications/cancelled` übersetzt `params.requestId` auf die interne Anfrage-ID des Kindprozesses.
+- **Sicherheit & Endpunkte:** `MCP_LISTEN_HOST` (Standard `127.0.0.1`), `MCP_LISTEN_PORT`
+  (Standard `19879`), `SMART_EXPLORER_BIN` (Standard `se`), `SMART_EXPLORER_MCP_TOKEN_FILE`
+  (Standard `mcp.token` neben `http-bridge.mjs`). Auf `/mcp` gelten `Origin`-Sperre (`403`),
+  zeitkonstante Bearer-Prüfung (`401`), Body-Grenze `8 MiB` (`413`, `Connection: close`) und
+  `POST`/`DELETE` (`405` sonst). `GET /health` liefert Pool-Zähler ohne Geheimnisse oder Session-IDs.
+- **Gateway-Voraussetzung:** Ein vorgeschalteter Multi-Agent-HTTP-Gateway muss je Agenten-Sitzung einen
+  sitzungsspezifischen Header (`X-CH-Agent-Session-Id`, `Mcp-Session-Id` oder `X-Hub-Gateway-Session`)
+  an die Bridge weiterreichen. Fehlen Session-Header beim vorgeschalteten Gateway, landen Aufrufe aus
+  Kompatibilitätsgründen gemeinsam in `__default__`.
 
 ## Grenzen
 
