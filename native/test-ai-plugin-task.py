@@ -161,6 +161,9 @@ def stage_build(results, log_root):
 
 
 def stage_unit(results, log_root):
+    reg = run([sys.executable, str(NATIVE / "test-register.py")], cwd=ROOT, log=log_root / "register.log", timeout=300)
+    reg_out = (reg.stdout + reg.stderr).decode(errors="replace").strip()
+    results.record("unit", "test register matches every Rust and Kotlin test", reg.returncode == 0, reg_out[-2000:])
     completed = run(["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--exclude", "smart_explorer_android", "--exclude", "smart_explorer", "--lib", "--", *UNIT_FILTERS],
                     cwd=NATIVE, log=log_root / "unit.log", timeout=5400)
     output = (completed.stdout + completed.stderr).decode(errors="replace")
@@ -168,7 +171,7 @@ def stage_unit(results, log_root):
     results.record("unit", "mcp_task_ + cli:: + daemon::handoff", completed.returncode == 0,
                    output[-4000:] if completed.returncode else "; ".join(summary))
     ran = [line for line in output.splitlines() if line.startswith("test ") and "mcp_task_" in line]
-    # 27 mcp_task_ tests exist (2026-11-07: native/crates/cli, native/crates/transfer).
+    # 27+ mcp_task_ tests exist (2026-11-07: native/crates/cli, native/crates/transfer).
     results.record("unit", "mcp_task_ tests ran", len(ran) >= 27, f"{len(ran)} mcp_task_ tests")
 
 
@@ -629,7 +632,24 @@ def stage_mcp(results, se_binary, work, log_root):
                       lambda: ensure(session.close() == 0 and not any(
                           (client.app_data / "mcp" / "sessions").iterdir()), "session directory left behind"))
     update_stop_checks(results, se_binary, client, logs)
+    http_bridge_checks(results, se_binary, logs)
     stop_background_daemons([client])
+
+
+def http_bridge_checks(results, se_binary, logs):
+    stage = "mcp-http-bridge"
+    node = shutil.which("node")
+    if not node:
+        results.record(stage, "node runtime available for multi-session HTTP bridge tests", False,
+                       "node executable not found on PATH")
+        return
+    test_file = NATIVE / "mcp-http-bridge" / "http-bridge.test.mjs"
+    env = dict(os.environ)
+    env["TEST_SE_BIN"] = str(se_binary)
+    completed = run([node, "--test", str(test_file)], cwd=ROOT, env=env, log=logs / "http-bridge.log", timeout=300)
+    output = (completed.stdout + completed.stderr).decode(errors="replace")
+    results.record(stage, "multi-session HTTP bridge isolation and lifecycle suite",
+                   completed.returncode == 0, output[-4000:])
 
 
 def file_checks(results, session, base, se_binary, client):
