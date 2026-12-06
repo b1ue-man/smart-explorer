@@ -147,6 +147,15 @@ function readSpawnCount(logPath) {
   return fs.readFileSync(logPath, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
 }
 
+async function waitForSpawnCount(logPath, expectedMin, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (readSpawnCount(logPath) >= expectedMin) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error(`Timed out waiting for spawn count >= ${expectedMin} in ${logPath} (got ${readSpawnCount(logPath)})`);
+}
+
 function createSilentLogger() {
   return { log() {}, error() {}, warn() {} };
 }
@@ -522,15 +531,15 @@ test('pool cap, LRU eviction, 503 in-flight protection, and notifications/cancel
     // When both s2 and s3 are simultaneously in-flight, s4 gets HTTP 503 (-32000) without killing s2/s3.
     const slow2Promise = postMcp(
       baseUrl,
-      { jsonrpc: '2.0', id: 'slow-client-2', method: 'tools/call', params: { name: 'slow', arguments: { delayMs: 2_000 } } },
+      { jsonrpc: '2.0', id: 'slow-client-2', method: 'tools/call', params: { name: 'slow', arguments: { delayMs: 5_000 } } },
       { 'X-CH-Agent-Session-Id': 's2' },
     );
     const slow3Promise = postMcp(
       baseUrl,
-      { jsonrpc: '2.0', id: 'slow-client-3', method: 'tools/call', params: { name: 'slow', arguments: { delayMs: 2_000 } } },
+      { jsonrpc: '2.0', id: 'slow-client-3', method: 'tools/call', params: { name: 'slow', arguments: { delayMs: 5_000 } } },
       { 'X-CH-Agent-Session-Id': 's3' },
     );
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((resolve) => setTimeout(resolve, 150));
 
     const capHit = await postMcp(
       baseUrl,
@@ -652,7 +661,7 @@ test('idle reaper, prewarm default retention, crash recovery, cold-start retry a
     seBin: process.execPath,
     seArgs: [fakeChild],
     maxSessions: 4,
-    coldStartRetryDelayMs: 200,
+    coldStartRetryDelayMs: 400,
     shutdownGraceMs: 500,
     childEnv: {
       ...process.env,
@@ -666,6 +675,7 @@ test('idle reaper, prewarm default retention, crash recovery, cold-start retry a
       { jsonrpc: '2.0', id: 'race-1', method: 'tools/call', params: { name: 'whoami' } },
       { 'X-CH-Agent-Session-Id': 'retry-race-sess' },
     );
+    await waitForSpawnCount(raceSpawnLog, 1);
     await new Promise((resolve) => setTimeout(resolve, 60));
     const req2 = postMcp(
       raceBridge.baseUrl,
@@ -691,7 +701,7 @@ test('idle reaper, prewarm default retention, crash recovery, cold-start retry a
     seBin: process.execPath,
     seArgs: [fakeChild],
     maxSessions: 2,
-    coldStartRetryDelayMs: 300,
+    coldStartRetryDelayMs: 500,
     shutdownGraceMs: 500,
     childEnv: {
       ...process.env,
@@ -705,12 +715,13 @@ test('idle reaper, prewarm default retention, crash recovery, cold-start retry a
       { jsonrpc: '2.0', id: 1, method: 'ping' },
       { 'X-CH-Agent-Session-Id': 'retry-abort' },
     );
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await waitForSpawnCount(abortSpawnLog, 1);
+    await new Promise((resolve) => setTimeout(resolve, 60));
     const delPromise = deleteMcp(retryBridge.baseUrl, { 'X-CH-Agent-Session-Id': 'retry-abort' });
     const [reqOut, delOut] = await Promise.all([startReq, delPromise]);
     assert.equal(delOut.status, 204);
     assert.equal(reqOut.status, 500);
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await new Promise((resolve) => setTimeout(resolve, 550));
     assert.equal(readSpawnCount(abortSpawnLog), 1, 'Aborted cold-start retry must never spawn a second child');
   } finally {
     await retryBridge.bridge.close('test_done');
@@ -788,14 +799,33 @@ test('HTTP security controls, status codes, JSON-RPC id=0 / batch and env config
     assert.equal(batch.json[0].id, 0);
     assert.equal(batch.json[1].id, '');
 
-    // 413 Payload Too Large (> 8 MiB) over raw http.request to verify clean 413 response
+    // 413 Payload Too Large (> 8 MiB) over raw chunked http.request (safe on Linux and Windows TCP)
     const status413 = await new Promise((resolve, reject) => {
       const url = new URL(`${baseUrl}/mcp`);
-      let resolved = false;
-      const done = (code) => {
-        if (resolved) return;
-        resolved = true;
+      let settled = false;
+      let stopWriting = false;
+      let lastErr = null;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        stopWriting = true;
+        req.destroy();
+        reject(new Error('413 request timed out without response'));
+      }, 15_000);
+      timer.unref?.();
+      const finishOk = (code) => {
+        if (settled) return;
+        settled = true;
+        stopWriting = true;
+        clearTimeout(timer);
         resolve(code);
+      };
+      const finishErr = (err) => {
+        if (settled) return;
+        settled = true;
+        stopWriting = true;
+        clearTimeout(timer);
+        reject(err);
       };
       const req = http.request(
         {
@@ -809,25 +839,31 @@ test('HTTP security controls, status codes, JSON-RPC id=0 / batch and env config
           },
         },
         (res) => {
+          stopWriting = true;
           res.resume();
-          done(res.statusCode);
+          finishOk(res.statusCode);
         },
       );
       req.on('error', (err) => {
-        if (resolved || err.code === 'ECONNRESET' || err.code === 'EPIPE') return;
-        reject(err);
+        stopWriting = true;
+        lastErr = err;
+      });
+      req.on('close', () => {
+        if (!settled) {
+          finishErr(lastErr || new Error('413 request closed before receiving HTTP response'));
+        }
       });
       const chunk = Buffer.alloc(1024 * 1024, 0x61);
       let written = 0;
       const pump = () => {
-        while (!resolved && !req.destroyed && written < 9) {
+        while (!stopWriting && !req.destroyed && written < 9) {
           written += 1;
           if (!req.write(chunk)) {
             req.once('drain', pump);
             return;
           }
         }
-        if (!resolved && !req.destroyed) {
+        if (!stopWriting && !req.destroyed) {
           req.end();
         }
       };

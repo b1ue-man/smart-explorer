@@ -186,6 +186,21 @@ export function createBridgeServer(options = {}) {
       return;
     }
 
+    const contentLengthHeader = req.headers['content-length'];
+    if (contentLengthHeader !== undefined) {
+      const declaredBytes = Number.parseInt(String(contentLengthHeader), 10);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_BODY_BYTES) {
+        req.pause();
+        res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
+        res.end(JSON.stringify({ error: 'Payload Too Large' }), () => {
+          res.socket?.end();
+          const closeTimer = setTimeout(() => req.destroy(), 250);
+          closeTimer.unref?.();
+        });
+        return;
+      }
+    }
+
     let rawBody;
     try {
       rawBody = await readBoundedBody(req, MAX_BODY_BYTES);
@@ -193,7 +208,9 @@ export function createBridgeServer(options = {}) {
       if (err && err.code === 'PAYLOAD_TOO_LARGE') {
         res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
         res.end(JSON.stringify({ error: 'Payload Too Large' }), () => {
-          req.destroy();
+          res.socket?.end();
+          const closeTimer = setTimeout(() => req.destroy(), 250);
+          closeTimer.unref?.();
         });
         return;
       }

@@ -646,7 +646,24 @@ def http_bridge_checks(results, se_binary, logs):
     test_file = NATIVE / "mcp-http-bridge" / "http-bridge.test.mjs"
     env = dict(os.environ)
     env["TEST_SE_BIN"] = str(se_binary)
-    completed = run([node, "--test", str(test_file)], cwd=ROOT, env=env, log=logs / "http-bridge.log", timeout=300)
+    log_path = logs / "http-bridge.log"
+    try:
+        completed = run([node, "--test", "--test-timeout=60000", str(test_file)],
+                        cwd=ROOT, env=env, log=log_path, timeout=300)
+    except subprocess.TimeoutExpired as exc:
+        partial_out = exc.stdout or b""
+        partial_err = exc.stderr or b""
+        if isinstance(partial_out, str):
+            partial_out = partial_out.encode("utf-8", errors="replace")
+        if isinstance(partial_err, str):
+            partial_err = partial_err.encode("utf-8", errors="replace")
+        with open(log_path, "ab") as handle:
+            handle.write(b"TIMEOUT after 300s\n")
+            handle.write(partial_out + b"\n--- stderr ---\n" + partial_err + b"\n")
+        detail = (partial_out + b"\n" + partial_err).decode("utf-8", errors="replace")[-4000:]
+        results.record(stage, "multi-session HTTP bridge isolation and lifecycle suite",
+                       False, f"TimeoutExpired (300s): {detail}")
+        return
     output = (completed.stdout + completed.stderr).decode(errors="replace")
     results.record(stage, "multi-session HTTP bridge isolation and lifecycle suite",
                    completed.returncode == 0, output[-4000:])

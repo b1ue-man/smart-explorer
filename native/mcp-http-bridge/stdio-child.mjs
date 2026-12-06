@@ -219,6 +219,9 @@ export class StdioMcpChild {
       if (finalized) return;
       finalized = true;
       rl.close();
+      proc.stdin?.destroy();
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
       if (this.proc === proc) {
         this.logger.error(`[bridge:${this.sessionLabel}] ${reasonText}`);
         for (const [, entry] of this.pending.entries()) {
@@ -245,6 +248,9 @@ export class StdioMcpChild {
     const clientInfo = this.clientInfo || DEFAULT_CLIENT_INFO;
     const detachFailedInit = () => {
       rl.close();
+      proc.stdin?.destroy();
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
       if (this.proc === proc) {
         this.proc = null;
         this.rl = null;
@@ -444,6 +450,10 @@ export class StdioMcpChild {
         clearTimeout(killTimer);
         clearTimeout(capTimer);
         rl?.close();
+        proc.stdin?.destroy();
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+        proc.unref?.();
         if (this.proc === proc) {
           this.proc = null;
           this.rl = null;

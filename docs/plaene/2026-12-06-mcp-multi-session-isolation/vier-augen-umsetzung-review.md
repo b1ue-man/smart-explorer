@@ -6,17 +6,18 @@ Datum: **2026-12-06** · Basis-Commit: `87040cad` (`main`, `v0.5.218`) · Prüfe
 |---|---|---|---|
 | 1 | 2026-12-06 | Arbeitsbaum-Diff gegen `87040cad` (`M1`–`M4` + `A-01`–`A-06`) | **`NACHBESSERUNG ERFORDERLICH`** (0 offene `P0`, **1 offener `P1` [`B-01`]**, 3 `P2` [`B-02`–`B-04`], 1 `P3` [`B-05`]) |
 | 2 | 2026-12-06 | Nachbesserungs-Stand (`stdio-child.mjs`, `http-bridge.test.mjs`, `plan.md` §6 `A-05`–`A-07`) | **`FREIGEGEBEN`** (0 offene `P0`, 0 offene `P1`, 0 offene `P2`, 0 offene `P3`; alle Befunde `B-01`–`B-05` verifiziert behoben, siehe §7) |
+| 3 | 2026-12-06 | Windows-CI-Nachbesserung **`A-08`** nach Run `47657934995` (`http-bridge.mjs`, `stdio-child.mjs`, `http-bridge.test.mjs`, `test-ai-plugin-task.py`, `plan.md` §6) | **`FREIGEGEBEN`** (0 offene `P0`, 0 offene `P1`, 0 offene `P2`, 0 offene `P3`; Windows-TCP-`413`-RST-/Promise-Hänger und Pipe-Handle-Cleanup vollständig verifiziert, siehe §8) |
 
 Schreibumfang dieser Prüfung: ausschließlich diese Datei (`docs/plaene/2026-12-06-mcp-multi-session-isolation/vier-augen-umsetzung-review.md`). Quellcode, Tests, Testregister, Produktdokumentation, `plan.md` und `vier-augen-plan-review.md` blieben unangetastet. Gemäß `AGENTS.md` (Zero-Compute-Subagent) wurden lokal keinerlei Builds, Tests, Compiler, Server, Paketinstallationen oder Git-Schreiboperationen ausgeführt.
 
 ---
 
-## 1. Aktuelles Tor-2-Votum (Runde 2) & Historie aus Runde 1
+## 1. Aktuelles Tor-2-Votum (Runde 3) & Historie aus Runde 1–2
 
 > [!IMPORTANT]
-> **Finales Tor-2-Votum (Runde 2): `FREIGEGEBEN`**
+> **Finales Tor-2-Votum (Runde 3): `FREIGEGEBEN`**
 >
-> Sämtliche Befunde aus Runde 1 — insbesondere der einzige Blocker **`B-01` (`P1`)** sowie alle Verbesserungs- und Dokumentationspunkte **`B-02` bis `B-05` (`P2`/`P3`)** — wurden vollständig, race-frei und ohne neue Nebeneffekte umgesetzt (Einzelbelege in **§7**). Es verbleiben **0 offene `P0`-** und **0 offene `P1`-Punkte**. Phase 6 (Remote-CI-Suite, terminales Remote-Release und Live-Rollout gemäß `plan.md` §5 `M5` / `AGENTS.md`) ist freigegeben.
+> Sowohl alle Befunde aus Runde 1 (`B-01`–`B-05`, verifiziert in **§7**) als auch die gezielte Windows-CI-Nachbesserung **`A-08`** nach Remote-CI-Run `47657934995` (verifiziert in **§8**) sind fachlich präzise, protokollkonform (RFC 9112 §9.6 Tear-down), race-frei und ohne Regressionsrisiko für Windows (`windows-2025`) und Linux (`ubuntu-latest`) umgesetzt. Es bestehen **0 offene `P0`-** und **0 offene `P1`-Punkte**. Der erneute Lauf der Remote-Task-Suite (`ai-plugin-task.yml`) und das anschließende terminale Remote-Release sind freigegeben.
 
 ### Historischer Befundstand aus Runde 1 (als Prüfspur bewahrt)
 
@@ -193,3 +194,28 @@ Geprüfter Umfang in Runde 2: `native/mcp-http-bridge/stdio-child.mjs` (`1–477
 - **Shutdown während `initialize` / `_waitRetryDelay`:** `shutdown()` (`stdio-child.mjs:411-432`) setzt `this.closing = true` und `this.starting = false`, bricht `cancelRetry()` sofort ab und weist `this.pending` ab; nachfolgende Mikrotasks in `_startAndInitWithRetry` sehen `this.closing === true` (`:124, 128`) und spawnen keinen weiteren Prozess. Alle Timer (`retryTimer`, Request-Timer, `termTimer`, `killTimer`, `capTimer`, `reaperTimer`) besitzen `.unref?.()` und werden deterministisch freigegeben.
 - **Dateigrößen & Repo-Hygiene:** `stdio-child.mjs` (`477` Zeilen), `session-pool.mjs` (`330` Zeilen), `http-bridge.mjs` (`309` Zeilen) und `session.rs` (`248` Zeilen) liegen sämtlich unter der `500`-Zeilen-/`50-KiB`-Grenze aus `AGENTS.md`. Keinerlei host- oder nutzerspezifische Pfade, Gerätenamen, Token oder privaten UUIDs im gesamten Diff.
 - **Abschlussurteil Tor 2 (Runde 2):** **`FREIGEGEBEN`** (`0` offene `P0`, `0` offene `P1`, `0` offene `P2`, `0` offene `P3`).
+
+---
+
+## 8. Nachprüfung Runde 3 (Windows-CI-Nachbesserung `A-08` nach Run `47657934995`)
+
+### 8.1 Ausgangslage & Ursachenbestätigung
+
+In Remote-CI-Run `47657934995` (`ai-plugin-task.yml`) liefen `android` und `suite (ubuntu-latest)` vollständig grün durch; auf `suite (windows-2025)` bestanden sämtliche Build-, Unit-, Register- und bestehenden 24 MCP-Prüfungen, während `http-bridge.test.mjs` in den 300-s-Subprozess-Timeout lief. Die Ursache lag am Zusammenspiel zweier Windows-spezifischer Effekte, die durch `A-08` exakt getroffen werden:
+1. **Windows-Winsock-TCP-`RST` bei sofortigem `req.destroy()` mit ungelesenen Empfangsdaten (`413`-Pfad):** Nach `req.pause()` liegen bei einem >8-MiB-Stream noch ungelesene Client-Chunks im Kernel-`SO_RCVBUF`. Ruft der Server im `res.end`-Callback sofort `req.destroy()` (`closesocket()`) auf, sendet Winsock ein abortives TCP `RST`, das die zuvor geschriebene `413`-Antwort im Client-Empfangspuffer verwirft. Im alten `status413`-Test (`Runde 1/2`) schluckte `req.on('error')` `ECONNRESET`, ohne das umschließende `Promise` aufzulösen oder abzulehnen — die `Promise` hing endlos bis zum 300-s-Timeout.
+2. **Offene libuv-Stdio-Pipe-Handles unter Windows:** Startet oder prüft `se.exe mcp` unter Windows Hintergrund-Kindprozesse mit vererbten Standard-Handles, können nicht explizit zerstörte `proc.stdout`-/`proc.stderr`-Streams die Node-Event-Loop nach Prozessende offenhalten.
+
+### 8.2 Einzelprüfung aller Komponenten von `A-08` (`Datei:Zeile`)
+
+| Teiländerung in `A-08` | Geprüfte Fundstelle (`Datei:Zeile`) | Technische Prüfung (Windows & Linux, Randfälle, Spezifikation) | Urteil |
+|---|---|---|---|
+| **1. `Content-Length`-Vorabprüfung & RFC-9112-§9.6-konformer `413`-Tear-down** | `native/mcp-http-bridge/http-bridge.mjs:189-216` | (a) Übersteigt ein deklarierter `Content-Length`-Header `MAX_BODY_BYTES` (`8 MiB`), antwortet die Bridge sofort nach `req.pause()` mit `413` + `Connection: 'close'` ohne 8 MiB einlesen zu müssen (`:189-202`); doppelte/widersprüchliche `Content-Length`-Header lehnt Nodes `llhttp` bereits vorab mit `400` ab. (b) Sowohl im Header-Vorabpfad (`:195-199`) als auch im Chunked-/Stream-Pfad (`:208-215`) ruft der `res.end`-Callback zuerst `res.socket?.end()` (`shutdown(SD_SEND)` → geordnetes TCP `FIN` ohne `RST`) auf und plant `req.destroy()` erst nach `250 ms` mit `closeTimer.unref?.()`. Dadurch liest der Client auf Windows und Linux zuverlässig den `413`-Statuscode in wenigen Millisekunden, während langsame/nicht-lesende Clients spätestens nach 250 ms hart getrennt werden; ein `req.destroy()` ohne Error-Argument auf bereits geschlossenem Socket ist idempotent und wirft kein `'error'`-Event. | **Berechtigt, wirksam & zerstörungsfrei** |
+| **2. Explizites Zerstören der Kind-Stdio-Pipes & `proc.unref?.()`** | `native/mcp-http-bridge/stdio-child.mjs:221-225` (`finalize`), `:250-254` (`detachFailedInit`), `:452-457` (`shutdown` → `done`) | In `finalize` (am `'close'`/`'error'`-Event, nachdem `stdout` vollständig geleert ist), in `detachFailedInit` (nach fehlgeschlagenem `initialize`) und in `shutdown()` → `done` (nachdem `this.pending` bereits auf `:416-420` geleert wurde und `'exit'`/`'close'` eingetreten ist) werden `proc.stdin?.destroy()`, `proc.stdout?.destroy()`, `proc.stderr?.destroy()` (sowie in `done` `proc.unref?.()`) aufgerufen. `stream.destroy()` ohne Fehlerargument emittiert kein `'error'`-Event, geht keiner regulären JSON-RPC-Antwort voraus und verhindert zuverlässig, dass vererbte Windows-Pipe-Handles `node --test` am Prozessende offenhalten. | **Berechtigt, wirksam & zerstörungsfrei** |
+| **3. Deterministische Synchronisation & ausfallsicheres `status413`-Promise in der Testsuite** | `native/mcp-http-bridge/http-bridge.test.mjs:150-157` (`waitForSpawnCount`), `:534, 539, 542` (`delayMs: 5_000`), `:664, 678-680` (`retry-race-sess`), `:704, 718-725` (`retry-abort`), `:803-872` (`status413`) | (a) `status413` besitzt nun `finishOk`/`finishErr`, einen `'close'`-Handler (`:851-855`), der bei Verbindungsabbruch vor HTTP-Antwort sofort mit `lastErr` ablehnt statt zu hängen, `stopWriting = true` zum sofortigen Beenden von `pump()`, sowie einen 15-s-`.unref()`-Guard (`:808-815`). (b) `waitForSpawnCount` ersetzt blinde Annahmen über die Windows-Prozessstartzeit (`node.exe`-Kaltstart) durch deterministisches Polling auf `FAKE_SPAWN_LOG` vor dem Senden des Zweitaufrufs bzw. `DELETE`. (c) `delayMs: 5_000` in Test 3 gibt auf langsamen CI-VMs reichlich Reserve bis zum anschließenden `notifications/cancelled`. | **Berechtigt, wirksam & flake-frei** |
+| **4. Pro-Test-Timeout & `TimeoutExpired`-Diagnose in `test-ai-plugin-task.py`** | `native/test-ai-plugin-task.py:649-670` | `--test-timeout=60000` begrenzt jeden einzelnen Node-Test auf 60 s und nennt bei Überschreitung den exakten Testnamen; der `except subprocess.TimeoutExpired`-Pfad sichert partielle `stdout`/`stderr`-Ausgaben nach `http-bridge.log` und protokolliert einen regulären Check-Fehlschlag statt eines unbehandelten Python-Tracebacks. | **Berechtigt & diagnosefreundlich** |
+| **5. Abweichungsprotokoll & Dateigrößen** | `docs/plaene/2026-12-06-mcp-multi-session-isolation/plan.md:317` | `A-08` ist vollständig und ohne private/hostspezifische Pfade in `plan.md` §6 dokumentiert (`0` unprotokollierte Abweichungen). Alle Implementierungsdateien bleiben unter dem Repository-Limit (`500` Zeilen / `50 KiB`): `stdio-child.mjs` `487` Z., `session-pool.mjs` `330` Z., `http-bridge.mjs` `326` Z., `session.rs` `248` Z. | **Regelkonform** |
+
+### 8.3 Aktive Gegenprüfung auf verbleibende Windows-Hänge- oder Flake-Risiken
+
+- **Alle 5 `test(...)`-Blöcke in `http-bridge.test.mjs`:** Jeder Block schließt seinen Server im `finally`-Block via `await bridge.close('test_done')` (`server.close()` + `closeIdleConnections()` → `pool.shutdownAll()` mit Pipe-Destroy & `proc.unref()` → `closeAllConnections()`) und räumt sein Temp-Verzeichnis über `rmTempDir` (`maxRetries: 10, retryDelay: 50`) ab. Kein einziger offener Listener, un-`unref()`ter Timer oder unaufgelöstes Promise-Muster verbleibt.
+- **Abschlussurteil Tor 2 (Runde 3):** **`FREIGEGEBEN`** (`0` offene `P0`, `0` offene `P1`, `0` offene `P2`, `0` offene `P3`).
