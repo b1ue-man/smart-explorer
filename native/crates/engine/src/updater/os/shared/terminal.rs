@@ -82,8 +82,9 @@ impl LegacyIntegrationGuard {
     }
 }
 
-/// The desktop helper restarts Smart Explorer after replacing it; without a
-/// graphical session that restart fails and the helper rolls everything back.
+/// Reports whether a graphical session is available to reopen Smart Explorer's
+/// main window after an update (`se update` falls back to background mode when
+/// this returns `Err`).
 pub fn desktop_update_possible() -> Result<(), String> {
     os::desktop_session()
 }

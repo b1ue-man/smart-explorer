@@ -6,10 +6,11 @@ pub(super) fn print(
     status: &str,
     installed: Option<&Installed>,
     staged_signature: Option<&str>,
+    helper_start: Option<HelperStart>,
     json: bool,
 ) -> Result<(), String> {
     let check = report.check;
-    let note = (status == "handed_to_updater").then_some(DESKTOP_NOTE);
+    let note = handoff_note(status, helper_start);
     // `None` when this run installed and staged nothing.
     let signature = installed
         .map(|installed| installed.unsigned.map_or("verified", UnsignedFeed::code))
@@ -91,6 +92,19 @@ pub(super) fn print(
         }
     );
     Ok(())
+}
+
+pub(super) fn handoff_note(
+    status: &str,
+    helper_start: Option<HelperStart>,
+) -> Option<&'static str> {
+    if status != "handed_to_updater" {
+        return None;
+    }
+    match helper_start {
+        Some(HelperStart::Background) => Some(DESKTOP_BACKGROUND_NOTE),
+        _ => Some(DESKTOP_NOTE),
+    }
 }
 
 /// The app shows an automatic-update pause after a rollback; the terminal

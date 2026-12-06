@@ -8,7 +8,9 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::WorkerHandoff;
-use crate::updater::{FeedCheck, Installation, ReplacedCli, UnsignedConsent, UnsignedFeed};
+use crate::updater::{
+    FeedCheck, HelperStart, Installation, ReplacedCli, UnsignedConsent, UnsignedFeed,
+};
 
 #[path = "update_background.rs"]
 mod background;
@@ -35,6 +37,11 @@ const DESKTOP_NOTE: &str = concat!(
     "the updater replaces Smart Explorer, its updater and se after this command ",
     "exits and then starts Smart Explorer; close Smart Explorer if it is open"
 );
+const DESKTOP_BACKGROUND_NOTE: &str = concat!(
+    "no graphical session; the updater replaces Smart Explorer, its updater and se ",
+    "in the background after this command exits and restarts only the background ",
+    "worker without opening a window"
+);
 
 const UPDATE_HELP: &str = "\
 Checks the configured update feed (the same setting as the app's UPDATE field)
@@ -52,8 +59,9 @@ at a time may replace a file.
 
 Next to the desktop app, se update stages app, updater and se exactly like the
 app's update check and starts the hash-bound updater. It replaces all three
-after this command exits and then starts Smart Explorer, so close the app first;
-this needs a graphical session.
+after this command exits and then starts Smart Explorer, so close the app first.
+On Linux without a graphical session it runs the updater in background mode,
+restarting only the background worker without opening a window.
 
 A signed release must verify. An unsigned release of the project's feed or an
 unsigned http:// feed needs --allow-unsigned for this one update.
@@ -180,11 +188,11 @@ fn run_update(args: UpdateArgs) -> Result<i32, String> {
         } else {
             "up_to_date"
         };
-        print(&report, status, None, None, args.json)?;
+        print(&report, status, None, None, None, args.json)?;
         return Ok(0);
     }
     if !check.update_available && !args.reinstall {
-        print(&report, "up_to_date", None, None, args.json)?;
+        print(&report, "up_to_date", None, None, None, args.json)?;
         return Ok(0);
     }
     if crate::updater::is_newer(&check.current_version, &check.feed_version) {
@@ -207,21 +215,36 @@ fn run_update(args: UpdateArgs) -> Result<i32, String> {
             } else {
                 "reinstalled"
             };
-            print(&report, status, Some(&installed), None, args.json)?;
+            print(&report, status, Some(&installed), None, None, args.json)?;
         }
         Installation::Desktop { .. } => {
             if args.reinstall {
                 return Err(REINSTALL_DESKTOP.to_string());
             }
-            crate::updater::desktop_update_possible()?;
+            let start = desktop_helper_start(crate::updater::desktop_update_possible().is_ok());
             failure::preflight(&installation)?;
             let bundle = crate::updater::stage_update(&check.feed_version, &consent)?;
-            crate::updater::apply_staged_update_for(&bundle, &installation)?;
+            crate::updater::apply_staged_update_for_as(&bundle, &installation, start)?;
             let signed = Some(bundle.unsigned().map_or("verified", UnsignedFeed::code));
-            print(&report, "handed_to_updater", None, signed, args.json)?;
+            print(
+                &report,
+                "handed_to_updater",
+                None,
+                signed,
+                Some(start),
+                args.json,
+            )?;
         }
     }
     Ok(0)
+}
+
+fn desktop_helper_start(graphical_session: bool) -> HelperStart {
+    if graphical_session {
+        HelperStart::Window
+    } else {
+        HelperStart::Background
+    }
 }
 
 fn validate_source(source: &str) -> Result<&str, String> {

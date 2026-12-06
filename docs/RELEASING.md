@@ -1410,11 +1410,17 @@ decides by what lies beside it:
   start the same hash-bound helper, bound to the app next to `se` with `se` as
   the parent process, with null standard handles (Linux also in its own
   session), so pipes and the terminal are released. After `se` exits the helper
-  follows the steps below and starts Smart Explorer. Linux refuses this before
-  staging when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, because that
-  restart would fail and roll the update back. The rollback archive of the app
-  is labelled with the running `se`'s version, which equals the app's version
-  in every installation the installer or updater produced.
+  follows the steps below and starts Smart Explorer. On Linux when neither
+  `DISPLAY` nor `WAYLAND_DISPLAY` is set, `se update` passes `--install-mode
+  background` so the helper replaces app, updater, `se` and launcher and
+  restarts the background worker without opening a window. When `install-linux.sh`
+  runs as `root` with a non-world-traversable `HOME` (such as `0700 /root`) and
+  `SMART_EXPLORER_INSTALL_DIR` is unset, it installs to a root-owned `0755`
+  system directory (`/usr/libexec/smart-explorer`, symlinks in `/usr/local/bin`)
+  so both the MCP launcher tree check and `seat0` desktop-streaming privilege
+  drop can traverse and execute the installed binaries. The rollback archive of
+  the app is labelled with the running `se`'s version, which equals the app's
+  version in every installation the installer or updater produced.
 
 **Unfinished update transaction.** An updater that ends before Commit or
 Rollback (ended, crashed, or its own rollback failed) leaves

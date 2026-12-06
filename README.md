@@ -1220,7 +1220,13 @@ schreibbar) und meldet Abweichungen als Warnung. `--with-desktop` schaltet se De
 `--no-gui-start` installiert das vollständige Bundle ohne GUI-Start und lässt
 sich nicht mit `--with-desktop` kombinieren. Neben einer bereits vorhandenen
 App akzeptiert `--cli-only` nur deren zur Feedversion passenden SHA-256; bei
-abweichender Appversion ist eine vollständige Installation erforderlich. `--dry-run` zeigt die
+abweichender Appversion ist eine vollständige Installation erforderlich. Läuft
+das Skript als `root` mit nicht-weltdurchquerbarem `$HOME` (z. B. `0700 /root`)
+und ohne gesetztes `SMART_EXPLORER_INSTALL_DIR`, installiert es statt unter
+`/root` in ein root-eigenes `0755`-Systemverzeichnis (standardmäßig
+`/usr/libexec/smart-explorer`, Links in `/usr/local/bin`), damit sowohl der
+MCP-Starter als auch der `seat0`-Bildschirmhost nach dem Rechteabwurf auf das
+angemeldete Desktop-Konto darauf zugreifen können. `--dry-run` zeigt die
 Schritte, ohne sie auszuführen; `--help` zeigt die Optionen.
 
 **Linux nur Terminal (ohne Desktop-/X11-Abhängigkeiten):**
@@ -1376,8 +1382,9 @@ antwortet. Lief vor dem Update ein Hintergrund-Worker, startet `se update` einer
   danach Smart Explorer (wie **Jetzt neu starten**). Smart Explorer vorher
   schließen. Die automatische Variante (`se update --background`) startet danach nur
   Hintergrunddienst und Desktop-Leiste, kein Fenster, und braucht keine grafische Sitzung. Unter Linux ohne grafische Sitzung (`DISPLAY`/`WAYLAND_DISPLAY` leer)
-  lehnt `se update` das ab, bevor es etwas lädt, denn der Neustart der App würde
-  dort scheitern.
+  übergibt auch `se update` an diesen Hintergrundmodus (`--install-mode background`), ersetzt App,
+  Updater, `se` und MCP-Starter vollständig und startet danach nur den Hintergrunddienst neu, ohne
+  ein Fenster zu öffnen.
 
 **Fehlgeschlagenes oder unterbrochenes Update (seit 2026-11-17).** Der Grund auf Deutsch und der
 nächste automatische Schritt stehen beim Start der App, auf ihrer Update-Seite (bis zu einem

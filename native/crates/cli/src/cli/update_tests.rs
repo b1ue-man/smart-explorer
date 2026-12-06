@@ -121,3 +121,22 @@ fn update_sha_task_cli_names_reason_next_action_and_pending_update() {
     let plain = "the feed offers 1.0, older than this se 2.0";
     assert_eq!(super::failure::explained(plain.to_string()), plain);
 }
+
+#[test]
+fn cli_task_update_desktop_start_mode_falls_back_to_background_headless() {
+    use crate::updater::HelperStart;
+    assert_eq!(super::desktop_helper_start(true), HelperStart::Window);
+    assert_eq!(super::desktop_helper_start(false), HelperStart::Background);
+    assert_eq!(
+        super::report::handoff_note("handed_to_updater", Some(HelperStart::Window)),
+        Some(super::DESKTOP_NOTE)
+    );
+    assert_eq!(
+        super::report::handoff_note("handed_to_updater", Some(HelperStart::Background)),
+        Some(super::DESKTOP_BACKGROUND_NOTE)
+    );
+    assert_eq!(
+        super::report::handoff_note("up_to_date", Some(HelperStart::Background)),
+        None
+    );
+}
