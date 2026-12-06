@@ -414,13 +414,45 @@ jq -e --arg app "$desktop_dir/smart_explorer" --arg cli "$desktop_dir/se" '
   and .installation.cli == $cli' >/dev/null <<<"$desktop"
 expect_failure "$root/desktop-reinstall.err" "terminal-only installation" \
   run_as "$client_d" "$desktop_dir/se" update --reinstall
-# Without a graphical session the helper could not restart the app, so the
-# desktop update is refused before anything is downloaded.
-expect_failure "$root/desktop-headless.err" "no graphical session" \
-  run_as "$client_d" env -u DISPLAY -u WAYLAND_DISPLAY \
-  "$desktop_dir/se" update --source "$root/feed-next"
-if compgen -G "$client_d/data/smart_explorer/*_download_*" >/dev/null; then
-  echo "a refused desktop update staged payloads" >&2
-  exit 1
-fi
+# Without a graphical session on Linux, se update beside the desktop app stages
+# the bundle and hands off to the updater helper in background mode instead of
+# refusing or nudging the user toward --cli-only.
+headless_feed="$root/feed-desktop-headless"
+headless_args="$root/headless-helper.args"
+mkdir -p "$headless_feed"
+printf '999.0.0\n' >"$headless_feed/version.txt"
+printf 'new-app-bytes\n' >"$headless_feed/smart_explorer"
+printf 'new-cli-bytes\n' >"$headless_feed/se"
+printf 'new-launcher-bytes\n' >"$headless_feed/se-mcp-launcher"
+cat >"$headless_feed/smart_explorer_updater" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >"$headless_args.tmp"
+mv "$headless_args.tmp" "$headless_args"
+EOF
+chmod 644 "$headless_feed/smart_explorer" "$headless_feed/se" \
+  "$headless_feed/se-mcp-launcher" "$headless_feed/smart_explorer_updater"
+(
+  cd "$headless_feed"
+  sha256sum smart_explorer >smart_explorer.sha256
+  sha256sum se >se.sha256
+  sha256sum se-mcp-launcher >se-mcp-launcher.sha256
+  sha256sum smart_explorer_updater >smart_explorer_updater.sha256
+)
+headless="$(run_as "$client_d" env -u DISPLAY -u WAYLAND_DISPLAY \
+  "$desktop_dir/se" update --source "$headless_feed" --json)"
+jq -e '
+  .status == "handed_to_updater"
+  and .installation.kind == "desktop"
+  and (.note | contains("no graphical session"))
+  and (.note | contains("without opening a window"))' >/dev/null <<<"$headless"
+wait_deadline=$((SECONDS + 10))
+while [[ ! -f "$headless_args" && $SECONDS -lt $wait_deadline ]]; do
+  sleep 0.05
+done
+test -f "$headless_args"
+grep -Fqx -- "--apply" "$headless_args"
+grep -Fqx -- "--install-mode" "$headless_args"
+grep -Fqx -- "background" "$headless_args"
+grep -Fqx -- "$desktop_dir/smart_explorer" "$headless_args"
+grep -Fqx -- "$desktop_dir/se" "$headless_args"
 echo "se update passed"

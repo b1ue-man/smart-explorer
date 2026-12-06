@@ -110,9 +110,13 @@ milestone_tests=(
     cli_task_orphans_of_ended_updates_are_removed_and_stale_locks_taken_over
     cli_task_desktop_update_needs_a_graphical_session
     cli_task_staged_payload_is_executable_and_install_keeps_the_mode
+    cli_task_process_alive_treats_zombie_as_exited
+    cli_task_spawn_background_reaps_exited_child
+    cli_task_screen_host_spawn_permission_hint_names_followed_account
     # M4 se update
     cli_task_update_parses_check_reinstall_source_and_hidden_completion
     cli_task_update_completion_answer_and_source_rules
+    cli_task_update_desktop_start_mode_falls_back_to_background_headless
 )
 
 # Directly affected integrations: the Share worker stop barrier, the IPC wire

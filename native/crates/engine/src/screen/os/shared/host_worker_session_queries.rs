@@ -146,7 +146,14 @@ pub fn ask_in(
     session: &ActiveSession,
     query: &SessionQuery,
 ) -> io::Result<SessionAnswer> {
-    ask_with(command_for(program, session), query, QUERY_TIMEOUT)
+    ask_with(command_for(program, session), query, QUERY_TIMEOUT).inspect_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            super::host_log::note(
+                None,
+                &super::format_spawn_failure(program, super::session_account_name(session), error),
+            );
+        }
+    })
 }
 
 /// Asks `query` in the query process `command` within `timeout`.

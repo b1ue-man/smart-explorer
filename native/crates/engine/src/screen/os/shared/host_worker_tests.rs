@@ -129,3 +129,24 @@ fn screen_task_host_worker_exits_on_update_stop() {
         failure.error
     );
 }
+
+#[test]
+fn cli_task_screen_host_spawn_permission_hint_names_followed_account() {
+    let program = Path::new("/root/.local/opt/smart-explorer/smart_explorer");
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, "Permission denied");
+    let hinted = super::format_spawn_failure(program, Some("desktop"), &denied);
+    assert!(hinted.contains("desktop"), "{hinted}");
+    assert!(
+        hinted.contains("/root/.local/opt/smart-explorer/smart_explorer"),
+        "{hinted}"
+    );
+    assert!(hinted.contains("0700"), "{hinted}");
+
+    let missing = io::Error::new(io::ErrorKind::NotFound, "No such file");
+    let plain_followed = super::format_spawn_failure(program, Some("desktop"), &missing);
+    assert!(plain_followed.contains("desktop"), "{plain_followed}");
+    assert!(!plain_followed.contains("0700"), "{plain_followed}");
+
+    let plain_own = super::format_spawn_failure(program, None, &denied);
+    assert!(!plain_own.contains("0700"), "{plain_own}");
+}

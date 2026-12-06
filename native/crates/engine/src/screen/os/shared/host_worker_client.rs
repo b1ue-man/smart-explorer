@@ -57,9 +57,14 @@ pub mod session_queries;
 mod stream;
 #[cfg(target_os = "linux")]
 use crate::screen::os::session_detect::active_session::{
-    process as session_mark, spawn as session_target,
+    process as session_mark, spawn as session_target, ActiveSession,
 };
 pub use backend::{watch_registry, WorkerBackend, WorkerProgram};
+
+#[cfg(target_os = "linux")]
+pub(super) fn session_account_name(session: &ActiveSession) -> Option<&str> {
+    Some(session.account.name.as_str())
+}
 
 /// No other platform runs a worker outside the user's session.
 #[cfg(not(target_os = "linux"))]
@@ -79,6 +84,10 @@ mod session_target {
         true
     }
     pub fn mark_host(_: Option<&ActiveSession>, _: &mut std::process::Command) {}
+}
+#[cfg(not(target_os = "linux"))]
+pub(super) fn session_account_name(_: &session_target::ActiveSession) -> Option<&str> {
+    None
 }
 #[cfg(not(target_os = "linux"))]
 use session_target as session_mark;
@@ -267,7 +276,8 @@ impl WorkerLink {
             // P9: the diagnostics go to the screen host log (`host_log`).
             .stderr(Stdio::piped());
         super::worker_lifetime::prepare(&mut command);
-        let mut link = Self::with_command_admitted(command, broker)?;
+        let followed_user = followed.as_ref().and_then(session_account_name);
+        let mut link = Self::with_command_admitted(command, program, followed_user, broker)?;
         link.session = followed.map(|session| session.generation().to_string());
         Ok(link)
     }
@@ -279,10 +289,12 @@ impl WorkerLink {
     }
     fn with_command_admitted(
         command: Command,
+        program: &Path,
+        followed_user: Option<&str>,
         broker: Arc<capture_broker::CaptureBroker>,
     ) -> io::Result<Self> {
         let mut child = spawn(command).inspect_err(|error| {
-            host_log::note(None, &format!("host process did not start: {error}"));
+            host_log::note(None, &format_spawn_failure(program, followed_user, error));
         })?;
         if let Some(stderr) = child.stderr.take() {
             host_log::forward(stderr, child.id());
@@ -480,6 +492,28 @@ fn program_for<'a>(
     source: &SourceId,
 ) -> Option<&'a Path> {
     gui.or(current.filter(|_| !source.is_screen_content()))
+}
+
+/// Diagnostic message when spawning `--screen-host-worker` fails. When a root
+/// daemon drops privileges to a followed session's user and hits `EACCES`,
+/// surface the path-traversal cause explicitly.
+pub(super) fn format_spawn_failure(
+    program: &Path,
+    followed_user: Option<&str>,
+    error: &io::Error,
+) -> String {
+    match followed_user {
+        Some(user) if error.kind() == io::ErrorKind::PermissionDenied => format!(
+            "host process did not start ({} as {user}): {error}; ensure {user} can traverse and execute {} (do not install under a 0700 directory such as /root)",
+            program.display(),
+            program.display()
+        ),
+        Some(user) => format!(
+            "host process did not start ({} as {user}): {error}",
+            program.display()
+        ),
+        None => format!("host process did not start ({}): {error}", program.display()),
+    }
 }
 
 /// The desktop program of this installation, next to this program.

@@ -448,6 +448,69 @@ def published_directs_check():
     return True
 
 
+def install_linux_check():
+    """Verify install-linux.sh syntax plus non-root and root default path selection."""
+    installer = ROOT / "install-linux.sh"
+    if not run("install-linux.sh syntax", ["sh", "-n", str(installer)], cwd=ROOT):
+        return False
+    scratch = Path(tempfile.mkdtemp(prefix="crates-task-install-linux-"))
+    try:
+        fake_home = scratch / "user-home"
+        fake_home.mkdir(mode=0o750)
+        non_root_env = {
+            "PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"),
+            "HOME": str(fake_home),
+            "SMART_EXPLORER_RELEASE_TAG": "v9.8.7",
+            "SMART_EXPLORER_REQUIRE_RELEASE_ASSETS": "1",
+        }
+        res = subprocess.run(
+            ["sh", str(installer), "--dry-run"],
+            cwd=ROOT, env=non_root_env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+        )
+        expected_non_root = f"Smart Explorer install path would be: {fake_home}/.local/opt/smart-explorer/smart_explorer"
+        if res.returncode != 0 or expected_non_root not in res.stdout:
+            summary(f"### install-linux.sh non-root dry-run failed (rc={res.returncode})\n```\n{res.stdout[-2000:]}\n```")
+            return False
+
+        sudo_prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+        root_res = subprocess.run(
+            [*sudo_prefix, "env", "-i",
+             f"PATH={os.environ.get('PATH', '/usr/sbin:/usr/bin:/sbin:/bin')}",
+             "HOME=/root",
+             "SMART_EXPLORER_RELEASE_TAG=v9.8.7",
+             "SMART_EXPLORER_REQUIRE_RELEASE_ASSETS=1",
+             "sh", str(installer), "--dry-run"],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+        )
+        if (root_res.returncode != 0
+                or "/root/.local/opt/smart-explorer" in root_res.stdout
+                or "ln -sf " not in root_res.stdout
+                or " /usr/local/bin/se" not in root_res.stdout):
+            summary(f"### install-linux.sh root default dry-run failed (rc={root_res.returncode})\n```\n{root_res.stdout[-2000:]}\n```")
+            return False
+
+        private_dir = scratch / "root-private"
+        private_dir.mkdir(mode=0o700)
+        warn_res = subprocess.run(
+            [*sudo_prefix, "env", "-i",
+             f"PATH={os.environ.get('PATH', '/usr/sbin:/usr/bin:/sbin:/bin')}",
+             "HOME=/root",
+             f"SMART_EXPLORER_INSTALL_DIR={private_dir}/smart-explorer",
+             "SMART_EXPLORER_RELEASE_TAG=v9.8.7",
+             "SMART_EXPLORER_REQUIRE_RELEASE_ASSETS=1",
+             "sh", str(installer), "--dry-run"],
+            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+        )
+        if warn_res.returncode != 0 or "WARNING:" not in warn_res.stdout or "seat0" not in warn_res.stdout:
+            summary(f"### install-linux.sh root traversal warning failed (rc={warn_res.returncode})\n```\n{warn_res.stdout[-2000:]}\n```")
+            return False
+        summary("### install-linux.sh checks\nsyntax, non-root default, root system default and root 0700 traversal warning passed")
+        return True
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def part_workspace():
     # The test register (docs/tests/register.tsv) names every test with the requirement it
     # protects and its suite; a test without a row or a row without a test fails here. It reads
@@ -455,6 +518,7 @@ def part_workspace():
     registered = WINDOWS or run("Test register", [sys.executable, str(ROOT / "native" / "test-register.py")],
                                 cwd=ROOT)
     constants = WINDOWS or published_directs_check()
+    installer_ok = WINDOWS or install_linux_check()
     crates_built, programs_built = compile_stage()
     # The crates' tests run as their binaries were written for: each binary in
     # one process, one test after the other, as build.yml runs them. They keep
@@ -487,7 +551,7 @@ def part_workspace():
     ok = (crates_built and part_ignored(env)) and ok
     ok = (crates_built and part_root_ignored()) and ok
     ok = (programs_built and part_programs_ignored()) and ok
-    return ok and registered and constants
+    return ok and registered and constants and installer_ok
 
 
 def part_programs_ignored():
@@ -665,6 +729,9 @@ BATCH_TESTS = {
         "update_sha_task_nothing_to_show_without_report_or_while_an_update_runs",
         "update_sha_task_next_action_names_each_resolution_and_the_startup_check",
         "update_sha_task_cli_names_reason_next_action_and_pending_update",
+        # Linux root streaming & auto-update fixes 2026-12-06 (M3, M4).
+        "cli_task_update_desktop_start_mode_falls_back_to_background_headless",
+        "cli_task_screen_host_spawn_permission_hint_names_followed_account",
     ],
     "linux": [
         "batches_p13_legacy_profile_generation_serializes_with_terminal_updates",
@@ -731,6 +798,9 @@ BATCH_TESTS = {
         "zeitlimit_task_a_vault_wait_ends_only_when_the_worker_is_gone",
         "zeitlimit_task_a_vault_wait_takes_the_answer_or_notices_the_closed_connection",
         "zeitlimit_task_drive_upload_chunks_have_idle_limits_on_their_own_connection",
+        # Linux root streaming & auto-update fixes 2026-12-06 (M1).
+        "cli_task_process_alive_treats_zombie_as_exited",
+        "cli_task_spawn_background_reaps_exited_child",
     ],
     "windows": [
         "batches_p13_legacy_windows_profile_pins_cli_without_sidecar",
