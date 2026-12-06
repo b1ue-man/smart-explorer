@@ -515,6 +515,7 @@ native/crates/cli/src/cli/mcp/screen_tool_tests.rs	screen_task_mcp_screen_input_
 native/crates/cli/src/cli/mcp/screen_tool_tests.rs	screen_task_mcp_screen_tool_schema	behalten	K4	MCP-Server se mcp (screen_tool_tests): mcp screen tool schema	crates-task
 native/crates/cli/src/cli/mcp/screen_tool_tests.rs	screen_task_mcp_snapshot_image_content	behalten	K1	MCP-Server se mcp (screen_tool_tests): mcp snapshot image content	crates-task
 native/crates/cli/src/cli/mcp/session.rs	mcp_task_only_unlocked_session_directories_are_removed	behalten	K3	MCP-Server se mcp (session): only unlocked session directories are removed	crates-task
+native/crates/cli/src/cli/mcp/session.rs	mcp_task_parallel_session_open_preserves_every_live_directory	behalten	K3	MCP-Server se mcp (session): paralleles open_session_dir schuetzt lebende Sitzungsordner vor remove_stale_sessions und haelt mcp/sessions nach Abschluss leer	ai-plugin-task,crates-task
 native/crates/cli/src/cli/mcp/shell_registry.rs	mcp_task_listed_sessions_of_the_user_say_whether_agents_can_join	behalten	K1	MCP-Server se mcp (shell_registry): listed sessions of the user say whether agents can join	crates-task
 native/crates/cli/src/cli/mcp/shell_registry.rs	mcp_task_session_activity_log_is_bounded	behalten	K5	MCP-Server se mcp (shell_registry): session activity log is bounded	crates-task
 native/crates/cli/src/cli/mcp/shell_registry.rs	mcp_task_terminal_sessions_refuse_agents	behalten	K2	MCP-Server se mcp (shell_registry): terminal sessions refuse agents	crates-task
