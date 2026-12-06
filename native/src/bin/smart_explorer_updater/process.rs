@@ -52,17 +52,18 @@ pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> Result<(), Strin
     }
     #[cfg(target_os = "linux")]
     {
+        let Some(initial) = super::parent::linux_process_identity(pid)? else {
+            return Ok(());
+        };
+        if initial.is_exited() {
+            return Ok(());
+        }
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            let rc = unsafe { libc::kill(pid as i32, 0) };
-            if rc != 0 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::ESRCH) {
-                    return Ok(());
-                }
-                if error.raw_os_error() != Some(libc::EPERM) {
-                    return Err(format!("Elternprozess {pid} pruefen: {error}"));
-                }
+            match super::parent::linux_process_identity(pid)? {
+                Some(current)
+                    if current.start_time == initial.start_time && !current.is_exited() => {}
+                _ => return Ok(()),
             }
             if std::time::Instant::now() >= deadline {
                 return Err(format!(
@@ -70,7 +71,7 @@ pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> Result<(), Strin
                     timeout.as_secs()
                 ));
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -214,6 +215,13 @@ fn linux_target_pids(target: &Path) -> Result<Vec<u32>, StopTargetError> {
         if pid == std::process::id() {
             continue;
         }
+        if super::parent::linux_process_identity(pid)
+            .ok()
+            .flatten()
+            .is_some_and(|identity| identity.is_exited())
+        {
+            continue;
+        }
         if std::fs::read_link(entry.path().join("exe"))
             .ok()
             .and_then(|path| std::fs::canonicalize(path).ok())
@@ -354,6 +362,39 @@ fn normalize_path_string(path: &str) -> String {
         s = stripped.to_string();
     }
     s.trim_end_matches('\\').to_lowercase()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_pid_exit_treats_unreaped_zombie_as_exited() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if super::super::parent::linux_process_identity(pid)
+                .unwrap()
+                .is_some_and(|identity| identity.is_exited())
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child never became a zombie"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let started = std::time::Instant::now();
+        wait_for_pid_exit(pid, Duration::from_secs(5)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(child.wait().unwrap().success());
+    }
 }
 
 #[cfg(all(test, windows))]

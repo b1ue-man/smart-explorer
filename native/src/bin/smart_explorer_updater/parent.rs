@@ -106,20 +106,20 @@ impl Drop for LegacyParent {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct LinuxProcessIdentity {
+pub(crate) struct LinuxProcessIdentity {
     state: char,
-    start_time: String,
+    pub(crate) start_time: String,
 }
 
 #[cfg(target_os = "linux")]
 impl LinuxProcessIdentity {
-    fn is_exited(&self) -> bool {
+    pub(crate) fn is_exited(&self) -> bool {
         matches!(self.state, 'Z' | 'X')
     }
 }
 
 #[cfg(target_os = "linux")]
-fn linux_process_identity(pid: u32) -> Result<Option<LinuxProcessIdentity>, String> {
+pub(crate) fn linux_process_identity(pid: u32) -> Result<Option<LinuxProcessIdentity>, String> {
     let path = format!("/proc/{pid}/stat");
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,

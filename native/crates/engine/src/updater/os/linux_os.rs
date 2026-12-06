@@ -146,8 +146,28 @@ fn graphical_session(display: Option<&OsStr>, wayland: Option<&OsStr>) -> bool {
 }
 
 /// Whether an update process that left a lock or leftovers still runs.
+/// Unreaped zombies (`Z`/`X`) still have `/proc/<pid>`, so inspect `/proc/<pid>/stat`.
 pub(super) fn process_alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+    let stat_path = format!("/proc/{pid}/stat");
+    match std::fs::read_to_string(&stat_path) {
+        Ok(raw) => stat_indicates_alive(&raw),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => Path::new("/proc").join(pid.to_string()).exists(),
+    }
+}
+
+fn stat_indicates_alive(raw: &str) -> bool {
+    let Some(close) = raw.rfind(')') else {
+        return true;
+    };
+    let Some(state) = raw[close + 1..]
+        .split_whitespace()
+        .next()
+        .and_then(|value| value.chars().next())
+    else {
+        return true;
+    };
+    !matches!(state, 'Z' | 'X')
 }
 
 /// A download is created without execute bits, but the staged helper is
@@ -187,14 +207,21 @@ pub(super) fn cli_self_replacement() -> Result<(), String> {
 
 /// Starts `se update --background` for an automatic update, detached from
 /// the starter's pipes and session like the helper (`detach_from_terminal`).
+/// Reaps the child on a lightweight thread so long-lived daemons never leave
+/// `<defunct>` zombies behind (which would otherwise block the updater helper).
 pub(super) fn spawn_background(cli: &Path, args: &[&str]) -> Result<(), String> {
     let mut command = std::process::Command::new(cli);
     command.args(args);
     detach_from_terminal(&mut command);
-    command
+    let mut child = command
         .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("se update --background starten: {error}"))
+        .map_err(|error| format!("se update --background starten: {error}"))?;
+    let _ = std::thread::Builder::new()
+        .name("auto-update-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }
 
 pub(super) fn spawn_update_helper(
@@ -342,5 +369,77 @@ mod tests {
         ));
         assert!(!super::graphical_session(None, None));
         assert!(!super::graphical_session(Some(OsStr::new("")), None));
+    }
+
+    #[test]
+    fn cli_task_process_alive_treats_zombie_as_exited() {
+        assert!(super::stat_indicates_alive("123 (se) S 1 123 123 0 -1"));
+        assert!(super::stat_indicates_alive(
+            "123 (se (test)) R 1 123 123 0 -1"
+        ));
+        assert!(!super::stat_indicates_alive("123 (se) Z 1 123 123 0 -1"));
+        assert!(!super::stat_indicates_alive(
+            "123 (se (test)) X 1 123 123 0 -1"
+        ));
+
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let stat_path = format!("/proc/{pid}/stat");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if std::fs::read_to_string(&stat_path)
+                .ok()
+                .is_some_and(|raw| !super::stat_indicates_alive(&raw))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child never became a zombie"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !super::process_alive(pid),
+            "unreaped zombie must not count as alive"
+        );
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn cli_task_spawn_background_reaps_exited_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let pid_path = pid_file.to_string_lossy().into_owned();
+        super::spawn_background(
+            std::path::Path::new("sh"),
+            &["-c", "echo $$ > \"$1\"", "_", &pid_path],
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let pid: u32 = loop {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = raw.trim().parse::<u32>() {
+                    break pid;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background child never wrote its PID"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let proc_dir = std::path::Path::new("/proc").join(pid.to_string());
+        let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while proc_dir.exists() {
+            assert!(
+                std::time::Instant::now() < reap_deadline,
+                "spawn_background left child {pid} unreaped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
