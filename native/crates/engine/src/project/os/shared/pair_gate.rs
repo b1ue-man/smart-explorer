@@ -49,8 +49,10 @@ pub enum Reader {
     Tick,
     /// A run, `resolve` or a check: opens the location itself, without a
     /// time limit and without [`member_open`], so a running open of the
-    /// tick never makes the member unreadable for it; `remember` skips the
-    /// device for [`RETRY_AFTER`] after a failure (service process only).
+    /// tick never answers it „Verbindungsaufbau läuft noch“; `remember`
+    /// shares the tick's memory (service process only): after a failed
+    /// read of either, also one at the tick's 3-s limit, the device is
+    /// skipped for [`RETRY_AFTER`] (plan C4 Schritt 1; Tor 2 R25-N-01).
     Run { remember: bool },
 }
 
