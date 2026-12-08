@@ -18,7 +18,13 @@
 //!   trusted_hash` equals the hash of its normalized definition (CX-src
 //!   `hooks/src/engine/discovery.rs` `hook_hash`, `codex-config`
 //!   `version_for_toml`): SHA-256 over the key-sorted compact JSON of
-//!   `{event_name, matcher, hooks: [handler]}`, prefixed `sha256:`.
+//!   `{event_name, matcher, hooks: [handler]}` (no `matcher` for a group
+//!   without one), prefixed `sha256:`.
+//! - Project Sync (plan 2026-12-08 C4 „Stellen Host-Hooks“, C6
+//!   „Installation“) adds `Stop` and a synchronous `PostToolUse` group of the
+//!   write tools; every event runs the same `se hook <host>` command, which
+//!   reads the event from its input.
+use super::hook_policy::{CLAUDE_HOST_WRITE, CLAUDE_SE_PREFIX, SE_WRITE_TOOLS};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -37,6 +43,8 @@ pub(in crate::cli) fn hook_program(registered: &Path) -> std::path::PathBuf {
 pub(in crate::cli) const TIMEOUT_SECONDS: u64 = 30;
 /// Status line Claude Code shows while the hook runs.
 const STATUS: &str = "Smart Explorer: checking the mask list lockdown";
+/// Status line Claude Code shows while the `Stop` hook runs.
+const STOP_STATUS: &str = "Smart Explorer: Arbeitsauftrag des Projekts wird geprüft";
 
 fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
@@ -155,22 +163,71 @@ pub(in crate::cli) fn claude_job_handler(executable: &Path, windows: bool) -> Va
     handler
 }
 
+/// The se tools whose `PostToolUse` the job hook handles.
+const JOB_TOOLS: [&str; 2] = ["shell", "exec"];
+
 /// Matcher of the job hook: the se `shell` and `exec` tools of the plugin.
 pub(in crate::cli) fn claude_job_matcher() -> String {
-    format!("^{}(shell|exec)$", super::hook_policy::CLAUDE_SE_PREFIX)
+    format!("^{CLAUDE_SE_PREFIX}({})$", JOB_TOOLS.join("|"))
+}
+
+/// Whether the Claude Code tool `tool` matches [`claude_job_matcher`].
+pub(in crate::cli) fn is_job_tool(tool: &str) -> bool {
+    tool.strip_prefix(CLAUDE_SE_PREFIX)
+        .is_some_and(|name| JOB_TOOLS.contains(&name))
+}
+
+/// Matcher of the synchronous Project Sync `PostToolUse` group (plan
+/// 2026-12-08 C6 (c)): the host's own write tools and the se write tools.
+pub(in crate::cli) fn claude_project_matcher() -> String {
+    format!(
+        "^({}|{CLAUDE_SE_PREFIX}({}))$",
+        CLAUDE_HOST_WRITE.join("|"),
+        SE_WRITE_TOOLS.join("|")
+    )
+}
+
+/// The Claude Code `Stop` handler (plan 2026-12-08 C6, B-16): the same
+/// command without `onFailure: "block"`, so a failing hook never keeps a
+/// session from stopping.
+pub(in crate::cli) fn claude_stop_handler(executable: &Path, windows: bool) -> Value {
+    let mut handler = claude_handler(executable, windows);
+    if let Some(object) = handler.as_object_mut() {
+        object.remove("onFailure");
+        object.insert("statusMessage".into(), json!(STOP_STATUS));
+    }
+    handler
+}
+
+/// The synchronous Project Sync `PostToolUse` group (plan 2026-12-08 C4).
+pub(in crate::cli) fn claude_project_group(executable: &Path, windows: bool) -> Value {
+    json!({
+        "matcher": claude_project_matcher(),
+        "hooks": [claude_handler(executable, windows)],
+    })
+}
+
+/// The `Stop` group; `Stop` takes no matcher.
+pub(in crate::cli) fn claude_stop_group(executable: &Path, windows: bool) -> Value {
+    json!({"hooks": [claude_stop_handler(executable, windows)]})
 }
 
 /// The `hooks` object of a Claude Code settings or plugin hooks file: every
-/// tool (`*`) and every skill shell command, and the end of background jobs.
+/// tool (`*`) and every skill shell command, the end of background jobs, the
+/// Project Sync write tools after they ran and the end of each answer.
 pub(in crate::cli) fn claude_hooks(executable: &Path, windows: bool) -> Value {
     let handler = claude_handler(executable, windows);
     json!({
         "PreToolUse": [{"matcher": "*", "hooks": [handler.clone()]}],
         "PreSkillShellCommand": [{"matcher": "*", "hooks": [handler]}],
-        "PostToolUse": [{
-            "matcher": claude_job_matcher(),
-            "hooks": [claude_job_handler(executable, windows)],
-        }],
+        "PostToolUse": [
+            {
+                "matcher": claude_job_matcher(),
+                "hooks": [claude_job_handler(executable, windows)],
+            },
+            claude_project_group(executable, windows),
+        ],
+        "Stop": [claude_stop_group(executable, windows)],
     })
 }
 
@@ -209,22 +266,77 @@ fn cmd_program(exe: &str) -> &str {
     }
 }
 
-/// Matcher of the Codex group: every tool.
+/// Matcher of the Codex `PreToolUse` group: every tool.
 pub(in crate::cli) const CODEX_MATCHER: &str = "*";
+/// Matcher of the Codex `PostToolUse` group: Codex's own write tool (plan
+/// 2026-12-08 C4 „Stellen Host-Hooks“).
+pub(in crate::cli) const CODEX_POST_MATCHER: &str = "apply_patch";
 
-/// Codex trust hash of the group with the command the running platform
-/// executes (`commandWindows` on Windows, `command` elsewhere).
-pub(in crate::cli) fn codex_trust_hash(effective_command: &str) -> String {
-    let identity = json!({
-        "event_name": "pre_tool_use",
+/// A hook event se registers with Codex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) enum CodexEvent {
+    PreToolUse,
+    PostToolUse,
+    Stop,
+}
+
+impl CodexEvent {
+    /// Every event se registers, in the order se writes them.
+    pub(in crate::cli) const ALL: [CodexEvent; 3] = [
+        CodexEvent::PreToolUse,
+        CodexEvent::PostToolUse,
+        CodexEvent::Stop,
+    ];
+
+    /// The key below `hooks` (`[[hooks.<table>]]`).
+    pub(in crate::cli) fn table(self) -> &'static str {
+        match self {
+            CodexEvent::PreToolUse => "PreToolUse",
+            CodexEvent::PostToolUse => "PostToolUse",
+            CodexEvent::Stop => "Stop",
+        }
+    }
+
+    /// The label in trust hash and state key (CX-src `hooks/src/lib.rs`
+    /// `hook_event_key_label`).
+    pub(in crate::cli) fn label(self) -> &'static str {
+        match self {
+            CodexEvent::PreToolUse => "pre_tool_use",
+            CodexEvent::PostToolUse => "post_tool_use",
+            CodexEvent::Stop => "stop",
+        }
+    }
+
+    /// The matcher of se's group; `Stop` has none.
+    pub(in crate::cli) fn matcher(self) -> Option<&'static str> {
+        match self {
+            CodexEvent::PreToolUse => Some(CODEX_MATCHER),
+            CodexEvent::PostToolUse => Some(CODEX_POST_MATCHER),
+            CodexEvent::Stop => None,
+        }
+    }
+}
+
+/// Codex trust hash of a group of `event` with `matcher` and the command the
+/// running platform executes (`commandWindows` on Windows, `command`
+/// elsewhere); CX-src `hook_hash(event_name, matcher, group, handler)`.
+pub(in crate::cli) fn codex_trust_hash(
+    event: CodexEvent,
+    matcher: Option<&str>,
+    effective_command: &str,
+) -> String {
+    let mut identity = json!({
+        "event_name": event.label(),
         "hooks": [{
             "async": false,
             "command": effective_command,
             "timeout": TIMEOUT_SECONDS,
             "type": "command",
         }],
-        "matcher": CODEX_MATCHER,
     });
+    if let Some(matcher) = matcher {
+        identity["matcher"] = json!(matcher);
+    }
     let bytes = serde_json::to_vec(&sorted(identity)).unwrap_or_default();
     let digest = Sha256::digest(bytes);
     format!(
@@ -254,14 +366,19 @@ fn sorted(value: Value) -> Value {
     }
 }
 
-/// Codex state key of handler 0 of group `group_index` in the PreToolUse list
-/// of the file at `source` (CX-src `hooks/src/lib.rs` `hook_key`).
-pub(in crate::cli) fn codex_state_key(source: &Path, group_index: usize) -> String {
-    format!("{}:pre_tool_use:{group_index}:0", source.display())
+/// Codex state key of handler 0 of group `group_index` in the list of
+/// `event` of the file at `source` (CX-src `hooks/src/lib.rs` `hook_key`:
+/// `<source>:<label>:<group>:<handler>`).
+pub(in crate::cli) fn codex_state_key(
+    source: &Path,
+    event: CodexEvent,
+    group_index: usize,
+) -> String {
+    format!("{}:{}:{group_index}:0", source.display(), event.label())
 }
 
-/// Builds the Codex `[[hooks.PreToolUse]]` group as a TOML table.
-pub(in crate::cli) fn codex_group(executable: &Path) -> toml_edit::Table {
+/// Builds se's Codex `[[hooks.<event>]]` group as a TOML table.
+pub(in crate::cli) fn codex_group(executable: &Path, event: CodexEvent) -> toml_edit::Table {
     let (command, command_windows) = codex_commands(executable);
     let mut handler = toml_edit::Table::new();
     handler.insert("type", toml_edit::value("command"));
@@ -271,20 +388,25 @@ pub(in crate::cli) fn codex_group(executable: &Path) -> toml_edit::Table {
     let mut handlers = toml_edit::ArrayOfTables::new();
     handlers.push(handler);
     let mut group = toml_edit::Table::new();
-    group.insert("matcher", toml_edit::value(CODEX_MATCHER));
+    if let Some(matcher) = event.matcher() {
+        group.insert("matcher", toml_edit::value(matcher));
+    }
     group.insert("hooks", toml_edit::Item::ArrayOfTables(handlers));
     group
 }
 
-/// Canonical text of a Codex group for ownership comparison: matcher and the
-/// first handler's type, command, commandWindows and timeout.
+/// Canonical text of a Codex group for ownership comparison: the matcher
+/// (when the group has one) and the first handler's type, command,
+/// commandWindows and timeout. A group with a matcher keeps the fingerprint
+/// se recorded before `Stop` existed.
 pub(in crate::cli) fn codex_group_fingerprint(group: &toml_edit::Table) -> Option<String> {
     let handlers = group.get("hooks")?.as_array_of_tables()?;
     if handlers.len() != 1 {
         return None;
     }
     let handler = handlers.get(0)?;
-    if handler.len() != 4 || group.len() != 2 {
+    let matcher = group.get("matcher");
+    if handler.len() != 4 || group.len() != 1 + usize::from(matcher.is_some()) {
         return None;
     }
     let text = |table: &toml_edit::Table, key: &str| {
@@ -293,13 +415,20 @@ pub(in crate::cli) fn codex_group_fingerprint(group: &toml_edit::Table) -> Optio
             .and_then(toml_edit::Item::as_str)
             .map(str::to_owned)
     };
-    let owned = json!({
-        "matcher": text(group, "matcher")?,
-        "type": text(handler, "type")?,
-        "command": text(handler, "command")?,
-        "commandWindows": text(handler, "commandWindows")?,
-        "timeout": handler.get("timeout")?.as_integer()?,
-    });
+    let mut owned = serde_json::Map::new();
+    if let Some(matcher) = matcher {
+        owned.insert("matcher".into(), json!(matcher.as_str()?));
+    }
+    owned.insert("type".into(), json!(text(handler, "type")?));
+    owned.insert("command".into(), json!(text(handler, "command")?));
+    owned.insert(
+        "commandWindows".into(),
+        json!(text(handler, "commandWindows")?),
+    );
+    owned.insert(
+        "timeout".into(),
+        json!(handler.get("timeout")?.as_integer()?),
+    );
     let digest = Sha256::digest(serde_json::to_vec(&owned).ok()?);
     Some(format!("{digest:x}"))
 }

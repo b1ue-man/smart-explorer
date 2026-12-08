@@ -2,7 +2,7 @@
 //! (docs/refs/agenten-sperre-elevation-2026-11-28.md §1.2, §2.1, §2.2).
 use super::hook_paths_tests::{areas, standard};
 use super::hook_policy::{Decision, HookHost};
-use super::{decide_bytes, deny_output, Lockdown};
+use super::{decide_bytes, deny_output, route, Lockdown, Route};
 use serde_json::{json, Value};
 
 /// The lockdown states a check runs in: rules known (`/p` and `/work/secret`
@@ -335,4 +335,36 @@ fn masks_lock_task_hook_events_resources_and_output_shape() {
         deny_output("why"),
         json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"why"}})
     );
+}
+
+/// Project Sync order of `se hook` (plan 2026-12-08 C4 „Stellen
+/// Host-Hooks“): `Stop` first, `PostToolUse` of `shell`/`exec` to the job
+/// hook and every other one to the project part, `SubagentStop` unanswered.
+#[test]
+fn project_sync_task_hook_routes_events() {
+    let event = |name: &str, tool: &str| {
+        route(
+            &json!({"session_id": "s", "hook_event_name": name, "tool_name": tool,
+            "tool_input": {}, "tool_response": {}, "tool_use_id": "toolu_1"}),
+        )
+    };
+    let se = "mcp__plugin_smart-explorer_se__";
+    assert_eq!(event("Stop", ""), Route::Stop);
+    assert_eq!(event("SubagentStop", ""), Route::Silent);
+    for tool in ["shell", "exec"] {
+        assert_eq!(event("PostToolUse", &format!("{se}{tool}")), Route::JobPost);
+    }
+    for tool in [
+        "Write".to_string(),
+        "MultiEdit".to_string(),
+        "apply_patch".to_string(),
+        format!("{se}write"),
+        format!("{se}move"),
+    ] {
+        assert_eq!(event("PostToolUse", &tool), Route::ProjectPost, "{tool}");
+    }
+    assert_eq!(event("PreToolUse", "Write"), Route::Pre);
+    assert_eq!(event("PreSkillShellCommand", ""), Route::Pre);
+    assert_eq!(event("SessionStart", ""), Route::Other);
+    assert_eq!(route(&json!({})), Route::Other);
 }

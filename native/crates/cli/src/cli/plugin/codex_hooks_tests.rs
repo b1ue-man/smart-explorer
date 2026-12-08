@@ -24,7 +24,11 @@ fn masks_lock_task_codex_user_hook_is_added_trusted_and_removed_cleanly() {
     } else {
         command
     };
-    let trusted = hook_install::codex_trust_hash(&effective);
+    let trusted = hook_install::codex_trust_hash(
+        hook_install::CodexEvent::PreToolUse,
+        Some(hook_install::CODEX_MATCHER),
+        &effective,
+    );
     assert_eq!(record["trusted_hash"], trusted.as_str());
     assert_eq!(
         doc["hooks"]["state"][key]["trusted_hash"].as_str(),

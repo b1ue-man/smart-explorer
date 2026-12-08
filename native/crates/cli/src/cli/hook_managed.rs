@@ -6,7 +6,10 @@
 //!   the system folder (`/etc/claude-code/`, `/Library/Application
 //!   Support/ClaudeCode/`, `C:\Program Files\ClaudeCode\`; CC-managed
 //!   „File-based“, merged after `managed-settings.json`, lists combined) with
-//!   the `se hook claude` hook (`PreToolUse` only), `Read(//…)`/`Edit(//…)`
+//!   the `se hook claude` hook (`PreToolUse`, and for Project Sync the
+//!   synchronous `PostToolUse` group of the write tools and `Stop`, plan
+//!   2026-12-08 C6 „Installation“; no `PreSkillShellCommand`, no job hook),
+//!   `Read(//…)`/`Edit(//…)`
 //!   deny rules for the protected local folders and the se app data (they
 //!   also cover @-mentions and IDE context, which reach no hook) and, while a
 //!   list locks a local path, `disableSkillShellExecution`. Claude Code up to
@@ -15,8 +18,9 @@
 //!   stops skill shell commands on every version, the plugin hooks still name
 //!   the event for the hosts that know it.
 //! - Codex: one `[[hooks.PreToolUse]]` group in `requirements.toml`
-//!   (`/etc/codex/`, `%ProgramData%\OpenAI\Codex\`); managed hooks count as
-//!   trusted.
+//!   (`/etc/codex/`, `%ProgramData%\OpenAI\Codex\`), and for Project Sync one
+//!   `[[hooks.PostToolUse]]` group of `apply_patch` and one `[[hooks.Stop]]`
+//!   group; managed hooks count as trusted.
 //!
 //! Writing there needs administrator rights: `se elevated managed-hooks`
 //! (`run_elevated`) runs elevated through `crate::elevate`. The unelevated
@@ -24,7 +28,7 @@
 //! elevates only when they differ, so the system dialog appears on the first
 //! activation of a list with a protected folder and when the protected
 //! folders change.
-use super::hook_install;
+use super::hook_install::{self, CodexEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -123,9 +127,14 @@ pub(in crate::cli) fn deny_rules(paths: &[PathBuf]) -> Vec<String> {
 
 /// The whole Claude Code drop-in document.
 pub(in crate::cli) fn claude_document(request: &ManagedRequest, windows: bool) -> Value {
-    let handler = hook_install::claude_handler(&request.launcher, windows);
+    let launcher = &request.launcher;
+    let handler = hook_install::claude_handler(launcher, windows);
     let mut document = json!({
-        "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [handler]}]},
+        "hooks": {
+            "PreToolUse": [{"matcher": "*", "hooks": [handler]}],
+            "PostToolUse": [hook_install::claude_project_group(launcher, windows)],
+            "Stop": [hook_install::claude_stop_group(launcher, windows)],
+        },
         "permissions": {"deny": deny_rules(&request.deny_paths)},
     });
     if request.skill_shell_off {
@@ -134,8 +143,9 @@ pub(in crate::cli) fn claude_document(request: &ManagedRequest, windows: bool) -
     document
 }
 
-/// `requirements.toml` with the se group (replacing an older se group);
-/// every other key, table, comment and hook stays.
+/// `requirements.toml` with the se groups of every event se registers
+/// (each replacing an older se group of its event); every other key, table,
+/// comment and hook stays.
 pub(in crate::cli) fn codex_document(
     before: Option<&str>,
     launcher: &Path,
@@ -149,31 +159,40 @@ pub(in crate::cli) fn codex_document(
     let hooks = doc["hooks"]
         .as_table_mut()
         .ok_or("integration_conflict: requirements.toml `hooks` is not a table")?;
-    if hooks.get("PreToolUse").is_none() {
-        hooks.insert(
-            "PreToolUse",
-            toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()),
-        );
+    for event in CodexEvent::ALL {
+        let table = event.table();
+        if hooks.get(table).is_none() {
+            hooks.insert(
+                table,
+                toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()),
+            );
+        }
+        let groups = hooks[table].as_array_of_tables_mut().ok_or_else(|| {
+            format!(
+                "integration_conflict: requirements.toml `hooks.{table}` is not an array of tables"
+            )
+        })?;
+        groups.retain(|group| !hook_install::is_se_codex_group(group));
+        groups.push(hook_install::codex_group(launcher, event));
     }
-    let groups = hooks["PreToolUse"].as_array_of_tables_mut().ok_or(
-        "integration_conflict: requirements.toml `hooks.PreToolUse` is not an array of tables",
-    )?;
-    groups.retain(|group| !hook_install::is_se_codex_group(group));
-    groups.push(hook_install::codex_group(launcher));
     Ok(doc.to_string())
 }
 
-/// `requirements.toml` without the se group; `None` when nothing else is left.
+/// `requirements.toml` without the se groups; `None` when nothing else is
+/// left.
 pub(in crate::cli) fn codex_without_se(before: &str) -> Result<Option<String>, String> {
     let mut doc = parse_toml(Some(before))?;
     if let Some(hooks) = doc.get_mut("hooks").and_then(toml_edit::Item::as_table_mut) {
-        if let Some(groups) = hooks
-            .get_mut("PreToolUse")
-            .and_then(toml_edit::Item::as_array_of_tables_mut)
-        {
-            groups.retain(|group| !hook_install::is_se_codex_group(group));
-            if groups.is_empty() {
-                hooks.remove("PreToolUse");
+        for event in CodexEvent::ALL {
+            let table = event.table();
+            if let Some(groups) = hooks
+                .get_mut(table)
+                .and_then(toml_edit::Item::as_array_of_tables_mut)
+            {
+                groups.retain(|group| !hook_install::is_se_codex_group(group));
+                if groups.is_empty() {
+                    hooks.remove(table);
+                }
             }
         }
         if hooks.is_empty() {
@@ -192,19 +211,31 @@ fn parse_toml(text: Option<&str>) -> Result<toml_edit::DocumentMut, String> {
         })
 }
 
+/// `current` when every event has the wanted se group, `absent` when none
+/// has an se group, else `outdated`.
 fn codex_state(text: &str, launcher: &Path) -> &'static str {
     let Ok(doc) = parse_toml(Some(text)) else {
         return "conflict";
     };
-    let groups = doc
-        .get("hooks")
-        .and_then(|hooks| hooks.get("PreToolUse"))
-        .and_then(toml_edit::Item::as_array_of_tables);
-    let wanted = hook_install::codex_group_fingerprint(&hook_install::codex_group(launcher));
-    match groups.and_then(|groups| groups.iter().find(|g| hook_install::is_se_codex_group(g))) {
-        Some(group) if hook_install::codex_group_fingerprint(group) == wanted => "current",
-        Some(_) => "outdated",
-        None => "absent",
+    let (mut found, mut current) = (0, 0);
+    for event in CodexEvent::ALL {
+        let groups = doc
+            .get("hooks")
+            .and_then(|hooks| hooks.get(event.table()))
+            .and_then(toml_edit::Item::as_array_of_tables);
+        let wanted =
+            hook_install::codex_group_fingerprint(&hook_install::codex_group(launcher, event));
+        if let Some(group) =
+            groups.and_then(|groups| groups.iter().find(|g| hook_install::is_se_codex_group(g)))
+        {
+            found += 1;
+            current += usize::from(hook_install::codex_group_fingerprint(group) == wanted);
+        }
+    }
+    match found {
+        0 => "absent",
+        _ if current == CodexEvent::ALL.len() => "current",
+        _ => "outdated",
     }
 }
 

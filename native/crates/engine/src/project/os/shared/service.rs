@@ -171,6 +171,14 @@ pub fn status_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
             hub_label(&record)
         ));
     }
+    for mark in work.sessions.iter().filter(|mark| mark.released_ms != 0) {
+        let minutes = (now_ms() - mark.released_ms).max(0) / 60_000;
+        warnings.push(format!(
+            "Sitzung {} ({}) wurde vor {minutes} min nach 8 Stopp-Blockaden ohne Projektaktion einmal freigegeben.",
+            mark.session_id.chars().take(12).collect::<String>(),
+            if mark.host.is_empty() { "?" } else { &mark.host },
+        ));
+    }
     let shares = shares_of(&record).unwrap_or_else(|error| ShareCheck {
         missing: vec![format!("Freigaben nicht prüfbar: {error}")],
         ..ShareCheck::default()

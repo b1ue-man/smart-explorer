@@ -165,6 +165,11 @@ pub struct SessionMark {
     pub free_next_stop: bool,
     #[serde(default)]
     pub last_ms: i64,
+    /// Last time the stop hook let this session stop after
+    /// `MAX_STOP_BLOCKS` blocks without a project action (C6
+    /// „Endlosschutz“; `status` names it); 0 = never.
+    #[serde(default)]
+    pub released_ms: i64,
 }
 
 /// What the hub last validly read of a member's state (C4, C5).

@@ -95,6 +95,53 @@ const SHELL_TOOLS: [&str; 10] = [
     "write_stdin",
 ];
 
+/// Claude Code's own file tools that write (Project Sync, plan 2026-12-08
+/// C4 „Stellen Host-Hooks“); Codex writes with `apply_patch`.
+pub(super) const CLAUDE_HOST_WRITE: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+/// The se tools that write files (plan 2026-12-08 C6 (c)).
+pub(super) const SE_WRITE_TOOLS: [&str; 8] = [
+    "write",
+    "edit",
+    "apply_patch",
+    "replace",
+    "mkdir",
+    "remove",
+    "copy",
+    "move",
+];
+/// The se tool of Project Sync (plan 2026-12-08 C6 (a)).
+pub(super) const SE_PROJECT_TOOL: &str = "project";
+
+/// Whether `tool` is a file tool of `host` itself that writes.
+pub(super) fn is_host_write(host: HookHost, tool: &str) -> bool {
+    match host {
+        HookHost::Claude => CLAUDE_HOST_WRITE.contains(&tool),
+        HookHost::Codex => tool == "apply_patch",
+    }
+}
+
+/// The name of the se tool `tool` of `host` without its prefix; `None` for
+/// every other tool. A Claude Code server that only carries the plugin's
+/// name is not the plugin (CC-hooks „Match MCP tools“: trust by `source`).
+pub(super) fn se_tool<'t>(host: HookHost, tool: &'t str, input: &Value) -> Option<&'t str> {
+    match host {
+        HookHost::Claude => {
+            let source = input
+                .get("mcp_server")
+                .and_then(|server| server.get("source"))
+                .and_then(Value::as_str);
+            tool.strip_prefix(CLAUDE_SE_PREFIX)
+                .filter(|_| source.is_none_or(|s| s == "plugin"))
+        }
+        HookHost::Codex => tool.strip_prefix(CODEX_SE_PREFIX),
+    }
+}
+
+/// Whether the se tool `name` (without prefix) writes files.
+pub(super) fn is_se_write(name: &str) -> bool {
+    SE_WRITE_TOOLS.contains(&name)
+}
+
 /// Whether `tool` of `host` has no file or process access.
 pub(super) fn is_safe(host: HookHost, tool: &str) -> bool {
     let safe: &[&str] = match host {
@@ -220,19 +267,7 @@ pub(super) fn mcp_trusted(
     allowed_servers: &[String],
 ) -> bool {
     let rest = tool.strip_prefix("mcp__").unwrap_or(tool);
-    let source = input
-        .get("mcp_server")
-        .and_then(|server| server.get("source"))
-        .and_then(Value::as_str);
-    let own = match host {
-        // A user or project server that happens to carry the plugin's name is
-        // not the plugin (CC-hooks „Match MCP tools“: trust by `source`).
-        HookHost::Claude => {
-            tool.starts_with(CLAUDE_SE_PREFIX) && source.is_none_or(|s| s == "plugin")
-        }
-        HookHost::Codex => tool.starts_with(CODEX_SE_PREFIX),
-    };
-    if own {
+    if se_tool(host, tool, input).is_some() {
         return true;
     }
     let server = input
