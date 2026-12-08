@@ -95,17 +95,23 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   Laufkennzeichen über `Lease::unmarked`, 3 Zeilen) und am Anfang von `run_job`; Konfliktprüfung, Lösung und Zusammenführung
   eines Projekt-Setups behalten das Android-Kennzeichen. Ein Projektlauf meldet keinen Fortschritt je Datei, nur
   „Synchronisiere…“ und die Zusammenfassung.
-- **A-20 (M4, Desktop):** Startet ein Projektlauf nicht, zeigt der Desktop bei belegter Projektsperre oder schon
-  laufendem Setup den Besetzt-Hinweis gewöhnlicher Setups (Tor 2 R4-N-04), bei unlesbarem Zustand, verwaistem oder
-  übersprungenem Setup „Sync nicht gestartet: <Text>“ als Fehlermeldung, ein eingefrorenes Paar als Hinweis mit dem
+- **A-20 (M4, Desktop):** Startet ein Projektlauf nicht, zeigt der Desktop bei belegter Projektsperre (`WouldBlock`)
+  oder schon laufendem Setup den Besetzt-Hinweis gewöhnlicher Setups (Tor 2 R4-N-04); bei jedem anderen Fehler der
+  Projektsperre (die Sperrdatei `<sync-daten>/locks/project-<id>.lock` lässt sich nicht öffnen oder sperren) und bei
+  unlesbarem Zustand, verwaistem oder übersprungenem Setup „Sync nicht gestartet: <Text>“ als Fehlermeldung, beim
+  Sperrfehler mit dem Text „Projektsperre: <Fehler>“ (Tor 2 R42-B-03; die Engine meldet nur `WouldBlock` als `Busy`,
+  Android zeigt denselben Text mit der Fehlerart `sync_failed`), ein eingefrorenes Paar als Hinweis mit dem
   Text der Marke. Die Paarumgebung für Konfliktlösung und Zusammenführung wird nach dem Lauf neu geöffnet.
 - **A-21 (M3, Sicht nur zum Lesen):** Nur `se ls`/`stat`/`cat` und MCP `list`/`stat`/`read` öffnen in einem
   Projektordner die Projektsicht (`Access::View`); `grep`, `search`, Kopieren und Schreiben bleiben lokal
   (`Access::Plain`). `storage/src/vfs/core/dispatch.rs` (`VAULT_PREFIXES`) bleibt unverändert.
-- **A-22 (M4, Freigabeprüfung):** `check_hub` prüft nicht, ob jedes Mitglied auf dem Hauptgerät einen angenommenen
-  Grant hat; Leser zählen nur bei Freigaben, die den ganzen Projektordner enthalten.
+- **A-22 (M4, Freigabeprüfung):** Leser zählen nur bei Freigaben, die den ganzen Projektordner enthalten. Seit Tor 2
+  Runde 2 warnt `check_hub` je Mitglied ohne angenommenen Grant oder ohne Sicht der Freigabe (A-47).
 - **A-23 (M4, Lösen per Anfrage):** Der Lauf-Faden führt eine Lösungsanfrage über
-  `resolve::member_request_result` aus; ein Ergebnis `waiting` lässt die Anfrage offen.
+  `resolve::member_request_result` aus; ein Ergebnis `waiting` lässt die Anfrage offen (wann sie läuft: A-52). Ein
+  Android-Hauptgerät ohne „Zugriff auf alle Dateien“ führt Anfragen der Mitglieder nicht aus; es antwortet `waiting`
+  mit „Abgabe wartet – Hauptgerät: Dateizugriff fehlt: Zugriff auf alle Dateien erlauben.“ (bei Lösungen „Lösung
+  wartet – …“). Die Anfrage bleibt offen und läuft, sobald der Zugriff zurück ist (Tor 2 R22-N-04).
 
 - **A-24 (M6, Wartezeiten im MCP-Aufruf):** `start`, `submit` und `resolve` laufen im Werkzeugaufruf bis zum Ende
   (`resolve` wartet bis 600 s auf die Paarsperre). Codex bricht Werkzeugaufrufe nach seiner Standardgrenze von
@@ -119,13 +125,16 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
 - **A-27 (M7, doppelte Stop-Läufe):** Plugin- und verwalteter Hook laufen beide; die Antwort eines Stop-Ereignisses
   wird unter `<AD>/projects/stops/` 30 s lang einmal wiederholt, damit eine Kopie keine zweite Blockade zählt.
   Bestehende verwaltete Installationen gelten nach dem Update einmal als veraltet (ein Elevationsdialog).
-- **A-28 (M8, CLI):** `folders` und `rules` verlangen mindestens einen Wert (kein versehentliches Leeren);
-  `resolve` endet mit Code 1, wenn der Bericht `ok: false` meldet.
+- **A-28 (M8, CLI):** `folders` verlangt mindestens einen Wert; `rules` verlangt mindestens eine Regel oder
+  `--clear`, das alle eigenen Regeln entfernt (seit `308faf40`, Tor 2 R3-N-08); so leert die CLI Regeln nur
+  ausdrücklich und Arbeitsordner nie. `resolve` endet mit Code 1, wenn der Bericht `ok: false` meldet.
 - **A-29 (M9, Desktop):** Starten in `Idle` und `Conflicts`, Lösen in `Idle` und `Conflicts` (wie Engine und
   Android); Lesecache und „Mitglied entfernen“ nur auf dem Hauptgerät, auch während eines Auftrags. Seit Tor 2
-  R4-B-07 halten laufende Aktionen „Auftrag starten“, „Abgeben“ und „Konflikt lösen“ das Schließen der App wie ein
-  Sync-Lauf (Abbruch über „Abbrechen und schließen“, Schließen nach ihrem Ende); die übrigen Projektaktionen enden
-  beim Schließen ohne Warten.
+  R4-B-07 und R42-N-04 hält jede laufende Projektaktion das Schließen der App wie ein Sync-Lauf
+  (`ProjectsUi::open_runs`): „Abbrechen und schließen“ bricht „Auftrag starten“, „Abgeben“ und „Konflikt lösen“ ab;
+  die acht übrigen (Arbeitsordner, Regeln und Lesecache speichern, Mitglied hinzufügen und entfernen, Verlassen,
+  Anlegen, Beitreten) haben kein Abbruchsignal und werden abgewartet, damit ein Prozessende sie nicht zwischen zwei
+  Schritten beendet (ein gespeichertes Projekt ohne seine Sync-Setups).
 - **A-30 (M10, Android):** Ordnerangaben als Textfeld (kein Ordnerwähler); der Status eines Mitglieds wird nur auf
   Abruf gelesen (jede Abfrage ist eine Aufgabe).
 - **A-31 (C2, „Projekt öffnen“, nach M10):** Desktop öffnet die zusammengeführte Sicht in einem neuen Tab
@@ -164,6 +173,8 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   CLI und Oberflächen nutzen lokale Mitgliedsorte; ein Nutzer kann ein direkt erreichbares Laufwerk wählen). Folge,
   in `docs/oberflaechen/project-sync.md` „Grenzen aus Tor 2“ genannt: bei einem lokalen, UNC- oder Netzlaufwerksort
   schreibt das Hauptgerät am Share-Host des Mitglieds vorbei; das Einfrieren schützt nur gegen neue Läufe.
+  `project status` des Hauptgeräts warnt für jedes solche Mitglied mit Name, Geräte-ID, Ort und Folge und nennt den
+  Direktkontakt-Ort als Abhilfe (Tor 2 R2-B-02, `connection::local_locations`).
 - **A-40 (Tor 2 R2-N-01, Folge von A-04):** Die Texterkennung „Eingefroren“ gilt für jedes Setup; ein eigenes
   Kennzeichen im Fehlereintrag verlangte eine Änderung des Fehlerwegs vom Share-Client bis `Outcome`, die über diese
   Nacharbeit hinausgeht.
@@ -171,42 +182,77 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   nach B3-03/B7-04); dokumentiert, Last nicht bewertet.
 - **A-42 (Tor 2 R2-N-03):** Ein unlesbarer Markenordner sperrt jede Paarsperre (sicherer Ausfall); dokumentiert.
 - **A-43 (Tor 2 R2-N-05, Folge von A-18):** `remove_member` entfernt die Marke `hub` auch für Nutzer-Setups mit
-  denselben Wurzeln; ein verwaister Job-Zustand nach einem Entfernen aus dem Takt ist möglich; dokumentiert.
+  denselben Wurzeln; ein verwaister Job-Zustand nach einem Entfernen aus dem Takt ist möglich. `project cleanup`
+  entfernt den Job-Zustand jeder verwalteten Setup-ID ohne Setup, `status` nennt ihn vorher (Tor 2 R22-N-02); ohne
+  `project cleanup` übernimmt ein erneut hinzugefügtes Mitglied mit demselben Gerät und Ordner den alten Zustand
+  (letztes Ergebnis, Fehlerserie, Wiederholungszeit, gespeicherter Sicherheitsstopp). Ein Zustand ohne gespeichertes
+  Ergebnis wird nicht gefunden.
 - **A-44 (Tor 2 R1-N-02 Nr. 2):** Ein unlesbarer Projekteintrag ist für das Host-Tor unbekannt; sein Ordner lässt sich
-  aus der kaputten Datei nicht bestimmen; dokumentiert.
-- **A-45 (Tor 2 R1-N-05):** Ein abschließender `/` einer Projektregel heißt nicht „nur Ordner“; dokumentiert.
+  aus der kaputten Datei nicht bestimmen. `status` jedes Projekts und `project cleanup` nennen den Eintrag zuerst, mit
+  ungeschützten Arbeitsordnern und dem Rat, ihn vor `project cleanup` zu reparieren (Tor 2 R12-N-03).
+- **A-45 (Tor 2 R1-N-05):** Ein abschließender `/` einer Projektregel heißt nicht „nur Ordner“; ebenso trifft jeder
+  eingebaute Ausschluss eines Ordnernamens auch eine Datei dieses Namens. Begründung: Die Folge ist nur ein
+  zusätzlicher Ausschluss – die Datei bleibt auf ihrem Gerät unverändert, nichts wird gelöscht oder überschrieben –,
+  und `!<name>` nimmt sie zurück. Ein reines Ordnermuster verlangte andere Globs in allen drei Setup-Listen
+  (`ignore`, `keep`, `fixed`); wie eine ältere se-Fassung ohne `keep=` und der Durchlauf am Host
+  (`KeepRules::host_regexes`) ein Muster mit abschließendem `/` behandeln, ist nicht geprüft.
 - **A-46 (Tor 2 R3-N-06):** Zeitfenster zwischen Schreibprüfung und Schreiben in MCP und Hook; dokumentiert, wie
   der Prüfer verlangt.
-- **A-47 (Tor 2 R1-N-06, Folge von A-22):** Das Hauptgerät prüft den Zugang der Mitglieder zu seiner Freigabe nicht;
-  dokumentiert.
-- **A-48 (Tor-1-Auflage N7-03 Nr. 8, Tor 2 R2-B-01):** `status` und die Schreibprüfung bilden die Paarkennung nicht
-  selbst aus den Endpunkten neu (jede Schreibprüfung müsste dafür beide Endpunkte jedes Paars auflösen). Neu gebildet
-  wird sie in jedem Lauf eines verwalteten Setups (`job_project_run.rs` schreibt `lock_ids` vor dem Mitgliedstor) und
-  in einem beitretenden `start` (`freeze::current_lock_ids`, `follow_lock_ids`). `status`, Schreibprüfung und Takt
-  folgen einer geänderten Kennung in `lock_ids`: das Paar fällt auf `pending` und wird unter der neuen Kennung
-  bestätigt (`freeze::needs_confirm`, `confirm_locked`); die Marke unter der alten Kennung geht danach
-  (`finish_move`).
+- **A-47 (Tor 2 R1-N-06, Folge von A-22), in Runde 2 behoben:** `check_hub` warnt je Mitglied ohne angenommenen
+  Grant, mit gesperrtem oder neu zu bestätigendem Grant oder ohne Sicht einer Freigabe mit dem Projektordner, mit
+  nächstem Schritt und Folge (`share_check::member_gaps`, Test
+  `project_sync_task_hub_warns_about_members_without_access`).
+- **A-48 (Tor-1-Auflage N7-03 Nr. 8, Tor 2 R2-B-01, R22-B-01):** `status` und die Schreibprüfung bilden die
+  Paarkennung nicht selbst aus den Endpunkten neu (jede Schreibprüfung müsste dafür beide Endpunkte jedes Paars
+  auflösen). Neu gebildet wird sie im Takt des Hintergrunddienstes in jedem Durchgang (alle 5 s; die Arbeitsdatei
+  wird nur bei geänderter Kennung geschrieben), in einem beitretenden `start` (`follow_lock_ids`) und außerhalb eines
+  Auftrags in jedem Lauf eines verwalteten Setups (`job_project_run.rs` schreibt `lock_ids` vor dem Mitgliedstor);
+  während des eigenen Auftrags endet jeder Lauf vorher (`own_order_text`). `status`, Schreibprüfung und Takt folgen
+  einer geänderten Kennung in `lock_ids`: das Paar fällt auf `pending` und wird unter der neuen Kennung bestätigt
+  (`freeze::needs_confirm`, `confirm_locked`); die Marke unter der alten Kennung geht danach (`finish_move`), die
+  Marke unter einer Zwischenkennung, unter der das Paar nie bestätigt war, sofort (`move_pair`, R22-N-01). Folge:
+  Bis die neue Kennung gebildet ist – mit laufendem Dienst höchstens ein Takt-Durchgang (5 s), ohne laufenden Dienst
+  bis zum nächsten beitretenden `project start` –, hält die Marke unter der alten Kennung Schreiber unter der neuen
+  Kennung nicht auf: Konfliktfenster, Versionswiederherstellung, „Datei synchronisieren“ und ein Nutzer-Setup mit
+  denselben beiden Wurzeln. Abhilfe für Agenten: nach einem Wechsel des Kontaktwegs eines Mitglieds `project start`
+  erneut aufrufen.
 - **A-49 (Tor 2 R4-B-02):** Die Fenster (Desktop-Abfrage alle 5 s, Android `project.status`) lesen den Status mit
   `status_view`: ein Hauptgerät in `Submitting` ohne Sperrhalter meldet `submit_interrupted` und die Warnung
-  „Abgabe unterbrochen – „Abgabe fortsetzen“ setzt sie fort.“, statt die Abgabe in der Abfrage fortzusetzen; der
-  Knopf „Abgeben“ ist in `Submitting` auf dem Hauptgerät freigegeben, heißt bei `submit_interrupted` „Abgabe
-  fortsetzen“ und läuft als abbrechbare Aktion bzw. Aufgabe. `status` von CLI und MCP setzt die Abgabe weiter fort
+  „Abgabe unterbrochen – „Abgabe fortsetzen“ setzt sie fort.“, statt die Abgabe in der Abfrage fortzusetzen; in
+  `Submitting` ist der Knopf auf dem Hauptgerät nur bei `submit_interrupted` freigegeben, heißt dann „Abgabe
+  fortsetzen“ und läuft als abbrechbare Aktion bzw. Aufgabe; solange ein anderer Prozess noch abgibt, ist „Abgeben“
+  gesperrt („Die Abgabe läuft noch – Ergebnis abwarten.“), weil eine zweite Abgabe auf die Projektsperre warten und
+  danach jedes Paar erneut abgleichen würde (Tor 2 R42-B-02; Desktop `projects_state::allowed`, Android
+  `actionsOf`). `status` von CLI und MCP setzt die Abgabe weiter fort
   (Plan C4 „Arbeitszustände“).
-- **A-50 (Tor-1-Auflage N7-02, Tor 2 R1-B-09):** Die Fälle von B7-02 (b) und (d) prüfen das Host-Tor über den
-  Share-Zugriff im Prozess (`FsAccess`, `server_stage_ranges_tests.rs`, `fs_guard_gate_task_tests.rs`), nicht über
-  den Drahtweg zweier Geräte (`CopyPastePeerFixture`); für diesen Weg fehlt eine Vorrichtung eines Share-Hosts im
-  Prozess. Der Drahtweg der Ablehnung (`response()`, `into_io`) ist wie bisher einzeln geprüft.
+- **A-50 (Tor-1-Auflage N7-02, Tor 2 R1-B-09, R12-N-05):** Die Fälle von B7-02 (b) und (d) prüfen das Host-Tor über
+  den Share-Zugriff im Prozess (`FsAccess`, `server_stage_ranges_tests.rs`, `fs_guard_gate_task_tests.rs`) und seit
+  Runde 2 zusätzlich über den Draht zweier Knoten im Prozess: `project_sync_task_wire_range_stage_accepted_before_start_writes_no_further`
+  und `project_sync_task_wire_capabilities_unchanged_while_frozen` (`engine/src/share/core/fs_guard_gate_wire_tests.rs`,
+  `CopyPastePeerFixture`). Der Host beantwortet Anfragen auf eigenen Fäden, die der Thread-Hook der Prozess-Tests
+  (`project/os/shared/host_gate.rs`) nicht erreicht; sein Tor liest dann die Projektliste des Prozesses
+  (`check_remote_change` → `default_store`). Die Drahttests tragen ihr Projekt dort ein und laufen nur in der Suite
+  `project-sync-task`, je allein in ihrem Prozess. Die frühere Begründung („für diesen Weg fehlt eine Vorrichtung“)
+  war falsch. Ein Test über zwei getrennte Geräte fehlt weiter.
 - **A-51 (Tor 2 R1-N-01):** Das Host-Tor filtert Projekte vor dem Identitätsvergleich nach der Schreibweise
   (`host_gate_target.rs`): ein Projekt bleibt Kandidat, wenn der gespeicherte oder aufgelöste Projektordner oder ein
-  über einen Link erreichter Arbeitsordner auf dem Pfad liegt. Zwei Fälle erkennt der Filter nicht mehr: derselbe
-  Ordner unter zwei aufgelösten Pfaden (Linux-Bind-Mounts) und Namen, die nur nach der Groß/Klein- oder
-  Unicode-Faltung des Dateisystems gleich sind (Linux `casefold`, NFD), nicht nach Rusts Kleinschreibung. Dort lässt
-  das Tor ein Schreiben bei `Active` zu.
+  über einen Link erreichter Arbeitsordner auf dem Pfad liegt; verglichen wird ohne Groß/Klein (`near` über
+  `policy::within(.., true)`, Rusts `to_lowercase`), `SRC` gegen `src` erkennt er also. Genau drei Fälle erkennt der
+  Filter nicht (Tor 2 R12-N-05): derselbe Ordner unter zwei aufgelösten Pfaden (Linux-Bind-Mounts); Namen, die sich
+  nur in der Unicode-Normalform unterscheiden (NFC gegen NFD); Namen, die das Dateisystem anders faltet als
+  `to_lowercase` (bekannt: `ß` gegen `ss` bei voller Unicode-Faltung, Linux `casefold`; weitere Fälle nicht
+  ermittelt). Dort lässt das Tor ein Schreiben bei `Active` zu.
 - **A-52 (M4, wartende Lösungsanfrage):** Eine Lösungsanfrage eines Mitglieds, die das Hauptgerät während seines
-  Auftrags mit `waiting` beantwortet (A-23), führt der nächste Takt nach der Abgabe des Hauptgeräts aus (höchstens
-  5 s, die Anfrage bleibt in der Zustandsdatei des Mitglieds offen). `submit` des Hauptgeräts führt nur wartende
-  Abgabeanfragen selbst aus (`submit.rs:189-203` `waiting_requests`). Plan C5 „die Lösung läuft, sobald es abgibt“
-  gilt damit mit bis zu einem Takt Verzug.
+  Auftrags mit `waiting` beantwortet (A-23), bleibt in der Zustandsdatei des Mitglieds offen; der Takt des Dienstes
+  führt sie nach der Abgabe aus, sobald vier Bedingungen erfüllt sind (Tor 2 R22-N-03): (1) der Dienst des
+  Hauptgeräts läuft und ist nicht pausiert (pausiert antwortet er weiter `waiting`); (2) der Takt kann die
+  Zustandsdatei des Mitglieds lesen (ein unlesbares Mitglied überspringt er 30 s lang, `pair_gate::RETRY_AFTER`);
+  (3) der Lauf-Faden ist frei (eine Anfrage nach der anderen); (4) die Projektsperre wird binnen 600 s frei
+  (`requests::RUN_WAIT`). Begründung: `submit` des Hauptgeräts kennt aus seiner Arbeitsdatei (`work.replies`) nur
+  Kennung und Art einer wartenden Anfrage und führt deshalb nur wartende Abgabeanfragen selbst aus
+  (`submit::waiting_requests`); Pfad und Wahl einer Lösungsanfrage stehen nur in der Zustandsdatei des Mitglieds, die
+  der Takt über Share liest. Plan C5 „die Lösung läuft, sobald es abgibt“ gilt damit erst, wenn diese Bedingungen
+  erfüllt sind.
 
 ## Tor-2-Nacharbeit
 
@@ -218,9 +264,9 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
 | R3-N-07 | behoben: Hook liest den Projektnamen getrimmt | `308faf40` |
 | R3-N-08 | behoben: `se project rules --clear` | `308faf40` |
 | W-9 (Oberflächendoku) | behoben: Ziel- und Grundfelder im Desktop-Fenster auch in `Conflicts` | `308faf40` |
-| R3-N-03 | behoben: Hook-Verträge in `docs/refs/project-sync-vorbilder-2026-12-08.md` §7 | `562647ec` |
+| R3-N-03 | behoben: Hook-Verträge in `docs/refs/project-sync-vorbilder-2026-12-08.md` §8 (bis Runde 2 als zweites §7 nummeriert) | `562647ec` |
 | R2-N-06 | behoben: Ablehnungstext verlangt neues Lesen vor dem erneuten `resolve`; Folge in der Oberflächendoku | `930b1800` |
-| R1-B-10, R2-B-06, R3-N-02 | behoben: Oberflächendoku committet und angeglichen (W-1, W-4, W-6, W-9, A-11, A-28, C4-5) | `562647ec`, Doku-Commit „Tor-2-Nacharbeit Runde 1“ |
+| R1-B-10, R2-B-06, R3-N-02 | Oberflächendoku committet und angeglichen (W-1, W-4, W-6, W-9, A-11, A-28, C4-5); R3-N-02 war damit nur teilweise behoben (der Satz zu langen Aufrufen in Werkzeugbeschreibung und Skill fehlte, Rest in Runde 2) | `562647ec`, Doku-Commit „Tor-2-Nacharbeit Runde 1“ |
 | R1-B-02 | behoben: `status.overlapping` vergleicht normierte Arbeitsordner (`.` = ganzer Projektordner) | `930b1800` |
 | R1-B-03 | behoben: Cache-Feger löscht unbeschriebene Datendateien erst nach 60 s | `930b1800` |
 | R1-B-04 | behoben: ein verkürzter Abruf verwirft die Stufe und meldet einen Fehler | `930b1800` |
@@ -264,6 +310,45 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
 | R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert (M11) | – |
 | R4-N-09 | festgehalten: `gui/src/app/core/state.rs` hat 500 Zeilen; die nächste Zeile verlangt eine Auslagerung | – |
 | Suite-Lücken aus `suite-zuordnung.md` (R4-N-07) | geschlossen: 28 Tests für 22 Fälle der M4-Planzeile und 4 Zeilen der Tor-1-Auflagen B7-02/B7-03; Test-Einhängepunkt `bisync::merge_hooks` (M4-76); Aufteilungen ohne Verhaltensänderung in `project_tick.rs` und `job_project.rs` für Tests; Restlücken im Nachtrag von `suite-zuordnung.md`; A-52 | Commit „Suite-Lücken“ |
+
+
+## Tor-2-Nacharbeit Runde 2
+
+Protokolle `vier-augen-umsetzung-review-r1-runde2.md` bis `-r4-runde2.md`. „Doku-Commit Runde 2“ ist der Commit, der
+diese Tabelle einführt.
+
+| Befund | Ergebnis | Commit |
+|---|---|---|
+| R12-B-01 | behoben: ein Link eines anderen Geräts wird ganz gelesen und nie aus dem Cache wiederverwendet | `0c6cf452` |
+| R12-N-01, R42-B-02 (Engine) | behoben: `submit_hub` nimmt die Projektsperre vor `Submitting` und prüft unter ihr die Auftragsnummer; eine laufende Abgabe gilt nicht als unterbrochen | `472cc7b6` |
+| R42-B-02 (Fenster) | behoben: „Abgeben“ in `Submitting` nur bei `submit_interrupted` (Desktop, Android); A-49 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R12-N-02 | behoben: ein Arbeitsordner `Src`/`SRC` gilt als `src`, wo die Plattform Namen ohne Groß/Klein vergleicht | `0c6cf452` |
+| R12-N-03 | behoben: `status` und `cleanup` nennen einen unlesbaren Projekteintrag zuerst, mit ungeschützten Arbeitsordnern; A-44 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R12-N-04 | behoben: Rückstrich-Aufstieg, Warnung bei mehreren Kontakten und Längenfehler des Caches in der Oberflächendoku; Zeilenangaben nachgeführt | Doku-Commit Runde 2 |
+| R12-N-05 | behoben: A-45 begründet, A-47 behoben statt dokumentiert, A-50 Begründung berichtigt und Drahttests ergänzt, A-51 auf drei Fälle eingegrenzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R1-N-06 (A-47) | behoben: `check_hub` warnt je Mitglied ohne Grant oder Sicht der Freigabe | `0c6cf452` |
+| R12-N-06 | behoben: Test der Regeln je Arbeitsordner in den verwalteten Setups | `0c6cf452` |
+| R12-N-07 | behoben: der Link-Test meldet unter Windows ohne Link-Recht (Fehler 1314) die ungeprüften Fälle und scheitert bei jedem anderen Fehler | `0c6cf452` |
+| R2-B-02 Rest | behoben: `status` des Hauptgeräts warnt bei lokalem, UNC- oder Netzlaufwerksort eines Mitglieds; A-39 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R22-B-01 | behoben: der Takt bildet die Paarkennung in jedem Durchgang neu; A-48 berichtigt | `0c6cf452`, Doku-Commit Runde 2 |
+| R22-N-01 | behoben: die Marke unter einer Zwischenkennung geht sofort | `0c6cf452` |
+| R22-N-02 | behoben: `project cleanup` entfernt Job-Zustände ohne Setup, `status` nennt sie; A-43 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R22-N-03 | behoben: A-52 nennt die vier Bedingungen und die Begründung; Kopfzeile und Überschrift der Oberflächendoku bis A-52 | Doku-Commit Runde 2 |
+| R22-N-04 | behoben: ein Android-Hauptgerät ohne Dateizugriff antwortet `waiting` mit dem Grund; A-23 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R22-N-05 | behoben: Tests für nicht gespeichertes Ergebnis, Panik mit Aufzeichnung, abgebrochene Mitgliedsabgabe, Ablehnungen von `resolve`; `project_sync_task_member_state_decides_whether_its_pair_runs` läuft ohne `#[ignore]` | `0c6cf452` |
+| R3-N-02 Rest | behoben: Werkzeugbeschreibung `project` und Plugin-Skill nennen lange Aufrufe von `start`, `submit`, `resolve` („erst `status` lesen, nicht wiederholen“) | `0c6cf452` |
+| R32-N-01 | behoben: `submit` ohne laufenden Auftrag vermerkt offen bzw. mit Konfliktnummer und bindet die Vermerke an seine Nummer | `0c6cf452` |
+| R32-N-02 | behoben: ein offener Startvermerk bindet höchstens 1 h (`work_sessions.rs`); C6-10 beschreibt Frist und Folge | `0c6cf452`, Doku-Commit Runde 2 |
+| R32-N-03 | behoben: Abschnitt 4.5 Nr. 7, C6-10, A-28, Kommentar `hook_project_stop.rs` (Codex-Annahme), Referenz §8 | `0c6cf452`, Doku-Commit Runde 2 |
+| R32-N-04 | behoben: K-15 nennt die Prüfung von `hub_folder` und `member_folder` | `0c6cf452`, Doku-Commit Runde 2 |
+| R32-N-05 | behoben: Engine-Tests für das Binden der Vermerke bei `start` (Hauptgerät, Mitglied neu und beitretend) und `submit` mit verbleibenden Konflikten | `0c6cf452` |
+| R42-B-01 (P1) | behoben: das Listing der Suite erkennt Modulsperren der Crates (`module_gates`) | `fffcc202` |
+| R42-B-03 | behoben: nur eine gehaltene Projektsperre ist `Busy`; jeder andere Sperrfehler endet `Failed` mit „Projektsperre: <Fehler>“; A-20 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R42-N-01 | behoben: `stage_ignored` startet jeden ignorierten Test allein in seinem Prozess | `fffcc202` |
+| R42-N-02 | behoben: Nr. 2 (Zugriff über `Lease::admit`) und Nr. 3 (Panik über `record_attempt`) mit Tests; Nr. 1 und Nr. 4 Registerzeilen auf das Geprüfte gekürzt (der Zweig in `sync_manual_run.rs` `execute` vor dem Laufkennzeichen bleibt ohne eigenen Test) | `0c6cf452` |
+| R42-N-03 | behoben: `project-sync.md` (A-29-Beleg, Zeilenangaben), `suite-zuordnung.md` (fünf Aussagen), `TODO.md` (A-52) | Doku-Commit Runde 2 |
+| R42-N-04 | behoben: das Ausgangstor wartet jede laufende Projektaktion ab, nur Start, Abgabe und Lösen werden abgebrochen; A-29 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert | – |
 
 ## Offene Punkte aus der Integration
 
