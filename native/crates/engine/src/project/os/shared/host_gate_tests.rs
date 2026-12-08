@@ -1,6 +1,7 @@
 //! Project Sync, the share host gate against a project list in a temporary
 //! folder (plan C4 „Schutz im Share-Host“, „Nebenläufigkeit im
-//! Share-Host“, „Fassung des eigenen Dienstes“; B7-03, N7-01).
+//! Share-Host“, „Fassung des eigenen Dienstes“; B7-03, N7-01; review
+//! findings R1-B-07, R1-N-02).
 use super::*;
 use crate::bisync::frozen_pair;
 use crate::project::{ProjectShared, Role};
@@ -157,12 +158,20 @@ fn project_sync_task_host_gate_nested_projects_whole_folder_and_spelling() {
     std::fs::create_dir_all(&inner).unwrap();
     save(&fixture.store, INNER_ID, "Innen", &inner, &["."]);
     // Both projects contain the path: one lock each.
-    let hold = held(fixture.check(&inner.join("x.txt"), Change::Entry));
-    assert_eq!(hold._locks.len(), 2);
+    let mut hold = held(fixture.check(&inner.join("x.txt"), Change::Entry));
+    assert_eq!(hold.projects(), 2);
+    // R1-B-07: a further entry of the same batch adds no handle.
+    hold.absorb(held(fixture.check(&inner.join("y.txt"), Change::Entry)));
+    assert_eq!(hold.projects(), 2);
     drop(hold);
+    // R1-N-02: a spelling that climbs above its root cannot be placed; it
+    // touches every project.
+    let above = "../frei.txt";
+    assert_eq!(held(fixture.spelled(above, Change::Entry)).projects(), 2);
     // The outer project freezes: also the idle inner project's path.
     fixture.set_state(active("Aufräumen"));
     assert!(fixture.check(&inner.join("x.txt"), Change::Entry).is_err());
+    assert!(fixture.spelled(above, Change::Entry).is_err());
     // `.` is the whole project folder, `.se-project` included.
     assert!(fixture.at("doc/b.txt", Change::Entry).is_err());
     assert!(fixture.at(".se-project/x", Change::Entry).is_err());

@@ -28,10 +28,13 @@ impl BackendExtensions for GuardedBackend {
         supported && self.read(root).is_ok()
     }
 
+    /// The checks after an operation leave out Project Sync's gate: it was
+    /// checked before and its holder kept the project's host lock until the
+    /// operation ended, so what is done is reported as done (R1-B-06).
     fn create_dir_exclusive(&self, path: &str) -> VfsResult<()> {
         let _hold = self.write(path)?;
         vfs::create_dir_exclusive(&*self.inner, path)?;
-        self.write(path).map(drop)
+        self.write_ungated(path)
     }
     fn directory_identity(&self, path: &str) -> VfsResult<Option<String>> {
         self.read(path)?;
@@ -43,7 +46,7 @@ impl BackendExtensions for GuardedBackend {
         let _source = self.destructive(source)?;
         let _destination = self.destructive(destination)?;
         vfs::rename_reserved_directory(&*self.inner, source, destination)?;
-        self.write(destination).map(drop)
+        self.write_ungated(destination)
     }
     fn file_identity(&self, path: &str) -> VfsResult<Option<String>> {
         self.read(path)?;
@@ -93,7 +96,7 @@ impl BackendExtensions for GuardedBackend {
         let _destination = self.destructive(destination)?;
         let _retained = self.destructive(retained)?;
         let replaced = vfs::replace_staged_reversible(&*self.inner, staged, destination, retained)?;
-        self.write(destination)?;
+        self.write_ungated(destination)?;
         Ok(replaced)
     }
     fn list_dir_tolerant(&self, path: &str) -> VfsResult<vfs::VfsListing> {
@@ -130,7 +133,7 @@ impl BackendExtensions for GuardedBackend {
     fn confirm_namespace(&self, parent: &str) -> VfsResult<bool> {
         let _hold = self.write(parent)?;
         let durable = vfs::confirm_namespace(&*self.inner, parent)?;
-        self.write(parent)?;
+        self.write_ungated(parent)?;
         Ok(durable)
     }
     fn target_limits(&self, root: &str) -> vfs::TargetLimits {

@@ -14,11 +14,20 @@ pub(crate) type Hold = Option<crate::project::host_gate::HostWriteHold>;
 /// share host reads it; the host gate compares folders by it (B7-03).
 pub(crate) use super::fs_host_policy::directory_key;
 
-/// The holders of several checked writes (the entries of a batch), kept
-/// together; the first refusal ends the check and releases the holders
+/// The holders of several checked writes (the entries of a batch), joined
+/// into one that keeps one lock per touched project for all of them
+/// (R1-B-07); the first refusal ends the check and releases the holders
 /// taken before it.
-pub(super) fn all_held(
-    checks: impl IntoIterator<Item = io::Result<Hold>>,
-) -> io::Result<Vec<Hold>> {
-    checks.into_iter().collect()
+pub(super) fn all_held(checks: impl IntoIterator<Item = io::Result<Hold>>) -> io::Result<Hold> {
+    let mut all: Hold = None;
+    for check in checks {
+        let Some(hold) = check? else {
+            continue;
+        };
+        match &mut all {
+            Some(held) => held.absorb(hold),
+            None => all = Some(hold),
+        }
+    }
+    Ok(all)
 }

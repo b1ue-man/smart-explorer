@@ -16,7 +16,11 @@
 //!   write admitted before has ended and every later one sees `Active`
 //!   (`host_quiet`).
 //! - Folders are compared by their physical identity (volume and file ID),
-//!   so letter case and links count the way the file system resolves them.
+//!   so letter case and links count the way the file system resolves them;
+//!   a spelling prefilter spares the identities of projects a write cannot
+//!   lie in (R1-N-01, `host_gate_target.rs`).
+//! - The holder keeps one lock per project; the entries of a batch join
+//!   theirs into one holder ([`HostWriteHold::absorb`], R1-B-07).
 //! - Without a registered project the gate reads only the folder
 //!   `<AD>/projects/`; the project list is kept while the names and change
 //!   times of the `.conf` files stay the same. The state is read for every
@@ -33,11 +37,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::bisync::FrozenPair;
-use crate::project::{
-    normalize, relative_below, resolve_existing, within, Change, ProjectRecord, ProjectStore,
-    WorkState,
-};
-use crate::share::fs_guard_hold::directory_key;
+use crate::project::{Change, ProjectRecord, ProjectStore, WorkState};
+
+#[path = "host_gate_target.rs"]
+mod target;
+use target::Target;
 
 /// The service's note below `<AD>/projects/` (N7-01).
 const GATE_FILE: &str = "host-gate.json";
@@ -57,10 +61,39 @@ const SUBMITTING_GOAL: &str = "Abgabe läuft – Ergebnis abwarten";
 const UNKNOWN_DEVICE: &str = "unbekannt";
 
 /// Holder of the shared host locks of every project a checked write
-/// touches; the locks are released when it drops. Opaque.
+/// touches, one per project; the locks are released when it drops. Opaque.
 #[derive(Debug)]
 pub struct HostWriteHold {
-    _locks: Vec<File>,
+    locks: Vec<ProjectLock>,
+}
+
+/// The shared host lock of one project.
+#[derive(Debug)]
+struct ProjectLock {
+    project: String,
+    _file: File,
+}
+
+impl HostWriteHold {
+    /// Takes over the locks of `other` for the projects this holder does
+    /// not hold yet; the other handles close at once. The entries of a
+    /// batch so keep one handle per project for the whole operation
+    /// (R1-B-07).
+    pub fn absorb(&mut self, other: HostWriteHold) {
+        for lock in other.locks {
+            if !self.locks.iter().any(|held| held.project == lock.project) {
+                self.locks.push(lock);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl HostWriteHold {
+    /// The number of projects held, one handle each (tests).
+    pub(crate) fn projects(&self) -> usize {
+        self.locks.len()
+    }
 }
 
 /// The project list as last read, bound to the store's folder and to the
@@ -132,9 +165,12 @@ pub fn check_remote_change_in(
     let target = Target::new(path, effective, change);
     let mut locks = Vec::new();
     for project in projects.iter().filter(|project| target.touches(project)) {
-        locks.push(admit(store, project)?);
+        locks.push(ProjectLock {
+            project: project.id.clone(),
+            _file: admit(store, project)?,
+        });
     }
-    Ok((!locks.is_empty()).then_some(HostWriteHold { _locks: locks }))
+    Ok((!locks.is_empty()).then_some(HostWriteHold { locks }))
 }
 
 /// Writes the note `<AD>/projects/host-gate.json` (version and time in
@@ -323,108 +359,6 @@ fn now_secs() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-/// The write target as the gate compares it with the work folders
-/// (B7-03).
-enum Target {
-    /// The effective path, compared by the identity of folders.
-    Resolved {
-        path: PathBuf,
-        /// Identities of the existing folders on `path`, itself included.
-        folders: Vec<String>,
-        /// Identity of `path` when it names an existing folder and the
-        /// change is a tree (only then is „contains“ asked).
-        own: Option<String>,
-    },
-    /// Nothing of the path resolves: its spelling, compared without letter
-    /// case.
-    Given {
-        /// The normalized spelling; `None` when it climbs above its root.
-        given: Option<String>,
-        /// A tree change: „contains“ is asked as well.
-        tree: bool,
-    },
-}
-
-impl Target {
-    fn new(path: &str, effective: Option<&Path>, change: Change) -> Self {
-        let tree = change == Change::Tree;
-        match effective {
-            Some(effective) => Self::Resolved {
-                path: effective.to_path_buf(),
-                folders: effective.ancestors().filter_map(directory_key).collect(),
-                own: tree.then(|| directory_key(effective)).flatten(),
-            },
-            None => Self::Given {
-                given: normalize(path),
-                tree,
-            },
-        }
-    }
-
-    /// Whether the write lies in a work folder of `project` or, for a tree,
-    /// contains one (`.` is the whole project folder).
-    fn touches(&self, project: &ProjectRecord) -> bool {
-        let root = Path::new(&project.root);
-        project
-            .work_folders()
-            .iter()
-            .filter_map(|folder| normalize(folder))
-            .any(|folder| {
-                let folder = if folder.is_empty() {
-                    root.to_path_buf()
-                } else {
-                    root.join(folder)
-                };
-                self.within(&folder) || self.contains(&folder)
-            })
-    }
-
-    /// The write lies in `folder`: an ancestor of the effective path, the
-    /// path itself included, is that folder.
-    fn within(&self, folder: &Path) -> bool {
-        match self {
-            Self::Resolved { path, folders, .. } => match directory_key(folder) {
-                Some(key) => folders.contains(&key),
-                // A work folder that does not exist (yet) is compared by its
-                // spelling with its existing part resolved.
-                None => relative_below(&resolve_existing(folder), path).is_some(),
-            },
-            Self::Given { given, .. } => {
-                spelled_within(given.as_deref(), spelling(folder).as_deref())
-            }
-        }
-    }
-
-    /// A tree change on the write's path contains `folder`: the path names
-    /// one of the folder's ancestors, the folder itself included.
-    fn contains(&self, folder: &Path) -> bool {
-        match self {
-            Self::Resolved { own: Some(own), .. } => folder
-                .ancestors()
-                .any(|ancestor| directory_key(ancestor).as_ref() == Some(own)),
-            Self::Resolved { own: None, .. } => false,
-            Self::Given { given, tree: true } => {
-                spelled_within(spelling(folder).as_deref(), given.as_deref())
-            }
-            Self::Given { tree: false, .. } => false,
-        }
-    }
-}
-
-/// A local path in its comparable spelling (`/`, no empty parts).
-fn spelling(path: &Path) -> Option<String> {
-    normalize(&path.to_string_lossy())
-}
-
-/// `path` lies in `folder` by spelling, without letter case (Unicode
-/// lowercase); `false` without a comparable spelling.
-fn spelled_within(path: Option<&str>, folder: Option<&str>) -> bool {
-    match (path, folder) {
-        (Some(path), Some(folder)) => within(path, folder, true),
-        _ => false,
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

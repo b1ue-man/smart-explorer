@@ -409,15 +409,21 @@ pub(super) async fn finish(stream: FsStream, request: FsSegmentedFinish) -> io::
     let stages = context.stages.clone();
     let result = control(&principal, "Share finish range stage", move || {
         run_authorized(authorization.as_ref(), || {
-            if let Err(error) = access.resolve_write(&request.stage) {
-                stages.discard(&request.stage);
-                return Err(error);
-            }
-            stages.finish(&request.stage)
+            finish_stage(&access, &stages, &request.stage)
         })
     })
     .await;
     super::control_operations::reply_unit(&mut send, result).await
+}
+
+/// The finish of `stage`: the right to write and the host gate are checked
+/// again (a refusal removes the stage), then the stage closes.
+fn finish_stage(access: &FsAccess, stages: &RangeStages, stage: &str) -> io::Result<()> {
+    if let Err(error) = access.resolve_write(stage) {
+        stages.discard(stage);
+        return Err(error);
+    }
+    stages.finish(stage)
 }
 
 /// `DiscardStage` for a stage this connection still holds open: the file and
@@ -441,3 +447,7 @@ pub(super) async fn discard(
     .await;
     super::control_operations::reply_unit(&mut send, result).await
 }
+
+#[cfg(test)]
+#[path = "server_stage_ranges_tests.rs"]
+mod tests;

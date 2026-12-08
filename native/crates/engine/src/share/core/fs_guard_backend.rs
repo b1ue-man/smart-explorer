@@ -57,6 +57,10 @@ impl GuardedBackend {
         names::check(self.inner.scheme(), path)?;
         self.policy.write(path)
     }
+    /// The checks of a write without Project Sync's gate (session, rights,
+    /// private and system paths): capability queries (B7-02 (d)) and the
+    /// checks again after a finished operation, which the gate's holder
+    /// covered while it ran (R1-B-06).
     fn write_ungated(&self, path: &str) -> io::Result<()> {
         if let Some(authority) = &self.authority {
             authority.check_write()?;
@@ -64,8 +68,10 @@ impl GuardedBackend {
         names::check(self.inner.scheme(), path)?;
         self.policy.write_ungated(path)
     }
+    /// The gate runs once, as a tree change, in `TargetPolicy::destructive`
+    /// (R1-N-01).
     fn destructive(&self, path: &str) -> io::Result<Hold> {
-        self.write(path)?;
+        self.write_ungated(path)?;
         self.policy.destructive(path)
     }
     fn reader(&self, inner: Box<dyn Read + Send>) -> Box<dyn Read + Send> {
@@ -240,7 +246,7 @@ impl Backend for GuardedBackend {
             self.inner.server_copy_to_stage(src, stage, size, cancelled)
         })?;
         self.read(src)?;
-        self.write(stage)?;
+        self.write_ungated(stage)?;
         Ok(copied)
     }
     read_delegate!(stat(path: &str) -> VfsMeta; path);
@@ -396,14 +402,14 @@ impl Backend for GuardedBackend {
         entries: &[vfs::BatchPut],
         data: &mut dyn Read,
     ) -> VfsResult<Vec<vfs::BatchPutOutcome>> {
-        let _holds = all_held(entries.iter().map(|entry| self.write(&entry.path)))?;
+        let _hold = all_held(entries.iter().map(|entry| self.write(&entry.path)))?;
         let mut guarded = bulk::Upload {
             inner: data,
             authority: self.authority.as_deref(),
         };
         let outcome = self.inner.put_batch(entries, &mut guarded)?;
         for entry in entries {
-            self.write(&entry.path)?;
+            self.write_ungated(&entry.path)?;
         }
         Ok(outcome)
     }
