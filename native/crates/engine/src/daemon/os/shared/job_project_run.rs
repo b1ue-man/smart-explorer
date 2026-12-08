@@ -78,6 +78,18 @@ pub(super) fn run_locked(
             return report;
         }
     }
+    // A confirmation for other sides refuses before the run mark, so the
+    // setup is not held as running (G1 R4-B-01).
+    if context
+        .confirmed
+        .as_ref()
+        .is_some_and(|c| c.source != job.source || c.target != job.target)
+    {
+        return failed(
+            report,
+            "Ungültige Bestätigung: Setup wurde umgestellt; Quelle und Ziel erneut prüfen.".into(),
+        );
+    }
     let state = match admit(job, context.runner, context.cause, context.started) {
         Ok(Some(state)) => state,
         Ok(None) => {
@@ -90,15 +102,20 @@ pub(super) fn run_locked(
     let _alive = (context.heartbeat == Heartbeat::Own)
         .then(|| OwnHeartbeat::start(&job.id, context.runner, context.started));
     if let Some(confirmation) = &context.confirmed {
-        if confirmation.source != job.source || confirmation.target != job.target {
-            return failed(
-                report,
-                "Ungültige Bestätigung: Setup wurde umgestellt; Quelle und Ziel erneut prüfen."
-                    .into(),
-            );
-        }
         if let Err(error) = crate::syncjobs::confirm_block(&job.id, &confirmation.kind) {
-            return failed(report, error.to_string());
+            // As the desktop's claimed run: the failure is recorded, which
+            // also clears this run's mark.
+            let text = error.to_string();
+            let (outcome, result) = failed_attempt(FailureKind::Internal, text.clone());
+            persist_as(
+                job,
+                context.runner,
+                context.started,
+                context.cause,
+                outcome,
+                result,
+            );
+            return failed(report, text);
         }
     }
     let state = if context.confirmed.is_some() {
@@ -196,20 +213,27 @@ fn recorded_outcome(outcome: AttemptOutcome, stored: bool) -> AttemptOutcome {
 /// (Tor 2 R4-N-12).
 fn guarded(run: impl FnOnce() -> (AttemptOutcome, JobResult)) -> (AttemptOutcome, JobResult) {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
-        let message = "Lauf ohne verlässliches Ergebnis beendet (interner Fehler)".to_owned();
-        (
-            AttemptOutcome::Failed(JobError {
-                kind: FailureKind::Internal,
-                message: message.clone(),
-            }),
-            JobResult {
-                when: super::state::now_secs(),
-                errors: 1,
-                note: message,
-                ..Default::default()
-            },
+        failed_attempt(
+            FailureKind::Internal,
+            "Lauf ohne verlässliches Ergebnis beendet (interner Fehler)".to_owned(),
         )
     })
+}
+
+/// A failed attempt with `message` as its error and result note.
+fn failed_attempt(kind: FailureKind, message: String) -> (AttemptOutcome, JobResult) {
+    (
+        AttemptOutcome::Failed(JobError {
+            kind,
+            message: message.clone(),
+        }),
+        JobResult {
+            when: super::state::now_secs(),
+            errors: 1,
+            note: message,
+            ..Default::default()
+        },
+    )
 }
 
 fn failed(mut report: ProjectRunReport, text: String) -> ProjectRunReport {
