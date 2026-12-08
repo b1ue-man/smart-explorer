@@ -53,7 +53,9 @@ runs every other se command.";
 /// file workflow, local and remote commands and the mask lists are visible
 /// without a tool search (agents that never found `exec` ran `se exec` and ssh
 /// in their terminal; while a mask list guards a folder the host's own tools
-/// are blocked, plan 2026-11-28 S1); the others stay deferred.
+/// are blocked, plan 2026-11-28 S1; `project` carries the guide for the work
+/// orders of Project Sync, plan 2026-12-08-project-sync C7); the others stay
+/// deferred.
 const UPFRONT: &[&str] = &[
     "connections",
     "root",
@@ -77,9 +79,10 @@ const UPFRONT: &[&str] = &[
     "job_cancel",
     "sessions",
     "masks",
+    "project",
 ];
 
-const TARGET: &str = "Smart Explorer target: an absolute local path, `@label:/path` of a saved remote, a saved `sftp://`, `ftp://`, `ftps://` or `webdav://` endpoint (`scheme://user@host:port/path`), `share://direct/<id>/path`, `share://room/<room>/<device>/path`, `gdrive:///path` or `vault://<site>/path`; with a working root (`root`) also a path relative to it (`.` or empty = the root, `..` stays inside). `connections` lists what exists.";
+const TARGET: &str = "Smart Explorer target: an absolute local path, `@label:/path` of a saved remote, a saved `sftp://`, `ftp://`, `ftps://` or `webdav://` endpoint (`scheme://user@host:port/path`), `share://direct/<id>/path`, `share://room/<room>/<device>/path`, `gdrive:///path`, `vault://<site>/path` or `project://<project>/path` (Project Sync: every device's files of a project); with a working root (`root`) also a path relative to it (`.` or empty = the root, `..` stays inside). `connections` lists what exists.";
 const WAIT: &str = "Seconds to wait for completion before returning a job_id (default 30). Keep it below your client's tool timeout (Codex: 60 s by default).";
 /// `background` of `shell` and `exec` (`task_view.rs`).
 pub(super) const BACKGROUND: &str = "Run in the background like your own shell's background run: the call returns at once and you go on working. Claude Code tells you when it ends, as a background task with its result or as a note naming the job_id whose output job_status reads (no polling needed); other clients get the job_id at once (follow it with job_status). Without it a command still running after wait_seconds continues in the background the same way.";
@@ -222,6 +225,7 @@ pub(super) fn tools() -> Vec<Tool> {
         tool("apps", "Installed application catalog and launch", super::apps_tool::DESCRIPTION, super::apps_tool::properties(), &["action"], changes(true, false)),
         tool("rdp", "Remote Desktop to a paired device", super::rdp_tool::DESCRIPTION, super::rdp_tool::properties(), &["action"], changes(true, false)),
         tool("login", "Login screen of a paired device", super::login_tool::DESCRIPTION, super::login_tool::properties(), &["action"], changes(true, false)),
+        tool("project", "Project Sync", super::project_tool::DESCRIPTION, super::project_tool::properties(), &["action"], changes(true, false)),
     ];
     tools.into_iter().map(upfront).collect()
 }

@@ -23,3 +23,15 @@ Run commands on saved SSH remotes and Share peers with the `exec` tool (with `se
 Respect the user's scope, the selected location's backend and connection identity, provider permissions and existing cancellation controls. Follow the running server's initialization instructions and the descriptions of tools actually offered by that server. Do not infer a capability from a product version or from a previous server process.
 
 A Smart Explorer update does not end the connection: the launcher continues it with the updated server and announces a changed tool list; a call running at that moment returns an error and is not repeated, so check the state before repeating a change. Follow the host's documented reconnect or restart action only when Smart Explorer reports that a new server process is required. Never put credentials, pairing PINs or passwords in command arguments, logs or saved task notes.
+
+## Project Sync
+
+Ein Projekt von Project Sync ist ein Ordner auf mehreren Geräten. `project://<Projekt>/<Pfad>` zeigt die Dateien aller Geräte zusammen (auch als Wurzel der Sitzung mit `root`); `list`, `stat` und `read` zeigen in einem Projektordner ebenso die Dateien aller Geräte, und Lesen ist immer frei. Das Werkzeug `project` verwaltet Projekte und den Arbeitsauftrag; außer `list`, `create`, `join` und `cleanup` braucht jede seiner Aktionen `project` (Name oder ID). Für Änderungen im Projekt:
+1. Vor der ersten Änderung `start` mit Ziel (`goal`) und Grund (`reason`).
+2. Während des Auftrags nur in den Arbeitsordnern des Projekts schreiben; Schreiben anderswo im Projekt lehnen die Werkzeuge von Smart Explorer ab.
+3. Am Ende `submit`.
+4. Offene Konflikte mit `resolve` lösen: `keep` ist `this` (Fassung dieses Geräts), `other` (Fassung des anderen Geräts) oder `both` (beide behalten).
+5. Brauchst du den Nutzer, `wait` mit der Frage (`question`) und dann seine Antwort abwarten.
+6. Einen Sicherheitsstopp (`blocked`) bestätigt nur der Nutzer im Fenster „Sync-Setups“; umgehe ihn nie.
+
+Eine Sitzung, die an einem laufenden Auftrag schreibt, endet erst nach `submit` oder `wait`. Schreiben ohne Auftrag in einen Arbeitsordner wird ausgeführt, die Antwort trägt aber einen Unterbrechungshinweis (Feld `project_hint`): ohne Auftrag nur zum Lösen von Konflikten schreiben. Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht.

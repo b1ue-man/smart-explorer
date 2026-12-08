@@ -27,6 +27,10 @@ pub(super) enum RootKind {
     Peer,
     /// The cleartext view of an unlocked vault, or a vault's storage.
     Vault,
+    /// The view of a Project Sync project (`project://<project>/…`): every
+    /// call resolves it again, so each target keeps its path in this
+    /// device's project folder for the project's write rules.
+    Project,
     /// Another remote URL (not saved; its resolution reports why).
     Url,
 }
@@ -43,6 +47,7 @@ impl RootKind {
             Self::Peer if spec.starts_with("share://room/") => "share-room",
             Self::Peer => "share-direct",
             Self::Vault => "vault",
+            Self::Project => "project",
             Self::Url => "remote",
         }
     }
@@ -210,6 +215,9 @@ pub(super) fn kind_of(spec: &str) -> Result<RootKind, String> {
     }
     if lower.starts_with("vault://") || lower.starts_with("vault-store://") {
         return Ok(RootKind::Vault);
+    }
+    if crate::project::is_project_locator(&normalized) {
+        return Ok(RootKind::Project);
     }
     if lower.contains("://") {
         return Ok(crate::connect::saved_and_path(&normalized)

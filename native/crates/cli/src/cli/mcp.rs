@@ -57,6 +57,10 @@ mod masks_tool;
 mod os;
 #[path = "mcp/patch_tool.rs"]
 mod patch_tool;
+#[path = "mcp/project_guard.rs"]
+mod project_guard;
+#[path = "mcp/project_tool.rs"]
+mod project_tool;
 #[path = "mcp/rdp_shutdown.rs"]
 mod rdp_shutdown;
 #[path = "mcp/rdp_tool.rs"]
@@ -128,7 +132,8 @@ remotes over SSH and on Share peers that granted this device Exec, also in
 persistent shell sessions (exec with session) that `se shell --attach` can
 join, and the `sessions` tool that joins a `se shell --attachable`; the
 `screen` tool that lists the screens and windows of paired devices and
-returns a still picture of one; jobs for long work; and the `se` tool for
+returns a still picture of one; jobs for long work; the `project` tool for
+Project Sync projects and their work orders; and the `se` tool for
 every other se command. Standard output
 carries only the protocol; diagnostics go to standard error. The server ends
 when its client closes standard input or a Smart Explorer update starts; its

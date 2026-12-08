@@ -1,8 +1,11 @@
 //! `copy` and `move` as jobs over the `se cp`/`se mv` pipeline: the same
-//! destination rules and guards, plus cancellation and progress.
+//! destination rules and guards, plus cancellation and progress. Project
+//! Sync checks the destination, and for a move also the source, before
+//! the job starts (`project_guard.rs`).
 use super::args::Args;
 use super::jobs::{spawn_worker, Job, JobControl, JobEnd, JobKind, JobStatus};
 use super::mask_layer_guard::{check, Reach};
+use super::project_guard::ProjectGuard;
 use super::session::Session;
 use crate::cli::tree_observer::TreeObserver;
 use serde_json::{json, Value};
@@ -20,7 +23,12 @@ impl JobControl for TransferControl {
     }
 }
 
-pub(super) fn start(session: &Session, kind: JobKind, args: &Args<'_>) -> Result<Arc<Job>, String> {
+pub(super) fn start(
+    session: &Session,
+    kind: JobKind,
+    args: &Args<'_>,
+    project: &ProjectGuard,
+) -> Result<Arc<Job>, String> {
     // Empty = the working root (an error without one).
     let source_spec = args.opt_string("source")?.unwrap_or_default();
     let destination_spec = args.opt_string("destination")?.unwrap_or_default();
@@ -55,6 +63,8 @@ pub(super) fn start(session: &Session, kind: JobKind, args: &Args<'_>) -> Result
     // Neither end may hold or contain se's own data while lists are active.
     check(session, &source, Reach::Tree)?;
     check(session, &destination, Reach::Tree)?;
+    // A copy only reads its source; a move also removes it.
+    project.check_transfer(&source, &destination, kind == JobKind::Move)?;
     let targets = session.targets.clone();
     let job = session.jobs.create(
         kind,

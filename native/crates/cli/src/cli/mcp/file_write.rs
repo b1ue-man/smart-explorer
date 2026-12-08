@@ -3,10 +3,12 @@
 //! verify, publish without exposing partial content). `if_match` binds the
 //! change to the file state the agent read: the pipeline compares the
 //! destination it planned with that etag and re-validates the planned state
-//! right before publishing.
+//! right before publishing. Both follow the Project Sync write rules
+//! (`project_guard.rs`) before they change anything.
 use super::args::Args;
 use super::file_tools::{etag, read_range, target_spec};
 use super::mask_layer_guard::{check, Reach};
+use super::project_guard::ProjectGuard;
 use super::response;
 use super::session::Session;
 use crate::cli::link_paths::resolve_destination;
@@ -15,15 +17,21 @@ use crate::cli::target::Target;
 use crate::cli::tree_guard::DestinationState;
 use crate::cli::tree_observer::TreeObserver;
 use crate::cli::tree_ops::TreeRequest;
+use crate::project::Change;
 use base64::Engine as _;
 use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::io::Write;
 
-pub(super) fn write(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
+pub(super) fn write(
+    session: &Session,
+    args: &Args<'_>,
+    project: &ProjectGuard,
+) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Entry)?;
+    project.check(&target, Change::Entry)?;
     let content = args
         .opt_string("content")?
         .ok_or_else(|| "missing required argument `content`".to_string())?;
@@ -50,9 +58,14 @@ pub(super) fn write(session: &Session, args: &Args<'_>) -> Result<CallToolResult
     .inspect_err(|_| session.targets.after_failure(&target))
 }
 
-pub(super) fn edit(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
+pub(super) fn edit(
+    session: &Session,
+    args: &Args<'_>,
+    project: &ProjectGuard,
+) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Entry)?;
+    project.check(&target, Change::Entry)?;
     let edits = parse_edits(args.value("edits"))?;
     let meta = target
         .backend

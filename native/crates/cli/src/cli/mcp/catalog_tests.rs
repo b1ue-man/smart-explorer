@@ -45,7 +45,9 @@ fn mcp_task_catalog_is_complete_and_within_host_limits() {
             "tcp_forward",
             "apps",
             "rdp",
-            "login"
+            "login",
+            // Plan 2026-12-08-project-sync M6: projects and work orders.
+            "project"
         ]
     );
     assert!(INSTRUCTIONS.len() <= 2_048, "{}", INSTRUCTIONS.len());

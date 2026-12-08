@@ -6,14 +6,21 @@
 //! Every call passes the mask layer (plan 2026-11-28, contract 4): its
 //! arguments are restored from placeholders before the tool runs, and its
 //! result is masked with every active mask list before it leaves.
+//!
+//! Every call carries its own Project Sync guard (`project_guard.rs`, plan
+//! 2026-12-08-project-sync C4, C6 (c)): the write tools check their targets
+//! with it, and its hints go before the masked answer. It holds Claude
+//! Code's ID of the call for the stop hook's note; tools run in parallel,
+//! so the ID travels with the call, never through shared state.
 use super::args::Args;
 use super::jobs::{Job, JobKind};
+use super::project_guard::ProjectGuard;
 use super::session::Session;
 use super::update_stop::UpdateStop;
 use super::{
     call_mark, catalog, cli_tool, exec_tool, file_tools, file_write, grep_tool, job_view,
-    mask_layer, masks_tool, patch_tool, replace_tool, response, root_tool, screen_tool,
-    search_tool, sessions_tool, shell_tool, status_tools, task_view, transfer_tools,
+    mask_layer, masks_tool, patch_tool, project_tool, replace_tool, response, root_tool,
+    screen_tool, search_tool, sessions_tool, shell_tool, status_tools, task_view, transfer_tools,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, GetTaskParams,
@@ -22,6 +29,7 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -128,14 +136,18 @@ impl ServerHandler for SeServer {
         if let Some(refusal) = mask_layer::image_refusal(&masks, &request) {
             return Ok(mask_layer::finish(&masks, response::error(refusal)).into());
         }
-        let result = match dispatch(&self.session, &request, &context).await {
+        let project = Arc::new(ProjectGuard::new(call_mark::tool_use_id(&context)));
+        let result = match dispatch(&self.session, &request, &context, &project).await {
             Ok(CallToolResponse::Complete(result)) => result,
             // A task handle carries no output; its result is masked when
             // `tasks/get` returns it.
             Ok(other) => return Ok(other),
             Err(message) => response::error(message),
         };
-        Ok(mask_layer::finish(&masks, result).into())
+        // The hints of the project rules go before the masked answer.
+        Ok(project
+            .finish(mask_layer::finish(&masks, result), &masks)
+            .into())
     }
 
     async fn get_task(
@@ -176,6 +188,7 @@ async fn dispatch(
     session: &Arc<Session>,
     request: &CallToolRequestParams,
     context: &RequestContext<RoleServer>,
+    project: &Arc<ProjectGuard>,
 ) -> Result<CallToolResponse, String> {
     let observation = matches!(
         request.name.as_ref(),
@@ -221,6 +234,8 @@ async fn dispatch(
         operation.take();
         return task_view::started_job_response(session, &job, &args, context).await;
     }
+    // The write tools check their targets with the call's guard.
+    let guard = project.clone();
     let answer = match request.name.as_ref() {
         "status" => blocking_observe(move || status_tools::status(&session_for_work)).await,
         "connections" => blocking(status_tools::connections).await,
@@ -237,17 +252,28 @@ async fn dispatch(
             blocking(move || file_tools::read(&session_for_work, &Args::new(owned.as_ref()))).await
         }
         "mkdir" => {
-            blocking(move || file_tools::mkdir(&session_for_work, &Args::new(owned.as_ref()))).await
+            blocking(move || {
+                file_tools::mkdir(&session_for_work, &Args::new(owned.as_ref()), &guard)
+            })
+            .await
         }
         "remove" => {
-            blocking(move || file_tools::remove(&session_for_work, &Args::new(owned.as_ref())))
-                .await
+            blocking(move || {
+                file_tools::remove(&session_for_work, &Args::new(owned.as_ref()), &guard)
+            })
+            .await
         }
         "write" => {
-            blocking(move || file_write::write(&session_for_work, &Args::new(owned.as_ref()))).await
+            blocking(move || {
+                file_write::write(&session_for_work, &Args::new(owned.as_ref()), &guard)
+            })
+            .await
         }
         "edit" => {
-            blocking(move || file_write::edit(&session_for_work, &Args::new(owned.as_ref()))).await
+            blocking(move || {
+                file_write::edit(&session_for_work, &Args::new(owned.as_ref()), &guard)
+            })
+            .await
         }
         "copy" | "move" => {
             let kind = if request.name == "copy" {
@@ -256,7 +282,7 @@ async fn dispatch(
                 JobKind::Move
             };
             let job = start(move || {
-                transfer_tools::start(&session_for_work, kind, &Args::new(owned.as_ref()))
+                transfer_tools::start(&session_for_work, kind, &Args::new(owned.as_ref()), &guard)
             })
             .await?;
             operation.take();
@@ -277,15 +303,33 @@ async fn dispatch(
             job_view::started_job_answer(&job, &args, context).await
         }
         "replace" => {
-            let job =
-                start(move || replace_tool::start(&session_for_work, &Args::new(owned.as_ref())))
-                    .await?;
+            let job = start(move || {
+                replace_tool::start(&session_for_work, &Args::new(owned.as_ref()), &guard)
+            })
+            .await?;
             operation.take();
             job_view::started_job_answer(&job, &args, context).await
         }
         "apply_patch" => {
-            blocking(move || patch_tool::apply_patch(&session_for_work, &Args::new(owned.as_ref())))
-                .await
+            blocking(move || {
+                patch_tool::apply_patch(&session_for_work, &Args::new(owned.as_ref()), &guard)
+            })
+            .await
+        }
+        "project" => {
+            // `start`, `submit` and `resolve` wait (plan C4, C5); the
+            // client's cancellation of the call ends their wait.
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            let cancelled = context.ct.clone();
+            let watch = tokio::spawn(async move {
+                cancelled.cancelled().await;
+                flag.store(true, Ordering::SeqCst);
+            });
+            let work = move || project_tool::project(&Args::new(owned.as_ref()), &cancel);
+            let answer = blocking(work).await;
+            watch.abort();
+            answer
         }
         "masks" => {
             blocking(move || masks_tool::masks(&session_for_work, &Args::new(owned.as_ref()))).await

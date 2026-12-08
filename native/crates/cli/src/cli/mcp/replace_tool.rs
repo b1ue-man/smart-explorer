@@ -23,16 +23,22 @@
 //! masked file (`grep_mask.rs`). The
 //! `ranges` of `hits` then refer to masked lines and are not used: every
 //! match of the named line is replaced (`ranges_ignored`).
+//!
+//! Project Sync: a replacement (not a preview) below `target` and an
+//! `undo` at its run's place follow the write rules for a folder
+//! (`project_guard.rs`).
 use super::args::Args;
 use super::grep_tool::mask::HitMasker;
 use super::jobs::{spawn_worker, Job, JobControl, JobEnd, JobKind, JobStatus};
 use super::mask_layer_guard::{guard, Reach};
+use super::project_guard::ProjectGuard;
 use super::session::Session;
 use super::targets::Resolved;
 use crate::agent_proto::{
     ContentQuery, HitRef, ReplaceEvent, ReplaceProgram, ReplaceRequest, ReplaceSelection,
     ReplaceTargets,
 };
+use crate::project::Change;
 use crate::vfs::ReplaceSummary;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -274,16 +280,24 @@ impl JobControl for ReplaceControl {
     }
 }
 
-pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, String> {
+pub(super) fn start(
+    session: &Session,
+    args: &Args<'_>,
+    project: &ProjectGuard,
+) -> Result<Arc<Job>, String> {
     let masks = session.masks.set()?;
     let (call, ranges_ignored) = call(args, !masks.is_empty())?;
     let targets = session.targets.clone();
     let target = match &call {
-        Call::Replace { .. } => {
+        Call::Replace { dry_run, .. } => {
             let target = session
                 .targets
                 .resolve(&super::file_tools::target_spec(args)?)?;
             guard(&masks, &target, Reach::Tree)?;
+            // A preview changes nothing.
+            if !*dry_run {
+                project.check(&target, Change::Tree)?;
+            }
             Some(target)
         }
         Call::History | Call::Undo(_) | Call::Discard(_) => None,
@@ -313,9 +327,11 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         replacements: Arc::default(),
     });
     job.set_control(control.clone());
+    // `undo` resolves its places in the job, after the call answered.
+    let undo_project = project.fresh();
     spawn_worker(job.clone(), move |job| match (call, target) {
         (Call::History, _) => journal::history(None),
-        (Call::Undo(id), _) => journal::undo(&id, &targets, &masks, None),
+        (Call::Undo(id), _) => journal::undo_guarded(&id, &targets, &masks, &undo_project, None),
         (Call::Discard(id), _) => journal::discard(&id, None),
         (Call::Replace { .. }, None) => JobEnd {
             status: JobStatus::Failed,

@@ -1,7 +1,7 @@
 //! Placing targets under the working root (plan 2026-11-27 section C).
 use super::{
-    is_relative, join_spec, namespace_root, normalize_relative, peer_scope, place, Place, RootKind,
-    WorkRoot,
+    is_relative, join_spec, kind_of, namespace_root, normalize_relative, peer_scope, place, Place,
+    RootKind, WorkRoot,
 };
 use std::sync::Arc;
 
@@ -130,4 +130,12 @@ fn mcp_root_task_share_mounts_and_namespace_roots() {
     assert!(RootKind::Drive.shares_root_connection());
     assert!(!RootKind::Local.shares_root_connection());
     assert!(!RootKind::Peer.shares_root_connection());
+    // Project Sync (plan 2026-12-08 M6): a `project://` root keeps each
+    // target's own local path, so it shares no root connection.
+    assert!(matches!(
+        kind_of("project://Demo/src"),
+        Ok(RootKind::Project)
+    ));
+    assert_eq!(RootKind::Project.label("project://Demo/"), "project");
+    assert!(!RootKind::Project.shares_root_connection());
 }

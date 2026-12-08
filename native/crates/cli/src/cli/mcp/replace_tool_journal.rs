@@ -7,8 +7,10 @@
 //! bytes freed). Each works on the user's journal; the tests pass their own.
 use super::super::jobs::{JobEnd, JobStatus};
 use super::super::mask_layer_guard::{guard, Reach};
+use super::super::project_guard::ProjectGuard;
 use super::super::targets::{Resolved, Targets};
 use crate::masks::MaskSet;
+use crate::project::Change;
 use crate::vfs::ReplaceJournal;
 use serde_json::{json, Value};
 
@@ -80,23 +82,46 @@ pub(super) fn discard(id: &str, journal: Option<&ReplaceJournal>) -> JobEnd {
     }
 }
 
-/// Restores the files of run `id`; its place is opened as this session
-/// opens targets, and refused like a replacement there.
+/// Restores the files of run `id` outside every project (the tests of the
+/// journal).
+#[cfg(test)]
 pub(super) fn undo(
     id: &str,
     targets: &Targets,
     masks: &MaskSet,
     journal: Option<&ReplaceJournal>,
 ) -> JobEnd {
+    let none = match tempfile::tempdir() {
+        Ok(none) => none,
+        Err(error) => return failed(error.to_string(), json!({ "undo_id": id })),
+    };
+    let store = crate::project::ProjectStore::at(none.path().join("projects"));
+    let project = ProjectGuard::in_store(store, None);
+    undo_guarded(id, targets, masks, &project, journal)
+}
+
+/// Restores the files of run `id`; its place is opened as this session
+/// opens targets, and refused like a replacement there, also by the
+/// Project Sync write rules (`project`). The result carries their hints.
+pub(super) fn undo_guarded(
+    id: &str,
+    targets: &Targets,
+    masks: &MaskSet,
+    project: &ProjectGuard,
+    journal: Option<&ReplaceJournal>,
+) -> JobEnd {
     let resolve = |location: &str| -> crate::vfs::VfsResult<crate::vfs::BackendHandle> {
         let target: Resolved = targets.resolve(location).map_err(std::io::Error::other)?;
         guard(masks, &target, Reach::Tree).map_err(std::io::Error::other)?;
+        project
+            .check(&target, Change::Tree)
+            .map_err(std::io::Error::other)?;
         Ok(target.backend.clone())
     };
     match with(journal, |journal| journal.undo(id, &resolve)) {
         Ok(summary) => JobEnd {
             status: JobStatus::Completed,
-            result: json!({
+            result: project.finish_value(json!({
                 "undo_id": id,
                 "restored": summary.restored,
                 "renames_undone": summary
@@ -109,7 +134,7 @@ pub(super) fn undo(
                     .iter()
                     .map(|(rel, reason)| json!({ "rel": rel, "reason": reason }))
                     .collect::<Vec<_>>(),
-            }),
+            })),
             error: None,
         },
         Err(error) => failed(error.to_string(), json!({ "undo_id": id })),

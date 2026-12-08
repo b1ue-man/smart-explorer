@@ -14,7 +14,7 @@ use crate::creds::{Protocol, SavedConnection};
 use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
 
-pub(super) const DESCRIPTION: &str = "Sets the session's working root, kept open like an explorer tab: `set` with a folder `target` of any kind (local, `@label:/path`, saved endpoint, `share://direct/<id>/path`, `share://room/<room>/<device>/path`, `gdrive:///path`, `vault://<site>/path`; a relative one is taken below the current root) checks that it is a reachable folder and reports its `kind`, the device or server holding it and how it is reached (`via`, for Share peers the current `route`). Afterwards every file tool (list, stat, read, write, edit, mkdir, remove, copy, move, search, grep) takes paths relative to it (`src/main.rs`; `.` or an empty target = the root; `..` never leaves it), absolute targets still work, and `exec` without `target` runs on its SSH remote or Share peer. The connection stays open for the session and is opened again after it failed. `show` reports the root, `clear` removes it. Removing the root itself needs `allow_root`.";
+pub(super) const DESCRIPTION: &str = "Sets the session's working root, kept open like an explorer tab: `set` with a folder `target` of any kind (local, `@label:/path`, saved endpoint, `share://direct/<id>/path`, `share://room/<room>/<device>/path`, `gdrive:///path`, `vault://<site>/path`, `project://<project>/path` (Project Sync); a relative one is taken below the current root) checks that it is a reachable folder and reports its `kind`, the device or server holding it and how it is reached (`via`, for Share peers the current `route`). Afterwards every file tool (list, stat, read, write, edit, mkdir, remove, copy, move, search, grep) takes paths relative to it (`src/main.rs`; `.` or an empty target = the root; `..` never leaves it), absolute targets still work, and `exec` without `target` runs on its SSH remote or Share peer. The connection stays open for the session and is opened again after it failed. `show` reports the root, `clear` removes it. Removing the root itself needs `allow_root`.";
 
 pub(super) fn properties() -> Value {
     json!({
@@ -126,6 +126,10 @@ pub(super) fn describe(root: &WorkRoot) -> Value {
         }
         RootKind::Peer => peer_details(&root.spec),
         RootKind::Vault => vault_details(&root.spec),
+        RootKind::Project => json!({
+            "device": "every device of the project",
+            "via": "Project Sync view: the project folders of all its devices merged; writes go to this device's folder under the project's write rules",
+        }),
         RootKind::Login(_) | RootKind::Smb | RootKind::WindowsShare | RootKind::Url => {
             saved_details(&root.spec)
         }

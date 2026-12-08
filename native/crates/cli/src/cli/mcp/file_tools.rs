@@ -1,11 +1,15 @@
 //! Reading tools (`list`, `stat`, `read`) and the simple changes `mkdir` and
-//! `remove`, over the same backends and guards as the terminal commands.
+//! `remove`, over the same backends and guards as the terminal commands;
+//! the changes also follow the Project Sync write rules
+//! (`project_guard.rs`).
 use super::args::Args;
 use super::mask_layer_guard::{check, Reach};
+use super::project_guard::ProjectGuard;
 use super::response;
 use super::session::Session;
 use super::spool::{looks_textual, text_page};
 use crate::cli::entry_kind::EntryKind;
+use crate::project::Change;
 use crate::vfs::VfsMeta;
 use base64::Engine as _;
 use rmcp::model::CallToolResult;
@@ -261,9 +265,14 @@ pub(super) fn read_range(
     Ok(bytes)
 }
 
-pub(super) fn mkdir(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
+pub(super) fn mkdir(
+    session: &Session,
+    args: &Args<'_>,
+    project: &ProjectGuard,
+) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Entry)?;
+    project.check(&target, Change::Entry)?;
     let existed = target
         .backend
         .try_exists(&target.path)
@@ -278,9 +287,14 @@ pub(super) fn mkdir(session: &Session, args: &Args<'_>) -> Result<CallToolResult
     })))
 }
 
-pub(super) fn remove(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
+pub(super) fn remove(
+    session: &Session,
+    args: &Args<'_>,
+    project: &ProjectGuard,
+) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Tree)?;
+    project.check(&target, Change::Tree)?;
     let allow_root = args.flag("allow_root")?;
     // Paths below a kept connection carry no root mark of their own; the
     // resolution marks filesystem and connection roots and the working root.

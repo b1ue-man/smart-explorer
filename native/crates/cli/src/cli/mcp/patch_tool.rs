@@ -13,12 +13,16 @@
 //! is published whole or not at all, as `write` publishes it, bound to the
 //! state the patch was computed from; a file that changed meanwhile is
 //! refused. The answer names every file with its action and new etag.
+//! Every file passes the Project Sync write rules while the patch is
+//! computed (`project_guard.rs`), so a refusal changes nothing at all.
 use super::args::Args;
 use super::mask_layer_guard::{guard, Reach};
+use super::project_guard::ProjectGuard;
 use super::response;
 use super::session::Session;
 use super::targets::{Resolved, Targets};
 use crate::masks::MaskSet;
+use crate::project::Change;
 use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -77,17 +81,20 @@ struct File {
 struct Plan<'s> {
     targets: &'s Targets,
     masks: &'s MaskSet,
+    project: &'s ProjectGuard,
     base: String,
     files: Vec<File>,
     moves: Vec<(String, String)>,
 }
 
 impl Plan<'_> {
-    /// The index of the file `named`, read on first use.
-    fn file(&mut self, named: &str) -> Result<usize, String> {
+    /// The index of the file `named`, read on first use; every hunk checks
+    /// its `change` with the project rules.
+    fn file(&mut self, named: &str, change: Change) -> Result<usize, String> {
         let spec = spelling(&self.base, named);
         let target = self.targets.resolve(&spec)?;
         guard(self.masks, &target, Reach::Entry)?;
+        self.project.check(&target, change)?;
         let key = (target.backend.state_identity(), target.path.clone());
         if let Some(index) = self.files.iter().position(|file| {
             (
@@ -136,11 +143,11 @@ impl Plan<'_> {
     fn hunk(&mut self, hunk: &Hunk) -> Result<(), String> {
         match hunk {
             Hunk::Add { path, contents } => {
-                let index = self.file(path)?;
+                let index = self.file(path, Change::Entry)?;
                 self.files[index].current = Some(contents.clone().into_bytes());
             }
             Hunk::Delete { path } => {
-                let index = self.file(path)?;
+                let index = self.file(path, Change::Tree)?;
                 if self.files[index].current.take().is_none() {
                     return Err(format!("Failed to delete file {path}: it does not exist"));
                 }
@@ -150,7 +157,12 @@ impl Plan<'_> {
                 move_path,
                 chunks,
             } => {
-                let index = self.file(path)?;
+                // A move removes the file at its old path.
+                let change = match move_path {
+                    Some(_) => Change::Tree,
+                    None => Change::Entry,
+                };
+                let index = self.file(path, change)?;
                 let Some(bytes) = self.files[index].current.as_ref() else {
                     return Err(format!(
                         "Failed to read file to update {path}: it does not exist"
@@ -162,7 +174,7 @@ impl Plan<'_> {
                 let updated = apply::updated_contents(text, path, chunks)?.into_bytes();
                 match move_path {
                     Some(to) => {
-                        let destination = self.file(to)?;
+                        let destination = self.file(to, Change::Entry)?;
                         self.files[index].current = None;
                         self.files[destination].current = Some(updated);
                         self.moves.push((path.clone(), to.clone()));
@@ -197,19 +209,41 @@ fn entry(file: &File, action: &str, etag: Option<String>) -> Value {
     value
 }
 
-pub(super) fn apply_patch(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
+pub(super) fn apply_patch(
+    session: &Session,
+    args: &Args<'_>,
+    project: &ProjectGuard,
+) -> Result<CallToolResult, String> {
     let patch = args
         .opt_string("patch")?
         .ok_or_else(|| "missing required argument `patch`".to_string())?;
     let base = super::file_tools::target_spec(args)?;
-    apply_with(&session.targets, &*session.masks.set()?, &patch, &base)
+    let masks = session.masks.set()?;
+    apply_guarded(&session.targets, &masks, project, &patch, &base)
 }
 
-/// `patch` applied relative to `base` with the session's `targets`; `masks`
-/// keeps se's own data out of reach while a list is active.
+/// `patch` applied relative to `base` outside every project (tests of the
+/// patch format).
+#[cfg(test)]
 pub(super) fn apply_with(
     targets: &Targets,
     masks: &MaskSet,
+    patch: &str,
+    base: &str,
+) -> Result<CallToolResult, String> {
+    let none = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let store = crate::project::ProjectStore::at(none.path().join("projects"));
+    let project = ProjectGuard::in_store(store, None);
+    apply_guarded(targets, masks, &project, patch, base)
+}
+
+/// `patch` applied relative to `base` with the session's `targets`; `masks`
+/// keeps se's own data out of reach while a list is active, `project`
+/// applies the Project Sync write rules.
+pub(super) fn apply_guarded(
+    targets: &Targets,
+    masks: &MaskSet,
+    project: &ProjectGuard,
     patch: &str,
     base: &str,
 ) -> Result<CallToolResult, String> {
@@ -220,6 +254,7 @@ pub(super) fn apply_with(
     let mut plan = Plan {
         targets,
         masks,
+        project,
         base: base.to_string(),
         files: Vec::new(),
         moves: Vec::new(),
