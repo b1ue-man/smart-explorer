@@ -409,3 +409,59 @@ fn project_sync_task_hub_submit_waits_for_briefly_held_locks() {
     );
     cleanup(&pair);
 }
+
+/// Tor 2 R42-B-02, R12-N-01: the hub's submit checks under the project lock
+/// that the state still is the order it read before waiting, and saves
+/// `Submitting` only once it holds the lock.
+#[test]
+fn project_sync_task_hub_submit_checks_its_order_under_the_project_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = pair(dir.path());
+    let cancel = AtomicBool::new(false);
+    let state = |pair: &Pair| pair.hub.store.work_file(&pair.hub_record.id).unwrap().state;
+    start_in(&pair.hub, "Demo", "Parser", "Fehler", waits(), &cancel).unwrap();
+    let seq = state(&pair).order_seq().unwrap();
+
+    // Read as idle before the wait, an order started meanwhile: refused,
+    // the order stays.
+    let error = begin_hub(&pair.hub, &pair.hub_record, None).unwrap_err();
+    assert!(error.contains("„Parser“ begonnen"), "{error}");
+    assert_eq!(state(&pair).order_seq(), Some(seq));
+    assert!(matches!(state(&pair), WorkState::Active { .. }));
+    let error = begin_hub(&pair.hub, &pair.hub_record, Some(seq + 1)).unwrap_err();
+    assert!(error.contains("begonnen"), "{error}");
+
+    // While the submit waits for the project lock, the order stays
+    // `Active` and no window offers „Abgabe fortsetzen“.
+    std::fs::write(file(&pair.hub_root, "r.txt"), b"drei").unwrap();
+    let lock = crate::project::run_lock::try_lock(&pair.hub_record.id).unwrap();
+    let hub = pair.hub.clone();
+    let submitting = std::thread::spawn(move || {
+        let cancel = AtomicBool::new(false);
+        submit_in(&hub, "Demo", Duration::ZERO, &cancel)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        matches!(state(&pair), WorkState::Active { .. }),
+        "{:?}",
+        state(&pair)
+    );
+    let view = crate::project::os::service::status_view_in(&pair.hub, "Demo").unwrap();
+    assert!(!view.submit_interrupted, "{view:?}");
+    drop(lock);
+    let report = submitting.join().unwrap().unwrap();
+    assert_eq!(report.runs.len(), 1, "{report:?}");
+    assert_eq!(report.runs[0].kind, RunKind::Ran, "{report:?}");
+    assert_eq!(report.state, WorkState::Idle);
+    let after = state(&pair);
+
+    // The order read before the wait was submitted by another process
+    // meanwhile: refused, the state stays.
+    let error = begin_hub(&pair.hub, &pair.hub_record, Some(seq)).unwrap_err();
+    assert!(
+        error.contains("von einem anderen Vorgang abgegeben"),
+        "{error}"
+    );
+    assert_eq!(state(&pair), after);
+    cleanup(&pair);
+}
