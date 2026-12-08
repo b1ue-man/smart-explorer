@@ -11,12 +11,13 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
 | M3 | umgesetzt (Auftrag D: Ort `project://`, `Scheme::Project`, `ProjectViewBackend` mit Vereinigung, `@<Gerät>`, Abfragegrenze und Lesecache; `se ls`/`stat`/`cat` und MCP `list`/`stat`/`read` über die Sicht); Übersetzungsprüfung lokal | `5da014e9` | A-21 |
 | M4 | umgesetzt (Sync-Schicht durch Auftrag B; Dienst: `env`, `jobs`, `freeze`, `pair_gate`, `work`, `start`, `submit`, `requests`, `member_reply`, `tick`, `service`, `run_lock`; Mitglieder und Aufräumen durch Auftrag E; Freigabeprüfung durch Auftrag F; Schutz im Share-Host durch Auftrag C; Lösen durch Auftrag G; Dienst-Fäden `project_tick`, `job_project`; Desktop- und Android-Zweig); Übersetzungsprüfung lokal für Linux und `x86_64-pc-windows-gnu` mit allen Zielen; keine Tests ausgeführt | `46433c85` (Sync-Schicht), `5da014e9` (Rest), `ce23fd01` (Aufrufnotizen C6) | A-03, A-04, A-09 bis A-20, A-22, A-23 |
 | M5 | umgesetzt (Auftrag A: Setup-Felder `project`/`keep`/`fixed`, `KeepRules`, Walk, Host-Muster, Echtzeitfilter, Schutz verwalteter Setups; Änderungsstrom und Fingerabdruck durch den Hauptagenten) | `46433c85` | A-01, A-02, A-03, A-05, A-06 |
-| M6 | offen | – | – |
-| M7 | offen | – | – |
-| M8 | offen | – | – |
-| M9 | offen | – | – |
-| M10 | offen | – | – |
-| M11 | offen | – | – |
+| M6 | umgesetzt (Auftrag H: Werkzeug `project` mit Anleitung, `project_guard` an allen MCP-Schreibstellen mit Hinweis `project_hint`, Arbeitswurzel `project://`, Aufrufnotizen für den Stop-Hook, Abschnitt in SKILL.md); Übersetzungsprüfung lokal | `358a2743` | A-24, A-25 |
+| M7 | umgesetzt (Auftrag I: Stop-Hook, Projekt-PostToolUse-Gruppe, PreToolUse-Projektprüfung, Installation Claude/Codex auch verwaltet; Freigabe nach 8 Blockaden im Status durch den Hauptagenten); Übersetzungsprüfung lokal | `6de90904` | A-26, A-27 |
+| M8 | umgesetzt (Auftrag J: `se project` mit 14 Unterbefehlen, Text und JSON); Übersetzungsprüfung lokal | `95282327` | A-28 |
+| M9 | umgesetzt (Auftrag K: Fenster „Projekte“; Freigaben von Starten/Lösen an Engine und Android angeglichen durch den Hauptagenten); Übersetzungsprüfung lokal für Linux und `x86_64-pc-windows-gnu` | `c87110d9` | A-29 |
+| M10 | umgesetzt (Auftrag L: Brückendomäne `project.*`, Ereignis `projects`, Seite „Projekte“; `CoreEvent.Projects` durch den Hauptagenten); Rust lokal übersetzt, Kotlin erst in der Suite | `626ac060` | A-30 |
+| Nachtrag | umgesetzt („Projekt öffnen“ auf Desktop und Android, Auftrag P; Planlücken W-1 bis W-8 der Statusmeldungen, Auftrag Q; beide lokal übersetzt für Linux und `x86_64-pc-windows-gnu`) | `28197c19`, `49e6ccdf` | A-31 bis A-38 |
+| M11 | in Arbeit (Suite `native/test-project-sync-task.py` mit `.github/workflows/project-sync-task.yml` `1b2235e3`; Doku `docs/oberflaechen/project-sync.md`, INDEX, ARCHITEKTUR, TODO; Graph-Auffrischung nicht möglich: `graphify` für diesen Nutzer nicht installiert) | `1b2235e3` | – |
 | M12 | offen | – | – |
 
 ## Abweichungen vom Plan (`A-01..`) für Tor 2
@@ -104,6 +105,57 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   Grant hat; Leser zählen nur bei Freigaben, die den ganzen Projektordner enthalten.
 - **A-23 (M4, Lösen per Anfrage):** Der Lauf-Faden führt eine Lösungsanfrage über
   `resolve::member_request_result` aus; ein Ergebnis `waiting` lässt die Anfrage offen.
+
+- **A-24 (M6, Wartezeiten im MCP-Aufruf):** `start`, `submit` und `resolve` laufen im Werkzeugaufruf bis zum Ende
+  (`resolve` wartet bis 600 s auf die Paarsperre). Codex bricht Werkzeugaufrufe nach seiner Standardgrenze von
+  60 s ab. Kein Job-Modell; Grenze in der Doku.
+- **A-25 (M6, Grenzen der Schreibprüfung):** `shell` mit der Arbeitswurzel `project://` endet mit einem Fehler (die
+  Wurzel leeren); ein teilweise angewendeter `apply_patch` endet als Fehler ohne Aufrufnotiz, die Sitzung gilt
+  dann nicht als beteiligt; die Notiz von `replace undo` entsteht erst am Jobende und kann nach dem PostToolUse-Hook
+  kommen (verwaist, nach 1 h entfernt).
+- **A-26 (M7, Fehler im Schreibcheck des Hooks):** Ein `Err` aus der Schreibprüfung ergibt „keine Entscheidung“
+  (Meldung auf stderr), keine Ablehnung (Plan C4/M7 „unlesbarer Projektzustand → Werkzeug erlaubt“).
+- **A-27 (M7, doppelte Stop-Läufe):** Plugin- und verwalteter Hook laufen beide; die Antwort eines Stop-Ereignisses
+  wird unter `<AD>/projects/stops/` 30 s lang einmal wiederholt, damit eine Kopie keine zweite Blockade zählt.
+  Bestehende verwaltete Installationen gelten nach dem Update einmal als veraltet (ein Elevationsdialog).
+- **A-28 (M8, CLI):** `folders` und `rules` verlangen mindestens einen Wert (kein versehentliches Leeren);
+  `resolve` endet mit Code 1, wenn der Bericht `ok: false` meldet.
+- **A-29 (M9, Desktop):** Starten in `Idle` und `Conflicts`, Lösen in `Idle` und `Conflicts` (wie Engine und
+  Android); Lesecache und „Mitglied entfernen“ nur auf dem Hauptgerät, auch während eines Auftrags; laufende
+  Projektaktionen werden beim Schließen der App weder abgebrochen noch abgewartet.
+- **A-30 (M10, Android):** Ordnerangaben als Textfeld (kein Ordnerwähler); der Status eines Mitglieds wird nur auf
+  Abruf gelesen (jede Abfrage ist eine Aufgabe).
+- **A-31 (C2, „Projekt öffnen“, nach M10):** Desktop öffnet die zusammengeführte Sicht in einem neuen Tab
+  (Sitzung mit Präfix `project://<ID>`), „Ordner öffnen“ den lokalen Projektordner; beide Knöpfe bleiben während
+  einer laufenden Aktion bedienbar. Android: `project://` ist ein Ort der Dateien-Seite (`LocKind::Project`);
+  die Seite „Projekte“ setzt `project://<ID>/` aus der Projektkennung ihrer Antwort zusammen, wie die
+  Tresor-Seite `vault://` (Ausnahme von „Kotlin baut nie selbst Orte“, im Brückenvertrag §2 vermerkt).
+  Commit `28197c19`.
+- **A-32 (W-1, C3 „Sichtbarkeit“):** Mehrdeutige Build-Namen (`target`, `build`, `bin`, `obj`, `dist`) werden
+  relativ zum Arbeitsordner beurteilt (vorher fälschlich relativ zum Projekt); jeder Eintrag in `ambiguous` trägt
+  seine Regel „mit `!<regel>` einschließen“ (`!/<name>` oben, `!<a/b>` tiefer); Grenzen Tiefe 6 und 10 000 Einträge
+  für alle Arbeitsordner zusammen, ein Abbruch steht in `warnings`. Desktop und Android zeigen je Eintrag eine Zeile.
+- **A-33 (W-2, C3 „Aufräumen“):** `status` nennt verwaiste Setups und grundlose Marken in `warnings` statt in einem
+  eigenen Feld; der Bericht nimmt die Paarkennungen aus der Arbeitsdatei und öffnet keine Share-Verbindung.
+  Behoben: eine Marke mit unlesbarem Inhalt wurde als „unbekanntes Projekt“ entfernt, solange die Paarkennungen
+  eines Projekts unbestimmbar waren; sie bleibt jetzt mit Hinweis.
+- **A-34 (W-3, C9):** Der 60-s-Schritt des Mitglieds-Takts wiederholt die Freigabeprüfung C8; ins Protokoll kommt
+  nur eine Änderung des Ergebnisses und „wieder vollständig“.
+- **A-35 (W-4, N7-03 Nr. 9):** Jeder neue `start` eines Mitglieds zieht nicht quittierte Lösungsanfragen zurück
+  (auch aus `Idle`, nicht nur aus `Conflicts`), meldet sie und schreibt je Anfrage ein Ergebnis `ok:false`; das
+  Hauptgerät beantwortet eine Lösungsanfrage eines eingefrorenen Mitglieds mit „abgelehnt: eingefroren“.
+- **A-36 (W-6, C1 B3-14):** „nicht verbunden: <Grund>“ bei fehlendem angenommenem Direktkontakt, Kontakt eines
+  anderen Geräts, Projektsicht als Ort, fehlendem Ort des Hauptgeräts und Freigabelücke des selbst bedienten Paars.
+  Grenze: ob dieses Gerät die Freigabe eines anderen Mitglieds Y sieht, prüft `status` nicht (das verlangte eine
+  Share-Abfrage, N7-03 Nr. 2 schließt sie aus).
+- **A-37 (W-7, N6-03):** Kein Erkennen älterer se-Prozesse; `start` und die Schreibprüfung nennen bei veraltetem
+  Host-Tor bzw. fehlendem Dienst den Neustart aller se-Prozesse (Hintergrunddienst, Desktop-Fenster, `se mcp`,
+  Android-App) (`policy::STALE_GATE`).
+- **A-38 (W-5, C1):** `join` und `add_member` nehmen außer einem Share-Direkt-Ort auch einen lokalen absoluten Pfad
+  an (Tests, direkt erreichbare Ordner, `members_place.rs` `Spot::Local`); die Identität bleibt geschützt, weil
+  `member.json` auch dort vom Gerät des Kontakts stammen und mit dessen Schlüssel signiert sein muss.
+- W-8 (C3, `ConflictMode::FileLevel`, Versionen 30 Tage) ist erfüllt: `SyncJob::new` setzt beides; der Test
+  `project_managed_setups_follow_work_folders_members_and_rules` prüft es jetzt.
 
 ## Offene Punkte aus der Integration
 
