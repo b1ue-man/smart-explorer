@@ -371,6 +371,7 @@ diese Tabelle einführt.
 | R42-N-02 | behoben: Nr. 2 (Zugriff über `Lease::admit`) und Nr. 3 (Panik über `record_attempt`) mit Tests; Nr. 1 und Nr. 4 Registerzeilen auf das Geprüfte gekürzt (der Zweig in `sync_manual_run.rs` `execute` vor dem Laufkennzeichen bleibt ohne eigenen Test) | `0c6cf452` |
 | R42-N-03 | behoben: `project-sync.md` (A-29-Beleg, Zeilenangaben), `suite-zuordnung.md` (fünf Aussagen), `TODO.md` (A-52) | Doku-Commit Runde 2 |
 | R42-N-04 | behoben: das Ausgangstor wartet jede laufende Projektaktion ab, nur Start, Abgabe und Lösen werden abgebrochen; A-29 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| Eigenbefund nach Runde 3 (Mitgliedsseite von R23-B-01) | behoben: der Takt eines Mitglieds öffnete den Ort des Hauptgeräts für Antwortdatei (jeder Durchgang) und Lebenszeichen (60-s-Schritt) ohne Zeitgrenze; ein nicht erreichbares Hauptgerät hielt so jeden Durchgang bis zu 45 s auf, auch die Projekte, in denen das Gerät selbst Hauptgerät ist. Jetzt je höchstens 3 s für Öffnen und Lesen (`member_reply::poll_within`, `tick::watch_heartbeat`); `member_open` sperrt je Gerät und Ort statt je Gerät, damit zwei Projekte desselben Geräts und parallele Tests nicht aufeinander warten; `project status` holt die Antwort weiter ohne Grenze ab; Takt-Zeile und C9-7 ergänzt | `8337dc56` |
 | R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert | – |
 
 ## Tor-2-Nacharbeit Runde 3
@@ -397,6 +398,7 @@ Tabelle einführt.
 | R33-N-01 | behoben: `submit` in `Idle` vermerkt `SUBMITTING_ORDER` (−2), den nur eine Abgabe bindet; C6-10 und 4.5 Nr. 7 ergänzt | `54ba88dc`, Doku-Commit Runde 3 |
 | R33-N-02 | behoben: eigener Hook-Test unterscheidet Konfliktnummer und offenen Vermerk (`hook_project_marks_tests.rs`) | `54ba88dc` |
 | R33-N-03 | behoben: 4.5 Nr. 7 nennt den Vermerk von `start` mit laufendem Auftrag | Doku-Commit Runde 3 |
+| Eigenbefund nach Runde 3 (Mitgliedsseite von R23-B-01) | behoben: der Takt eines Mitglieds öffnete den Ort des Hauptgeräts für Antwortdatei (jeder Durchgang) und Lebenszeichen (60-s-Schritt) ohne Zeitgrenze; ein nicht erreichbares Hauptgerät hielt so jeden Durchgang bis zu 45 s auf, auch die Projekte, in denen das Gerät selbst Hauptgerät ist. Jetzt je höchstens 3 s für Öffnen und Lesen (`member_reply::poll_within`, `tick::watch_heartbeat`); `member_open` sperrt je Gerät und Ort statt je Gerät, damit zwei Projekte desselben Geräts und parallele Tests nicht aufeinander warten; `project status` holt die Antwort weiter ohne Grenze ab; Takt-Zeile und C9-7 ergänzt | `8337dc56` |
 | R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert | – |
 
 ## Offene Punkte aus der Integration

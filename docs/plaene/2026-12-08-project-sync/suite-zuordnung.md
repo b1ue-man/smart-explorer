@@ -470,4 +470,8 @@ Arbeitszustand) und `root_path_tests.rs::mcp_root_task_share_mounts_and_namespac
 - Ignoriert für die Suite (Schritt `ignored`) sind jetzt 9 Tests: die 8 aus Runde 2 und
   `fs_guard_gate_task_tests.rs::project_sync_task_host_prefilter_keeps_a_linked_work_folder` (braucht unter Windows
   das Recht, Links anzulegen; R12-N-07).
+- Eigenbefund nach Runde 3: neu `tick_member_tests.rs::project_sync_task_member_tick_waits_for_the_hub_at_most_its_limit`
+  (M4, C9 „nur kurze Schritte“: der Takt eines Mitglieds wartet beim Öffnen des Orts des Hauptgeräts und beim Lesen von
+  Antwort und Lebenszeichen höchstens 3 s und gar nicht, solange ein früheres Öffnen läuft); geändert
+  `project_sync_task_member_open_waits_at_most_its_limit_and_once_per_device` (Schlüssel aus Gerät und Ort).
 - Keiner dieser Tests ist gelaufen (kein Push möglich, keine Remote-Suite).
