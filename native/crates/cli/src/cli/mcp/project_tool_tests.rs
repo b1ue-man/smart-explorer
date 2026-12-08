@@ -1,13 +1,19 @@
 //! The MCP tool `project` (plan 2026-12-08-project-sync M6): its entry in
 //! `tools/list` with the guide for agents, the same guide in the plugin's
-//! skill, and which actions need `project`.
+//! skill, which actions need `project`, and the mask lock at the folders
+//! and files its actions name.
 use super::project_tool_args::{parse, Action, ACTIONS};
-use super::{project, DESCRIPTION};
+use super::{guard_places, project, DESCRIPTION};
 use crate::cli::mcp::args::Args;
 use crate::cli::mcp::catalog::tools;
-use crate::project::Keep;
+use crate::cli::mcp::mask_layer::MaskLayer;
+use crate::masks::{Actor, MaskSet, MaskStore, NewEntry};
+use crate::project::{Keep, ProjectRecord, ProjectStore, Role};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
+
+const PROJECT: &str = "0123456789abcdef0123456789abc6d2";
 
 fn parsed(value: Value) -> Result<Action, String> {
     let map = value.as_object().cloned().unwrap_or_default();
@@ -70,6 +76,18 @@ fn project_sync_task_tools_list_offers_project_with_the_guide() {
         }
     }
     assert!(skill.contains("Project Sync"));
+    // The limits of freezing another device (Tor 1 B7-01; review findings
+    // R3-N-01, R1-N-04): shell commands there, screen control and access
+    // outside se are not frozen.
+    for needle in [
+        "nur gegen Schreiben anderer Geräte über Share eingefroren",
+        "`exec` und `shell` auf diesem Gerät",
+        "Bildschirmfernsteuerung",
+        "Zugänge außerhalb von Smart Explorer",
+    ] {
+        assert!(skill.contains(needle), "{needle} missing in the skill");
+    }
+    assert!(description.contains("auch nicht auf einem anderen Gerät"));
     // Agents see the guide without a tool search; the tool changes things.
     let upfront = tool
         .meta
@@ -146,4 +164,104 @@ fn project_sync_task_project_is_required_except_for_list_create_join_and_cleanup
     let map = value.as_object().cloned().unwrap_or_default();
     let refused = project(&Args::new(Some(&map)), &AtomicBool::new(false)).unwrap_err();
     assert!(refused.contains("`project` fehlt"), "{refused}");
+}
+
+/// A mask set with one enabled list: the mask lock is active.
+fn active_masks(dir: &Path) -> std::sync::Arc<MaskSet> {
+    let store = MaskStore::open_at(dir, [7u8; 32]).unwrap();
+    let list = store.create_list(Actor::Gui, "Projekt").unwrap();
+    let entries = vec![NewEntry::literal("Geheimprojekt").with_label("Projekt")];
+    store.add_entries(Actor::Gui, list, entries).unwrap();
+    MaskLayer::with_store(store).set().unwrap()
+}
+
+fn texts(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+fn create(folder: &Path, work_folders: &[&str]) -> Action {
+    Action::Create {
+        name: "demo".into(),
+        folder: folder.to_string_lossy().into_owned(),
+        work_folders: texts(work_folders),
+    }
+}
+
+fn folders(work_folders: &[&str]) -> Action {
+    Action::Folders {
+        project: "demo".into(),
+        work_folders: texts(work_folders),
+    }
+}
+
+fn resolve(path: String) -> Action {
+    Action::Resolve {
+        project: "demo".into(),
+        path,
+        keep: Keep::Both,
+        device: None,
+    }
+}
+
+#[test]
+fn project_sync_task_mask_lock_checks_the_folders_and_files_project_names() {
+    let masks_dir = tempfile::tempdir().unwrap();
+    let masks = active_masks(masks_dir.path());
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProjectStore::at(dir.path().join("projects"));
+    // se's app data is always guarded; the folder above it holds it.
+    let guarded = crate::support_dirs::app_data_dir();
+    let above = guarded.parent().unwrap().to_path_buf();
+    let name = guarded.file_name().unwrap().to_string_lossy().into_owned();
+    // `create` and `join` in a guarded place, or around one, are refused.
+    let inside = guarded.join("demo");
+    let refused = guard_places(&masks, &store, &create(&inside, &["src"])).unwrap_err();
+    assert!(refused.contains("leave these alone"), "{refused}");
+    assert!(guard_places(&masks, &store, &create(&above, &["src"])).is_err());
+    let join = Action::Join {
+        hub: "Laptop".into(),
+        hub_folder: "share://direct/c1/Demo".into(),
+        folder: format!(" {} ", inside.display()),
+    };
+    assert!(guard_places(&masks, &store, &join).is_err());
+    // Elsewhere they run, and the check creates nothing.
+    let own = dir.path().join("demo");
+    guard_places(&masks, &store, &create(&own, &["src"])).unwrap();
+    assert!(!own.exists());
+    // Without an active list nothing is refused, as before.
+    let none = MaskSet::empty();
+    guard_places(&none, &store, &create(&inside, &["."])).unwrap();
+    // A project registered before the list was active, in the folder above
+    // the guarded place: its work folders and the file of `resolve` are
+    // checked below this device's project folder, with `/` and `\`.
+    let record = ProjectRecord {
+        id: PROJECT.into(),
+        name: "demo".into(),
+        root: above.to_string_lossy().into_owned(),
+        role: Role::Hub,
+        hub_device_id: "hub-id".into(),
+        members: Vec::new(),
+        shared: None,
+    };
+    store.save(&record).unwrap();
+    assert!(guard_places(&masks, &store, &folders(&[name.as_str()])).is_err());
+    assert!(guard_places(&masks, &store, &folders(&["."])).is_err());
+    guard_places(&masks, &store, &folders(&["se-project-sync-elsewhere"])).unwrap();
+    for path in [format!("{name}/a.txt"), format!("{name}\\a.txt")] {
+        let refused = guard_places(&masks, &store, &resolve(path.clone()));
+        assert!(refused.is_err(), "{path}");
+    }
+    guard_places(&masks, &store, &resolve("elsewhere/a.txt".into())).unwrap();
+    // An unknown project fails with the text the action gives.
+    let missing = Action::Folders {
+        project: "fehlt".into(),
+        work_folders: texts(&["src"]),
+    };
+    let refused = guard_places(&masks, &store, &missing).unwrap_err();
+    assert!(refused.contains("Kein Projekt `fehlt`"), "{refused}");
+    // Actions without a local place are not checked.
+    let status = Action::Status {
+        project: "demo".into(),
+    };
+    guard_places(&masks, &store, &status).unwrap();
 }

@@ -24,7 +24,8 @@
 //! path) is checked at its path in this device's own folder (`local_path`,
 //! plan 2026-12-08-project-sync C2, B2-03), exactly like that local path;
 //! another device's version has none and stays with the rule of non-local
-//! backends.
+//! backends. The tool `project` has its local folders and files checked
+//! the same way before it runs ([`guard_path`], `project_tool.rs`).
 use super::session::Session;
 use super::targets::Resolved;
 use crate::masks::MaskSet;
@@ -59,6 +60,22 @@ pub(super) fn guard(set: &MaskSet, target: &Resolved, reach: Reach) -> Result<()
         None if target.backend.is_local() => target.path.as_str(),
         None => return Ok(()),
     };
+    guard_path(set, &target.spec, Path::new(local), reach)
+}
+
+/// Refuses the local `path`, named `spec` in the refusal, when it touches a
+/// guarded place while `set` is active: the local path of a tool's target,
+/// or a folder or file the tool `project` names (plan
+/// 2026-12-08-project-sync, review finding R3-N-05).
+pub(super) fn guard_path(
+    set: &MaskSet,
+    spec: &str,
+    path: &Path,
+    reach: Reach,
+) -> Result<(), String> {
+    if set.is_empty() {
+        return Ok(());
+    }
     let (places, what) = match reach {
         Reach::Look | Reach::LookTree => (
             crate::masks::read_guarded_paths(),
@@ -69,10 +86,9 @@ pub(super) fn guard(set: &MaskSet, target: &Resolved, reach: Reach) -> Result<()
             "Smart Explorer's own data or programs or an agent host's configuration",
         ),
     };
-    guard_local(&places, Path::new(local), reach).map_err(|place| {
+    guard_local(&places, path, reach).map_err(|place| {
         format!(
-            "{} {} {what} ({}); se tools leave these alone while a mask list is active",
-            target.spec,
+            "{spec} {} {what} ({}); se tools leave these alone while a mask list is active",
             if place.within {
                 "is inside"
             } else {

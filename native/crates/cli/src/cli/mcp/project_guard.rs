@@ -6,7 +6,9 @@
 //! the destination of a copy, [`Change::Tree`] for removing it, the source
 //! of a move and replacing below a folder. A refusal fails the call with
 //! its text; an allowed write with a hint runs, and the hint goes before
-//! its answer. Outside every project nothing changes.
+//! its answer. Outside every project nothing changes. A project list that
+//! exists but cannot be read, or holds an entry that cannot be read,
+//! refuses every local write with its cause (review finding R3-N-09).
 //!
 //! - A `project://` target is checked by its view (`ProjectViewBackend`)
 //!   when it writes, not here a second time. Only without a running order,
@@ -34,6 +36,12 @@ pub(super) const HINT_FIELD: &str = "project_hint";
 
 /// A refusal of the rules without a text of its own.
 const REFUSED: &str = "Project Sync: Schreiben hier abgelehnt.";
+
+/// The start of a refusal while the project list cannot be read.
+const UNREADABLE: &str = "Project Sync: Projektliste nicht lesbar";
+
+/// Why a write is refused then.
+const UNKNOWN: &str = "Schreiben abgelehnt, weil offen ist, ob das Ziel in einem Projekt liegt";
 
 /// The project rules of one tool call.
 pub(super) struct ProjectGuard {
@@ -99,8 +107,10 @@ impl ProjectGuard {
     }
 
     /// The rules for the local `path`: `Err` with the refusal, or with the
-    /// text of a state that cannot be read or a store lock that stays busy.
+    /// text of a project list or state that cannot be read or a store lock
+    /// that stays busy.
     pub(super) fn check_local(&self, path: &Path, change: Change) -> Result<(), String> {
+        self.check_list()?;
         let Some(decision) = write_check_local_in(&self.store, path, change)? else {
             return Ok(());
         };
@@ -117,6 +127,29 @@ impl ProjectGuard {
             self.add_running(running);
         }
         Ok(())
+    }
+
+    /// Refuses while the project list or one of its entries cannot be read
+    /// (review finding R3-N-09): the rules see such a list as no project,
+    /// so a write into a project would pass without them. Without a list
+    /// (no projects) nothing is refused.
+    fn check_list(&self) -> Result<(), String> {
+        let dir = self.store.dir().display();
+        let load = self.store.load().map_err(|error| {
+            format!("{UNREADABLE} ({dir}: {error}) – {UNKNOWN}; Ordner und Rechte prüfen.")
+        })?;
+        if load.broken.is_empty() {
+            return Ok(());
+        }
+        let entries: Vec<String> = load
+            .broken
+            .iter()
+            .map(|(name, reason)| format!("{name}: {reason}"))
+            .collect();
+        Err(format!(
+            "{UNREADABLE} ({}) – {UNKNOWN}; jeden genannten Eintrag in {dir} reparieren oder entfernen.",
+            entries.join("; ")
+        ))
     }
 
     /// A `project://` target at `local`: the view decides when it writes;

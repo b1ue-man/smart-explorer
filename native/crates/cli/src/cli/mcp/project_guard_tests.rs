@@ -230,6 +230,39 @@ fn project_sync_task_guard_notes_calls_into_running_orders_for_the_stop_hook() {
 }
 
 #[test]
+fn project_sync_task_guard_refuses_writes_while_the_project_list_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, root) = project(dir.path(), "demo");
+    let outside = dir.path().join("elsewhere.txt");
+    let guard = ProjectGuard::in_store(store.clone(), None);
+    guard.check_local(&outside, Change::Entry).unwrap();
+    // An entry that cannot be read: whether a path lies in its project is
+    // open, so every write is refused with the entry and its cause.
+    let broken = "fedcba9876543210fedcba9876543210.conf";
+    std::fs::write(store.dir().join(broken), "{kaputt").unwrap();
+    let refused = guard.check_local(&outside, Change::Entry).unwrap_err();
+    assert!(refused.contains("Projektliste nicht lesbar"), "{refused}");
+    assert!(refused.contains(broken), "{refused}");
+    let file = root.join("src").join("main.rs");
+    assert!(guard.check_local(&file, Change::Entry).is_err());
+    let targets = Targets::default();
+    let target = targets.resolve(&dir.path().to_string_lossy()).unwrap();
+    assert!(guard.check(&target, Change::Tree).is_err());
+    // Once the entry is readable again (here: gone), writes run as before.
+    std::fs::remove_file(store.dir().join(broken)).unwrap();
+    guard.check_local(&outside, Change::Entry).unwrap();
+    // A list that exists but is no folder cannot be read at all.
+    #[cfg(unix)]
+    {
+        let list = dir.path().join("list-file");
+        std::fs::write(&list, "").unwrap();
+        let unreadable = ProjectGuard::in_store(ProjectStore::at(list), None);
+        let refused = unreadable.check_local(&outside, Change::Entry).unwrap_err();
+        assert!(refused.contains("Projektliste nicht lesbar"), "{refused}");
+    }
+}
+
+#[test]
 fn project_sync_task_guard_changes_nothing_without_projects() {
     let dir = tempfile::tempdir().unwrap();
     let store = ProjectStore::at(dir.path().join("projects"));

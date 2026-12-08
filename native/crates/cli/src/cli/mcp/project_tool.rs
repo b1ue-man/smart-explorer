@@ -8,13 +8,23 @@
 //! plugin's skill; the server's `INSTRUCTIONS` stay as they are (2 048
 //! bytes). The writes of the other se tools are checked by
 //! `project_guard.rs`.
+//!
+//! While a mask list is active, the local folders and files an action
+//! names pass the mask lock before the action runs, like the targets of
+//! the write tools (review finding R3-N-05, `mask_layer_guard.rs`).
 use super::args::Args;
+use super::mask_layer::MaskLayer;
+use super::mask_layer_guard::{guard_path, Reach};
 use super::response;
-use crate::project::{cleanup, list, members, resolve, start, status, submit, wait, Env};
+use crate::masks::MaskSet;
+use crate::project::{
+    cleanup, list, members, resolve, start, status, submit, wait, Env, ProjectStore,
+};
 use project_tool_args::Action;
 use rmcp::model::CallToolResult;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 #[path = "project_tool_args.rs"]
@@ -41,7 +51,8 @@ lösen: `keep` ist `this` (Fassung dieses Geräts), `other` (die des anderen Ger
 nie. Eine Sitzung, die an einem laufenden Auftrag schreibt, endet erst nach `submit` oder \
 `wait`. Schreiben ohne Auftrag in einen Arbeitsordner wird ausgeführt, trägt aber einen \
 Unterbrechungshinweis: ohne Auftrag nur zum Lösen von Konflikten. Lesen ist immer frei; \
-Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht.";
+Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht, auch nicht auf einem anderen Gerät \
+während dessen Auftrags: dort mit ihnen nichts in Arbeitsordnern ändern.";
 
 /// What `wait` tells the agent besides the question (C6: the stop hook
 /// lets this session stop once).
@@ -55,7 +66,86 @@ pub(super) fn properties() -> Value {
 /// call; `start`, `submit` and `resolve` end their waits then (C4, C5).
 pub(super) fn project(args: &Args<'_>, cancel: &AtomicBool) -> Result<CallToolResult, String> {
     let action = project_tool_args::parse(args)?;
+    if names_local_places(&action) {
+        // The active lists read now, as the session's layer reads them.
+        let masks = MaskLayer::open().set()?;
+        guard_places(&masks, &ProjectStore::open_default(), &action)?;
+    }
     run(action, cancel).map(response::ok)
+}
+
+/// The actions that name a folder or file on this device.
+fn names_local_places(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Create { .. }
+            | Action::Join { .. }
+            | Action::Folders { .. }
+            | Action::Resolve { .. }
+    )
+}
+
+/// The mask lock at the local places `action` names, while `masks` is
+/// active: the project folder of `create` and `join` with everything below
+/// it, the work folders below this device's project folder (`create`,
+/// `folders`) with everything below them, and the file of `resolve`.
+/// Folders inside the project folder are checked on their own because a
+/// link there can lead to a guarded place. `hub_folder` and
+/// `member_folder` lie on other devices and stay with the rule of non-local
+/// targets. A project that is not found fails here with the text the action
+/// would give.
+fn guard_places(masks: &MaskSet, store: &ProjectStore, action: &Action) -> Result<(), String> {
+    if masks.is_empty() {
+        return Ok(());
+    }
+    match action {
+        Action::Create {
+            folder,
+            work_folders,
+            ..
+        } => {
+            let root = guard_root(masks, folder)?;
+            guard_work_folders(masks, &root, work_folders)
+        }
+        Action::Join { folder, .. } => guard_root(masks, folder).map(|_| ()),
+        Action::Folders {
+            project,
+            work_folders,
+        } => {
+            let root = PathBuf::from(store.find(project)?.root);
+            guard_work_folders(masks, &root, work_folders)
+        }
+        Action::Resolve { project, path, .. } => {
+            let root = PathBuf::from(store.find(project)?.root);
+            guard_below(masks, &root, path, Reach::Entry)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The project folder as the engine takes it (trimmed), with everything
+/// below it.
+fn guard_root(masks: &MaskSet, folder: &str) -> Result<PathBuf, String> {
+    let folder = folder.trim();
+    guard_path(masks, folder, Path::new(folder), Reach::Tree)?;
+    Ok(PathBuf::from(folder))
+}
+
+fn guard_work_folders(masks: &MaskSet, root: &Path, folders: &[String]) -> Result<(), String> {
+    folders
+        .iter()
+        .try_for_each(|folder| guard_below(masks, root, folder, Reach::Tree))
+}
+
+/// `relative` below `root` with `/` and `\` as separators, as the engine
+/// reads project paths.
+fn guard_below(masks: &MaskSet, root: &Path, relative: &str, reach: Reach) -> Result<(), String> {
+    let path = relative
+        .trim()
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    guard_path(masks, &path.to_string_lossy(), &path, reach)
 }
 
 fn run(action: Action, cancel: &AtomicBool) -> Result<Value, String> {
