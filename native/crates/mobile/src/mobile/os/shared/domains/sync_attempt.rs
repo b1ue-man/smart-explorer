@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 #[path = "sync_run_project.rs"]
 mod project;
 
+#[cfg(test)]
+#[path = "sync_attempt_tests.rs"]
+mod lease_tests;
+
 /// The `started` of a lease that wrote no run mark (project runs).
 const UNMARKED: i64 = i64::MIN;
 
@@ -103,6 +107,14 @@ impl Lease {
             _storage: storage,
             _awake: crate::keep_awake::hold(crate::keep_awake::Reason::SyncRun),
         }
+    }
+}
+
+#[cfg(test)]
+impl Lease {
+    /// The lease keeps the device awake for a sync run (Tor 2 R4-B-01).
+    fn holds_awake(&self) -> bool {
+        self._awake.reason() == crate::keep_awake::Reason::SyncRun
     }
 }
 

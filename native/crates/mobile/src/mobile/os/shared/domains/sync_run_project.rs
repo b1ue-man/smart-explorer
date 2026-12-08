@@ -10,23 +10,31 @@ use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// One Android run of the project setup `job` (after the storage lease).
-pub(super) fn run(ctx: &TaskCtx, job: &SyncJob) -> Result<serde_json::Value, ApiError> {
-    let state = crate::syncjobs::load_job_state(&job.id)
-        .map_err(|e| ApiError::new("internal", e.to_string()))?;
+/// The context of an Android project run: its own run mark as `Android`
+/// (`Heartbeat::Own`, the lease wrote none), no wait for the project lock;
+/// a safety stop confirmed with `sync.confirmBlock` makes it `Confirmed`
+/// and is consumed by the attempt (Tor 2 R4-B-01 Nr. 3).
+pub(super) fn context(state: &crate::syncjobs::JobState, started: i64) -> ProjectRunContext {
     let cause = if state.blocked.as_ref().is_some_and(|block| block.confirmed) {
         RunCause::Confirmed
     } else {
         RunCause::Manual
     };
-    let context = ProjectRunContext {
+    ProjectRunContext {
         runner: Runner::Android,
         cause,
-        started: super::super::super::args::now_secs(),
+        started,
         heartbeat: Heartbeat::Own,
         confirmed: None,
         lock_wait: Duration::ZERO,
-    };
+    }
+}
+
+/// One Android run of the project setup `job` (after the storage lease).
+pub(super) fn run(ctx: &TaskCtx, job: &SyncJob) -> Result<serde_json::Value, ApiError> {
+    let state = crate::syncjobs::load_job_state(&job.id)
+        .map_err(|e| ApiError::new("internal", e.to_string()))?;
+    let context = context(&state, super::super::super::args::now_secs());
     ctx.message("Synchronisiere…");
     let cancel = ctx.cancel_flag();
     let report =

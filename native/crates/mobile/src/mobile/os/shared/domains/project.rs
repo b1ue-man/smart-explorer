@@ -4,10 +4,15 @@
 //! member (it takes over the hub's answer over Share) run as tasks of kind
 //! `project` whose result is the engine's report; the reports keep the
 //! engine's field names (snake_case). Every action that changes
-//! a project emits `{"type":"projects"}` (pattern `sync_jobs::notify_jobs`);
-//! `list` and `status` emit nothing, because the page reloads both on that
-//! event. `wait` stays an agent step of the MCP tool (plan C7 „Ausnahmen“).
+//! a project emits `{"type":"projects"}` and `{"type":"jobs"}` (pattern
+//! `sync_jobs::notify_jobs`); `list` and `status` emit nothing, because the
+//! page reloads both on that event. `status` only reads: an interrupted
+//! submit of the hub is reported, „Abgeben“ resumes it (Tor 2 R4-B-02).
+//! `submit` and `resolve` hold the storage registration of the project's
+//! setups and run as `Runner::Android` (Tor 2 R4-B-03, R4-N-05). `wait`
+//! stays an agent step of the MCP tool (plan C7 „Ausnahmen“).
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -15,6 +20,7 @@ use serde_json::{json, Value};
 use super::args::{i64_arg, invalid, opt_str, str_arg, string_list};
 use crate::mobile::{ApiError, Runtime};
 use crate::project::{self, cleanup, members, Env, Keep, ProjectStore, StartWaits};
+use crate::syncjobs::Runner;
 
 /// Task kind of the long actions.
 const TASK_KIND: &str = "project";
@@ -46,13 +52,17 @@ impl Ctx {
         }
     }
 
-    /// `submit`; this device's context waits as long as the CLI and the MCP
-    /// tool (engine `submit::MEMBER_WAIT`), a given one the engine's long
-    /// wait of the same length.
+    /// `submit` as `Runner::Android` (Tor 2 R4-N-05); this device's context
+    /// waits as long as the CLI and the MCP tool (engine
+    /// `submit::MEMBER_WAIT`), a given one the engine's long wait of the same
+    /// length.
     fn submit(&self, name: &str, cancel: &AtomicBool) -> Result<project::SubmitReport, String> {
         match &self.given {
-            None => project::submit(name, cancel),
-            Some(env) => project::submit_in(env, name, project::run_lock::LONG_WAIT, cancel),
+            None => project::submit_as(name, Runner::Android, cancel),
+            Some(env) => {
+                let env = env.clone().with_runner(Runner::Android);
+                project::submit_in(&env, name, project::run_lock::LONG_WAIT, cancel)
+            }
         }
     }
 }
@@ -96,19 +106,21 @@ fn list(ctx: &Ctx) -> Result<Value, ApiError> {
 
 /// Hub: `{"status": …}` at once (local, plan N7-03 Nr. 2). Member:
 /// `{"taskId": …}`, a task that reads the hub's answer over Share; its
-/// result is the status.
+/// result is the status. Both only read (`status_view_in`): a hub's
+/// interrupted submit is `submit_interrupted`, resumed by `project.submit`,
+/// a task with cancel and storage registration (Tor 2 R4-B-02).
 fn status(rt: &Runtime, ctx: &Ctx, args: &Value) -> Result<Value, ApiError> {
     let name = str_arg(args, "project")?;
     let record = ctx.store().find(name).map_err(failed)?;
     let env = ctx.env()?;
     if record.is_hub() {
-        let status = project::status_in(&env, &record.id).map_err(failed)?;
+        let status = project::status_view_in(&env, &record.id).map_err(failed)?;
         return Ok(json!({ "status": to_json(status)? }));
     }
     let title = format!("Projekt „{}“: Status", record.name);
     let id = record.id;
     Ok(spawn(rt, title, false, move |_| {
-        project::status_in(&env, &id)
+        project::status_view_in(&env, &id)
     }))
 }
 
@@ -190,19 +202,25 @@ fn start(rt: &Runtime, ctx: &Ctx, args: &Value) -> Result<Value, ApiError> {
     }))
 }
 
-/// The submit (plan C5); the task's result is the `SubmitReport`.
+/// The submit (plan C5), also the resumption of an interrupted one; the
+/// task's result is the `SubmitReport`. The storage registration of the
+/// project's setups lives as long as the submit (Tor 2 R4-B-03).
 fn submit(rt: &Runtime, ctx: &Ctx, args: &Value) -> Result<Value, ApiError> {
     let name = str_arg(args, "project")?.to_owned();
+    let env = ctx.env()?;
     let title = format!("Projekt „{name}“: abgeben");
     let ctx = ctx.clone();
     Ok(spawn(rt, title, true, move |cancel| {
+        let _storage = project::hold_storage(&env, &name, cancel)?;
         ctx.submit(&name, cancel)
     }))
 }
 
 /// One conflict (plan C5 „Lösen“): `path` relative to the project folder,
 /// `keep` `this`/`other`/`both`, `device` (hub only) the other device's ID
-/// or name; the task's result is the `ResolveReport`.
+/// or name; the task's result is the `ResolveReport`. The hub's run carries
+/// `Runner::Android` (Tor 2 R4-N-05); the storage registration of the
+/// project's setups lives as long as the resolution (Tor 2 R4-B-03).
 fn resolve(rt: &Runtime, ctx: &Ctx, args: &Value) -> Result<Value, ApiError> {
     let name = str_arg(args, "project")?.to_owned();
     let path = str_arg(args, "path")?.to_owned();
@@ -210,16 +228,17 @@ fn resolve(rt: &Runtime, ctx: &Ctx, args: &Value) -> Result<Value, ApiError> {
     let device = opt_str(args, "device")
         .filter(|device| !device.trim().is_empty())
         .map(str::to_owned);
-    let env = ctx.env()?;
+    let env = ctx.env()?.with_runner(Runner::Android);
     let title = format!("Projekt „{name}“: Konflikt lösen");
     Ok(spawn(rt, title, true, move |cancel| {
+        let _storage = project::hold_storage(&env, &name, cancel)?;
         let wait = project::run_lock::LONG_WAIT;
         project::resolve_in(&env, &name, &path, keep, device.as_deref(), wait, cancel)
     }))
 }
 
-/// A short change in `ctx`'s context; `projects` follows, also after a
-/// failure (a step before it may have changed the project).
+/// A short change in `ctx`'s context; `projects` and `jobs` follow, also
+/// after a failure (a step before it may have changed the project).
 fn change<T, F>(rt: &Runtime, ctx: &Ctx, action: F) -> Result<Value, ApiError>
 where
     T: Serialize,
@@ -232,12 +251,13 @@ where
 }
 
 /// Starts `work` as a task of kind `project` and answers `{"taskId": …}`;
-/// the task's result is the report. `changes`: `projects` follows the end,
-/// also after a failure or a cancel.
+/// the task's result is the report. `work` gets the task's cancel flag (an
+/// `Arc` for `project::hold_storage`). `changes`: `projects` and `jobs`
+/// follow the end, also after a failure or a cancel.
 fn spawn<T, F>(rt: &Runtime, title: String, changes: bool, work: F) -> Value
 where
     T: Serialize,
-    F: FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static,
+    F: FnOnce(&Arc<AtomicBool>) -> Result<T, String> + Send + 'static,
 {
     let events = rt.clone();
     let task = rt.spawn_task(TASK_KIND, title, move |ctx| {
@@ -252,11 +272,15 @@ where
 }
 
 /// `{"type":"projects"}`: the page reloads its list and an open status.
-/// Pooled project views (`project://`) close: devices, rules and cache time
-/// are those of the record they opened with; the next access reopens them.
+/// `{"type":"jobs"}`: the Sync tab, the real-time watcher and the service
+/// reload the setups, which an action may have written, removed or run
+/// (Tor 2 R4-B-05). Pooled project views (`project://`) close: devices,
+/// rules and cache time are those of the record they opened with; the next
+/// access reopens them.
 fn notify(rt: &Runtime) {
     rt.drop_backends(&|key| crate::project::is_project_locator(key));
     rt.emit(json!({ "type": "projects" }));
+    super::sync_jobs::notify_jobs(rt);
 }
 
 /// A failure of the engine: its German text.

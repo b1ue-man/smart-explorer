@@ -1,7 +1,9 @@
-//! `project.*` on the Linux host (plan M10): the `list`/`status` round trip
-//! and the `projects` event after `start`, in a project store below a
-//! temporary folder. The project is a hub without members, so nothing is
-//! signed for another device, no setup is written and no Share is reached.
+//! `project.*` on the Linux host (plan M10): the `list`/`status` round trip,
+//! the `projects` and `jobs` events after a change (Tor 2 R4-B-05) and a
+//! hub's interrupted submit, which `status` reports and `submit` resumes
+//! (Tor 2 R4-B-02), in a project store below a temporary folder. The project
+//! is a hub without members, so nothing is signed for another device, no
+//! setup is written and no Share is reached.
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -111,13 +113,26 @@ fn ok(result: Result<Value, ApiError>) -> Value {
     result.unwrap_or_else(|error| panic!("{}: {}", error.kind, error.message))
 }
 
-/// The `projects` events queued so far (other events are dropped).
-fn projects_events(rt: &Runtime) -> usize {
-    rt.hub()
-        .poll(Duration::ZERO)
-        .iter()
-        .filter(|event| event["type"] == "projects")
-        .count()
+/// The `projects` and the `jobs` events queued so far (other events are
+/// dropped).
+fn change_events(rt: &Runtime) -> (usize, usize) {
+    let events = rt.hub().poll(Duration::ZERO);
+    let count = |kind: &str| events.iter().filter(|event| event["type"] == kind).count();
+    (count("projects"), count("jobs"))
+}
+
+/// The hub's `project.status` (answered at once) once `ready` holds.
+fn wait_status(fx: &Fixture, ready: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let answer = ok(call(fx, "project.status", json!({ "project": "Demo" })));
+        let status = answer["status"].clone();
+        if ready(&status) {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "status did not change: {status}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn wait_done(rt: &Runtime, id: &str) -> Value {
@@ -166,7 +181,7 @@ fn project_sync_task_bridge_list_and_status_round_trip() {
         assert_eq!(status["conflicts"], json!([]));
     }
     // Reading emits nothing: the page reloads both on `projects`.
-    assert_eq!(projects_events(&fx.rt), 0);
+    assert_eq!(change_events(&fx.rt), (0, 0));
     let unknown = call(&fx, "project.status", json!({ "project": "Anderes" }));
     assert_eq!(unknown.expect_err("unknown").kind, "project_failed");
     // The facade routes `project.*` here; `wait` stays with the MCP tool.
@@ -187,7 +202,7 @@ fn project_sync_task_bridge_start_runs_as_task_and_emits_projects() {
     let empty = json!({ "project": "Demo", "goal": " ", "reason": "Fehler 12" });
     let refused = call(&fx, "project.start", empty).expect_err("empty goal");
     assert_eq!(refused.kind, "invalid");
-    assert_eq!(projects_events(&fx.rt), 0, "no task, no change");
+    assert_eq!(change_events(&fx.rt), (0, 0), "no task, no change");
     let order = json!({ "project": "Demo", "goal": "Parser", "reason": "Fehler 12" });
     let started = ok(call(&fx, "project.start", order));
     let task = started["taskId"].as_str().expect("start is a task");
@@ -200,7 +215,12 @@ fn project_sync_task_bridge_start_runs_as_task_and_emits_projects() {
     assert_eq!(report["state"]["goal"], "Parser");
     assert_eq!(report["state"]["reason"], "Fehler 12");
     assert_eq!(report["pairs"], json!([]));
-    assert_eq!(projects_events(&fx.rt), 1, "one `projects` after the start");
+    // The page and the Sync tab reload (Tor 2 R4-B-05).
+    assert_eq!(
+        change_events(&fx.rt),
+        (1, 1),
+        "`projects` and `jobs` after the start"
+    );
     // `status` and `list` show the order.
     let status = ok(call(&fx, "project.status", json!({ "project": "Demo" })));
     assert_eq!(status["status"]["state"]["phase"], "active");
@@ -208,5 +228,70 @@ fn project_sync_task_bridge_start_runs_as_task_and_emits_projects() {
     let list = ok(call(&fx, "project.list", json!({})));
     assert_eq!(list[0]["state"], "active");
     assert_eq!(list[0]["goal"], "Parser");
-    assert_eq!(projects_events(&fx.rt), 0, "reading emits nothing");
+    assert_eq!(change_events(&fx.rt), (0, 0), "reading emits nothing");
+    // A short change notifies the same way, whatever its outcome.
+    let minutes = json!({ "project": "Demo", "minutes": crate::project::DEFAULT_CACHE_MINUTES });
+    let _ = call(&fx, "project.cache", minutes);
+    assert_eq!(
+        change_events(&fx.rt),
+        (1, 1),
+        "`projects` and `jobs` after a change"
+    );
+}
+
+#[test]
+fn project_sync_task_bridge_status_reports_an_interrupted_submit() {
+    let fx = fixture();
+    let order = json!({ "project": "Demo", "goal": "Parser", "reason": "Fehler 12" });
+    let started = ok(call(&fx, "project.start", order));
+    let end = wait_done(&fx.rt, started["taskId"].as_str().expect("start is a task"));
+    assert_eq!(end["state"], "done", "{end}");
+    // Another run holds the project lock: the submit waits in `Submitting`.
+    let lock = crate::project::run_lock::try_lock(&fx.id).expect("project lock");
+    let submit = ok(call(&fx, "project.submit", json!({ "project": "Demo" })));
+    let task = submit["taskId"]
+        .as_str()
+        .expect("submit is a task")
+        .to_owned();
+    let waiting = wait_status(&fx, |status| status["state"]["phase"] == "submitting");
+    assert_eq!(
+        waiting["submit_interrupted"], false,
+        "it still runs: {waiting}"
+    );
+    // The user cancels; the order stays `Submitting`.
+    assert!(fx.rt.hub().with(|state| state.tasks.cancel(&task)));
+    let end = wait_done(&fx.rt, &task);
+    assert_ne!(end["state"], "done", "{end}");
+    drop(lock);
+    let _ = change_events(&fx.rt);
+    // The synchronous `status` reports it and resumes nothing.
+    let answer = ok(call(&fx, "project.status", json!({ "project": "Demo" })));
+    let status = &answer["status"];
+    assert_eq!(status["state"]["phase"], "submitting", "{status}");
+    assert_eq!(status["submit_interrupted"], true, "{status}");
+    let warnings = status["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.as_str() == Some(crate::project::SUBMIT_INTERRUPTED)),
+        "{status}"
+    );
+    let list = ok(call(&fx, "project.list", json!({})));
+    assert_eq!(list[0]["state"], "submitting", "{list}");
+    assert_eq!(change_events(&fx.rt), (0, 0), "reading emits nothing");
+    // „Abgeben“ resumes it as a task.
+    let resumed = ok(call(&fx, "project.submit", json!({ "project": "Demo" })));
+    let end = wait_done(
+        &fx.rt,
+        resumed["taskId"].as_str().expect("submit is a task"),
+    );
+    assert_eq!(end["state"], "done", "{end}");
+    assert_eq!(
+        change_events(&fx.rt),
+        (1, 1),
+        "`projects` and `jobs` after the submit"
+    );
+    let after = wait_status(&fx, |_| true);
+    assert_eq!(after["state"]["phase"], "idle", "{after}");
+    assert_eq!(after["submit_interrupted"], false, "{after}");
 }
