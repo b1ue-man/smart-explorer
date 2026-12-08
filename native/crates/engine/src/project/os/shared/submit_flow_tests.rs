@@ -410,9 +410,19 @@ fn project_sync_task_hub_submit_waits_for_briefly_held_locks() {
     cleanup(&pair);
 }
 
+/// The refusal text of `begin_hub`; a failure or a pass fails the test.
+fn refusal(result: Result<(), Stop>) -> String {
+    match result {
+        Err(Stop::Refused(text)) => text,
+        Err(Stop::Failed(error)) => panic!("failed, not refused: {error}"),
+        Ok(()) => panic!("not refused"),
+    }
+}
+
 /// Tor 2 R42-B-02, R12-N-01: the hub's submit checks under the project lock
 /// that the state still is the order it read before waiting, and saves
-/// `Submitting` only once it holds the lock.
+/// `Submitting` only once it holds the lock; a state that no longer matches
+/// is a refusal, not a failure (round 3, R13-N-01).
 #[test]
 fn project_sync_task_hub_submit_checks_its_order_under_the_project_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -424,11 +434,11 @@ fn project_sync_task_hub_submit_checks_its_order_under_the_project_lock() {
 
     // Read as idle before the wait, an order started meanwhile: refused,
     // the order stays.
-    let error = begin_hub(&pair.hub, &pair.hub_record, None).unwrap_err();
+    let error = refusal(begin_hub(&pair.hub, &pair.hub_record, None));
     assert!(error.contains("„Parser“ begonnen"), "{error}");
     assert_eq!(state(&pair).order_seq(), Some(seq));
     assert!(matches!(state(&pair), WorkState::Active { .. }));
-    let error = begin_hub(&pair.hub, &pair.hub_record, Some(seq + 1)).unwrap_err();
+    let error = refusal(begin_hub(&pair.hub, &pair.hub_record, Some(seq + 1)));
     assert!(error.contains("begonnen"), "{error}");
 
     // While the submit waits for the project lock, the order stays
@@ -457,7 +467,7 @@ fn project_sync_task_hub_submit_checks_its_order_under_the_project_lock() {
 
     // The order read before the wait was submitted by another process
     // meanwhile: refused, the state stays.
-    let error = begin_hub(&pair.hub, &pair.hub_record, Some(seq)).unwrap_err();
+    let error = refusal(begin_hub(&pair.hub, &pair.hub_record, Some(seq)));
     assert!(
         error.contains("von einem anderen Vorgang abgegeben"),
         "{error}"

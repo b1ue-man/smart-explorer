@@ -9,6 +9,9 @@ use crate::project::{self, ProjectRecord, ProjectStore, WorkState};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+#[path = "hook_project_marks_tests.rs"]
+mod marks;
+
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const SE: &str = "mcp__plugin_smart-explorer_se__";
 const CODEX_SE: &str = "mcp__smart-explorer__";
@@ -228,24 +231,7 @@ fn project_sync_task_hook_stop_holds_only_taking_part_sessions() {
     );
     f.set_state(order(9));
     assert!(f.stop("s-trim", 1).is_some());
-
-    // Tor 2 R32-N-01: `submit` without a running order. From `Conflicts`
-    // the conflicts that submit leaves hold the session; from `Idle` its
-    // running submit does.
-    let conflicts = || WorkState::Conflicts {
-        conflicts: Vec::new(),
-        waiting_for_hub: false,
-    };
-    f.set_state(WorkState::Idle);
-    f.set_state(conflicts());
-    f.action("s-again", "submit");
-    f.set_state(WorkState::Submitting { seq: 20 });
-    f.set_state(conflicts());
-    assert!(f.stop("s-again", 1).unwrap().contains("`project resolve`"));
-    f.set_state(WorkState::Idle);
-    f.action("s-idle", "submit");
-    f.set_state(WorkState::Submitting { seq: 30 });
-    assert!(f.stop("s-idle", 1).unwrap().contains("Abgabe"));
+    // `submit` without a running order: `hook_project_marks_tests.rs`.
 }
 
 #[test]

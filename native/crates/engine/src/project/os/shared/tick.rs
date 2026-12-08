@@ -42,7 +42,8 @@ pub struct TickOutcome {
 }
 
 /// One pass over every project of this device. `slow` adds the 60 s
-/// steps (heartbeat, lock IDs, shared definition, share check, cache);
+/// steps (heartbeat, lock IDs of every member read, shared definition,
+/// share check, cache);
 /// `paused` is the service's pause state for the heartbeat.
 pub fn background_tick(env: &Env, slow: bool, paused: bool) -> TickOutcome {
     let mut outcome = TickOutcome::default();
@@ -85,27 +86,16 @@ fn hub_tick(
         .as_ref()
         .map(|shared| shared.hub_label.clone())
         .unwrap_or_else(|| env.device_label.clone());
-    // C4 „Kennung der Marke“: the lock IDs are formed anew in every pass,
-    // so a pair whose ID changed during the hub's order has its mark `hub`
-    // under the new ID within one pass (Tor 2 R22-B-01). Resolving is the
-    // step `read_member` below already takes for every member in every pass
-    // (`connect::resolve_endpoint` through `env::open_location`); the work
-    // file is written only when an ID changed or in the 60-s step.
-    let (fresh, _) = freeze::current_lock_ids(&setups);
-    if slow || freeze::relocation_due(&env.store.work_file(&record.id)?, &fresh) {
-        let _guard = env.store.lock()?;
-        let mut work = env.store.work_file(&record.id)?;
-        let info = match &work.state {
-            WorkState::Active { goal, since_ms, .. } => {
-                Some(freeze::info(record, &label, goal, *since_ms))
-            }
-            _ => None,
-        };
-        freeze::relocate_locked(&mut work, &fresh, info.as_ref())?;
-        if slow {
-            freeze::clear_stale_hub_marks_locked(&work)?;
+    if slow {
+        // A failure here ends only this step (Tor 2 R23-N-02).
+        let cleared = env.store.lock().and_then(|_guard| {
+            freeze::clear_stale_hub_marks_locked(&env.store.work_file(&record.id)?)
+        });
+        if let Err(error) = cleared {
+            outcome
+                .notes
+                .push(format!("Projekt {}: {error}", record.name));
         }
-        env.store.set_work_file_locked(&record.id, &work)?;
     }
     if slow {
         let work = env.store.work_file(&record.id)?;
@@ -126,13 +116,7 @@ fn hub_tick(
             }
         }
     }
-    // The hub's own pending pairs: confirmed without waiting (C9).
-    let work = env.store.work_file(&record.id)?;
-    if let Some(seq) = work.state.order_seq().filter(|_| work.state.is_active()) {
-        if freeze::needs_confirm(&work, seq) {
-            super::work::confirm(&env.store, &record.id)?;
-        }
-    }
+    let active = env.store.work_file(&record.id)?.state.is_active();
     let never = AtomicBool::new(false);
     for member in &record.members {
         let read = match pair_gate::read_member(env, record, &setups, &member.device_id, true) {
@@ -146,6 +130,14 @@ fn hub_tick(
                     .push(format!("{} verlassen: {error}", member.label));
             }
             continue;
+        }
+        if slow || active || read.seen.frozen {
+            if let Err(error) = relocate_member(env, record, &setups, &member.device_id, &label) {
+                outcome.notes.push(format!(
+                    "Projekt {}: {}: {error}",
+                    record.name, member.label
+                ));
+            }
         }
         if read.seen.frozen {
             confirm_member(env, record, &setups, &read.seen, &never)?;
@@ -165,7 +157,49 @@ fn hub_tick(
             });
         }
     }
+    // The hub's own pending pairs, also those a changed lock ID set back
+    // above: confirmed without waiting (C9).
+    let work = env.store.work_file(&record.id)?;
+    if let Some(seq) = work.state.order_seq().filter(|_| work.state.is_active()) {
+        if freeze::needs_confirm(&work, seq) {
+            super::work::confirm(&env.store, &record.id)?;
+        }
+    }
     Ok(())
+}
+
+/// C4 „Kennung der Marke“: the current lock IDs of the pairs of member
+/// `device_id`, which this pass has just read validly. While the hub's
+/// order runs a pair whose ID changed gets its mark `hub` under the new ID
+/// within one pass (Tor 2 R22-B-01); the tick resolves only the pairs of a
+/// member it reached, so an unreachable member costs no resolution
+/// (R23-B-01). The work file is written only when an ID changed.
+fn relocate_member(
+    env: &Env,
+    record: &ProjectRecord,
+    setups: &[jobs::WantedSetup],
+    device_id: &str,
+    label: &str,
+) -> Result<(), String> {
+    let own: Vec<jobs::WantedSetup> = setups
+        .iter()
+        .filter(|setup| setup.device_id == device_id)
+        .cloned()
+        .collect();
+    let (fresh, _) = freeze::current_lock_ids(&own);
+    if !freeze::relocation_due(&env.store.work_file(&record.id)?, &fresh) {
+        return Ok(());
+    }
+    let _guard = env.store.lock()?;
+    let mut work = env.store.work_file(&record.id)?;
+    let info = match &work.state {
+        WorkState::Active { goal, since_ms, .. } => {
+            Some(freeze::info(record, label, goal, *since_ms))
+        }
+        _ => None,
+    };
+    freeze::relocate_locked(&mut work, &fresh, info.as_ref())?;
+    env.store.set_work_file_locked(&record.id, &work)
 }
 
 /// A frozen member: answers `confirmed` once every pair lock of the member

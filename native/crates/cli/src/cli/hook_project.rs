@@ -302,11 +302,12 @@ fn mark(
         }
         // The mark belongs to the order the state concerns; a start before
         // an order runs is bound by the start (Tor 2 R3-B-01). A submit in
-        // `Idle` is bound by the submit, in `Conflicts` it keeps the
-        // conflicts' key, which the submit binds as well (R32-N-01).
+        // `Idle` is bound by the submit only, never by a start (R33-N-01);
+        // in `Conflicts` it keeps the conflicts' key, which the submit binds
+        // as well (R32-N-01).
         let order = match how {
             Mark::Start => work.state.order_seq().unwrap_or(project::STARTING_ORDER),
-            Mark::Submit => work.order_key().unwrap_or(project::STARTING_ORDER),
+            Mark::Submit => work.order_key().unwrap_or(project::SUBMITTING_ORDER),
             _ => work.order_key().unwrap_or(0),
         };
         let entry = work.session_mut(session, host_name(host), project::now_ms());

@@ -100,7 +100,7 @@ fn submit_hub(
         requests::RUN_WAIT,
         cancel,
         |guard| {
-            begin_hub(env, record, expected).map_err(Stop::Refused)?;
+            begin_hub(env, record, expected)?;
             let runs = requests::run_pairs(env, record, None, env.runner, guard, cancel)
                 .map_err(Stop::Failed)?;
             // Members whose submit waited for this order (C5).
@@ -145,8 +145,9 @@ fn submit_hub(
     let (runs, waited, work, cut) = match outcome {
         Ok(Ok(found)) => found,
         Ok(Err(Stop::Refused(text))) => return Err(text),
-        // No lock (state unchanged), or a failure after `Submitting` was
-        // saved: it stays, the next `submit` or `status` goes on.
+        // No lock or no readable state (state unchanged), or a failure
+        // while or after saving `Submitting`: it stays, the next `submit`
+        // or `status` goes on.
         Ok(Err(Stop::Failed(error))) | Err(error) => {
             return Err(format!(
                 "{error} – Abgabe erneut aufrufen (`project submit`)"
@@ -168,6 +169,10 @@ fn submit_hub(
 
 const STILL_SUBMITTING: &str = "Abgabe läuft noch – Ergebnis abwarten (`project status`).";
 
+/// The refusal when a submit's process ended after saving `Submitting`
+/// while this submit waited for the project lock.
+const SUBMIT_LEFT_OVER: &str = "Eine unterbrochene Abgabe liegt vor – `project status` setzt sie fort (in den Fenstern „Abgabe fortsetzen“).";
+
 /// Why the hub's submit stopped under the project lock.
 enum Stop {
     /// Nothing changed: the state no longer matches the submitted order.
@@ -178,11 +183,29 @@ enum Stop {
 
 /// Under the project lock: checks that the state still is the order read
 /// before the lock wait (`expected`), saves `Submitting` (a submit without
-/// a running order with its sessions bound) and removes the hub's marks.
-fn begin_hub(env: &Env, record: &ProjectRecord, expected: Option<i64>) -> Result<(), String> {
-    let _store = env.store.lock()?;
-    let mut work = env.store.work_file(&record.id)?;
-    let seq = match (&work.state, expected) {
+/// a running order with its sessions bound) and removes the hub's marks. A
+/// state that no longer matches is [`Stop::Refused`]; a failure to read or
+/// save the state or to remove the marks is [`Stop::Failed`], whose text
+/// asks to call the submit again (Tor 2 round 3, R13-N-01).
+fn begin_hub(env: &Env, record: &ProjectRecord, expected: Option<i64>) -> Result<(), Stop> {
+    let _store = env.store.lock().map_err(Stop::Failed)?;
+    let mut work = env.store.work_file(&record.id).map_err(Stop::Failed)?;
+    let seq = match check_hub(&mut work, expected) {
+        Ok(seq) => seq,
+        Err(text) => return Err(Stop::Refused(text)),
+    };
+    work.state = WorkState::Submitting { seq };
+    env.store
+        .set_work_file_locked(&record.id, &work)
+        .map_err(Stop::Failed)?;
+    freeze::clear_hub_marks(&work).map_err(Stop::Failed)
+}
+
+/// The order `begin_hub` submits: the one read before the lock wait
+/// (`expected`), or a new one without a running order, whose sessions it
+/// binds (Tor 2 R32-N-01); an error text when the state no longer matches.
+fn check_hub(work: &mut WorkFile, expected: Option<i64>) -> Result<i64, String> {
+    Ok(match (&work.state, expected) {
         (WorkState::Submitted { .. }, _) => return Err(STILL_SUBMITTING.into()),
         (WorkState::Active { seq, .. } | WorkState::Submitting { seq }, Some(wanted))
             if *seq == wanted =>
@@ -194,9 +217,10 @@ fn begin_hub(env: &Env, record: &ProjectRecord, expected: Option<i64>) -> Result
                 "Während des Wartens auf die Projektsperre wurde der Auftrag „{goal}“ begonnen – nicht abgegeben; Stand in `project status`"
             ))
         }
-        (WorkState::Submitting { .. }, _) => {
-            return Err(format!("{STILL_SUBMITTING} Ein anderer Vorgang gibt gerade ab."))
-        }
+        // Under the held project lock no other submit runs (only
+        // `begin_hub` saves `Submitting`, under this lock): the process of
+        // that submit ended (Tor 2 round 3, R13-N-01).
+        (WorkState::Submitting { .. }, _) => return Err(SUBMIT_LEFT_OVER.into()),
         (WorkState::Idle | WorkState::Conflicts { .. }, None) => {
             let seq = work.next_seq(now_ms());
             // The sessions that called `submit` without a running order and
@@ -210,10 +234,7 @@ fn begin_hub(env: &Env, record: &ProjectRecord, expected: Option<i64>) -> Result
                     .into(),
             )
         }
-    };
-    work.state = WorkState::Submitting { seq };
-    env.store.set_work_file_locked(&record.id, &work)?;
-    freeze::clear_hub_marks(&work)
+    })
 }
 
 /// Under the project lock: the hub's state after its runs (C5).

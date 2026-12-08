@@ -65,7 +65,7 @@ pub use self::core::types::{
 };
 pub use self::core::work::{
     acknowledge, open_requests, ConflictRecord, FreezeState, Keep, MemberSeen, PairFreeze,
-    SessionMark, WorkFile, WorkState, STARTING_ORDER,
+    SessionMark, WorkFile, WorkState, STARTING_ORDER, SUBMITTING_ORDER,
 };
 pub use self::os::answers::{
     apply_reply, read_reply, update_reply, update_reply_locked, Applied, HubPlace,

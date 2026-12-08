@@ -246,23 +246,36 @@ fn project_sync_task_bridge_status_reports_an_interrupted_submit() {
     let started = ok(call(&fx, "project.start", order));
     let end = wait_done(&fx.rt, started["taskId"].as_str().expect("start is a task"));
     assert_eq!(end["state"], "done", "{end}");
-    // Another run holds the project lock: the submit waits in `Submitting`.
+    // Another run holds the project lock: the submit waits for it and saves
+    // `Submitting` only under it (Tor 2 R12-N-01), so a submit the user
+    // cancels while it waits leaves the order `Active` and reports no
+    // interrupted submit (R23-B-02).
     let lock = crate::project::run_lock::try_lock(&fx.id).expect("project lock");
     let submit = ok(call(&fx, "project.submit", json!({ "project": "Demo" })));
     let task = submit["taskId"]
         .as_str()
         .expect("submit is a task")
         .to_owned();
-    let waiting = wait_status(&fx, |status| status["state"]["phase"] == "submitting");
-    assert_eq!(
-        waiting["submit_interrupted"], false,
-        "it still runs: {waiting}"
-    );
-    // The user cancels; the order stays `Submitting`.
+    let waiting = wait_status(&fx, |_| true);
+    assert_eq!(waiting["state"]["phase"], "active", "{waiting}");
+    assert_eq!(waiting["submit_interrupted"], false, "{waiting}");
     assert!(fx.rt.hub().with(|state| state.tasks.cancel(&task)));
     let end = wait_done(&fx.rt, &task);
     assert_ne!(end["state"], "done", "{end}");
+    let left = wait_status(&fx, |_| true);
+    assert_eq!(left["state"]["phase"], "active", "{left}");
+    assert_eq!(left["submit_interrupted"], false, "{left}");
     drop(lock);
+    // The process of a submit ended after `Submitting` (C4), as the engine
+    // test `submit_tests.rs` makes it: `Submitting` without a lock holder.
+    fx.env
+        .store
+        .update_work(&fx.id, |work| {
+            let seq = work.state.order_seq().expect("the order runs");
+            work.state = crate::project::WorkState::Submitting { seq };
+            Ok(())
+        })
+        .expect("work file");
     let _ = change_events(&fx.rt);
     // The synchronous `status` reports it and resumes nothing.
     let answer = ok(call(&fx, "project.status", json!({ "project": "Demo" })));

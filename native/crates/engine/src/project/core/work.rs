@@ -10,7 +10,7 @@ use super::files::{HubAnswer, HubReplyFile, Request, RequestResult};
 
 #[path = "work_sessions.rs"]
 mod sessions;
-pub use sessions::{SessionMark, STARTING_MAX_MS, STARTING_ORDER};
+pub use sessions::{SessionMark, STARTING_MAX_MS, STARTING_ORDER, SUBMITTING_ORDER};
 
 /// One conflict a submit or a sync run returned (C5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

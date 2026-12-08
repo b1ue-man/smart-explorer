@@ -1,21 +1,28 @@
 //! The sessions of agent hosts that take part in a work order (plan C6;
 //! split from `work.rs`): their marks, the order a state concerns, which
 //! marks a start or submit binds and the key of open conflicts (Tor 2
-//! R3-B-01, R32-N-01, R32-N-02).
+//! R3-B-01, R32-N-01, R32-N-02, R33-N-01).
 use serde::{Deserialize, Serialize};
 
 use super::{WorkFile, WorkState};
 
-/// [`SessionMark::order`] of a session that called `project start`, or
-/// `project submit` without a running order, before the order runs; the
-/// start or the submit binds it to its order (Tor 2 R3-B-01, R32-N-01).
+/// [`SessionMark::order`] of a session that called `project start` without
+/// a running order, before the order runs; a start or a submit binds it to
+/// its order (Tor 2 R3-B-01, R32-N-01).
 pub const STARTING_ORDER: i64 = -1;
 
-/// How long an open mark ([`STARTING_ORDER`]) waits for the start or submit
-/// that binds it (Tor 2 R32-N-02): a start or submit binds only a younger
-/// one and drops an older one, and the stop hook keeps another session's
-/// open mark no longer. The hook notes the mark before the host asks the
-/// user to allow the call, so the time covers that question as well.
+/// [`SessionMark::order`] of a session that called `project submit` in
+/// `Idle`, before the submit takes its order; only a submit binds it, a
+/// start does not, so a start while the submit waits for the project lock
+/// does not hold the session of a submit it then refuses (Tor 2 R33-N-01).
+pub const SUBMITTING_ORDER: i64 = -2;
+
+/// How long an open mark ([`STARTING_ORDER`], [`SUBMITTING_ORDER`]) waits
+/// for the start or submit that binds it (Tor 2 R32-N-02): a start or submit
+/// binds only a younger one and drops an older one, and the stop hook keeps
+/// another session's open mark no longer. The hook notes the mark before the
+/// host asks the user to allow the call, so the time covers that question as
+/// well.
 pub const STARTING_MAX_MS: i64 = 60 * 60 * 1000;
 
 /// A session of an agent host that works on the order (C6).
@@ -23,9 +30,9 @@ pub const STARTING_MAX_MS: i64 = 60 * 60 * 1000;
 pub struct SessionMark {
     pub session_id: String,
     /// The order the session takes part in ([`WorkFile::order_key`] when it
-    /// was noted; [`STARTING_ORDER`] until its start or submit binds it; 0 =
-    /// none). A mark of an earlier order holds the session no more
-    /// (R3-B-01).
+    /// was noted; [`STARTING_ORDER`] or [`SUBMITTING_ORDER`] until its start
+    /// or submit binds it; 0 = none). A mark of an earlier order holds the
+    /// session no more (R3-B-01).
     #[serde(default)]
     pub order: i64,
     /// `claude` or `codex`.
@@ -47,10 +54,16 @@ pub struct SessionMark {
 }
 
 impl SessionMark {
-    /// An open mark ([`STARTING_ORDER`]) noted less than
-    /// [`STARTING_MAX_MS`] before `now_ms` (Tor 2 R32-N-02).
+    /// A mark that waits for its start or submit ([`STARTING_ORDER`],
+    /// [`SUBMITTING_ORDER`]), whatever its age.
+    fn waits(&self) -> bool {
+        matches!(self.order, STARTING_ORDER | SUBMITTING_ORDER)
+    }
+
+    /// An open mark ([`STARTING_ORDER`], [`SUBMITTING_ORDER`]) noted less
+    /// than [`STARTING_MAX_MS`] before `now_ms` (Tor 2 R32-N-02).
     pub fn is_open(&self, now_ms: i64) -> bool {
-        self.order == STARTING_ORDER && now_ms.saturating_sub(self.last_ms) < STARTING_MAX_MS
+        self.waits() && now_ms.saturating_sub(self.last_ms) < STARTING_MAX_MS
     }
 }
 
@@ -73,23 +86,19 @@ impl WorkFile {
         self.state.holds_sessions() && mark.order > 0 && self.order_key() == Some(mark.order)
     }
 
-    /// Binds the sessions that called `project start` to the order `seq`;
-    /// an open mark older than [`STARTING_MAX_MS`] at `now_ms` goes instead,
-    /// so a start from another source does not bind a call that never ran
-    /// (Tor 2 R32-N-02).
+    /// Binds the sessions that called `project start` ([`STARTING_ORDER`])
+    /// to the order `seq`; an open mark older than [`STARTING_MAX_MS`] at
+    /// `now_ms` goes instead, so a start from another source does not bind a
+    /// call that never ran (Tor 2 R32-N-02). A submit's open mark
+    /// ([`SUBMITTING_ORDER`]) stays for its submit (R33-N-01).
     pub fn bind_starting(&mut self, seq: i64, now_ms: i64) {
-        self.sessions
-            .retain(|mark| mark.order != STARTING_ORDER || mark.is_open(now_ms));
-        for mark in &mut self.sessions {
-            if mark.order == STARTING_ORDER {
-                mark.order = seq;
-            }
-        }
+        self.bind_open(seq, now_ms, &[STARTING_ORDER]);
     }
 
     /// Binds the sessions of a submit without a running order to its order
-    /// `seq` (Tor 2 R32-N-01): the open marks as [`bind_starting`] does and,
-    /// in `Conflicts`, the marks of the open conflicts' key, so the
+    /// `seq` (Tor 2 R32-N-01): the open marks of starts and submits
+    /// ([`STARTING_ORDER`], [`SUBMITTING_ORDER`]) as [`bind_starting`] does
+    /// and, in `Conflicts`, the marks of the open conflicts' key, so the
     /// conflicts this submit leaves hold them again. Call before the state
     /// changes.
     ///
@@ -106,7 +115,19 @@ impl WorkFile {
                 }
             }
         }
-        self.bind_starting(seq, now_ms);
+        self.bind_open(seq, now_ms, &[STARTING_ORDER, SUBMITTING_ORDER]);
+    }
+
+    /// Drops the open marks older than [`STARTING_MAX_MS`] at `now_ms` and
+    /// binds the open marks of the kinds `bound` to `seq`.
+    fn bind_open(&mut self, seq: i64, now_ms: i64, bound: &[i64]) {
+        self.sessions
+            .retain(|mark| !mark.waits() || mark.is_open(now_ms));
+        for mark in &mut self.sessions {
+            if bound.contains(&mark.order) {
+                mark.order = seq;
+            }
+        }
     }
 
     /// Keys the conflicts after a state change: in `Conflicts` the order

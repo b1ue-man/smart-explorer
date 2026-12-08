@@ -34,6 +34,8 @@ pub mod freeze;
 pub mod host_gate;
 #[path = "shared/jobs.rs"]
 pub mod jobs;
+#[path = "shared/member_open.rs"]
+pub mod member_open;
 #[path = "shared/member_reply.rs"]
 pub mod member_reply;
 #[path = "shared/member_state.rs"]
@@ -66,11 +68,11 @@ pub mod start;
 pub mod store;
 #[path = "shared/submit.rs"]
 pub mod submit;
-#[path = "shared/tick.rs"]
-pub mod tick;
 #[cfg(test)]
 #[path = "shared/test_pair.rs"]
 pub(crate) mod test_pair;
+#[path = "shared/tick.rs"]
+pub mod tick;
 #[path = "shared/view.rs"]
 pub mod view;
 #[path = "shared/work.rs"]

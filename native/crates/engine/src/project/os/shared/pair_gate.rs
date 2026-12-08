@@ -8,9 +8,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::answers::{self, HubPlace};
-use super::env::{now_ms, open_location, own_backend, Env};
+use super::env::{now_ms, own_backend, Env};
 use super::freeze;
 use super::jobs::{self, WantedSetup};
+use super::member_open;
 use super::member_state::{self, Fresh, READ_LIMIT};
 use crate::bisync::PairLock;
 use crate::project::core::files::HubAnswer;
@@ -86,7 +87,8 @@ pub fn read_member(
         return Err(format!("{label} ist kein Mitglied mehr"));
     };
     let work = env.store.work_file(&record.id)?;
-    let fresh = match open_location(&member.location) {
+    // At most READ_LIMIT for the open as for the read (C9, Tor 2 R23-B-01).
+    let fresh = match member_open::open_within(device_id, &member.location, READ_LIMIT) {
         Ok((backend, root)) => member_state::read_fresh(
             backend, &root, &*env.keys, &record.id, device_id, &work, READ_LIMIT,
         ),

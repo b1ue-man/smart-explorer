@@ -39,8 +39,10 @@ pub fn info(record: &ProjectRecord, device_label: &str, goal: &str, since_ms: i6
 
 /// The current lock ID of every wanted setup, resolved like its run
 /// (C4 „Kennung der Marke“), and the setups that did not resolve with the
-/// reason. Resolving opens no connection (local endpoint parsing and the
-/// saved Share contact).
+/// reason. Resolving opens both sides like the run does: a Share location
+/// through the background worker (up to 45 s for an unreachable device), a
+/// UNC location with its saved connection (Tor 2 R23-B-01); the tick calls
+/// it only for a member it has just read.
 pub fn current_lock_ids(
     setups: &[WantedSetup],
 ) -> (BTreeMap<String, String>, Vec<(String, String)>) {
