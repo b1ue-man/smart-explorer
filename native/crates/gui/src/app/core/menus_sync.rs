@@ -146,6 +146,13 @@ impl App {
             if n > 0 {
                 ui.colored_label(theme::muted(ui), format!("({n})"));
             }
+            if ui
+                .small_button("Projekte…")
+                .on_hover_text("Project Sync: Projekte, Aufträge, Geräte und Konflikte verwalten")
+                .clicked()
+            {
+                self.projects.open_window();
+            }
         });
         // Quick-create from the current location.
         if !self.root_path.is_empty()

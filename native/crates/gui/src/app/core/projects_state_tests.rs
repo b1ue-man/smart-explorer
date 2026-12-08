@@ -1,0 +1,231 @@
+//! Action gates and query handling of the window „Projekte“ (Project Sync
+//! M9, plan C7 „Desktop“).
+use super::*;
+use crate::project::ShareCheck;
+
+const ORDER: [ProjectAction; 3] = [
+    ProjectAction::Start,
+    ProjectAction::Submit,
+    ProjectAction::Resolve,
+];
+
+fn states() -> Vec<(&'static str, WorkState)> {
+    vec![
+        ("idle", WorkState::Idle),
+        (
+            "active",
+            WorkState::Active {
+                seq: 7,
+                goal: "Ziel".into(),
+                reason: "Grund".into(),
+                since_ms: 1,
+            },
+        ),
+        ("submitting", WorkState::Submitting { seq: 7 }),
+        (
+            "submitted",
+            WorkState::Submitted {
+                seq: 7,
+                request_id: "r1".into(),
+            },
+        ),
+        (
+            "conflicts",
+            WorkState::Conflicts {
+                conflicts: Vec::new(),
+                waiting_for_hub: false,
+            },
+        ),
+    ]
+}
+
+fn summary(id: &str) -> ProjectSummary {
+    ProjectSummary {
+        id: id.into(),
+        name: format!("Projekt {id}"),
+        role: Role::Hub,
+        folder: format!("/p/{id}"),
+        state: "idle".into(),
+        goal: None,
+        work_folders: vec![".".into()],
+        devices: 2,
+    }
+}
+
+fn status(id: &str, cache_minutes: u32) -> ProjectStatus {
+    ProjectStatus {
+        id: id.into(),
+        name: format!("Projekt {id}"),
+        role: Role::Hub,
+        folder: format!("/p/{id}"),
+        hub: "PC".into(),
+        work_folders: vec!["src".into()],
+        rules: vec!["target/".into()],
+        cache_minutes,
+        state: WorkState::Idle,
+        pairs: Vec::new(),
+        host_quiet: false,
+        devices: Vec::new(),
+        hub_answer: None,
+        results: Vec::new(),
+        conflicts: Vec::new(),
+        blocked: Vec::new(),
+        shares: ShareCheck::default(),
+        ambiguous: Vec::new(),
+        overlapping: Vec::new(),
+        refused: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+/// The answer of query `query`: the projects `ids` and maybe a status.
+fn answer(query: u64, ids: &[&str], status: Option<ProjectStatus>) -> PollResult {
+    PollResult {
+        query,
+        list: Ok(ids.iter().copied().map(summary).collect()),
+        contacts: Vec::new(),
+        status: status.map(|status| (status.id.clone(), Ok(status))),
+    }
+}
+
+/// The answer of query `query` with a failed status of `id`.
+fn failed(query: u64, ids: &[&str], id: &str, error: &str) -> PollResult {
+    PollResult {
+        status: Some((id.to_owned(), Err(error.to_owned()))),
+        ..answer(query, ids, None)
+    }
+}
+
+/// Start only at `Idle`, submit only at `Active`, resolve only at
+/// `Conflicts`, on the hub and on a member alike (C4 „Arbeitszustände“).
+#[test]
+fn project_sync_task_desktop_order_actions_follow_work_state() {
+    for role in [Role::Hub, Role::Member] {
+        for (name, state) in states() {
+            let expected = match name {
+                "idle" => [Ok(()), Err(NO_ORDER), Ok(())],
+                "active" => [Err(ORDER_RUNS), Ok(()), Err(SUBMIT_FIRST)],
+                "submitting" => [Err(SUBMIT_RUNS), Err(SUBMIT_RUNS), Err(SUBMIT_FIRST)],
+                "submitted" => [Err(SUBMIT_RUNS); 3],
+                "conflicts" => [Ok(()), Err(NO_ORDER), Ok(())],
+                other => panic!("Zustand {other} fehlt in der Erwartung"),
+            };
+            let got = ORDER.map(|action| allowed(role, &state, action));
+            assert_eq!(got, expected, "{role:?} {name}");
+        }
+    }
+}
+
+/// Work folders, rules and new members only on the hub and not while an
+/// order holds the work folders; cache lifetime and removing a member only
+/// on the hub; open and leave everywhere.
+#[test]
+fn project_sync_task_desktop_settings_only_on_hub_outside_orders() {
+    let settings = [
+        ProjectAction::WorkFolders,
+        ProjectAction::Rules,
+        ProjectAction::AddMember,
+    ];
+    for (name, state) in states() {
+        let frozen = matches!(name, "active" | "submitting");
+        let on_hub = if frozen { Err(DURING_ORDER) } else { Ok(()) };
+        for action in settings {
+            let member = allowed(Role::Member, &state, action);
+            assert_eq!(member, Err(HUB_ONLY), "{action:?} {name}");
+            let hub = allowed(Role::Hub, &state, action);
+            assert_eq!(hub, on_hub, "{action:?} {name}");
+        }
+        for action in [ProjectAction::CacheMinutes, ProjectAction::RemoveMember] {
+            let member = allowed(Role::Member, &state, action);
+            assert_eq!(member, Err(HUB_ONLY), "{action:?} {name}");
+            let hub = allowed(Role::Hub, &state, action);
+            assert_eq!(hub, Ok(()), "{action:?} {name}");
+        }
+        for role in [Role::Hub, Role::Member] {
+            for action in [ProjectAction::Open, ProjectAction::Leave] {
+                let got = allowed(role, &state, action);
+                assert_eq!(got, Ok(()), "{role:?} {action:?} {name}");
+            }
+        }
+    }
+}
+
+/// A running action locks every button of its project but „Projekt
+/// öffnen“; after its result the buttons wait for a status from a query
+/// started later, and a saved setting is read back into the drafts.
+#[test]
+fn project_sync_task_desktop_action_locks_until_fresh_status() {
+    let now = Instant::now();
+    let mut ui = ProjectsUi {
+        open: true,
+        selected: Some("p1".into()),
+        poll_gen: 1,
+        ..ProjectsUi::default()
+    };
+    ui.apply_poll(answer(1, &["p1", "p2"], Some(status("p1", 10))), now);
+    assert_eq!(ui.lock_reason("p1"), None);
+    assert_eq!(ui.drafts.cache_minutes, "10");
+
+    let (_tx, rx) = crossbeam_channel::bounded(1);
+    ui.running.push(Running {
+        project: "p1".into(),
+        label: "Lesecache speichern".into(),
+        job: ProjectJob::CacheMinutes(30),
+        cancel: None,
+        rx,
+    });
+    assert_eq!(ui.lock_reason("p1"), Some(BUSY));
+    assert_eq!(ui.lock_reason("p2"), None);
+    let shown = status("p1", 10);
+    let gates = Gates::new(shown.role, &shown.state, ui.lock_reason("p1"));
+    assert_eq!(gates.check(ProjectAction::CacheMinutes), Err(BUSY));
+    assert_eq!(gates.check(ProjectAction::Leave), Err(BUSY));
+    assert_eq!(gates.check(ProjectAction::Open), Ok(()));
+
+    // Query 2 runs while the action ends.
+    ui.poll_gen = 2;
+    let run = ui.running.remove(0);
+    let outcome = JobOutcome {
+        text: "Lesecache: 30 min.".into(),
+        select: None,
+    };
+    let (text, error) = ui.finish(&run, Ok(outcome));
+    assert_eq!(text, "Lesecache speichern: Lesecache: 30 min.");
+    assert!(!error);
+    assert_eq!(ui.lock_reason("p1"), Some(STALE));
+    ui.apply_poll(answer(2, &["p1", "p2"], Some(status("p1", 10))), now);
+    assert_eq!(ui.lock_reason("p1"), Some(STALE));
+    assert_eq!(ui.drafts.cache_minutes, "10");
+    ui.apply_poll(answer(3, &["p1", "p2"], Some(status("p1", 30))), now);
+    assert_eq!(ui.lock_reason("p1"), None);
+    assert_eq!(ui.drafts.cache_minutes, "30");
+}
+
+/// The first project is selected, a status of another project is ignored,
+/// a project gone from a current list loses the selection, the next query
+/// follows 5 s after the answer.
+#[test]
+fn project_sync_task_desktop_poll_keeps_selection_and_timing() {
+    let now = Instant::now();
+    let mut ui = ProjectsUi {
+        open: true,
+        ..ProjectsUi::default()
+    };
+    assert!(ui.poll_due(now));
+    ui.apply_poll(answer(1, &["a", "b"], None), now);
+    assert_eq!(ui.selected.as_deref(), Some("a"));
+    assert_eq!(ui.next_poll, Some(now), "new selection: status at once");
+
+    ui.apply_poll(failed(2, &["a", "b"], "b", "fremd"), now);
+    assert_eq!(ui.status_error, None);
+    assert_eq!(ui.next_poll, Some(now + POLL_EVERY));
+    assert!(!ui.poll_due(now));
+    assert!(ui.poll_due(now + POLL_EVERY));
+
+    ui.apply_poll(failed(3, &["a"], "a", "Share"), now);
+    assert_eq!(ui.status_error.as_deref(), Some("Share"));
+    ui.apply_poll(answer(4, &["b"], None), now);
+    assert_eq!(ui.selected.as_deref(), Some("b"));
+    ui.apply_poll(answer(5, &[], None), now);
+    assert_eq!(ui.selected, None);
+}

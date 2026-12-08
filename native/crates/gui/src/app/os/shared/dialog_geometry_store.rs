@@ -147,6 +147,7 @@ const KEYS: &[&str] = &[
     "picker.save",
     "picker.source",
     "picker.target",
+    "projects_ui.0",
     "reclaim_ui.0",
     "settings_ui.0",
     "share_access_dialog_ui.0",

@@ -258,6 +258,12 @@ mod prefs_tabs;
 mod prelude;
 #[path = "core/preview_core.rs"]
 mod preview_core;
+#[path = "core/projects_state.rs"]
+mod projects_state;
+#[path = "core/projects_ui.rs"]
+mod projects_ui;
+#[path = "core/projects_ui_detail.rs"]
+mod projects_ui_detail;
 #[path = "core/quickshare_ui.rs"]
 mod quickshare_ui;
 #[path = "core/reclaim_core.rs"]

@@ -424,6 +424,7 @@ impl App {
             sync_jobs,
             sync_versions: None,
             show_sync_jobs: false,
+            projects: Default::default(),
             show_daemon_log: false,
             job_editor: None,
             running_job: None,

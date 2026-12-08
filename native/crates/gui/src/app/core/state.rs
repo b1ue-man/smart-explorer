@@ -390,6 +390,7 @@ pub struct App {
     pub(in crate::app) sync_jobs: Vec<crate::syncjobs::SyncJob>,
     pub(in crate::app) sync_versions: Option<super::sync_versions_ui::SyncVersionsUi>,
     pub(in crate::app) show_sync_jobs: bool,
+    pub(in crate::app) projects: super::projects_state::ProjectsUi,
     /// Background-daemon log viewer open?
     pub(in crate::app) show_daemon_log: bool,
     /// Open add/edit dialog (None = closed).
