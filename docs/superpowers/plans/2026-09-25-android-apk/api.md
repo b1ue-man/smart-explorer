@@ -142,6 +142,8 @@ Ereignisse (`pollEvents`):
 {"type":"shareRequest","count":N}    neue eingehende Anfrage(n) → Badge/Benachrichtigung
 {"type":"edits"}                     geöffnete Remote-Kopie wurde lokal geändert → fs.edits
 {"type":"jobs"}                      Sync-Jobs/Ergebnisse geändert → sync.jobs neu laden
+{"type":"projects"}                  Project Sync: eine Brückenaktion `project.*` hat ein Projekt geändert → Liste und
+                                     offenen Status neu laden (§4.17; danach folgt `jobs`)
 {"type":"syncProblem","jobId":"…","title":"…","text":"…"}   gedrosseltes Jobproblem → eigener Notificationkanal
 {"type":"openUrl","url":"https://…"} Kern möchte eine URL im Browser öffnen (OAuth)
 {"type":"error","action":"…","message":"…"}   Eintrag für das Fehlerprotokoll
@@ -762,6 +764,54 @@ Quelle: `native/crates/mobile/src/mobile/os/shared/languages.rs`; Kern `Language
 - `languages.add {fileName, bytesBase64, name:String?}` → Paket wie oben (eine `.sublime-syntax`-Datei aus der
   Android-Dateiauswahl, höchstens 16 MiB). Schon vorhanden → `exists`; ungültig → `invalid`.
 - `languages.remove {name}` → `{}`; eingebaute Sprache → `invalid`; unbekannt → `not_found`.
+
+### 4.17 Project Sync (`project.*`)
+Quelle: `native/crates/mobile/src/mobile/os/shared/domains/project.rs`, Engine `crate::project`; Plan
+`docs/plaene/2026-12-08-project-sync/plan.md` C7 „Android“, Oberflächendoku `docs/oberflaechen/project-sync.md`.
+Ausnahme von §2: Die Antworten behalten die Feldnamen der Engine in snake_case (Kotlin liest sie mit `@SerialName`
+in `ProjectApi.kt`); die Argumente sind camelCase. Jede Ablehnung oder jeder Fehler der Engine kommt als Fehlerart
+`project_failed` mit dem deutschen Text der Engine; fehlende oder ungültige Argumente als `invalid`. `project` ist
+Name, ID oder eindeutiger ID-Anfang eines Projekts.
+- `project.list {}` → `[{id, name, role:"hub|member", folder, state, goal:String?, work_folders:[String],
+  devices:Int}]`; kein Ereignis.
+- `project.status {project}` → auf dem Hauptgerät sofort `{"status": ProjectStatus}` (nur lokale Dateien); auf einem
+  Mitglied `{"taskId": …}`, ein Task der Art `project`, der die Antwort des Hauptgeräts über Share liest; sein
+  Ergebnis ist `ProjectStatus`. Kein Ereignis. `ProjectStatus` = `{id, name, role, folder, hub, work_folders,
+  rules, cache_minutes, state, pairs, host_quiet, devices, hub_answer, results, conflicts, blocked, shares,
+  ambiguous, overlapping, refused, submit_interrupted, warnings}` (Engine `service.rs`). Die Brücke liest mit
+  `status_view_in`: eine unterbrochene Abgabe des Hauptgeräts setzt sie nicht fort, sondern meldet
+  `submit_interrupted:true` und die Warnung „Abgabe unterbrochen – „Abgabe fortsetzen“ setzt sie fort.“; erst
+  `project.submit` setzt sie fort (Abweichung A-49).
+- Kurze Änderungen antworten sofort mit dem Bericht der Engine und senden danach `projects` und `jobs`, auch nach
+  einem Fehler (ein Schritt davor kann das Projekt geändert haben):
+  - `project.create {name, folder, workFolders:[String]}` → `ProjectRecord {id, name, root, role, hub_device_id,
+    members, shared}`.
+  - `project.join {contact, hubFolder, folder}` → `{record, shares, hints}`.
+  - `project.add_member {project, contact, memberFolder:String?}` → `{record, shares, hints}`.
+  - `project.remove_member {project, device}` → `ProjectRecord`.
+  - `project.leave {project}` → `{dissolved, removed_setups, hints}`.
+  - `project.folders {project, folders:[String]}`, `project.rules {project, rules:[String]}`,
+    `project.cache {project, minutes}` → `ProjectRecord`.
+  - `project.cleanup {}` → `{removed_setups, removed_marks, notes}`.
+  `project.join` und `project.add_member` lesen dabei Dateien des anderen Geräts über Share synchron im
+  Brückenaufruf (`members_join.rs` `read_hub_project`, `find_member_folder`, `read_member_file`); ein unerreichbares
+  Gerät hält den Aufruf bis zur Zeitgrenze der Share-Verbindung, ohne Abbruch. Kotlin ruft sie auf `Dispatchers.IO`
+  (`Core.call`), die Oberfläche hängt nicht.
+- Lange Aktionen antworten `{"taskId": …}`, einen Task der Art `project` (abbrechbar über `task.cancel`); sein
+  Ergebnis ist der Bericht der Engine, danach folgen `projects` und `jobs`, auch nach einem Fehler oder Abbruch:
+  - `project.start {project, goal, reason}` → `{project, joined, state, pairs, host_quiet, hub_answer,
+    awaited_holders, notes, reread_hint}`; leeres Ziel oder leerer Grund → `invalid` vor jeder Aufgabe.
+  - `project.submit {project}` → `{project, runs, skipped, blocked, conflicts, state, result, notes}`.
+  - `project.resolve {project, path, keep:"this|other|both", device:String?}` → `{project, path, keep, device, ok,
+    text, state, conflicts}`.
+  `submit` und `resolve` melden jedes verwaltete Setup des Projekts für die Dauer des Tasks beim geteilten Speicher
+  an (`project::hold_storage`): fehlt „Zugriff auf alle Dateien“, endet der Task mit `project_failed` „Dateizugriff
+  fehlt: Zugriff auf alle Dateien erlauben.“; wird der Zugriff während des Tasks entzogen, bricht er ab. Ihre Läufe
+  tragen die Läuferkennung `Android`.
+- `project.wait` ist keine Brückenmethode (ein Schritt des MCP-Werkzeugs für Agenten, Plan C7 „Ausnahmen“).
+- Ereignis `projects` kommt nur aus Brückenaufrufen. Zustandswechsel aus dem Takt des eingebetteten Dienstes (Antwort
+  des Hauptgeräts, Konflikte aus Hintergrundläufen) senden kein Ereignis; die Seite „Projekte“ lädt Liste und Status
+  des Hauptgeräts alle 15 s neu.
 
 ## 5 Share (`share.*`)
 Grundlage: `docs/lesungen/2026-09-25-android-share-facade-map.md` (Rezepte 1–9). Der Share-Dienst läuft
