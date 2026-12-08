@@ -45,12 +45,17 @@ workflow“ Schritt 7 verlangt, dass die eine Suite jeden geplanten Meilenstein 
   gehört zur Abnahme von M12 (Tor 2 mit `wc -l`).
 - Job `functional` (Linux und Windows): Bibliothekstests der Workspace-Crates im Entwicklungsprofil mit isoliertem
   App-Datenordner (`XDG_DATA_HOME`/`XDG_CONFIG_HOME` bzw. `APPDATA`/`LOCALAPPDATA` in einem temporären Ordner).
-  Schritt `listing`: jede Funktion namens `project_sync_task_…` in den Quellen steht in der Testliste (außer sie ist
-  auf die andere Plattform gesperrt). Schritt `unit`: jeder Test mit diesem Präfix besteht; danach läuft jeder Test
+  Schritt `listing`: jede Funktion namens `project_sync_task_…` in den Quellen steht in der Testliste, außer sie ist
+  auf die andere Plattform gesperrt, am Test selbst oder an einem Modul, das die `lib.rs` ihres Crates nur für die
+  andere Plattform einbindet (`module_gates`, Tor 2 R42-B-01; so fehlen unter Windows die Tests des Crates
+  `smart_explorer_mobile`). Schritt `unit`: jeder nicht ignorierte Test mit diesem Präfix besteht; danach läuft jeder Test
   der Module `project::`, `bisync::`, `syncjobs::`, `daemon::`, `share::`, `masks::`, `connect::`,
   `vfs::core::scheme`, `cli::`, `mobile::`, `app::`. Ein scheiternder Test dieser Module lässt die Suite nicht
   scheitern, wenn derselbe Test auf `v0.5.220` ebenfalls scheitert (`stage_baseline`); ein scheiternder Test, den
-  `v0.5.220` nicht hat, lässt sie immer scheitern.
+  `v0.5.220` nicht hat, lässt sie immer scheitern. Schritt `ignored` (`stage_ignored`): jeder Test mit diesem
+  Präfix, der in gewöhnlichen Läufen `#[ignore = "…; Suite project-sync-task"]` trägt (Stand Runde 2: 8 Tests, weil
+  sie die Umgebung dieses Jobs brauchen oder prozessweite Zustände setzen), läuft allein in einem eigenen Aufruf
+  (`--ignored --exact <voller Name> --test-threads=1`, Tor 2 R42-N-01) und muss bestehen.
 - Job `android` (Linux): `android/test-android-task.sh android-build` (NDK-Prüfung der Brücke mit der Domäne
   `project.*`, APKs mit der Kotlin-Seite „Projekte“, JVM-Unit-Tests); jede JVM-Testklasse mit `ProjectSync` im
   Dateinamen muss eine Ergebnisdatei haben und ohne Fehler gelaufen sein.
@@ -200,13 +205,13 @@ workflow“ Schritt 7 verlangt, dass die eine Suite jeden geplanten Meilenstein 
 | 49 danach dieselben Wege auf dem Hauptgerät → „Eingefroren: …“ ohne Schreibversuch | `project_freeze_task_tests.rs::project_sync_task_readers_work_and_resolution_refuses_on_frozen_pair`; `pair_lock_tests.rs::project_sync_task_pair_lock_refuses_a_frozen_pair_at_once`; `submit_tests.rs::project_sync_task_member_submit_runs_through_the_hub_tick` | teilweise: geprüft sind Konfliktlösung (`resolve_recorded`), jeder schreibende `PairLock` und der Lauf; Zusammenführung, Versionswiederherstellung, „Datei synchronisieren“ und ein Nutzer-Setup treibt kein Test einzeln |
 | 50 Zustand mit Folgenummer n gespeichert, Marke fehlt → nächste Lesung mit n setzt sie | `tick_tests.rs::project_sync_task_hub_tick_keeps_member_marks_by_the_sequence_rule` | abgedeckt |
 | 51 `AlreadyExists` beim Setzen → gesetzt | `freeze_marks_tests.rs::project_sync_task_freeze_marks_set_clear_and_list` | abgedeckt |
-| 52 Kennungswechsel eines bestätigten Hauptgerät-Paars → `pending` bis zur Bestätigung unter der neuen Kennung | `work_tests.rs::project_sync_task_hub_pair_confirms_only_under_its_current_lock_id` | abgedeckt (A-48) |
+| 52 Kennungswechsel eines bestätigten Hauptgerät-Paars → `pending` bis zur Bestätigung unter der neuen Kennung | `work_tests.rs::project_sync_task_hub_pair_confirms_only_under_its_current_lock_id`; `tick_tests.rs::project_sync_task_tick_takes_a_changed_lock_id_in_every_pass`; `work_tests.rs::project_sync_task_hub_mark_under_an_intermediate_lock_id_goes` | abgedeckt (A-48; seit Runde 2 auch die Neubildung im gewöhnlichen Takt-Durchgang und die Marke unter einer Zwischenkennung, Tor 2 R22-B-01, R22-N-01) |
 | 53 lesender Halter bei bestätigtem Paar → bleibt `confirmed` | `pair_lock_tests.rs::project_sync_task_probe_and_read_lock_ignore_marks_and_exclude_writers`; `service_status_tests.rs::project_sync_task_status_confirms_a_freed_pair_and_a_reader_keeps_it` | abgedeckt: der neue Test prüft `confirmed` in `status` und Arbeitsdatei bei gehaltenem `PairReadLock` |
 | 54 fremd gelöschte Zustandsdatei von X → X schreibt sie neu, danach wieder Lauf | `member_state_tests.rs::project_member_state_read_tells_valid_missing_and_unreadable_apart` (M); `tick_tests.rs::project_sync_task_member_state_decides_whether_its_pair_runs` | abgedeckt: Neuschreiben durch `tick::ensure_own_state` und durch `status` auf X, danach Lauf |
 | 55 `leave`, erneuter `join` und `add_member` → Lauf | `members_tests.rs::project_sync_task_leave_and_rejoin_issue_greater_sequence_numbers` | teilweise: geprüft sind die größeren Folgenummern; den Lauf danach prüft kein Test |
 | 56 `submit` und sofort `start` auf X → `start` abgelehnt, Abgabe ausgeführt | `policy_tests.rs::project_start_and_resolve_follow_the_work_state` (M); `start_tests.rs::project_sync_task_member_start_without_hub_answer_still_allows_work`; `submit_flow_tests.rs::project_sync_task_member_start_right_after_submit_is_refused_and_the_submit_runs` | abgedeckt |
 | 57 Zustand „nicht lesbar“ → Status einmal, keine Protokollzeile je Versuch, Gerät 30 s nicht erneut gelesen | `tick_tests.rs::project_sync_task_unreadable_member_is_reported_once_and_skipped_for_30_s` | teilweise: geprüft sind eine `refused`-Zeile, keine Protokollzeile in zwei Durchgängen und kein erneutes Lesen innerhalb der Sperre; das Ende der Sperre nach 30 s prüft kein Test (`pair_gate.rs:41-56` misst mit `Instant::now()`, keine einspeisbare Zeit) |
-| 58 Desktop- und Android-Lauf eines Projekt-Setups → genau ein Kennzeichen (`Heartbeat::Own`), nach 200 s weiter laufend | `sync_manual_project_tests.rs::project_sync_task_desktop_context_runs_as_desktop_with_own_heartbeat`; `sync_attempt_tests.rs::project_sync_task_android_project_run_context_is_its_own_android_mark`; `sync_attempt_tests.rs::project_sync_task_android_project_run_lease_holds_without_run_mark` | teilweise: geprüft sind der Laufkontext des Desktops (`Runner::Desktop`, `Heartbeat::Own`), der Laufkontext von Android (`Runner::Android`, `Heartbeat::Own`) und dass der Android-Lease eines Projektlaufs kein eigenes Laufkennzeichen schreibt; „nach 200 s weiter laufend“ prüft kein Test |
+| 58 Desktop- und Android-Lauf eines Projekt-Setups → genau ein Kennzeichen (`Heartbeat::Own`), nach 200 s weiter laufend | `sync_manual_project_tests.rs::project_sync_task_desktop_context_runs_as_desktop_with_own_heartbeat`; `sync_attempt_tests.rs::project_sync_task_android_project_run_context_is_its_own_android_mark`; `sync_attempt_tests.rs::project_sync_task_android_project_run_lease_holds_without_run_mark` | teilweise: geprüft sind der Laufkontext des Desktops (`Runner::Desktop`, `Heartbeat::Own`), der Laufkontext von Android (`Runner::Android`, `Heartbeat::Own`) und dass der Android-Lease eines Projektlaufs kein eigenes Laufkennzeichen schreibt; „nach 200 s weiter laufend“ prüft `job_project_tests.rs::project_sync_task_run_thread_run_older_than_180_s_still_runs` an der Erneuerung durch `OwnHeartbeat` (Läufer `Daemon`, konstruierter Start vor 200 s). Annahme: Desktop- und Android-Lauf nutzen denselben `OwnHeartbeat` (`Heartbeat::Own`); einen Desktop- oder Android-Lauf über 200 s treibt kein Test |
 | 59 Prüflauf (`Verify`) eines Projekt-Setups im Dienst schreibt `last_verify` | `job_project_tests.rs::project_sync_task_verify_run_of_a_project_setup_records_last_verify` | abgedeckt |
 | 60 `PairReadLock`/`PairProbe` ohne Umwandlung in `PairLock`, schreibende Funktionen nehmen `&PairLock` | kein Test | laut Plan Prüfung in Tor 2 per `rg`, kein Testfall vorgesehen |
 | 61 Desktop-Lauf ohne Dienst, nach dem X einfriert → Lauf endet nicht `Failed`, danach `confirmed` | `project_freeze_task_tests.rs::project_sync_task_frozen_write_refusal_makes_the_run_frozen` | teilweise: geprüft ist, dass eine Host-Ablehnung den Lauf `frozen` statt fehlerhaft enden lässt (Transferebene); den Desktop-Lauf und „danach `confirmed`“ prüft kein Test |
@@ -238,9 +243,9 @@ workflow“ Schritt 7 verlangt, dass die eine Suite jeden geplanten Meilenstein 
 | Abnahmefall (Plan) | Test(s) | Anmerkung |
 |---|---|---|
 | B7-02: alle Wege zu `TargetPolicy::write` nennen | kein Test | Auflage an Plan und Doku; Prüfung am Text in Tor 2 |
-| B7-02: Halter für Bereichsstufen | `server_stage_ranges_tests.rs::project_sync_task_range_stage_accepted_before_start_writes_no_further` | abgedeckt (Register: B7-02 (b)) |
+| B7-02: Halter für Bereichsstufen | `server_stage_ranges_tests.rs::project_sync_task_range_stage_accepted_before_start_writes_no_further`; `fs_guard_gate_wire_tests.rs::project_sync_task_wire_range_stage_accepted_before_start_writes_no_further` | abgedeckt (Register: B7-02 (b); der zweite Test über den Draht zweier Knoten im Prozess, A-50) |
 | B7-02: Halter für den Schutzgang | `fs_guard_gate_task_tests.rs::project_sync_task_host_guard_refuses_writes_into_a_frozen_work_folder` | abgedeckt: der Plan wählte B7-02 (c) „ein Ordner, der einen Arbeitsordner enthält, gilt wie im Arbeitsordner“ (`plan.md:411`); der Test benennt bei `Active` den Ordner `proj` um, der `src` enthält, und löscht ihn mit `remove_dir` → beide `frozen` (`fs_guard_gate_task_tests.rs:170-173`) |
-| B7-02: Fähigkeitsabfragen ohne Tor | `fs_guard_gate_task_tests.rs::project_sync_task_host_capabilities_unchanged_while_frozen` | abgedeckt (Register: B7-02 (d)) |
+| B7-02: Fähigkeitsabfragen ohne Tor | `fs_guard_gate_task_tests.rs::project_sync_task_host_capabilities_unchanged_while_frozen`; `fs_guard_gate_wire_tests.rs::project_sync_task_wire_capabilities_unchanged_while_frozen` | abgedeckt (Register: B7-02 (d); der zweite Test über den Draht zweier Knoten im Prozess, A-50) |
 | B7-02: Aufräumen fremder Stufen | `server_stage_ranges_tests.rs::project_sync_task_range_stage_accepted_before_start_writes_no_further` | teilweise: der Test prüft, dass die vor `start` angenommene Stufe nach dem abgelehnten Abschluss entfernt ist. Annahme: „fremde Stufe“ heißt die Stufe eines anderen Geräts auf dem Host |
 | B7-02: Meldung | `fs_guard_gate_task_tests.rs::project_sync_task_host_refusal_reaches_the_client_as_frozen_pair`; `frozen.rs::project_sync_task_frozen_pair_text_and_recognition` | abgedeckt. Annahme: „Meldung“ heißt der Ablehnungstext, der beim Client gleich ankommt |
 | B7-02: Sperrreihenfolge | `host_gate_lock_tests.rs::project_sync_task_start_waits_for_the_host_lock_without_the_store_lock` | abgedeckt (B7-02 (g), `plan.md:460`) |
@@ -287,7 +292,7 @@ workflow“ Schritt 7 verlangt, dass die eine Suite jeden geplanten Meilenstein 
 
 | Abnahmefall (Plan) | Test(s) | Anmerkung |
 |---|---|---|
-| Stop einer beteiligten Sitzung bei aktivem Auftrag → `decision:block` | `hook_project_tests.rs::project_sync_task_hook_stop_holds_only_taking_part_sessions` | abgedeckt |
+| Stop einer beteiligten Sitzung bei aktivem Auftrag → `decision:block` | `hook_project_tests.rs::project_sync_task_hook_stop_holds_only_taking_part_sessions`; `session_marks_tests.rs::project_sync_task_start_binds_only_open_session_marks`; `session_marks_tests.rs::project_sync_task_submit_keys_its_conflicts_and_binds_its_sessions` | abgedeckt (die beiden Engine-Tests prüfen das Binden der Vermerke bei `start` und `submit`, Tor 2 R32-N-05) |
 | Stop einer nicht beteiligten Sitzung → keine Ausgabe (Claude) bzw. `{}` (Codex) | `hook_project_tests.rs::project_sync_task_hook_stop_holds_only_taking_part_sessions` | abgedeckt |
 | `SubagentStop`-Eingabe → keine Ausgabe | `hook_tests.rs::project_sync_task_hook_routes_events` | abgedeckt (`SubagentStop` → `Route::Silent`) |
 | Beteiligung durch PreToolUse `project start` | `hook_project_tests.rs::project_sync_task_hook_sessions_take_part_by_writes` | abgedeckt |
@@ -318,7 +323,7 @@ workflow“ Schritt 7 verlangt, dass die eine Suite jeden geplanten Meilenstein 
 
 | Abnahmefall (Plan) | Test(s) | Anmerkung |
 |---|---|---|
-| `cargo check` beider Ziele | Job `gate`, Schritt `clippy` (Linux und Windows) | Suite-Schritt. Welches Windows-Ziel der Windows-Läufer übersetzt, steht in `.github/workflows/project-sync-task.yml` (nicht gelesen; unbekannt) |
+| `cargo check` beider Ziele | Job `gate`, Schritt `clippy` (Linux und Windows) | Suite-Schritt. Der Windows-Läufer ist `windows-2025` (Matrix in `.github/workflows/project-sync-task.yml`); er übersetzt mit der stabilen Rust-Kette aus `.github/actions/native-setup` (`dtolnay/rust-toolchain`) für sein Standardziel, das auf diesem Läufer das MSVC-Ziel ist. Annahme: kein ausdrückliches `--target` im Job, also das Standardziel des Läufers |
 | Test der Zustandslogik (Aktionsfreigabe je Rolle/Zustand) | `projects_state_tests.rs::project_sync_task_desktop_order_actions_follow_work_state`; `projects_state_tests.rs::project_sync_task_desktop_settings_only_on_hub_outside_orders`; `projects_state_tests.rs::project_sync_task_desktop_action_locks_until_fresh_status`; `projects_state_tests.rs::project_sync_task_desktop_poll_keeps_selection_and_timing` | abgedeckt (A-29) |
 
 ## M10 – Android-Seite „Projekte“
@@ -326,7 +331,7 @@ workflow“ Schritt 7 verlangt, dass die eine Suite jeden geplanten Meilenstein 
 | Abnahmefall (Plan) | Test(s) | Anmerkung |
 |---|---|---|
 | Rust-Test der Domäne: `project.list`/`project.status` Rundlauf | `project_tests.rs::project_sync_task_bridge_list_and_status_round_trip` | abgedeckt |
-| Rust-Test der Domäne: Ereignis bei `start` | `project_tests.rs::project_sync_task_bridge_start_runs_as_task_and_emits_projects` | abgedeckt (genau ein Ereignis `{"type":"projects"}`) |
+| Rust-Test der Domäne: Ereignis bei `start` | `project_tests.rs::project_sync_task_bridge_start_runs_as_task_and_emits_projects` | abgedeckt (je ein Ereignis `{"type":"projects"}` und `{"type":"jobs"}` nach `start` und nach `project.cache`, Tor 2 R4-B-05) |
 | Kotlin-Kompilierung in der Suite | Job `android`, Schritt `android` (`android/test-android-task.sh android-build`) | Suite-Schritt; derselbe Job verlangt die JVM-Tests `ProjectSyncActionsTest.kt` grün (siehe „Tests ohne Meilensteinfall“) |
 
 ## M11 – Doku, Testregister, Suite
@@ -348,7 +353,7 @@ Die Graph-Auffrischung (Spalte „Dateien“ von M11) ist kein Abnahmefall; ihr 
 
 Jeder Registertest `project_sync_task_…`, den keine Tabelle oben in der Spalte „Test(s)“ einem Fall zuordnet, mit
 dem Befund oder Planabschnitt, den seine Registerbeschreibung nennt, und der Abweichung `A-xx` aus `fortschritt.md`,
-die dasselbe Verhalten beschreibt (38 Tests):
+die dasselbe Verhalten beschreibt (45 Tests):
 
 - `keep_tests.rs::project_sync_task_keep_compile_rejects_bad_lines_and_is_none_when_empty` – Regelgrenzen von `KeepRules::compile`, leere Listen wie bisher; die Beschreibung nennt weder Planabschnitt noch Befund.
 - `freeze_marks_tests.rs::project_sync_task_freeze_marks_unreadable_content_still_freezes` – Plan C4 (Marke mit unlesbarem Inhalt sperrt); die Beschreibung nennt keinen Tor-2-Befund.
@@ -386,7 +391,14 @@ die dasselbe Verhalten beschreibt (38 Tests):
 - `sync_manual_project_tests.rs::project_sync_task_desktop_refusals_map_like_ordinary_runs` – Tor 2 R4-N-04; Abweichung A-20.
 - `sync_attempt_tests.rs::project_sync_task_android_other_leases_write_the_android_run_mark` – Tor 2 R4-B-01 Nr. 2; Abweichung A-19.
 - `project_tests.rs::project_sync_task_bridge_status_reports_an_interrupted_submit` – Tor 2 R4-B-02, R4-B-03, R4-B-05.
-- `projects_state_tests.rs::project_sync_task_desktop_exit_gate_counts_cancellable_actions` – Tor 2 R4-B-07.
+- `projects_state_tests.rs::project_sync_task_desktop_exit_gate_waits_for_every_project_action` – Tor 2 R4-B-07, R42-N-04; Abweichung A-29.
+- `service_status_tests.rs::project_sync_task_status_warns_about_a_member_location_past_its_share_host` – Tor 2 R2-B-02; Abweichung A-39.
+- `project_tick_tests.rs::project_sync_task_hub_without_file_access_answers_the_request_waiting` – Tor 2 R22-N-04; Abweichung A-23.
+- `job_project_tests.rs::project_sync_task_project_lock_error_other_than_held_fails_with_its_text` – Tor 2 R42-B-03; Abweichung A-20.
+- `cleanup_tests.rs::project_sync_task_cleanup_removes_job_states_without_setup` – Tor 2 R22-N-02; Abweichung A-43.
+- `cleanup_tests.rs::project_sync_task_status_names_an_unreadable_project_entry_unprotected` – Tor 2 R12-N-03; Abweichung A-44.
+- `share_check_tests.rs::project_sync_task_hub_warns_about_members_without_access` – Tor 2 R1-N-06; Abweichungen A-22, A-47.
+- `submit_flow_tests.rs::project_sync_task_hub_submit_checks_its_order_under_the_project_lock` – Tor 2 R12-N-01, R42-B-02; Abweichung A-49.
 - `sync_exit_gate_task_tests.rs::project_sync_task_close_waits_for_cancelled_project_action` – Tor 2 R4-B-07.
 
 Außerdem ohne Meilensteinfall, ohne Präfix (nur über den Modulfilter ausgewählt):
@@ -414,8 +426,27 @@ Arbeitszustand) und `root_path_tests.rs::mcp_root_task_share_mounts_and_namespac
   `Instant::now()`), M4-62 (Zeitgrenze auf dem Laufweg, `READ_LIMIT` fest), M4-70 (`project_guard` mit fester
   Wartezeit 5 s), M4-78 (Takt-Faden mit Ersatzschleife). Die übrigen teilweisen Fälle stehen unverändert in ihren
   Zeilen.
-- Sechs der neuen Tests tragen `#[ignore = "…; Suite project-sync-task"]`, weil sie prozessweite Zustände setzen
+- Sechs der neuen Tests trugen `#[ignore = "…; Suite project-sync-task"]`, weil sie prozessweite Zustände setzen
   (Herzschlag und `host-gate.json` im App-Datenordner, das 30-s-Gedächtnis unlesbarer Mitglieder, die Statics der
-  Projekt-Fäden, die Projektliste des Host-Tors); die Suite führt jeden einzeln aus (`stage_ignored`).
+  Projekt-Fäden, die Projektliste des Host-Tors). Seit Runde 2 startet die Suite jeden ignorierten Test allein in
+  seinem Prozess (`stage_ignored`, Tor 2 R42-N-01); `tick_tests.rs::project_sync_task_member_state_decides_whether_its_pair_runs`
+  ist nicht mehr ignoriert (Tor 2 R22-N-05 (e): der Lauf mit `Runner::Cli` schreibt nicht ins Gedächtnis unlesbarer
+  Mitglieder) und läuft im Schritt `unit`.
 - Keiner der Tests ist gelaufen (kein Push möglich, keine Remote-Suite).
+
+## Nachtrag: Tor 2 Runde 2 (2026-12-08)
+
+- Neue Tests der Nacharbeit (Commits `472cc7b6`, `0c6cf452`): zwei Drahttests zu B7-02 (b) und (d), zwei Tests zum
+  Binden der Sitzungsvermerke (M7), zwei Tests zur Neubildung der Paarkennung (M4-52) und sieben Tests ohne
+  Meilensteinfall (Liste oben); ein Test umbenannt
+  (`project_sync_task_desktop_exit_gate_counts_cancellable_actions` →
+  `project_sync_task_desktop_exit_gate_waits_for_every_project_action`).
+- Ignoriert für die Suite (Schritt `ignored`) sind jetzt 8 Tests: fünf aus dem ersten Nachtrag
+  (`host_gate_lock_tests.rs::project_sync_task_host_gate_keeps_its_project_list_until_a_conf_file_changes`,
+  `tick_tests.rs::project_sync_task_hub_tick_keeps_member_marks_by_the_sequence_rule`,
+  `project_tick_tests.rs::project_sync_task_running_request_keeps_auto_update_from_idle`,
+  `project_tick_tests.rs::project_sync_task_service_stop_cancels_and_joins_both_project_threads`,
+  `service_status_tests.rs::project_sync_task_status_and_start_follow_the_own_service`), die beiden Drahttests und
+  `sync_exit_gate_task_tests.rs::project_sync_task_close_waits_for_cancelled_project_action`.
+- Keiner dieser Tests ist gelaufen (kein Push möglich, keine Remote-Suite).
 
