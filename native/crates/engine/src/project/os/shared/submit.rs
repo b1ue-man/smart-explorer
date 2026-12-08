@@ -126,6 +126,7 @@ fn submit_hub(
     let work = env.store.update_work(&record.id, |work| {
         work.pairs.clear();
         work.host_quiet_seq = None;
+        let order = work.state.order_seq();
         work.state = if work.conflicts.is_empty() {
             WorkState::Idle
         } else {
@@ -134,6 +135,8 @@ fn submit_hub(
                 waiting_for_hub: false,
             }
         };
+        // The sessions of this order stay held while its conflicts are open.
+        work.key_conflicts(order, false);
         work.push_result(RequestResult {
             request_id: String::new(),
             kind: "submit".into(),

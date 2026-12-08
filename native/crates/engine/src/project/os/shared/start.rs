@@ -212,6 +212,8 @@ fn start_hub(
             work.pairs = freeze::order_pairs(&setups, &work.lock_ids, seq);
         }
         let seq = work.state.order_seq().unwrap_or_default();
+        // The sessions that called `project start` take part (R3-B-01).
+        work.bind_starting(seq);
         env.store.set_work_file_locked(&record.id, &work)?;
         let running_goal = work.state.goal().unwrap_or(goal).to_owned();
         let info = freeze::info(record, &label, &running_goal, now_ms());
@@ -311,7 +313,15 @@ fn start_member(
         notes.push(
             "Auftrag läuft bereits – beigetreten (alle Agenten an diesem Gerät teilen ihn).".into(),
         );
-        let work = current;
+        let mut work = current;
+        // The sessions that called `project start` take part (R3-B-01).
+        if let Some(seq) = work.state.order_seq() {
+            let before = work.sessions.clone();
+            work.bind_starting(seq);
+            if work.sessions != before {
+                env.store.set_work_file_locked(&record.id, &work)?;
+            }
+        }
         return Ok(new_report(record, true, &work));
     }
     let now = now_ms();
@@ -327,6 +337,7 @@ fn start_member(
                 since_ms: now,
             };
             work.host_quiet_seq = None;
+            work.bind_starting(seq);
             Ok(())
         });
     if !withdrawn.is_empty() {

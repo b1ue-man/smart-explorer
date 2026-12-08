@@ -150,10 +150,19 @@ pub struct PairFreeze {
     pub previous_lock_id: Option<String>,
 }
 
+/// [`SessionMark::order`] of a session that called `project start` before
+/// an order runs; the start binds it to the order (Tor 2 R3-B-01).
+pub const STARTING_ORDER: i64 = -1;
+
 /// A session of an agent host that works on the order (C6).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMark {
     pub session_id: String,
+    /// The order the session takes part in ([`WorkFile::order_key`] when it
+    /// was noted; [`STARTING_ORDER`] until its start binds it; 0 = none). A
+    /// mark of an earlier order holds the session no more (R3-B-01).
+    #[serde(default)]
+    pub order: i64,
     /// `claude` or `codex`.
     #[serde(default)]
     pub host: String,
@@ -238,6 +247,10 @@ pub struct WorkFile {
     /// Hauptgeräts“); the signed `state/hub/<X>.json` is written from it.
     #[serde(default)]
     pub replies: BTreeMap<String, HubReplyFile>,
+    /// The key of the open conflicts in `Conflicts`: the order whose submit
+    /// left them, else a number of its own for a background run (R3-B-01).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_order: Option<i64>,
     /// The open conflicts this device last learned of (hub: every pair,
     /// its own view; member: the hub's reply), also while an order runs
     /// (C4: „die Konflikte bleiben in `status`“).
@@ -275,6 +288,47 @@ impl WorkFile {
 
     pub fn mark_processed(&mut self, sender: &str, kind: &str, seq: i64) {
         self.processed.insert(processed_key(sender, kind), seq);
+    }
+
+    /// The order the state concerns (C6, R3-B-01): the running or submitted
+    /// order; in `Conflicts` the [`conflict_order`](Self::conflict_order).
+    pub fn order_key(&self) -> Option<i64> {
+        match &self.state {
+            WorkState::Active { seq, .. }
+            | WorkState::Submitting { seq }
+            | WorkState::Submitted { seq, .. } => Some(*seq),
+            WorkState::Conflicts { .. } => self.conflict_order,
+            WorkState::Idle => None,
+        }
+    }
+
+    /// Whether the stop hook holds the session of `mark`: the state holds
+    /// sessions and the mark belongs to the order it concerns.
+    pub fn holds(&self, mark: &SessionMark) -> bool {
+        self.state.holds_sessions() && mark.order > 0 && self.order_key() == Some(mark.order)
+    }
+
+    /// Binds the sessions that called `project start` to the order `seq`.
+    pub fn bind_starting(&mut self, seq: i64) {
+        for mark in &mut self.sessions {
+            if mark.order == STARTING_ORDER {
+                mark.order = seq;
+            }
+        }
+    }
+
+    /// Keys the conflicts after a state change: in `Conflicts` the order
+    /// `order` whose submit left them, the key of conflicts that were open
+    /// already (`was_open`), else a fresh number (a background run).
+    pub fn key_conflicts(&mut self, order: Option<i64>, was_open: bool) {
+        if !matches!(self.state, WorkState::Conflicts { .. }) {
+            return;
+        }
+        self.conflict_order = match (order, self.conflict_order) {
+            (Some(order), _) => Some(order),
+            (None, Some(key)) if was_open => Some(key),
+            (None, _) => Some(self.next_seq(0)),
+        };
     }
 
     /// The session mark of `session_id`, created when missing.

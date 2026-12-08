@@ -40,12 +40,21 @@ impl Fixture {
         }
     }
 
-    /// Sets the work state; the share host counts as quiet for order 7.
+    /// Sets the work state as the engine does; the share host counts as
+    /// quiet for order 7. Conflicts after an order keep its key (`submit`,
+    /// the hub's reply), others get one of their own (a background run); an
+    /// order binds the sessions that called `project start` (`start`).
     fn set_state(&self, state: WorkState) {
         self.store
             .update_work(ID, |work| {
+                let order = work.order_key();
+                let was_open = matches!(work.state, WorkState::Conflicts { .. });
                 work.state = state;
                 work.host_quiet_seq = Some(7);
+                work.key_conflicts(order, was_open);
+                if let Some(seq) = work.state.order_seq() {
+                    work.bind_starting(seq);
+                }
                 Ok(())
             })
             .unwrap();
@@ -114,8 +123,12 @@ fn stop_input(session: &str, turn: usize) -> Value {
 }
 
 fn active() -> WorkState {
+    order(7)
+}
+
+fn order(seq: i64) -> WorkState {
     WorkState::Active {
-        seq: 7,
+        seq,
         goal: "Ziel".into(),
         reason: "Grund".into(),
         since_ms: 1,
@@ -172,6 +185,40 @@ fn project_sync_task_hook_stop_holds_only_taking_part_sessions() {
     assert!(f.sessions().is_empty());
     f.set_state(active());
     assert_eq!(f.stop("s-start", 7), None);
+
+    // Tor 2 R3-B-01: a mark belongs to its order. `s-old` took part in
+    // order 7 and did not stop before the order ended; a new order started
+    // elsewhere (CLI, window) does not hold it, nor do the conflicts of a
+    // background run; a session that resolves those is held by them.
+    f.action("s-old", "submit");
+    f.set_state(WorkState::Idle);
+    f.set_state(order(8));
+    assert_eq!(f.stop("s-old", 1), None);
+    assert!(!f.sessions().contains(&"s-old".to_string()));
+    f.action("s-old", "submit");
+    f.set_state(WorkState::Idle);
+    f.set_state(WorkState::Conflicts {
+        conflicts: Vec::new(),
+        waiting_for_hub: false,
+    });
+    assert_eq!(f.stop("s-old", 2), None);
+    f.action("s-fix", "resolve");
+    assert!(f.stop("s-fix", 1).unwrap().contains("`project resolve`"));
+    // The name is read trimmed, as the tool reads it (R3-N-07).
+    f.set_state(WorkState::Idle);
+    let mut input = f.call(
+        "PreToolUse",
+        "s-trim",
+        &format!("{SE}project"),
+        json!({"action": "start", "project": " Demo ", "goal": "Ziel", "reason": "Grund"}),
+    );
+    input["mcp_server"] = json!({"name": "plugin:smart-explorer:se", "source": "plugin"});
+    assert_eq!(
+        pre_tool_use_in(&f.store, HookHost::Claude, &input).unwrap(),
+        None
+    );
+    f.set_state(order(9));
+    assert!(f.stop("s-trim", 1).is_some());
 }
 
 #[test]
@@ -339,6 +386,14 @@ fn project_sync_task_hook_post_tool_use_hint_after_write_without_order() {
     assert!(codex.is_some_and(|reason| reason.starts_with("Änderung ausgeführt.")));
     let outside = json!({"file_path": f.path(&["README.md"]), "content": "x"});
     assert_eq!(f.post(HookHost::Claude, "s", "Write", outside), None);
+    // A failed write of Claude Code (an error text as `tool_response`)
+    // changed nothing: no hint (Tor 2 R3-N-04).
+    let mut failed = f.call("PostToolUse", "s", "Write", inside.clone());
+    failed["tool_response"] = json!("Error: file not found");
+    assert_eq!(
+        post_tool_use_in(&f.store, HookHost::Claude, &failed).unwrap(),
+        None
+    );
     // Open conflicts: writing there resolves them, without the hint (B-21).
     f.set_state(WorkState::Conflicts {
         conflicts: Vec::new(),

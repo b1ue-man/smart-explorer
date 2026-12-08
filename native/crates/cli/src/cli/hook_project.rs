@@ -221,10 +221,10 @@ fn note_action(
     let Ok(record) = store.find(name) else {
         return Ok(());
     };
-    let how = if action == "wait" {
-        Mark::Wait
-    } else {
-        Mark::Action
+    let how = match action {
+        "wait" => Mark::Wait,
+        "start" => Mark::Start,
+        _ => Mark::Action,
     };
     mark(store, &record.id, session, host, how)
 }
@@ -283,6 +283,8 @@ enum Mark {
     Noted,
     /// A project action: the stop counter starts again.
     Action,
+    /// `project start`: an action whose order the start binds.
+    Start,
     /// `project wait`: also the next stop is free once.
     Wait,
 }
@@ -299,8 +301,15 @@ fn mark(
         if how == Mark::Write && !work.state.is_active() {
             return;
         }
+        // The mark belongs to the order the state concerns; a start before
+        // an order runs is bound by the start (Tor 2 R3-B-01).
+        let order = match how {
+            Mark::Start => work.state.order_seq().unwrap_or(project::STARTING_ORDER),
+            _ => work.order_key().unwrap_or(0),
+        };
         let entry = work.session_mut(session, host_name(host), project::now_ms());
-        if matches!(how, Mark::Action | Mark::Wait) {
+        entry.order = order;
+        if matches!(how, Mark::Action | Mark::Start | Mark::Wait) {
             entry.stop_blocks = 0;
         }
         if how == Mark::Wait {

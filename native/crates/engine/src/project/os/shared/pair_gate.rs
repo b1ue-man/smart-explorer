@@ -273,6 +273,7 @@ pub fn record_conflicts(
             return Ok(());
         }
         let all = work.conflicts.clone();
+        let was_open = matches!(work.state, WorkState::Conflicts { .. });
         work.state = if all.is_empty() {
             WorkState::Idle
         } else {
@@ -281,6 +282,8 @@ pub fn record_conflicts(
                 waiting_for_hub: false,
             }
         };
+        // Conflicts of a background run: a key of their own (R3-B-01).
+        work.key_conflicts(None, was_open);
         Ok(())
     })
 }

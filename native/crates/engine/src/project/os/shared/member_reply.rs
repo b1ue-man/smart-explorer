@@ -113,6 +113,11 @@ pub fn follow(work: &mut WorkFile, reply: &HubReplyFile, result: Option<&Request
             }
         }
     };
+    let submitted = match &work.state {
+        WorkState::Submitted { seq, .. } => Some(*seq),
+        _ => None,
+    };
+    let was_open = matches!(work.state, WorkState::Conflicts { .. });
     work.state = match std::mem::take(&mut work.state) {
         WorkState::Submitted { seq, request_id } => {
             let done = result.is_some_and(|r| r.request_id == request_id && !r.waiting)
@@ -141,6 +146,9 @@ pub fn follow(work: &mut WorkFile, reply: &HubReplyFile, result: Option<&Request
         }
         other => other,
     };
+    // The submitted order's sessions stay held while its conflicts are
+    // open; a background run's conflicts get a key of their own (R3-B-01).
+    work.key_conflicts(submitted, was_open);
 }
 
 /// Member: polls the reply every `every` until `done` holds for the work
@@ -165,3 +173,7 @@ pub fn wait_for(
         std::thread::sleep(every.min(deadline.saturating_duration_since(Instant::now())));
     }
 }
+
+#[cfg(test)]
+#[path = "member_reply_tests.rs"]
+mod tests;

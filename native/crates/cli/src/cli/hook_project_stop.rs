@@ -4,8 +4,11 @@
 //! working with a reason; `Submitted`, `Idle` and a resolve waiting for the
 //! hub let it stop. After `project wait` the next stop passes once; after
 //! [`MAX_STOP_BLOCKS`] blocks in a row without a project action one stop
-//! passes (Codex has no limit of its own). In `Idle` the session's mark is
-//! dropped, so the next order holds only the sessions that take part in it.
+//! passes (Codex has no limit of its own). A mark belongs to one order
+//! (`SessionMark::order`, Tor 2 R3-B-01): only a mark of the order the state
+//! concerns holds; a stop drops the session's own mark when it belongs to
+//! no such order and every other mark of an earlier order, so the next
+//! order holds only the sessions that take part in it.
 //!
 //! Claude Code runs a plugin's hook and the same hook of the managed
 //! settings separately (CC-hooks „Hook handler fields“: „A plugin's or
@@ -28,6 +31,8 @@ const STOPS_DIR: &str = "stops";
 const REPLAY_MS: i64 = 30_000;
 /// Answers older than this are removed.
 const RECORD_MAX_MS: u64 = 60 * 60 * 1000;
+/// A mark of a start that no order bound goes after this time.
+const STARTING_MAX_MS: i64 = 60 * 60 * 1000;
 
 /// What one project answers to one stop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +112,7 @@ fn decide_locked(
 
 /// The stop of `session` for one project with `work` (changed in place).
 fn stop_decision(work: &mut WorkFile, session: &str, project: &str, now_ms: i64) -> StopAnswer {
+    prune(work, session, now_ms);
     let Some(index) = work
         .sessions
         .iter()
@@ -114,8 +120,11 @@ fn stop_decision(work: &mut WorkFile, session: &str, project: &str, now_ms: i64)
     else {
         return StopAnswer::Free;
     };
-    if !work.state.holds_sessions() {
-        if work.state == WorkState::Idle {
+    if !work.holds(&work.sessions[index]) {
+        // Kept only while its order may hold it again (a submitted order's
+        // conflicts, a resolve waiting for the hub).
+        let mark = &work.sessions[index];
+        if mark.order <= 0 || work.order_key() != Some(mark.order) {
             work.sessions.remove(index);
         }
         return StopAnswer::Free;
@@ -134,6 +143,19 @@ fn stop_decision(work: &mut WorkFile, session: &str, project: &str, now_ms: i64)
     }
     mark.stop_blocks += 1;
     StopAnswer::Block(reason)
+}
+
+/// Drops the marks of other sessions that belong to no order the state
+/// concerns; a start's mark stays [`STARTING_MAX_MS`] for its start to bind
+/// it. A session that writes again is noted again.
+fn prune(work: &mut WorkFile, session: &str, now_ms: i64) {
+    let key = work.order_key();
+    work.sessions.retain(|mark| {
+        mark.session_id == session
+            || (mark.order > 0 && key == Some(mark.order))
+            || (mark.order == project::STARTING_ORDER
+                && now_ms.saturating_sub(mark.last_ms) < STARTING_MAX_MS)
+    });
 }
 
 /// The reason a held session reads (C6; `Submitting` and `Conflicts` name
