@@ -1,0 +1,222 @@
+name: project-sync-task
+run-name: Project Sync ${{ inputs.candidate_sha }}
+
+# Single task-level suite of the batch "Project Sync" (plan
+# docs/plaene/2026-12-08-project-sync/plan.md, M11). Dispatch it once for the
+# exact pushed candidate SHA; it never builds release artifacts or publishes.
+# One entrypoint, native/test-project-sync-task.py:
+#   gate        clippy on library, binaries and tests (findings count only on
+#               lines changed since v0.5.220); Linux also the test register,
+#               rustfmt of the changed lines and the size rule of AGENTS.md
+#   functional  every `project_sync_task_` test (listed and passing) plus the
+#               directly affected modules (a failure there is re-run on
+#               v0.5.220 and counts only when v0.5.220 passes it)
+#   android     the Android build stage (NDK check of the bridge, APKs with the
+#               Kotlin page "Projekte", JVM unit tests)
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full pushed candidate SHA, matching the selected ref
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-sync-task-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          # The changed lines are counted against the tag v0.5.220.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind workflow and checkout to the requested candidate
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[a-fA-F0-9]{40}$ ]]
+          [[ "${CANDIDATE_SHA,,}" == "${GITHUB_SHA,,}" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git rev-parse --verify 'v0.5.220^{commit}'
+
+      - name: Rust toolchain and dependency cache
+        uses: ./.github/actions/native-setup
+        with:
+          components: clippy, rustfmt
+          workspaces: native
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run the one task entrypoint (gate)
+        shell: bash
+        timeout-minutes: 220
+        run: >-
+          python native/test-project-sync-task.py --job gate
+          --log-root "$RUNNER_TEMP/project-sync-gate"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          summary="$RUNNER_TEMP/project-sync-gate/summary.md"
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Preserve the gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-sync-gate-${{ runner.os }}-${{ inputs.candidate_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/project-sync-gate
+          if-no-files-found: warn
+          retention-days: 14
+
+  functional:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          # The baseline comparison builds v0.5.220 from its tag in a git worktree.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind workflow and checkout to the requested candidate
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[a-fA-F0-9]{40}$ ]]
+          [[ "${CANDIDATE_SHA,,}" == "${GITHUB_SHA,,}" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git rev-parse --verify 'v0.5.220^{commit}'
+
+      - name: Rust toolchain and dependency cache
+        uses: ./.github/actions/native-setup
+        with:
+          workspaces: native
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run the one task entrypoint (functional)
+        shell: bash
+        timeout-minutes: 310
+        run: >-
+          python native/test-project-sync-task.py --job functional
+          --log-root "$RUNNER_TEMP/project-sync-functional"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          summary="$RUNNER_TEMP/project-sync-functional/summary.md"
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Preserve acceptance and failure evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-sync-functional-${{ runner.os }}-${{ inputs.candidate_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/project-sync-functional
+          if-no-files-found: warn
+          retention-days: 14
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Bind workflow and checkout to the requested candidate
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[a-fA-F0-9]{40}$ ]]
+          [[ "${CANDIDATE_SHA,,}" == "${GITHUB_SHA,,}" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Rust toolchain and dependency cache
+        uses: ./.github/actions/native-setup
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+          workspaces: native
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run the one task entrypoint (android)
+        shell: bash
+        timeout-minutes: 130
+        run: >-
+          python native/test-project-sync-task.py --job android
+          --out "$RUNNER_TEMP/project-sync-apk"
+          --log-root "$RUNNER_TEMP/project-sync-android"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          summary="$RUNNER_TEMP/project-sync-android/summary.md"
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload failure diagnostics
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-sync-android-logs-${{ inputs.candidate_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/project-sync-android
+          if-no-files-found: warn
+          retention-days: 14
