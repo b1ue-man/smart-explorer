@@ -186,12 +186,33 @@ def declared_tests():
     return found
 
 
+def module_gates():
+    """{folder and file of a crate's top-level module: cfg text} for every `#[cfg(...)] mod name;` in a
+    crate's `src/lib.rs` (the module `mobile` compiles only on Android and in unix tests,
+    `crates/mobile/src/lib.rs`)."""
+    gates = {}
+    pattern = re.compile(r"#\[cfg\(([^\n]*)\)\]\s*\n\s*(?:pub(?:\([^)]*\))? )?mod (\w+);")
+    for lib in (NATIVE / "crates").glob("*/src/lib.rs"):
+        for match in pattern.finditer(lib.read_text(encoding="utf-8", errors="replace")):
+            gates[lib.parent / match.group(2)] = match.group(1)
+            gates[lib.parent / (match.group(2) + ".rs")] = match.group(1)
+    return gates
+
+
+MODULE_GATES = None
+
+
 def gated_elsewhere(path, attributes, text):
-    """A test this platform does not compile: its own attributes or its file name another OS."""
+    """A test this platform does not compile: its own attributes, its file's inner attribute, the gate of
+    its crate's top-level module, or its file name another OS."""
+    global MODULE_GATES
+    if MODULE_GATES is None:
+        MODULE_GATES = module_gates()
     other = ("unix", "linux", "not(windows)") if WINDOWS else ("windows", "not(unix)")
     gates = re.findall(r"cfg\(([^\]]*)\)", attributes)
     head = "\n".join(text.splitlines()[:5])
     gates += re.findall(r"#!\[cfg\(([^\]]*)\)\]", head)
+    gates += [gate for root, gate in MODULE_GATES.items() if path == root or root in path.parents]
     return any(any(word in gate for word in other) for gate in gates) or \
         any(part in path.name for part in (("linux", "unix") if WINDOWS else ("windows",)))
 
@@ -245,13 +266,21 @@ def stage_baseline(results, log_root, env, failed, selection):
 def stage_ignored(results, log_root, command, env):
     """The `project_sync_task_` tests ignored in ordinary runs because they need this job's
     environment (isolated app data, SMART_EXPLORER_COPY_PASTE_TASK=1; their `#[ignore]` names Suite
-    project-sync-task): each runs by name and must pass."""
-    names = sorted({leaf(name) for name in speed.list_tests(command, ignored=True, env=env)
+    project-sync-task) or set process-wide state (statics, the per-process memory of unreadable
+    members): each runs alone in its own `cargo test` invocation (`--exact` full name, so its own test
+    processes) and must pass."""
+    names = sorted({name for name in speed.list_tests(command, ignored=True, env=env)
                     if TEST_PREFIX in leaf(name)})
     if not names:
         results.record("ignored", f"no ignored `{TEST_PREFIX}` test", True)
         return
-    speed.run_named(results, "ignored", command, names, env, log_root / "ignored.log")
+    for index, name in enumerate(names):
+        ran = speed.run([*command, "--ignored", "--exact", name, "--test-threads=1"], cwd=NATIVE,
+                        env=env, timeout=3600, log=log_root / f"ignored-{index:02d}.log")
+        outcomes = speed.test_outcomes(ran.output)
+        matching = [state for test, state in outcomes.items() if test == name]
+        results.record("ignored", f"{leaf(name)} (alone in its process)", matching == ["ok"],
+                       "" if matching == ["ok"] else speed.failure_detail(ran.output))
 
 
 def job_functional(results, log_root):
