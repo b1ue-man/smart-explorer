@@ -10,7 +10,7 @@ use super::job_project::{
 };
 use crate::project::pair_gate::{self, Gate};
 use crate::project::{ConflictRecord, Env, ProjectRecord};
-use crate::syncjobs::{AttemptOutcome, FailureKind, JobError, JobResult, SyncJob};
+use crate::syncjobs::{AttemptOutcome, FailureKind, JobError, JobResult, Runner, SyncJob};
 
 pub(super) fn run_locked(
     env: &Env,
@@ -130,18 +130,24 @@ pub(super) fn run_locked(
     let mut out = None;
     let (outcome, result) =
         guarded(|| attempt(job, &state, cancel, context.cause, progress, with, &mut out));
-    let stored = persist_as(
-        job,
+    let (outcome, stored) = record_attempt(
+        outcome,
+        &result,
         context.runner,
-        context.started,
-        context.cause,
-        outcome.clone(),
-        result.clone(),
+        |outcome, result| {
+            persist_as(
+                job,
+                context.runner,
+                context.started,
+                context.cause,
+                outcome,
+                result,
+            )
+        },
+        || {
+            super::own_writes::succeeded(&job.id, context.started);
+        },
     );
-    let outcome = recorded_outcome(outcome, stored);
-    if outcome == AttemptOutcome::Success && context.runner == crate::syncjobs::Runner::Daemon {
-        super::own_writes::succeeded(&job.id, context.started);
-    }
     report.kind = match &outcome {
         AttemptOutcome::Success | AttemptOutcome::Blocked(_) => RunKind::Ran,
         AttemptOutcome::Cancelled if out.as_ref().is_some_and(|o| o.frozen.is_some()) => {
@@ -193,6 +199,26 @@ pub(super) fn run_locked(
         report.run.set(out);
     }
     report
+}
+
+/// Records the attempt through `persist` (`persist_as`) and returns the
+/// outcome the run reports with whether its result was stored: an
+/// unstored result fails ([`recorded_outcome`]), and only a stored success
+/// of the service calls `mark_own_writes` (`own_writes::succeeded`); only a
+/// success lets `run_from_daemon` write `last_verify` (R2-B-04).
+fn record_attempt(
+    outcome: AttemptOutcome,
+    result: &JobResult,
+    runner: Runner,
+    persist: impl FnOnce(AttemptOutcome, JobResult) -> bool,
+    mark_own_writes: impl FnOnce(),
+) -> (AttemptOutcome, bool) {
+    let stored = persist(outcome.clone(), result.clone());
+    let outcome = recorded_outcome(outcome, stored);
+    if outcome == AttemptOutcome::Success && runner == Runner::Daemon {
+        mark_own_writes();
+    }
+    (outcome, stored)
 }
 
 /// The attempt's outcome after recording it: a result that could not be

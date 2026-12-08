@@ -33,8 +33,9 @@ impl App {
     ) {
         self.sync_workers.push(SyncWorker { worker, cancel });
     }
-    /// Also start, submit and resolve of the window „Projekte“: submit and
-    /// resolve run pairs and write files in this process (Tor 2 R4-B-07).
+    /// Also every action of the window „Projekte“: submit and resolve run
+    /// pairs and write files in this process, the others write the project
+    /// list, setups and share state (Tor 2 R4-B-07, R42-N-04).
     pub(in crate::app) fn desktop_sync_active(&self) -> bool {
         self.sync_workers
             .iter()
@@ -43,7 +44,7 @@ impl App {
                 .conflict_resolution
                 .as_ref()
                 .is_some_and(|task| task.worker_active())
-            || self.projects.cancellable_runs() > 0
+            || self.projects.open_runs() > 0
     }
     pub(in crate::app) fn desktop_job_busy(&self, id: &str) -> bool {
         (self.bisync_running && self.running_job.as_deref() == Some(id))
@@ -96,6 +97,6 @@ impl App {
                     .as_ref()
                     .is_some_and(|task| task.worker_active()),
             )
-            + self.projects.cancellable_runs()
+            + self.projects.open_runs()
     }
 }

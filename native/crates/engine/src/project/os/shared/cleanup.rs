@@ -1,16 +1,18 @@
 //! `cleanup` (plan C3 „Aufräumen“, B3-16; C4 „Reihenfolge Zustand →
 //! Marken“, N6-02 Nr. 3): removes the managed setups whose project is
-//! missing or unreadable on this device, and the freeze marks without a
-//! reason: marks of a project this device no longer has, marks under a
-//! lock ID that is no pair of the project, marks of a member that is no
-//! member or not frozen by its last valid state, and the hub's own marks
-//! without an order (`freeze::clear_stale_hub_marks_locked`). Marks change
-//! only under the store lock; the lock IDs of the wanted setups are
-//! resolved before it. Marks of a project whose entry is unreadable stay
-//! (a mark that stays only blocks writes). `orphans` runs the same
-//! judgement without removing anything, without the store lock and with
-//! the lock IDs the work file noted; `status` names its findings (C3:
-//! „`status` nennt beides“).
+//! missing or unreadable on this device, the job states of managed setup
+//! IDs without a setup (Tor 2 R22-N-02, `cleanup_setups.rs`), and the
+//! freeze marks without a reason: marks of a project this device no longer
+//! has, marks under a lock ID that is no pair of the project, marks of a
+//! member that is no member or not frozen by its last valid state, and the
+//! hub's own marks without an order (`freeze::clear_stale_hub_marks_locked`).
+//! Marks change only under the store lock; the lock IDs of the wanted
+//! setups are resolved before it. Marks of a project whose entry is
+//! unreadable stay (a mark that stays only blocks writes). `orphans` runs
+//! the same judgement without removing anything, without the store lock and
+//! with the lock IDs the work file noted; `status` names its findings (C3:
+//! „`status` nennt beides“) and every unreadable project entry with its
+//! unprotected work folders first (A-44, Tor 2 R12-N-03).
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -22,6 +24,9 @@ use crate::bisync::freeze_marks::{self, FreezeMark};
 use crate::project::core::types::ProjectRecord;
 use crate::project::core::work::WorkFile;
 
+#[path = "cleanup_setups.rs"]
+mod setups;
+
 /// Prefix of a member's freeze reason (`jobs::member_reason`).
 const MEMBER_REASON_PREFIX: &str = "member-";
 
@@ -32,8 +37,20 @@ pub struct CleanupReport {
     pub removed_setups: Vec<String>,
     /// „<Projekt> (<Grund>): Marke `<Grund>` unter Paar <ID>…“.
     pub removed_marks: Vec<String>,
-    /// What stayed or failed, each with the next step.
+    /// What stayed or failed, each with the next step; also the removed
+    /// job states without a setup.
     pub notes: Vec<String>,
+}
+
+/// One pass of [`cleanup`] or of [`orphans`].
+struct Pass {
+    /// `Mode::Report`: `removed_*` name what would go.
+    report: CleanupReport,
+    /// The notes on unreadable project entries (also in `report.notes`).
+    unreadable: Vec<String>,
+    /// „<Setup-ID> (<Projekt>)“ of each job state without a setup that went
+    /// (`Mode::Report`: that would go).
+    states: Vec<String>,
 }
 
 /// The pairs of one hub project as far as its marks are concerned.
@@ -115,8 +132,9 @@ pub fn cleanup(env: &Env) -> Result<CleanupReport, String> {
 }
 
 /// What [`cleanup`] would remove for the project `project_id` and for no
-/// project of this device (orphaned setups, marks of unknown projects),
-/// each text with the next step; nothing is removed.
+/// project of this device (orphaned setups, job states without a setup,
+/// marks of unknown projects), after the unreadable project entries, each
+/// text with the next step; nothing is removed.
 pub fn orphans(env: &Env, project_id: &str) -> Result<Vec<String>, String> {
     let load = env
         .store
@@ -130,26 +148,46 @@ pub fn orphans(env: &Env, project_id: &str) -> Result<Vec<String>, String> {
 /// project is unknown are asked with an empty ID). Tests run beside the
 /// setups and marks of other tests in the same data folder.
 fn cleanup_in(env: &Env, scope: &dyn Fn(&str) -> bool) -> Result<CleanupReport, String> {
-    sweep(env, scope, Mode::Remove)
+    let pass = sweep(env, scope, Mode::Remove)?;
+    let mut report = pass.report;
+    report.notes.extend(pass.states.into_iter().map(|state| {
+        format!("Job-Zustand ohne Setup entfernt: {state} – ein neues Setup mit dieser ID beginnt ohne alten Zustand.")
+    }));
+    Ok(report)
 }
 
 /// [`orphans`] for the projects `scope` accepts.
 fn orphans_in(env: &Env, scope: &dyn Fn(&str) -> bool) -> Result<Vec<String>, String> {
-    let report = sweep(env, scope, Mode::Report)?;
-    let setups = report
+    let pass = sweep(env, scope, Mode::Report)?;
+    let setups = pass
+        .report
         .removed_setups
         .into_iter()
         .map(|setup| format!("Verwaistes Setup {setup} – `project cleanup` entfernt es."));
-    let marks = report
+    let states = pass.states.into_iter().map(|state| {
+        format!("Job-Zustand ohne Setup {state} – `project cleanup` entfernt ihn, damit ein neues Setup mit dieser ID ihn nicht übernimmt.")
+    });
+    let marks = pass
+        .report
         .removed_marks
         .into_iter()
         .map(|mark| format!("Marke ohne Grund: {mark} – `project cleanup` entfernt sie."));
-    Ok(setups.chain(marks).collect())
+    let mut named = pass.unreadable;
+    named.extend(setups.chain(states).chain(marks));
+    Ok(named)
+}
+
+/// The note on an unreadable project entry (A-44, Tor 2 R12-N-03): its
+/// project folder is unknown, so no work folder of it is guarded.
+fn unreadable_entry(file: &str, reason: &str) -> String {
+    format!(
+        "Projekteintrag {file} unlesbar: {reason} – seine Arbeitsordner sind ungeschützt (Schreibanfragen anderer Geräte werden dort nicht geprüft), seine Setups gelten als verwaist, seine Marken bleiben. Soll das Projekt bleiben, den Eintrag vor `project cleanup` reparieren, sonst entfernen."
+    )
 }
 
 /// One pass of [`cleanup`] (`Mode::Remove`) or of [`orphans`]
 /// (`Mode::Report`, then `removed_*` name what would go).
-fn sweep(env: &Env, scope: &dyn Fn(&str) -> bool, mode: Mode) -> Result<CleanupReport, String> {
+fn sweep(env: &Env, scope: &dyn Fn(&str) -> bool, mode: Mode) -> Result<Pass, String> {
     let mut report = CleanupReport::default();
     let load = env
         .store
@@ -161,18 +199,26 @@ fn sweep(env: &Env, scope: &dyn Fn(&str) -> bool, mode: Mode) -> Result<CleanupR
         .map(|record| (record.id.as_str(), record))
         .collect();
     let mut broken = BTreeSet::new();
+    let mut unreadable = Vec::new();
     for (file, reason) in &load.broken {
         if let Some(id) = file.strip_suffix(".conf") {
             broken.insert(id.to_owned());
         }
-        report.notes.push(format!(
-            "Projekteintrag {file} unlesbar: {reason} – seine Setups gelten als verwaist, seine Marken bleiben; den Eintrag reparieren oder entfernen."
-        ));
+        unreadable.push(unreadable_entry(file, reason));
     }
-    remove_orphaned_setups(&registered, scope, mode, &mut report);
+    report.notes.extend(unreadable.iter().cloned());
+    let projects = setups::Projects {
+        registered: &registered,
+        broken: &broken,
+    };
+    let states = setups::sweep_setups(&projects, scope, mode, &mut report);
     if mode == Mode::Report && freeze_marks::all().is_ok_and(|marks| marks.is_empty()) {
         // No mark at all: `status` resolves no lock ID.
-        return Ok(report);
+        return Ok(Pass {
+            report,
+            unreadable,
+            states,
+        });
     }
     let mut pairs = wanted_pairs(env, &load.projects, scope, mode, &mut report);
 
@@ -254,48 +300,11 @@ fn sweep(env: &Env, scope: &dyn Fn(&str) -> bool, mode: Mode) -> Result<CleanupR
             },
         }
     }
-    Ok(report)
-}
-
-/// Removes every setup that names a project this device does not have (or
-/// cannot read); `Mode::Report` only names them.
-fn remove_orphaned_setups(
-    registered: &BTreeMap<&str, &ProjectRecord>,
-    scope: &dyn Fn(&str) -> bool,
-    mode: Mode,
-    report: &mut CleanupReport,
-) {
-    let jobs = match crate::syncjobs::load_report() {
-        Ok(loaded) => loaded.jobs,
-        Err(error) => {
-            report.notes.push(format!(
-                "Sync-Setups nicht lesbar: {error} – verwaiste Setups nicht geprüft; erneut `project cleanup` aufrufen."
-            ));
-            return;
-        }
-    };
-    for job in jobs {
-        let Some(project) = job.project.as_deref() else {
-            continue;
-        };
-        if registered.contains_key(project) || !scope(project) {
-            continue;
-        }
-        if mode == Mode::Report {
-            let named = format!("{} ({}, Projekt {project})", job.name, job.id);
-            report.removed_setups.push(named);
-            continue;
-        }
-        match crate::syncjobs::remove_managed(&job.id) {
-            Ok(()) => report
-                .removed_setups
-                .push(format!("{} ({}, Projekt {project})", job.name, job.id)),
-            Err(error) => report.notes.push(format!(
-                "Setup {} nicht entfernt: {error} – erneut `project cleanup` aufrufen.",
-                job.id
-            )),
-        }
-    }
+    Ok(Pass {
+        report,
+        unreadable,
+        states,
+    })
 }
 
 /// The pairs of every hub project in scope from its wanted setups, their

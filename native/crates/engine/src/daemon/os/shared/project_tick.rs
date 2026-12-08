@@ -231,15 +231,37 @@ fn execute_in(
     paused: bool,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    execute_checked(
+        env,
+        item,
+        paused,
+        cancel,
+        crate::daemon::StorageRunGuard::access_missing,
+    )
+}
+
+/// [`execute_in`] with the check whether a shared-storage registration
+/// lacks the access (tests stand in for Android's missing access).
+fn execute_checked(
+    env: &Env,
+    item: &QueuedRequests,
+    paused: bool,
+    cancel: &Arc<AtomicBool>,
+    access_missing: impl Fn(&crate::daemon::StorageRunGuard) -> bool,
+) -> Result<(), String> {
     let record = env.store.read_record(&item.project_id)?;
     // Android: revoking „Zugriff auf alle Dateien“ cancels the request;
     // without the access it stays open and runs once the access is back.
+    // The member learns why: its request is answered `waiting` with the
+    // reason, like with a paused service (Tor 2 R22-N-04).
     let storage = crate::project::jobs::storage_guards(&record, cancel)?;
-    if storage
-        .iter()
-        .any(crate::daemon::StorageRunGuard::access_missing)
-    {
-        return Ok(());
+    if storage.iter().any(access_missing) {
+        return crate::project::tick::answer_waiting(
+            env,
+            &record,
+            item,
+            crate::project::jobs::STORAGE_MISSING,
+        );
     }
     let cancel: &AtomicBool = cancel;
     let result = super::job_project::with_project_lock(

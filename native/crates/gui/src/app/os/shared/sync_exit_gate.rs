@@ -140,7 +140,7 @@ impl App {
                     ui.spinner();
                     keep_open = ui.button("Fenster offen lassen").clicked();
                 } else {
-                    ui.label("Eine Synchronisierung, Konfliktbearbeitung, Vorschau oder Wiederherstellung läuft noch.");
+                    ui.label("Eine Synchronisierung, Konfliktbearbeitung, Vorschau, Wiederherstellung oder Projektaktion läuft noch.");
                     ui.label("Sie können weiterarbeiten oder den Auftrag abbrechen und seinen Abschluss abwarten.");
                     ui.horizontal(|ui| {
                         let label = match intent {

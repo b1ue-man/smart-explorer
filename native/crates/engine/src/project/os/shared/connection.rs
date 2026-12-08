@@ -119,6 +119,36 @@ pub fn duplicate_contacts(
     warnings
 }
 
+/// The warnings of `status` on the hub for every member whose stored
+/// location is a local, UNC or network-drive path instead of a Direct
+/// Share location (Tor 2 R2-B-02, A-39): the hub's setups then write into
+/// the member's folder past its share host, so the member's freeze stops
+/// new runs of the hub only, not one already writing. A member device has
+/// no such setups.
+pub fn local_locations(record: &ProjectRecord) -> Vec<String> {
+    if !record.is_hub() {
+        return Vec::new();
+    }
+    record
+        .members
+        .iter()
+        .filter(|member| {
+            !member.location.contains("://") && !is_project_locator(&member.location)
+        })
+        .map(|member| {
+            let shown = if member.label.trim().is_empty() {
+                member.device_id.clone()
+            } else {
+                format!("„{}“ ({})", member.label, member.device_id)
+            };
+            format!(
+                "Mitglied {shown}: Ort {} ist ein lokaler, UNC- oder Netzlaufwerkspfad – das Hauptgerät schreibt am Share-Host des Mitglieds vorbei; sein Einfrieren hält nur neue Läufe an, nicht einen schon laufenden. Für vollen Schutz das Mitglied über seinen Direktkontakt hinzufügen (Ort `{DIRECT}<Kontakt>/<Freigabe>/<Pfad>`).",
+                member.location
+            )
+        })
+        .collect()
+}
+
 /// `verbunden` or „nicht verbunden: <Grund>“ for the device `device_id`
 /// (not this device).
 pub fn connection(

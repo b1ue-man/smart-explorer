@@ -31,7 +31,22 @@ impl Lease {
     pub(super) fn acquire(job: &SyncJob, ctx: &TaskCtx, run: bool) -> Result<Self, ApiError> {
         let cancel = ctx.cancel_flag();
         let storage = crate::daemon::register_storage_run(&job.source, &job.target, &cancel);
-        if storage.access_missing() {
+        let access_missing = storage.access_missing();
+        Self::admit(job, ctx, run, storage, access_missing)
+    }
+
+    /// [`Lease::acquire`] after the storage registration: a missing file
+    /// access, then a cancelled task refuse before a project run takes its
+    /// unmarked lease (Tor 1 B7-05). `access_missing` is the registration's
+    /// answer; tests pass it, since Linux registers no shared storage.
+    fn admit(
+        job: &SyncJob,
+        ctx: &TaskCtx,
+        run: bool,
+        storage: crate::daemon::StorageRunGuard,
+        access_missing: bool,
+    ) -> Result<Self, ApiError> {
+        if access_missing {
             return Err(ApiError::new(
                 "permission",
                 "Dateizugriff fehlt: Zugriff auf alle Dateien erlauben.",

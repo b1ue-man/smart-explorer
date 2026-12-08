@@ -12,11 +12,14 @@
 //!
 //! Claude Code runs a plugin's hook and the same hook of the managed
 //! settings separately (CC-hooks „Hook handler fields“: „A plugin's or
-//! skill's copy of the same handler stays separate“), and Codex runs the
-//! hooks of `config.toml` and `requirements.toml`; both copies get the same
-//! input. The answer of one stop event is therefore kept under the session
-//! (`<AD>/projects/stops/`) and given once more to its copy, so the copy
-//! neither counts a second block nor uses up a free stop.
+//! skill's copy of the same handler stays separate“). That Codex likewise
+//! runs the hooks of `config.toml` and of `requirements.toml` side by side
+//! is an assumption (reference `project-sync-vorbilder-2026-12-08.md`
+//! section 8: proven only between requirement layers). Every copy gets the
+//! same input. The answer of one stop event is therefore kept under the
+//! session (`<AD>/projects/stops/`) and given once more to a copy, so a copy
+//! neither counts a second block nor uses up a free stop; if only one copy
+//! runs, nothing is replayed.
 use super::{session_id, LOCK_WAIT};
 use crate::project::{self, ProjectStore, WorkFile, WorkState};
 use serde::{Deserialize, Serialize};
@@ -31,8 +34,6 @@ const STOPS_DIR: &str = "stops";
 const REPLAY_MS: i64 = 30_000;
 /// Answers older than this are removed.
 const RECORD_MAX_MS: u64 = 60 * 60 * 1000;
-/// A mark of a start that no order bound goes after this time.
-const STARTING_MAX_MS: i64 = 60 * 60 * 1000;
 
 /// What one project answers to one stop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,15 +147,16 @@ fn stop_decision(work: &mut WorkFile, session: &str, project: &str, now_ms: i64)
 }
 
 /// Drops the marks of other sessions that belong to no order the state
-/// concerns; a start's mark stays [`STARTING_MAX_MS`] for its start to bind
-/// it. A session that writes again is noted again.
+/// concerns; the open mark of a start or submit stays for the engine's
+/// `STARTING_MAX_MS` (`SessionMark::is_open`, the limit its start or submit
+/// binds within; Tor 2 R32-N-02). A session that writes again is noted
+/// again.
 fn prune(work: &mut WorkFile, session: &str, now_ms: i64) {
     let key = work.order_key();
     work.sessions.retain(|mark| {
         mark.session_id == session
             || (mark.order > 0 && key == Some(mark.order))
-            || (mark.order == project::STARTING_ORDER
-                && now_ms.saturating_sub(mark.last_ms) < STARTING_MAX_MS)
+            || mark.is_open(now_ms)
     });
 }
 

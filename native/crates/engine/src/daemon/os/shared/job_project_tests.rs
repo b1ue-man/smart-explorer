@@ -310,6 +310,40 @@ fn project_sync_task_background_run_beside_a_run_thread_run_is_busy() {
 }
 
 #[test]
+fn project_sync_task_project_lock_error_other_than_held_fails_with_its_text() {
+    let job = SyncJob::new("Projekt".into(), "/quelle".into(), "/ziel".into());
+    let refused = |kind: io::ErrorKind, text: &str| {
+        let report = lock_refused(&job, "Demo", &io::Error::new(kind, text.to_owned()));
+        (report.kind, report.text)
+    };
+    // A lock another run holds is busy (M4-25).
+    assert_eq!(
+        refused(io::ErrorKind::WouldBlock, "belegt"),
+        (
+            RunKind::Busy,
+            "Projekt Demo wird gerade abgeglichen".to_owned()
+        )
+    );
+    // A cancelled wait fails.
+    assert_eq!(
+        refused(io::ErrorKind::Interrupted, "Warten abgebrochen"),
+        (RunKind::Failed, "abgebrochen".to_owned())
+    );
+    // Tor 2 R42-B-03: a lock file that cannot be opened is no busy lock; the
+    // run fails and keeps the error's text.
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+        assert_eq!(
+            refused(kind, "Zugriff verweigert"),
+            (
+                RunKind::Failed,
+                "Projektsperre: Zugriff verweigert".to_owned()
+            ),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn project_sync_task_own_active_order_starts_no_project_run() {
     // M4-68 (C4): while the hub's own order is `Active`, `run_project_job`
     // starts no run, whichever runner asks.

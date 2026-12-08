@@ -142,7 +142,7 @@ fn order(ui: &mut egui::Ui, input: &DetailInput, drafts: &mut Drafts, ask: &mut 
     }
     // The fields wherever starting is offered, also with open conflicts (A-29,
     // Tor 2 W-9); a running action only locks the button.
-    if allowed(status.role, &status.state, Act::Start).is_ok() {
+    if allowed(status, Act::Start).is_ok() {
         line_edit(ui, &mut drafts.goal, "Ziel des Auftrags (Pflicht)");
         line_edit(ui, &mut drafts.reason, "Grund des Auftrags (Pflicht)");
     }

@@ -6,7 +6,8 @@
 //! Android run mark as before and refuses a second lease while it lives.
 //! The job states lie in this device's app data; `Cleanup` removes them.
 //! On Linux `register_storage_run` registers nothing (no shared storage), so
-//! the access check is exercised through the cancel it sets on Android.
+//! the access check gets the registration's answer through `Lease::admit`;
+//! that the lease holds the registration is not observable there.
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -121,6 +122,23 @@ fn project_sync_task_android_project_run_lease_holds_without_run_mark() {
         (kind, running(&job))
     });
     assert_eq!(refused, (Some("canceled"), None));
+    // A missing file access refuses before the branch as well and names the
+    // cause, also when the registration cancelled the task, as it does on
+    // Android (Tor 2 R42-N-02 Nr. 2). Linux registers no shared storage, so
+    // the test gives the registration's answer to `admit`.
+    for cancelled in [false, true] {
+        let (job, _denied) = fx.job(Some(PROJECT));
+        let denied = fx.in_task(move |ctx| {
+            let cancel = ctx.cancel_flag();
+            cancel.store(cancelled, Ordering::Release);
+            let storage = crate::daemon::register_storage_run(&job.source, &job.target, &cancel);
+            let kind = Lease::admit(&job, ctx, true, storage, true)
+                .err()
+                .map(|error| error.kind);
+            (kind, running(&job))
+        });
+        assert_eq!(denied, (Some("permission"), None), "cancelled {cancelled}");
+    }
     // No run mark of its own, and a live foreign one stays untouched: the
     // project lock of the run decides, `run_project_job` writes the mark.
     for foreign in [None, Some(Runner::Desktop)] {

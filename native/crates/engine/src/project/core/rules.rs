@@ -9,8 +9,9 @@
 //!   excluded only outside a folder named `src` (built-in re-include
 //!   `**/src/**/<name>`, model `Gradle.gitignore`). The setup of a work
 //!   folder sees paths relative to that folder, so for a work folder in a
-//!   folder named `src` the re-include covers every depth
-//!   ([`ProjectRules::compile_in`], Tor 2 R1-B-01).
+//!   folder named `src` (any letter case where the platform compares names
+//!   without it) the re-include covers every depth
+//!   ([`ProjectRules::compile_in`], Tor 2 R1-B-01, R12-N-02).
 //! - Fixed excludes (`.se-project` and the agent host settings the mask
 //!   lock protects, passed in from `crate::masks`) apply before every rule;
 //!   no `!` takes them back.
@@ -151,7 +152,7 @@ impl ProjectRules {
     /// `host_settings`, the tails `crate::masks::host_setting_tails`
     /// returns) and `rules`, for paths relative to the project folder.
     pub fn compile(rules: &[String], host_settings: &[&str]) -> Result<Self, String> {
-        Self::compile_in(rules, host_settings, ".")
+        Self::compile_in(rules, host_settings, ".", false)
     }
 
     /// [`compile`](Self::compile) for paths relative to the work folder
@@ -159,11 +160,14 @@ impl ProjectRules {
     /// folder itself). In a work folder inside a folder named `src` every
     /// path lies in that `src`, so the ambiguous build names are taken back
     /// at every depth (C3: excluded „nur außerhalb eines Ordners namens
-    /// `src`“).
+    /// `src`“). `fold` compares that name without letter case, as the
+    /// platform compares names (`platform::fold_case`; Tor 2 R12-N-02: a
+    /// work folder `Src` on Windows is that `src`).
     pub fn compile_in(
         rules: &[String],
         host_settings: &[&str],
         work_folder: &str,
+        fold: bool,
     ) -> Result<Self, String> {
         if rules.len() > MAX_RULES {
             return Err(format!("Ein Projekt hat höchstens {MAX_RULES} Regeln."));
@@ -176,7 +180,13 @@ impl ProjectRules {
             setup.fixed.extend(anywhere(tail));
         }
         setup.ignore.extend(setup.fixed.iter().cloned());
-        let in_src = work_folder.split(['/', '\\']).any(|part| part == "src");
+        let in_src = work_folder.split(['/', '\\']).any(|part| {
+            if fold {
+                part.to_lowercase() == "src"
+            } else {
+                part == "src"
+            }
+        });
         for name in AMBIGUOUS_BUILD_NAMES {
             if in_src {
                 setup

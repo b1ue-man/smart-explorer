@@ -32,7 +32,7 @@ fn project_rules_keep_sources_named_like_build_output_inside_src() {
     // in a work folder inside a folder named `src` nothing is outside `src`.
     let within = |folder: &str, lines: &[&str]| {
         let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
-        ProjectRules::compile_in(&lines, HOST, folder).unwrap()
+        ProjectRules::compile_in(&lines, HOST, folder, false).unwrap()
     };
     let src = within("src", &[]);
     assert!(!src.excludes("bin/tool.rs", false));
@@ -45,6 +45,15 @@ fn project_rules_keep_sources_named_like_build_output_inside_src() {
     assert!(!native.excludes("src/bin/se.rs", false));
     // A project rule still beats the built-in re-include.
     assert!(within("src", &["/bin"]).excludes("bin", true));
+
+    // Tor 2 R12-N-02: where the platform compares names without letter
+    // case, a work folder `Src` is that `src`; where it compares them
+    // exactly, it is another folder.
+    let folded = |folder: &str, fold: bool| ProjectRules::compile_in(&[], HOST, folder, fold);
+    assert!(!folded("Src", true).unwrap().excludes("tools/bin", true));
+    assert!(!folded("native/SRC", true).unwrap().excludes("obj", true));
+    assert!(folded("Src", false).unwrap().excludes("tools/bin", true));
+    assert!(folded("src", false).unwrap().excludes("node_modules", true));
 }
 
 #[test]

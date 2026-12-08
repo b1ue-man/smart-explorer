@@ -14,7 +14,7 @@ use super::*;
 use crate::bisync::freeze_marks;
 use crate::daemon::{ProjectRunReport, RunKind};
 use crate::project::core::types::{Member, ProjectShared, Role, SharedMember};
-use crate::project::core::work::MemberSeen;
+use crate::project::core::work::{FreezeState, MemberSeen, PairFreeze};
 use crate::project::os::requests::run_pairs;
 use crate::project::os::run_lock;
 use crate::project::os::service::{status_in, ProjectStatus};
@@ -142,6 +142,69 @@ fn project_sync_task_tick_keeps_a_hub_mark_younger_than_60_s() {
     cleanup(&pair);
 }
 
+#[test]
+fn project_sync_task_tick_takes_a_changed_lock_id_in_every_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = pair(dir.path());
+    let id = pair.hub_record.id.clone();
+    let current = src_lock_id(&pair);
+    let job_id = jobs::wanted(&pair.hub_record, &[]).unwrap()[0]
+        .job
+        .id
+        .clone();
+    let old = new_project_id().unwrap()[..16].to_owned();
+    let hub_marked = |lock: &str| freeze::has_mark(lock, jobs::HUB_REASON).unwrap();
+    // The hub's order runs; its pair is confirmed under an ID the endpoints
+    // no longer resolve to (X's endpoint now resolves otherwise).
+    pair.hub
+        .store
+        .update_work(&id, |work| {
+            work.state = WorkState::Active {
+                seq: 40,
+                goal: "Parser".into(),
+                reason: "Fehler".into(),
+                since_ms: now_ms(),
+            };
+            work.host_quiet_seq = Some(40);
+            work.lock_ids.insert(job_id.clone(), old.clone());
+            work.pairs = vec![PairFreeze {
+                job_id: job_id.clone(),
+                lock_id: old.clone(),
+                device_id: "dev-x".into(),
+                folder: "src".into(),
+                state: FreezeState::Confirmed,
+                seq: 40,
+                previous_lock_id: None,
+            }];
+            Ok(())
+        })
+        .unwrap();
+    let info = freeze::info(&pair.hub_record, "PC", "Parser", now_ms());
+    freeze_marks::set(&old, jobs::HUB_REASON, &info).unwrap();
+    // Until the tick takes the current ID, a writer under it is not refused.
+    drop(crate::bisync::PairLock::acquire(&current).unwrap());
+
+    // Tor 2 R22-B-01 (plan C4 „Kennung der Marke“: in every pass): an
+    // ordinary pass, not the 60-s step, takes the current ID, sets the mark
+    // `hub` under it and confirms the pair there; the old mark goes.
+    let outcome = background_tick(&pair.hub, false, false);
+    let work = pair.hub.store.work_file(&id).unwrap();
+    assert_eq!(
+        work.lock_ids.get(&job_id),
+        Some(&current),
+        "{:?}",
+        outcome.notes
+    );
+    assert_eq!(work.pairs[0].lock_id, current);
+    assert_eq!(work.pairs[0].state, FreezeState::Confirmed);
+    assert!(work.pairs[0].previous_lock_id.is_none());
+    assert!(hub_marked(&current) && !hub_marked(&old));
+    let refused = crate::bisync::PairLock::acquire(&current).unwrap_err();
+    assert!(crate::bisync::frozen_pair(&refused).is_some(), "{refused}");
+    freeze::clear_reason([old.as_str()], jobs::HUB_REASON).unwrap();
+    cleanup(&pair);
+}
+
 /// A hub whose only member is `device` with its folder `<dir>/member`
 /// (the fixture's member is `dev-x`).
 fn hub_with(dir: &Path, device: &str) -> (Env, ProjectRecord) {
@@ -253,8 +316,10 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+/// Runs with `Runner::Cli` (the helper `run`): its reads of dev-x never
+/// enter the service's memory of unreadable members (`remember` is false),
+/// so it needs no suite of its own (Tor 2 R22-N-05 (e)).
 #[test]
-#[ignore = "runs X's pair through `run_project_job_in`, whose refused reads of dev-x may enter the per-process memory of unreadable members (30 s); Suite project-sync-task"]
 fn project_sync_task_member_state_decides_whether_its_pair_runs() {
     let dir = tempfile::tempdir().unwrap();
     let pair = pair(dir.path());

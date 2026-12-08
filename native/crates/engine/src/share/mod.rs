@@ -542,6 +542,9 @@ mod fs_guard_backend;
 #[cfg(test)]
 #[path = "core/fs_guard_gate_task_tests.rs"]
 mod fs_guard_gate_task_tests;
+#[cfg(test)]
+#[path = "core/fs_guard_gate_wire_tests.rs"]
+mod fs_guard_gate_wire_tests;
 #[path = "core/fs_guard_hold.rs"]
 pub(crate) mod fs_guard_hold;
 #[path = "os/shared/fs_host_destructive.rs"]

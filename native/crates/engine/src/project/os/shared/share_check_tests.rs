@@ -236,3 +236,64 @@ fn project_sync_task_hub_names_readers_that_are_not_members() {
     assert_eq!(check.missing.len(), 1, "{check:?}");
     assert!(check.other_readers.is_empty(), "{check:?}");
 }
+
+/// Tor 2 R1-N-06 (A-22, A-47): the hub names every member that lacks an
+/// accepted grant or sight of an export containing the project folder,
+/// with the next step and the consequence; a member with access is not
+/// named, and without an export only the export is missing.
+#[test]
+fn project_sync_task_hub_warns_about_members_without_access() {
+    let folder = text(&absent("hub/app"));
+    let mut share = profiles(
+        vec![export("Projekte", "hub", ExportAccess::ReadOnly)],
+        vec![
+            grant("ok", "Bereit", false),
+            grant("blocked", "Gesperrt", false),
+            grant("again", "Erneut", false),
+            grant("hidden", "Verdeckt", false),
+        ],
+    );
+    share.direct_grants[1].state = DirectGrantState::Ignored;
+    share.direct_grants[2].state = DirectGrantState::Reconfirm;
+    share
+        .default_direct_exports
+        .set_device_folders("hidden", "pk-hidden", &FolderChoice::None)
+        .expect("folder choice of the hidden member");
+    let members: Vec<String> = ["ok", "blocked", "again", "hidden", "unknown"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let check = check_hub_in(&share, &folder, &members);
+    assert!(check.missing.is_empty(), "{check:?}");
+    let named = |part: &str| {
+        check
+            .warnings
+            .iter()
+            .filter(|warning| warning.contains(part))
+            .count()
+    };
+    assert_eq!(named(MEMBER_EFFECT), 4, "{check:?}");
+    assert_eq!(named("Mitglied Bereit"), 0, "{check:?}");
+    assert_eq!(
+        named("Mitglied Gesperrt (blocked) ist gesperrt"),
+        1,
+        "{check:?}"
+    );
+    assert_eq!(
+        named("Mitglied Erneut (again) wartet auf neue Bestätigung"),
+        1,
+        "{check:?}"
+    );
+    assert_eq!(
+        named("Mitglied Verdeckt (hidden) sieht die Freigabe „Projekte“"),
+        1,
+        "{check:?}"
+    );
+    assert_eq!(named("Mitglied unknown hat keinen Zugang"), 1, "{check:?}");
+
+    // Without an export only the export is missing; no member is named.
+    let empty = profiles(Vec::new(), share.direct_grants.clone());
+    let check = check_hub_in(&empty, &folder, &members);
+    assert_eq!(check.missing.len(), 1, "{check:?}");
+    assert!(check.warnings.is_empty(), "{check:?}");
+}

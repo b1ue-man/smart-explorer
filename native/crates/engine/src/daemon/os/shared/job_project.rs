@@ -161,6 +161,19 @@ fn lock_text(project: &str, error: &io::Error) -> String {
     }
 }
 
+/// The report of a run the project lock of `project` refused (Tor 2
+/// R42-B-03): only a lock another run holds (`WouldBlock`) is busy; a
+/// cancel and every other error (a lock file that cannot be opened) fail
+/// and keep their text, so no surface shows them as „besetzt“.
+fn lock_refused(job: &SyncJob, project: &str, error: &io::Error) -> ProjectRunReport {
+    let kind = if error.kind() == io::ErrorKind::WouldBlock {
+        RunKind::Busy
+    } else {
+        RunKind::Failed
+    };
+    ProjectRunReport::new(job, kind, lock_text(project, error))
+}
+
 /// Whether a freeze mark lies on the pair of `job` under the lock ID the
 /// tick keeps in the work file (C4 „Ruhiges Überspringen“); the mark's
 /// refusal text when it does. Local files only.
@@ -228,7 +241,7 @@ pub(super) fn run_from_daemon(
 
 /// [`run_from_daemon`] with the project run it starts (tests pass one with
 /// their own project context).
-fn run_from_daemon_with(
+pub(super) fn run_from_daemon_with(
     job: &SyncJob,
     started: i64,
     cause: RunCause,
@@ -329,14 +342,7 @@ pub fn run_project_job_in(
                 own = guard;
                 &own
             }
-            Err(error) => {
-                let kind = if error.kind() == io::ErrorKind::Interrupted {
-                    RunKind::Failed
-                } else {
-                    RunKind::Busy
-                };
-                return ProjectRunReport::new(job, kind, lock_text(&record.name, &error));
-            }
+            Err(error) => return lock_refused(job, &record.name, &error),
         },
     };
     super::job_project_run::run_locked(env, &record, job, context, cancel, progress)

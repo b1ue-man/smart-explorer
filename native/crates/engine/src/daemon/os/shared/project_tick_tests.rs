@@ -104,6 +104,71 @@ fn project_sync_task_paused_service_executes_no_submit_request() {
 }
 
 #[test]
+fn project_sync_task_hub_without_file_access_answers_the_request_waiting() {
+    // Tor 2 R22-N-04: an Android hub without „Zugriff auf alle Dateien“
+    // (here the registration check stands in for it) runs no request of a
+    // member; the member gets the result waiting with the reason, like with
+    // a paused service, and the request stays open.
+    let dir = tempfile::tempdir().unwrap();
+    let pair = hub_pair(dir.path());
+    let _cleanup = Cleanup(pair.job.id.clone());
+    let hub_file = pair.hub_root.join("src").join("neu.txt");
+    std::fs::write(
+        pair.member_root.join("src").join("neu.txt"),
+        b"vom Mitglied",
+    )
+    .unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let item = submit_request(&pair.record.id, &pair.member_id);
+    let missing = |_: &crate::daemon::StorageRunGuard| true;
+    let reply = || {
+        let work = pair.hub.store.work_file(&pair.record.id).unwrap();
+        work.replies
+            .get(&pair.member_id)
+            .cloned()
+            .expect("the hub's reply")
+    };
+    assert_eq!(
+        execute_checked(&pair.hub, &item, false, &cancel, missing),
+        Ok(())
+    );
+    assert!(!hub_file.exists(), "the request ran without file access");
+    let state = load_job_state(&pair.job.id).unwrap();
+    assert!(state.running.is_none());
+    assert_eq!(state.last_attempt, None);
+    let answered = reply();
+    assert_eq!(answered.last_request_id, "", "the request was acknowledged");
+    let result = answered.result.clone().expect("the request's result");
+    assert_eq!(
+        (result.request_id.as_str(), result.kind.as_str()),
+        ("anfrage-1", "submit")
+    );
+    assert!(!result.ok && result.waiting, "{result:?}");
+    assert_eq!(
+        result.text,
+        format!(
+            "Abgabe wartet – Hauptgerät: {}",
+            crate::project::jobs::STORAGE_MISSING
+        )
+    );
+    // The next pass of the run thread leaves the same answer as it is.
+    assert_eq!(
+        execute_checked(&pair.hub, &item, false, &cancel, missing),
+        Ok(())
+    );
+    let again = reply().result.expect("the request's result");
+    assert_eq!((again.at_ms, again.text), (result.at_ms, result.text));
+    // Once the access is back, the same open request runs and is acknowledged.
+    assert_eq!(execute_in(&pair.hub, &item, false, &cancel), Ok(()));
+    assert_eq!(std::fs::read(&hub_file).unwrap(), b"vom Mitglied");
+    let done = reply();
+    assert_eq!(done.last_request_id, "anfrage-1");
+    assert!(done
+        .result
+        .is_some_and(|result| result.ok && !result.waiting));
+}
+
+#[test]
 #[ignore = "sets the run thread's activity flag; Suite project-sync-task"]
 fn project_sync_task_running_request_keeps_auto_update_from_idle() {
     // M4-77 (C9 „Auto-Update“, B4-11): while the run thread executes a

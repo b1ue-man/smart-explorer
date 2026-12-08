@@ -90,7 +90,9 @@ fn outcome_of(
 
 /// The outcome of a run that did not start (A-20): a frozen pair is a hint,
 /// a held project lock or a setup that already runs is the busy hint of
-/// ordinary setups (Tor 2 R4-N-04), every other refusal an error.
+/// ordinary setups (Tor 2 R4-N-04), every other refusal an error with the
+/// engine's text. The engine reports only a held lock (`WouldBlock`) as
+/// `Busy`; a lock that fails otherwise is `Failed` and named (Tor 2 R42-B-03).
 fn not_run(kind: RunKind, text: &str) -> crate::bisync::Outcome {
     match kind {
         RunKind::Frozen => crate::bisync::Outcome {

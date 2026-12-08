@@ -54,9 +54,10 @@ pub fn search(
 ) -> Found {
     let mut found = Found::default();
     let mut read = 0usize;
+    let fold = super::platform::fold_case();
     'folders: for folder in folders {
         // The rules of this work folder's setup (`jobs::wanted`).
-        let Ok(rules) = ProjectRules::compile_in(rule_lines, host_settings, folder) else {
+        let Ok(rules) = ProjectRules::compile_in(rule_lines, host_settings, folder, fold) else {
             continue;
         };
         let base = PathBuf::from(jobs::folder_location(root, folder));

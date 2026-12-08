@@ -189,29 +189,111 @@ fn project_sync_task_cancelled_submit_names_unreached_pairs_and_stays_open() {
         report.skipped[0].contains(requests::NOT_REACHED),
         "{report:?}"
     );
-    // A member's submit cut short is not done: its result waits, the
-    // request is not acknowledged and the member stays `Submitted`.
+    // A member's submit cut short is not done: its result waits; without a
+    // cancel the same runs are a finished, failed submit.
     let result = requests::submit_result("r-1", &between, true);
     assert!(!result.ok && result.waiting, "{result:?}");
     assert!(result.text.starts_with(requests::SUBMIT_CUT), "{result:?}");
-    let reply = crate::project::core::files::HubReplyFile {
-        result: Some(result.clone()),
-        ..Default::default()
-    };
-    let mut member = WorkFile {
-        state: WorkState::Submitted {
-            seq: 5,
-            request_id: "r-1".into(),
-        },
-        ..WorkFile::default()
-    };
-    super::super::member_reply::follow(&mut member, &reply, Some(&result));
-    assert!(
-        matches!(member.state, WorkState::Submitted { .. }),
-        "{member:?}"
-    );
-    // Without a cancel the same runs are a finished, failed submit.
     let failed = requests::submit_result("r-1", &between, false);
     assert!(!failed.ok && !failed.waiting, "{failed:?}");
+    cleanup(&pair);
+
+    // Tor 2 R22-N-05 (c): a member's submit cut short on the hub, through
+    // the hub's tick and `requests::execute`: the first pair runs, the
+    // cancel comes while the second waits for its pair lock, the third is
+    // not reached. The result waits, the request is not acknowledged, the
+    // member stays `Submitted`, and the hub's next pass queues it again.
+    let dir = tempfile::tempdir().unwrap();
+    let pair = pair_with(dir.path(), &["src", "lib", "doc"]);
+    for folder in ["src", "lib", "doc"] {
+        std::fs::write(pair.hub_root.join(folder).join("h.txt"), b"hub").unwrap();
+    }
+    let idle = AtomicBool::new(false);
+    start_in(&pair.member, "Demo", "Parser", "Fehler", waits(), &idle).unwrap();
+    let report = submit_in(&pair.member, "Demo", Duration::from_millis(100), &idle).unwrap();
+    assert!(
+        matches!(report.state, WorkState::Submitted { .. }),
+        "{report:?}"
+    );
+    let outcome = tick::background_tick(&pair.hub, false, false);
+    assert_eq!(outcome.queued.len(), 1, "{outcome:?}");
+    let queued = &outcome.queued[0];
+    let setups = jobs::wanted(&pair.hub_record, &[]).unwrap();
+    let second = setups[1].job.id.clone();
+    let lock_id = jobs::lock_id(&setups[1].job).unwrap();
+    let held = crate::bisync::PairLock::try_acquire_ignoring_freeze(&lock_id).unwrap();
+    let (cut, finished) = (AtomicBool::new(false), AtomicBool::new(false));
+    let executed = std::thread::scope(|scope| {
+        // Cancels once the second pair's run is admitted and waits for its
+        // pair lock (at the latest after 60 s, so the test cannot hang).
+        scope.spawn(|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !finished.load(std::sync::atomic::Ordering::Acquire)
+                && std::time::Instant::now() < deadline
+            {
+                let admitted = crate::syncjobs::load_job_state(&second)
+                    .is_ok_and(|state| state.running.is_some());
+                if admitted {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cut.store(true, std::sync::atomic::Ordering::Release);
+        });
+        let executed = crate::daemon::job_project::with_project_lock(
+            &pair.hub_record.id,
+            Duration::from_secs(5),
+            &idle,
+            |guard| {
+                requests::execute(
+                    &pair.hub,
+                    &pair.hub_record,
+                    &queued.device_id,
+                    &queued.requests,
+                    false,
+                    Runner::Cli,
+                    guard,
+                    &cut,
+                )
+            },
+        );
+        finished.store(true, std::sync::atomic::Ordering::Release);
+        executed
+    });
+    drop(held);
+    assert_eq!(executed, Ok(Ok(0)));
+    assert!(pair.member_root.join("src").join("h.txt").exists());
+    for folder in ["lib", "doc"] {
+        assert!(
+            !pair.member_root.join(folder).join("h.txt").exists(),
+            "{folder}"
+        );
+    }
+    let work = pair.hub.store.work_file(&pair.hub_record.id).unwrap();
+    let reply = work.replies.get("dev-x").expect("the hub's reply");
+    assert_eq!(
+        reply.last_request_id, "",
+        "the cut request was acknowledged"
+    );
+    let result = reply.result.as_ref().expect("the request's result");
+    assert!(!result.ok && result.waiting, "{result:?}");
+    assert!(
+        result.text.starts_with(requests::SUBMIT_CUT),
+        "{}",
+        result.text
+    );
+    let unreached = format!("doc: {}", requests::NOT_REACHED);
+    assert!(result.text.contains(&unreached), "{}", result.text);
+    // The member takes the reply over and stays `Submitted`.
+    super::super::member_reply::poll(&pair.member, &pair.member_record).unwrap();
+    let member = pair.member.store.work_file(&pair.member_record.id).unwrap();
+    assert!(
+        matches!(member.state, WorkState::Submitted { .. }),
+        "{:?}",
+        member.state
+    );
+    // The request is still open: the hub's next pass queues it again.
+    let again = tick::background_tick(&pair.hub, false, false);
+    assert_eq!(again.queued.len(), 1, "{again:?}");
     cleanup(&pair);
 }

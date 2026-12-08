@@ -16,7 +16,9 @@ use super::member_state::{self, OwnPlace};
 use super::pair_gate;
 use super::share_check;
 use super::shared_files::{self, Checked};
-use crate::project::core::files::{FileKind, HeartbeatFile, HubAnswer, Request};
+use crate::project::core::files::{
+    FileKind, HeartbeatFile, HubAnswer, Request, RequestKind, RequestResult,
+};
 use crate::project::core::types::ProjectRecord;
 use crate::project::core::work::{self, WorkState};
 
@@ -83,8 +85,14 @@ fn hub_tick(
         .as_ref()
         .map(|shared| shared.hub_label.clone())
         .unwrap_or_else(|| env.device_label.clone());
-    if slow {
-        let (fresh, _) = freeze::current_lock_ids(&setups);
+    // C4 „Kennung der Marke“: the lock IDs are formed anew in every pass,
+    // so a pair whose ID changed during the hub's order has its mark `hub`
+    // under the new ID within one pass (Tor 2 R22-B-01). Resolving is the
+    // step `read_member` below already takes for every member in every pass
+    // (`connect::resolve_endpoint` through `env::open_location`); the work
+    // file is written only when an ID changed or in the 60-s step.
+    let (fresh, _) = freeze::current_lock_ids(&setups);
+    if slow || freeze::relocation_due(&env.store.work_file(&record.id)?, &fresh) {
         let _guard = env.store.lock()?;
         let mut work = env.store.work_file(&record.id)?;
         let info = match &work.state {
@@ -94,9 +102,13 @@ fn hub_tick(
             _ => None,
         };
         freeze::relocate_locked(&mut work, &fresh, info.as_ref())?;
-        freeze::clear_stale_hub_marks_locked(&work)?;
+        if slow {
+            freeze::clear_stale_hub_marks_locked(&work)?;
+        }
         env.store.set_work_file_locked(&record.id, &work)?;
-        drop(_guard);
+    }
+    if slow {
+        let work = env.store.work_file(&record.id)?;
         let backend = own_backend(record);
         let place = HubPlace {
             backend: &*backend,
@@ -209,6 +221,64 @@ fn confirm_member(
         now_ms(),
         |reply| {
             reply.answer = Some(answer);
+        },
+    )?;
+    Ok(())
+}
+
+/// Hub, run thread: the first open request of `queued` cannot run now
+/// because of `reason` (Android: [`jobs::STORAGE_MISSING`]). Like a paused
+/// service (`requests::execute`) the member gets the result `waiting` with
+/// the reason, and the request stays open (Tor 2 R22-N-04); the same
+/// answer already given is not written again.
+pub fn answer_waiting(
+    env: &Env,
+    record: &ProjectRecord,
+    queued: &QueuedRequests,
+    reason: &str,
+) -> Result<(), String> {
+    let work = env.store.work_file(&record.id)?;
+    let last = work
+        .replies
+        .get(&queued.device_id)
+        .map(|reply| reply.last_request_id.clone())
+        .unwrap_or_default();
+    let Some(request) = work::open_requests(&queued.requests, &last).first() else {
+        return Ok(());
+    };
+    let (kind, waits) = match request.kind {
+        RequestKind::Submit => ("submit", "Abgabe"),
+        RequestKind::Resolve { .. } => ("resolve", "Lösung"),
+    };
+    let text = format!("{waits} wartet – Hauptgerät: {reason}");
+    let id = request.id.clone();
+    let backend = own_backend(record);
+    let place = HubPlace {
+        backend: &*backend,
+        root: &record.root,
+        project_id: &record.id,
+    };
+    answers::update_reply(
+        &env.store,
+        &place,
+        &*env.keys,
+        &queued.device_id,
+        now_ms(),
+        |reply| {
+            let already = reply
+                .result
+                .as_ref()
+                .is_some_and(|r| r.request_id == id && r.waiting && r.text == text);
+            if !already {
+                reply.result = Some(RequestResult {
+                    request_id: id,
+                    kind: kind.into(),
+                    ok: false,
+                    text,
+                    at_ms: now_ms(),
+                    waiting: true,
+                });
+            }
         },
     )?;
     Ok(())

@@ -43,17 +43,26 @@ impl Fixture {
     /// Sets the work state as the engine does; the share host counts as
     /// quiet for order 7. Conflicts after an order keep its key (`submit`,
     /// the hub's reply), others get one of their own (a background run); an
-    /// order binds the sessions that called `project start` (`start`).
+    /// order binds the sessions that called `project start` (`start`), a
+    /// submit without a running order those of the submit and of the open
+    /// conflicts (`submit`, R32-N-01). The engine's calls of these steps are
+    /// tested in `engine/project/os/shared/session_marks_tests.rs`.
     fn set_state(&self, state: WorkState) {
         self.store
             .update_work(ID, |work| {
+                let now = project::now_ms();
                 let order = work.order_key();
                 let was_open = matches!(work.state, WorkState::Conflicts { .. });
+                if let (None, WorkState::Submitting { seq } | WorkState::Submitted { seq, .. }) =
+                    (work.state.order_seq(), &state)
+                {
+                    work.bind_submitting(*seq, now);
+                }
                 work.state = state;
                 work.host_quiet_seq = Some(7);
                 work.key_conflicts(order, was_open);
                 if let Some(seq) = work.state.order_seq() {
-                    work.bind_starting(seq);
+                    work.bind_starting(seq, now);
                 }
                 Ok(())
             })
@@ -219,6 +228,24 @@ fn project_sync_task_hook_stop_holds_only_taking_part_sessions() {
     );
     f.set_state(order(9));
     assert!(f.stop("s-trim", 1).is_some());
+
+    // Tor 2 R32-N-01: `submit` without a running order. From `Conflicts`
+    // the conflicts that submit leaves hold the session; from `Idle` its
+    // running submit does.
+    let conflicts = || WorkState::Conflicts {
+        conflicts: Vec::new(),
+        waiting_for_hub: false,
+    };
+    f.set_state(WorkState::Idle);
+    f.set_state(conflicts());
+    f.action("s-again", "submit");
+    f.set_state(WorkState::Submitting { seq: 20 });
+    f.set_state(conflicts());
+    assert!(f.stop("s-again", 1).unwrap().contains("`project resolve`"));
+    f.set_state(WorkState::Idle);
+    f.action("s-idle", "submit");
+    f.set_state(WorkState::Submitting { seq: 30 });
+    assert!(f.stop("s-idle", 1).unwrap().contains("Abgabe"));
 }
 
 #[test]

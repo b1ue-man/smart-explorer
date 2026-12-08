@@ -48,7 +48,9 @@ Projekt lehnen die se-Werkzeuge ab. 3. Am Ende `submit`. 4. Offene Konflikte mit
 lösen: `keep` ist `this` (Fassung dieses Geräts), `other` (die des anderen Geräts) oder `both`. \
 5. Brauchst du den Nutzer: `wait` mit der Frage (`question`), dann seine Antwort abwarten. \
 6. Sicherheitsstopps (`blocked`) bestätigt nur der Nutzer im Fenster „Sync-Setups“; umgehe sie \
-nie. Eine Sitzung, die an einem laufenden Auftrag schreibt, endet erst nach `submit` oder \
+nie. `start`, `submit` und `resolve` können länger als 60 s dauern; nach einer Zeitüberschreitung \
+des Aufrufs erst `status` lesen, nicht wiederholen. Eine Sitzung, die an einem laufenden Auftrag \
+schreibt, endet erst nach `submit` oder \
 `wait`. Schreiben ohne Auftrag in einen Arbeitsordner wird ausgeführt, trägt aber einen \
 Unterbrechungshinweis: ohne Auftrag nur zum Lösen von Konflikten. Lesen ist immer frei; \
 Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht, auch nicht auf einem anderen Gerät \
@@ -74,12 +76,17 @@ pub(super) fn project(args: &Args<'_>, cancel: &AtomicBool) -> Result<CallToolRe
     run(action, cancel).map(response::ok)
 }
 
-/// The actions that name a folder or file on this device.
+/// The actions that name a folder or file on this device, or may name one
+/// (`hub_folder`, `member_folder` as a local path).
 fn names_local_places(action: &Action) -> bool {
     matches!(
         action,
         Action::Create { .. }
             | Action::Join { .. }
+            | Action::AddMember {
+                member_folder: Some(_),
+                ..
+            }
             | Action::Folders { .. }
             | Action::Resolve { .. }
     )
@@ -91,9 +98,12 @@ fn names_local_places(action: &Action) -> bool {
 /// `folders`) with everything below them, and the file of `resolve`.
 /// Folders inside the project folder are checked on their own because a
 /// link there can lead to a guarded place. `hub_folder` and
-/// `member_folder` lie on other devices and stay with the rule of non-local
-/// targets. A project that is not found fails here with the text the action
-/// would give.
+/// `member_folder` name another device's folder; given as a local absolute
+/// path the engine takes it as such (A-38, A-39), so it is checked too: the
+/// member's folder as a tree the hub's setups write into, the hub's folder
+/// as a tree this device reads (Tor 2 R32-N-04). As a Share locator they
+/// stay with the rule of non-local targets. A project that is not found
+/// fails here with the text the action would give.
 fn guard_places(masks: &MaskSet, store: &ProjectStore, action: &Action) -> Result<(), String> {
     if masks.is_empty() {
         return Ok(());
@@ -107,7 +117,16 @@ fn guard_places(masks: &MaskSet, store: &ProjectStore, action: &Action) -> Resul
             let root = guard_root(masks, folder)?;
             guard_work_folders(masks, &root, work_folders)
         }
-        Action::Join { folder, .. } => guard_root(masks, folder).map(|_| ()),
+        Action::Join {
+            hub_folder, folder, ..
+        } => {
+            guard_root(masks, folder)?;
+            guard_other_device(masks, hub_folder, Reach::LookTree)
+        }
+        Action::AddMember {
+            member_folder: Some(folder),
+            ..
+        } => guard_other_device(masks, folder, Reach::Tree),
         Action::Folders {
             project,
             work_folders,
@@ -129,6 +148,18 @@ fn guard_root(masks: &MaskSet, folder: &str) -> Result<PathBuf, String> {
     let folder = folder.trim();
     guard_path(masks, folder, Path::new(folder), Reach::Tree)?;
     Ok(PathBuf::from(folder))
+}
+
+/// Another device's folder as `join` and `add_member` take it: only a local
+/// absolute path is checked, the way the engine tells it from a Share
+/// locator (`members_place.rs` `spot`: no `://`, absolute).
+fn guard_other_device(masks: &MaskSet, place: &str, reach: Reach) -> Result<(), String> {
+    let place = place.trim();
+    let path = Path::new(place);
+    if place.contains("://") || !path.is_absolute() {
+        return Ok(());
+    }
+    guard_path(masks, place, path, reach)
 }
 
 fn guard_work_folders(masks: &MaskSet, root: &Path, folders: &[String]) -> Result<(), String> {

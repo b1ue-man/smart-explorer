@@ -1,5 +1,5 @@
 //! Tests of the desktop „Jetzt“ for project-managed setups
-//! (`sync_manual_project.rs`, Tor 2 R4-B-01 and R4-N-04).
+//! (`sync_manual_project.rs`, Tor 2 R4-B-01, R4-N-04 and R42-B-03).
 use super::*;
 use crate::project::{
     jobs, Env, Member, ProjectRecord, ProjectShared, ProjectStore, Role, SharedMember,
@@ -271,17 +271,27 @@ fn project_sync_task_desktop_refusals_map_like_ordinary_runs() {
     );
     assert!(!frozen.busy);
     assert!(frozen.errors.is_empty(), "{:?}", frozen.errors);
-    // Every other refusal is the error „Sync nicht gestartet“.
-    for kind in [RunKind::Unreadable, RunKind::Skipped, RunKind::Failed] {
-        let refused = not_run(kind, "nur das Hauptgerät gleicht ab");
-        assert!(!refused.busy, "{kind:?}");
+    // Every other refusal is the error „Sync nicht gestartet“ with the
+    // engine's text, among them a project lock that fails for another reason
+    // than being held: the engine reports only `WouldBlock` as busy, so the
+    // window names the cause instead of the busy hint (Tor 2 R42-B-03).
+    let refusals = [
+        (RunKind::Unreadable, "nur das Hauptgerät gleicht ab"),
+        (RunKind::Skipped, "nur das Hauptgerät gleicht ab"),
+        (RunKind::Failed, "nur das Hauptgerät gleicht ab"),
+        (
+            RunKind::Failed,
+            "Projektsperre: Permission denied (os error 13)",
+        ),
+    ];
+    for (kind, text) in refusals {
+        let refused = not_run(kind, text);
+        assert!(!refused.busy, "{kind:?} {text}");
+        assert!(refused.frozen.is_none(), "{kind:?} {text}");
         assert_eq!(refused.stats.errors, 1);
         assert_eq!(
             refused.errors,
-            vec![(
-                "Sync nicht gestartet".to_string(),
-                "nur das Hauptgerät gleicht ab".to_string()
-            )]
+            vec![("Sync nicht gestartet".to_string(), text.to_string())]
         );
     }
 }

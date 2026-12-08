@@ -81,11 +81,13 @@ pub fn wanted(record: &ProjectRecord, host_settings: &[&str]) -> Result<Vec<Want
     let Some(shared) = &record.shared else {
         return Err("Projekt ohne gemeinsame Festlegung".into());
     };
-    // Each setup decides paths relative to its work folder (R1-B-01).
+    // Each setup decides paths relative to its work folder (R1-B-01), a
+    // folder named `src` compared as the platform compares names (R12-N-02).
+    let fold = super::platform::fold_case();
     let rules = shared
         .work_folders
         .iter()
-        .map(|folder| ProjectRules::compile_in(&shared.rules, host_settings, folder))
+        .map(|folder| ProjectRules::compile_in(&shared.rules, host_settings, folder, fold))
         .collect::<Result<Vec<_>, _>>()?;
     let mut setups = Vec::new();
     for member in &record.members {
@@ -214,6 +216,7 @@ pub fn storage_guards(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::core::rules::SetupRules;
     use crate::project::core::types::{Member, ProjectShared};
 
     #[test]
@@ -287,6 +290,24 @@ mod tests {
         assert_eq!(job.versioning_scheme, crate::bisync::VersioningScheme::Days);
         assert_eq!(job.retain_days, 30);
         assert_ne!(setups[1].job.id, job.id);
+        // Each setup carries the rules of its work folder (R1-B-01, Tor 2
+        // R12-N-06): below `src` the build names are synced, below `docs`
+        // they stay out.
+        let decides = |job: &SyncJob, path: &str| {
+            let lists = SetupRules {
+                ignore: job.ignore.clone(),
+                keep: job.keep.clone(),
+                fixed: job.fixed.clone(),
+            };
+            ProjectRules::from_setup(lists)
+                .unwrap()
+                .excludes(path, true)
+        };
+        assert_eq!(setups[1].folder, "docs");
+        assert!(!decides(job, "bin"));
+        assert!(!decides(job, "tools/target"));
+        assert!(decides(&setups[1].job, "bin"));
+        assert!(decides(job, "web/node_modules"));
         // A member device has no setups.
         let mut member = record.clone();
         member.role = Role::Member;

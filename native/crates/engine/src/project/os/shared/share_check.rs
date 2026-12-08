@@ -39,6 +39,13 @@ const HUB_UNKNOWN: &str = "hat keinen Zugang zu diesem Gerät: im Share-Fenster 
     und seine Rechte mit Schreiben bestätigen";
 const HUB_BLOCKED: &str = "ist gesperrt: im Share-Fenster „Wieder erlauben“ wählen";
 const HUB_RECONFIRM: &str = "wartet auf neue Bestätigung: im Share-Fenster „Bestätigen“ wählen";
+/// A member has no grant on the hub.
+const MEMBER_UNKNOWN: &str = "hat keinen Zugang zu diesem Gerät: im Share-Fenster beim \
+    Kontakt des Mitglieds „Auch meine Freigaben für dieses Gerät öffnen“ einschalten; \
+    Lesen genügt";
+/// What a member without access to the hub's export cannot do.
+const MEMBER_EFFECT: &str = "Bis dahin liest das Mitglied weder die Projektdateien \
+    dieses Geräts noch seine Antworten auf Abgaben und Lösungen.";
 
 /// What `join`, `add_member` and `status` report about the Share exports
 /// of a project folder (C8).
@@ -154,8 +161,9 @@ pub fn check_member_in(profiles: &ShareProfiles, folder: &str, hub_device_id: &s
 }
 
 /// Hub (C8): a Direct export containing `folder` (`ReadOnly` suffices);
-/// every device or room that sees the folder and is not a member
-/// (`member_device_ids`); every device or room that can write into it (no
+/// what each member (`member_device_ids`) lacks to read it, with a warning
+/// each (Tor 2 R1-N-06, A-22); every device or room that sees the folder
+/// and is not a member; every device or room that can write into it (no
 /// writer is expected); each group with a warning.
 pub fn check_hub_in(
     profiles: &ShareProfiles,
@@ -165,11 +173,18 @@ pub fn check_hub_in(
     let place = ProjectFolder::new(folder);
     let roots = &profiles.default_direct_exports.roots;
     let mut check = ShareCheck::default();
-    if place.containing(roots).is_empty() {
+    let containing = place.containing(roots);
+    if containing.is_empty() {
         check.missing.push(format!(
             "Keine Direkt-Freigabe enthält den Projektordner {folder}: Freigabe für den \
              Projektordner anlegen, Lesen genügt (Share-Fenster)."
         ));
+    } else {
+        for member in member_device_ids {
+            check
+                .warnings
+                .extend(member_gaps(profiles, member, &containing));
+        }
     }
     check.other_readers = readers(profiles, &place, member_device_ids);
     if !check.other_readers.is_empty() {
@@ -207,15 +222,7 @@ pub fn export_of(profiles: &ShareProfiles, folder: &str) -> Option<(String, Stri
 /// `writable` that contain the folder: an accepted grant, sight of such an
 /// export and „Darf schreiben“; each text with the next step.
 fn hub_gaps(profiles: &ShareProfiles, hub: &str, writable: &[&SharedRoot]) -> Vec<String> {
-    let grants: Vec<&DirectGrant> = profiles
-        .direct_grants
-        .iter()
-        .filter(|grant| grant.device_id == hub)
-        .collect();
-    let accepted_grant = grants
-        .iter()
-        .find(|grant| grant.state == DirectGrantState::Accepted);
-    let Some(grant) = accepted_grant.or(grants.first()).copied() else {
+    let Some(grant) = grant_of(profiles, hub) else {
         return vec![format!("Das Hauptgerät {hub} {HUB_UNKNOWN}.")];
     };
     let name = device_label(profiles, grant);
@@ -242,6 +249,50 @@ fn hub_gaps(profiles: &ShareProfiles, hub: &str, writable: &[&SharedRoot]) -> Ve
         ));
     }
     gaps
+}
+
+/// What the member `member` lacks on the hub to read through one of the
+/// exports `containing` that contain the project folder: an accepted grant
+/// and sight of such an export; each text with the next step and the
+/// consequence.
+fn member_gaps(profiles: &ShareProfiles, member: &str, containing: &[&SharedRoot]) -> Vec<String> {
+    let Some(grant) = grant_of(profiles, member) else {
+        return vec![format!(
+            "Mitglied {member} {MEMBER_UNKNOWN}. {MEMBER_EFFECT}"
+        )];
+    };
+    let name = device_label(profiles, grant);
+    let mut gaps = Vec::new();
+    let state = match grant.state {
+        DirectGrantState::Accepted => None,
+        DirectGrantState::Ignored => Some(HUB_BLOCKED),
+        DirectGrantState::Reconfirm => Some(HUB_RECONFIRM),
+    };
+    if let Some(state) = state {
+        gaps.push(format!("Mitglied {name} {state}. {MEMBER_EFFECT}"));
+    }
+    if !sees_any(profiles, grant, containing) {
+        gaps.push(format!(
+            "Mitglied {name} sieht die Freigabe {} nicht: sie in seiner Ordnerauswahl im \
+             Share-Fenster auswählen. {MEMBER_EFFECT}",
+            labels(containing)
+        ));
+    }
+    gaps
+}
+
+/// The grant of the Direct device `device`: an accepted one first, else the
+/// first stored one.
+fn grant_of<'a>(profiles: &'a ShareProfiles, device: &str) -> Option<&'a DirectGrant> {
+    let grants = || {
+        profiles
+            .direct_grants
+            .iter()
+            .filter(move |grant| grant.device_id == device)
+    };
+    grants()
+        .find(|grant| grant.state == DirectGrantState::Accepted)
+        .or_else(|| grants().next())
 }
 
 /// Devices and rooms besides `hub` (the one expected writer on a member;

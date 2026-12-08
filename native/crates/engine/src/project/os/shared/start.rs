@@ -216,7 +216,7 @@ fn start_hub(
         // IDs; the marks below follow them (Tor 2 R2-B-01).
         freeze::follow_lock_ids(&mut work, seq);
         // The sessions that called `project start` take part (R3-B-01).
-        work.bind_starting(seq);
+        work.bind_starting(seq, now_ms());
         env.store.set_work_file_locked(&record.id, &work)?;
         let running_goal = work.state.goal().unwrap_or(goal).to_owned();
         let info = freeze::info(record, &label, &running_goal, now_ms());
@@ -333,7 +333,7 @@ fn start_member(
         // The sessions that called `project start` take part (R3-B-01).
         if let Some(seq) = work.state.order_seq() {
             let before = work.sessions.clone();
-            work.bind_starting(seq);
+            work.bind_starting(seq, now_ms());
             if work.sessions != before {
                 env.store.set_work_file_locked(&record.id, &work)?;
             }
@@ -353,7 +353,7 @@ fn start_member(
                 since_ms: now,
             };
             work.host_quiet_seq = None;
-            work.bind_starting(seq);
+            work.bind_starting(seq, now);
             Ok(())
         });
     if !withdrawn.is_empty() {
@@ -402,6 +402,9 @@ fn withdraw_resolves(work: &mut WorkFile, now: i64) -> Vec<String> {
     withdrawn
 }
 
+#[cfg(test)]
+#[path = "session_marks_tests.rs"]
+mod session_marks_tests;
 #[cfg(test)]
 #[path = "start_tests.rs"]
 mod tests;

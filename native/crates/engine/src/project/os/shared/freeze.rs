@@ -182,14 +182,25 @@ fn probe(lock_id: &str, wait: Duration, cancel: &AtomicBool) -> Result<(), Strin
 /// under the new ID; the ID it leaves is kept as `previous_lock_id`, whose
 /// mark `hub` goes once the pair is confirmed under the new one
 /// ([`finish_move`]). An earlier ID still kept stays kept (its mark stays
-/// until then); a move back to it keeps the ID just left instead.
+/// until then); a move back to it keeps the ID just left instead. An ID
+/// left while an earlier one is kept was never confirmed (the pair stayed
+/// pending since it left the kept one): its mark `hub` goes at once, so no
+/// mark under an intermediate ID outlasts the order (Tor 2 R22-N-01). The
+/// callers set the mark under `id` before (tick, confirmation) or right
+/// after under the same store lock (joining `start`).
 fn move_pair(pair: &mut PairFreeze, id: &str) {
     let old = std::mem::replace(&mut pair.lock_id, id.to_owned());
     if pair.previous_lock_id.as_deref() == Some(id) {
         pair.previous_lock_id = None;
     }
     if !old.is_empty() {
-        pair.previous_lock_id.get_or_insert(old);
+        match pair.previous_lock_id.as_deref() {
+            None => pair.previous_lock_id = Some(old),
+            Some(kept) if kept != old && old != id => {
+                let _ = freeze_marks::clear(&old, HUB_REASON);
+            }
+            Some(_) => {}
+        }
     }
     pair.state = FreezeState::Pending {
         cause: ID_CHANGED.into(),
@@ -334,6 +345,23 @@ pub fn await_holders(
         outcome.insert(pair.job_id.clone(), result);
     }
     outcome
+}
+
+/// Whether [`relocate_locked`] would change `work` with the freshly
+/// resolved `fresh`: a lock ID differs from the stored one or, while
+/// `Active`, from the ID a pair's mark sits under. The tick resolves the
+/// IDs in every pass and writes the work file only then (Tor 2 R22-B-01).
+pub fn relocation_due(work: &WorkFile, fresh: &BTreeMap<String, String>) -> bool {
+    let stored = fresh
+        .iter()
+        .any(|(job_id, id)| work.lock_ids.get(job_id) != Some(id));
+    let moved = matches!(work.state, WorkState::Active { .. })
+        && work.pairs.iter().any(|pair| {
+            fresh
+                .get(&pair.job_id)
+                .is_some_and(|id| *id != pair.lock_id)
+        });
+    stored || moved
 }
 
 /// The tick on the hub, under the store lock (C4 „Kennung der Marke“):

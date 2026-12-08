@@ -71,6 +71,9 @@ fn project_sync_task_tools_list_offers_project_with_the_guide() {
             "Arbeitsordner",
             "Unterbrechungshinweis",
             "`project://",
+            // A client that gives up after 60 s (A-24, Tor 2 R3-N-02).
+            "länger als 60 s",
+            "erst `status` lesen, nicht wiederholen",
         ] {
             assert!(text.contains(needle), "{needle} missing in: {text}");
         }
@@ -259,6 +262,38 @@ fn project_sync_task_mask_lock_checks_the_folders_and_files_project_names() {
     };
     let refused = guard_places(&masks, &store, &missing).unwrap_err();
     assert!(refused.contains("Kein Projekt `fehlt`"), "{refused}");
+    // Another device's folder given as a local path (A-38, A-39; Tor 2
+    // R32-N-04): `member_folder` as a tree the hub's setups write into,
+    // `hub_folder` as a tree this device reads. Share locators and a
+    // missing `member_folder` are not local.
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let add = |member_folder: Option<String>| Action::AddMember {
+        project: "demo".into(),
+        contact: "c1".into(),
+        member_folder,
+    };
+    for refused in [&inside, &above] {
+        let action = add(Some(format!(" {} ", refused.display())));
+        assert!(guard_places(&masks, &store, &action).is_err(), "{action:?}");
+    }
+    for allowed in [
+        Some(text(&own)),
+        Some("share://direct/c1/Demo/x".into()),
+        None,
+    ] {
+        guard_places(&masks, &store, &add(allowed)).unwrap();
+    }
+    let read_guarded = crate::masks::read_guarded_paths()
+        .into_iter()
+        .find(|place| place.is_absolute())
+        .expect("se's own data is guarded for reading");
+    let join_from = |hub_folder: String| Action::Join {
+        hub: "Laptop".into(),
+        hub_folder,
+        folder: text(&own),
+    };
+    assert!(guard_places(&masks, &store, &join_from(text(&read_guarded))).is_err());
+    guard_places(&masks, &store, &join_from(text(&dir.path().join("hub")))).unwrap();
     // Actions without a local place are not checked.
     let status = Action::Status {
         project: "demo".into(),

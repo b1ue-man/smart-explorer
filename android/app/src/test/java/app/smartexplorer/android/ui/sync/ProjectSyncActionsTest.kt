@@ -13,8 +13,9 @@ import org.junit.Test
 
 /**
  * Page „Projekte“ (plan C7 „Android“): the buttons per role and work state follow the desktop's
- * `projects_state::allowed` and the engine (R4-N-06), plus a hub in `submitting` that resumes its
- * submit (R4-B-02); the rule lines (R4-N-01) and the message after `start` (R4-N-02).
+ * `projects_state::allowed` and the engine (R4-N-06), plus a hub in `submitting` that resumes only
+ * an interrupted submit (R4-B-02, R42-B-02); the rule lines (R4-N-01) and the message after `start`
+ * (R4-N-02).
  */
 class ProjectSyncActionsTest {
     private val conflict = ProjectConflict(folder = "src", path = "a.txt", deviceId = "dev-b", deviceLabel = "B", detail = "beide geändert")
@@ -35,34 +36,36 @@ class ProjectSyncActionsTest {
 
     @Test
     fun project_sync_task_actions_per_role_and_state() {
-        // Start and resolve without an order, submit while it runs; settings and new members only on
-        // the hub and not while `active`/`submitting` freeze the work folders (`WorkState::is_frozen`).
-        val hub = mapOf(
+        // Case for case as the desktop (`project_sync_task_desktop_order_actions_follow_work_state`,
+        // `project_sync_task_desktop_settings_only_on_hub_outside_orders`): start and resolve without an
+        // order, submit while it runs; in `submitting` submit only resumes an interrupted submit (R4-B-02)
+        // and is not offered while another process still submits (R42-B-02); settings and new members
+        // only on the hub and not while `active`/`submitting` freeze the work folders
+        // (`WorkState::is_frozen`).
+        fun hub(interrupted: Boolean) = mapOf(
             ProjectApi.PHASE_IDLE to actions(start = true, resolve = true, edit = true, add = true, remove = true),
             ProjectApi.PHASE_ACTIVE to actions(submit = true, remove = true),
-            // R4-B-02: the engine's submit resumes an interrupted one.
-            ProjectApi.PHASE_SUBMITTING to actions(submit = true, remove = true),
+            ProjectApi.PHASE_SUBMITTING to actions(submit = interrupted, remove = true),
             ProjectApi.PHASE_SUBMITTED to actions(edit = true, add = true, remove = true),
             ProjectApi.PHASE_CONFLICTS to actions(start = true, resolve = true, edit = true, add = true, remove = true),
         )
+        // A member is never `submitting`, and only a hub's status view reports an interrupted submit:
+        // were it shown, it may not submit again.
         val member = mapOf(
             ProjectApi.PHASE_IDLE to actions(start = true, resolve = true),
             ProjectApi.PHASE_ACTIVE to actions(submit = true),
-            // A member is never `submitting`; were it shown, it may not submit again.
             ProjectApi.PHASE_SUBMITTING to actions(),
             ProjectApi.PHASE_SUBMITTED to actions(),
             ProjectApi.PHASE_CONFLICTS to actions(start = true, resolve = true),
         )
-        for ((role, expected) in listOf(ProjectApi.ROLE_HUB to hub, "member" to member)) {
-            for (phase in phases) {
-                assertEquals("$role/$phase", expected.getValue(phase), actionsOf(status(role, phase), busy = false))
+        for (interrupted in listOf(false, true)) {
+            for ((role, expected) in listOf(ProjectApi.ROLE_HUB to hub(interrupted), "member" to member)) {
+                for (phase in phases) {
+                    val got = actionsOf(status(role, phase, interrupted = interrupted), busy = false)
+                    assertEquals("$role/$phase interrupted=$interrupted", expected.getValue(phase), got)
+                }
             }
         }
-        // The button text changes with an interrupted submit, the rule does not.
-        assertEquals(
-            hub.getValue(ProjectApi.PHASE_SUBMITTING),
-            actionsOf(status(ProjectApi.ROLE_HUB, ProjectApi.PHASE_SUBMITTING, interrupted = true), busy = false),
-        )
     }
 
     @Test

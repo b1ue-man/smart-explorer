@@ -99,6 +99,16 @@ fn project_sync_task_status_and_start_follow_the_own_service() {
     let old = now_ms() / 1000 - tick - 60;
     std::fs::write(gate, format!(r#"{{"version":"0.0.0","at":{old}}}"#)).unwrap();
     assert_eq!(start().unwrap_err(), STALE_GATE);
+    assert_eq!(
+        pair.member.store.work_file(&id).unwrap().state,
+        WorkState::Idle
+    );
+    let status = status_in(&pair.member, "Demo").unwrap();
+    assert!(
+        status.warnings.iter().any(|warning| warning == STALE_GATE),
+        "{:?}",
+        status.warnings
+    );
     // The note of this version, fresh: `start` runs and no longer names a
     // missing service.
     crate::project::os::host_gate::announce().unwrap();
@@ -109,6 +119,61 @@ fn project_sync_task_status_and_start_follow_the_own_service() {
         "{:?}",
         report.notes
     );
+    cleanup(&pair);
+}
+
+#[test]
+fn project_sync_task_status_warns_about_a_member_location_past_its_share_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = pair(dir.path());
+    let location = pair.member_root.to_string_lossy().into_owned();
+    let past_host = |warnings: &[String]| -> Vec<String> {
+        warnings
+            .iter()
+            .filter(|warning| warning.contains("am Share-Host des Mitglieds vorbei"))
+            .cloned()
+            .collect()
+    };
+    // Tor 2 R2-B-02 (A-39): the hub reaches the fixture's member at a local
+    // path; `status` on the hub names the member, its location and the limit.
+    let hub = status_in(&pair.hub, "Demo").unwrap();
+    let warned = past_host(&hub.warnings);
+    assert_eq!(warned.len(), 1, "{:?}", hub.warnings);
+    assert!(
+        warned[0].starts_with("Mitglied „Laptop“ (dev-x): Ort ")
+            && warned[0].contains(&location)
+            && warned[0].contains("nur neue Läufe"),
+        "{}",
+        warned[0]
+    );
+    // A member runs no setups into another device's folder: no warning.
+    let member = status_in(&pair.member, "Demo").unwrap();
+    assert!(
+        past_host(&member.warnings).is_empty(),
+        "{:?}",
+        member.warnings
+    );
+    // UNC and network-drive paths count as well; a Direct Share location
+    // does not.
+    let mut record = pair.hub_record.clone();
+    record.members = [
+        ("dev-u", r"\\server\freigabe\demo"),
+        ("dev-z", r"Z:\demo"),
+        ("dev-s", "share://direct/c-s/proj/demo"),
+    ]
+    .iter()
+    .map(
+        |(device_id, location)| crate::project::core::types::Member {
+            device_id: (*device_id).into(),
+            label: String::new(),
+            location: (*location).into(),
+        },
+    )
+    .collect();
+    let warned = super::super::connection::local_locations(&record);
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(warned[0].starts_with(r"Mitglied dev-u: Ort \\server\freigabe\demo "));
+    assert!(warned[1].starts_with(r"Mitglied dev-z: Ort Z:\demo "));
     cleanup(&pair);
 }
 

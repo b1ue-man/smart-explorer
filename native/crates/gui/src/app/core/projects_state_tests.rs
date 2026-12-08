@@ -79,6 +79,17 @@ fn status(id: &str, cache_minutes: u32) -> ProjectStatus {
     }
 }
 
+/// The shown status of a device with `role` in `state`; `interrupted` as the
+/// hub's status view reports a `Submitting` that no process runs any more.
+fn with_state(role: Role, state: WorkState, interrupted: bool) -> ProjectStatus {
+    ProjectStatus {
+        role,
+        state,
+        submit_interrupted: interrupted,
+        ..status("p1", 10)
+    }
+}
+
 /// The answer of query `query`: the projects `ids` and maybe a status.
 fn answer(query: u64, ids: &[&str], status: Option<ProjectStatus>) -> PollResult {
     PollResult {
@@ -98,23 +109,30 @@ fn failed(query: u64, ids: &[&str], id: &str, error: &str) -> PollResult {
 }
 
 /// Start and resolve at `Idle` and `Conflicts` (A-29, Tor 2 W-9), submit at
-/// `Active` and at `Submitting`, which only a hub reaches and where submit
-/// resumes an interrupted submit (Tor 2 R4-B-02); the same gate for hub and
-/// member (C4 „Arbeitszustände“).
+/// `Active`; in `Submitting`, which only a hub reaches, submit only resumes
+/// a submit whose process ended (`submit_interrupted`, Tor 2 R4-B-02) and
+/// waits while another process still submits (Tor 2 R42-B-02); otherwise
+/// the same gate for hub and member (C4 „Arbeitszustände“).
 #[test]
 fn project_sync_task_desktop_order_actions_follow_work_state() {
     for role in [Role::Hub, Role::Member] {
-        for (name, state) in states() {
-            let expected = match name {
-                "idle" => [Ok(()), Err(NO_ORDER), Ok(())],
-                "active" => [Err(ORDER_RUNS), Ok(()), Err(SUBMIT_FIRST)],
-                "submitting" => [Err(SUBMIT_RUNS), Ok(()), Err(SUBMIT_FIRST)],
-                "submitted" => [Err(SUBMIT_RUNS); 3],
-                "conflicts" => [Ok(()), Err(NO_ORDER), Ok(())],
-                other => panic!("Zustand {other} fehlt in der Erwartung"),
-            };
-            let got = ORDER.map(|action| allowed(role, &state, action));
-            assert_eq!(got, expected, "{role:?} {name}");
+        for interrupted in [false, true] {
+            for (name, state) in states() {
+                // Only a hub's status view reports an interrupted submit.
+                let resumes = role == Role::Hub && interrupted;
+                let expected = match name {
+                    "idle" => [Ok(()), Err(NO_ORDER), Ok(())],
+                    "active" => [Err(ORDER_RUNS), Ok(()), Err(SUBMIT_FIRST)],
+                    "submitting" if resumes => [Err(SUBMIT_RUNS), Ok(()), Err(SUBMIT_FIRST)],
+                    "submitting" => [Err(SUBMIT_RUNS), Err(SUBMIT_RUNS), Err(SUBMIT_FIRST)],
+                    "submitted" => [Err(SUBMIT_RUNS); 3],
+                    "conflicts" => [Ok(()), Err(NO_ORDER), Ok(())],
+                    other => panic!("Zustand {other} fehlt in der Erwartung"),
+                };
+                let view = with_state(role, state, interrupted);
+                let got = ORDER.map(|action| allowed(&view, action));
+                assert_eq!(got, expected, "{role:?} {name} unterbrochen {interrupted}");
+            }
         }
     }
 }
@@ -132,22 +150,24 @@ fn project_sync_task_desktop_settings_only_on_hub_outside_orders() {
     for (name, state) in states() {
         let frozen = matches!(name, "active" | "submitting");
         let on_hub = if frozen { Err(DURING_ORDER) } else { Ok(()) };
+        let hub_view = with_state(Role::Hub, state.clone(), false);
+        let member_view = with_state(Role::Member, state, false);
         for action in settings {
-            let member = allowed(Role::Member, &state, action);
+            let member = allowed(&member_view, action);
             assert_eq!(member, Err(HUB_ONLY), "{action:?} {name}");
-            let hub = allowed(Role::Hub, &state, action);
+            let hub = allowed(&hub_view, action);
             assert_eq!(hub, on_hub, "{action:?} {name}");
         }
         for action in [ProjectAction::CacheMinutes, ProjectAction::RemoveMember] {
-            let member = allowed(Role::Member, &state, action);
+            let member = allowed(&member_view, action);
             assert_eq!(member, Err(HUB_ONLY), "{action:?} {name}");
-            let hub = allowed(Role::Hub, &state, action);
+            let hub = allowed(&hub_view, action);
             assert_eq!(hub, Ok(()), "{action:?} {name}");
         }
-        for role in [Role::Hub, Role::Member] {
+        for view in [&hub_view, &member_view] {
             for action in [ProjectAction::Open, ProjectAction::Leave] {
-                let got = allowed(role, &state, action);
-                assert_eq!(got, Ok(()), "{role:?} {action:?} {name}");
+                let got = allowed(view, action);
+                assert_eq!(got, Ok(()), "{:?} {action:?} {name}", view.role);
             }
         }
     }
@@ -180,7 +200,7 @@ fn project_sync_task_desktop_action_locks_until_fresh_status() {
     assert_eq!(ui.lock_reason("p1"), Some(BUSY));
     assert_eq!(ui.lock_reason("p2"), None);
     let shown = status("p1", 10);
-    let gates = Gates::new(shown.role, &shown.state, ui.lock_reason("p1"));
+    let gates = Gates::new(&shown, ui.lock_reason("p1"));
     assert_eq!(gates.check(ProjectAction::CacheMinutes), Err(BUSY));
     assert_eq!(gates.check(ProjectAction::Leave), Err(BUSY));
     assert_eq!(gates.check(ProjectAction::Open), Ok(()));
@@ -233,13 +253,14 @@ fn project_sync_task_desktop_poll_keeps_selection_and_timing() {
     assert_eq!(ui.selected, None);
 }
 
-/// The window's part of the exit gate (Tor 2 R4-B-07): running start,
-/// submit and resolve count and receive the cancel of „Abbrechen und
-/// schließen“; a settings write takes no cancel flag and does not count.
+/// The window's part of the exit gate (Tor 2 R4-B-07, R42-N-04): every
+/// running action counts; start, submit and resolve receive the cancel of
+/// „Abbrechen und schließen“, a settings write takes no cancel flag and is
+/// waited for.
 #[test]
-fn project_sync_task_desktop_exit_gate_counts_cancellable_actions() {
+fn project_sync_task_desktop_exit_gate_waits_for_every_project_action() {
     let mut ui = ProjectsUi::default();
-    assert_eq!(ui.cancellable_runs(), 0);
+    assert_eq!(ui.open_runs(), 0);
     let jobs = [
         ProjectJob::Start {
             goal: "Ziel".into(),
@@ -266,7 +287,7 @@ fn project_sync_task_desktop_exit_gate_counts_cancellable_actions() {
             rx,
         });
     }
-    assert_eq!(ui.cancellable_runs(), 3);
+    assert_eq!(ui.open_runs(), 4);
     ui.cancel_runs();
     let cancelled: Vec<Option<bool>> = flags
         .iter()

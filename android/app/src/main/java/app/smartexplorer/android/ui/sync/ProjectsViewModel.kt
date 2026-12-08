@@ -32,7 +32,10 @@ import kotlinx.coroutines.launch
  * What the open project allows now (plan C4/C5, engine `policy::check_start`/`check_resolve`,
  * `members::refuse_during_order`, desktop `projects_state::allowed`): settings and members only on
  * the hub, work folders, rules and new members not while an order freezes the work folders. A hub
- * in `submitting` may submit again: the engine's submit resumes the interrupted one (R4-B-02).
+ * in `submitting` may submit again only when no process submits any more
+ * ([ProjectStatus.submitInterrupted]): the engine's submit resumes the interrupted one (R4-B-02);
+ * while another process still submits, a second submit would wait for it and run every pair again,
+ * so none is offered (R42-B-02).
  */
 internal data class ProjectActions(
     val start: Boolean,
@@ -47,8 +50,9 @@ internal fun actionsOf(status: ProjectStatus, busy: Boolean): ProjectActions {
     val phase = status.state.phase
     val frozen = phase == ProjectApi.PHASE_ACTIVE || phase == ProjectApi.PHASE_SUBMITTING
     val idleOrConflicts = phase == ProjectApi.PHASE_IDLE || phase == ProjectApi.PHASE_CONFLICTS
-    // Only a hub is ever `submitting`; a member goes from `active` to `submitted`.
-    val resumable = phase == ProjectApi.PHASE_SUBMITTING && status.isHub
+    // Only a hub is ever `submitting`; a member goes from `active` to `submitted`. Only the hub's
+    // status view says whether a process still submits (R42-B-02).
+    val resumable = phase == ProjectApi.PHASE_SUBMITTING && status.isHub && status.submitInterrupted
     return ProjectActions(
         start = !busy && idleOrConflicts,
         submit = !busy && (phase == ProjectApi.PHASE_ACTIVE || resumable),

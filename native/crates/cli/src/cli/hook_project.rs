@@ -21,6 +21,8 @@
 //! on any hook failure (`onFailure: "block"`) and the part runs for every
 //! tool call of every session. Without a registered project it reads only
 //! `<AD>/projects/`. The store lock is awaited at most 5 s.
+#[path = "hook_project_places.rs"]
+mod places;
 #[path = "hook_project_stop.rs"]
 mod stop;
 #[cfg(test)]
@@ -28,22 +30,15 @@ mod stop;
 mod tests;
 
 use super::hook_policy::{self, HookHost, SE_PROJECT_TOOL};
-use crate::project::{self, Change, ProjectRecord, ProjectStore, WorkFile, WorkState};
+use crate::project::{self, Change, ProjectStore, WorkFile, WorkState};
+use places::{host_places, in_work_folder, se_places, se_targets};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Longest wait for the store lock (C4: 5 s); after it no decision.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// `project` actions that make a session take part (C6 (a)).
 const PROJECT_ACTIONS: [&str; 4] = ["start", "submit", "resolve", "wait"];
-/// Header lines of an `apply_patch` patch that name a file it changes.
-const PATCH_HEADERS: [&str; 4] = [
-    "*** Add File:",
-    "*** Update File:",
-    "*** Delete File:",
-    "*** Move to:",
-];
 
 /// `PreToolUse`: the refusal of a host write tool, or `None`.
 pub(super) fn pre_tool_use(host: HookHost, input: &Value) -> Option<String> {
@@ -224,6 +219,7 @@ fn note_action(
     let how = match action {
         "wait" => Mark::Wait,
         "start" => Mark::Start,
+        "submit" => Mark::Submit,
         _ => Mark::Action,
     };
     mark(store, &record.id, session, host, how)
@@ -285,6 +281,9 @@ enum Mark {
     Action,
     /// `project start`: an action whose order the start binds.
     Start,
+    /// `project submit`: an action; without a running order the submit
+    /// binds it to the order it takes (Tor 2 R32-N-01).
+    Submit,
     /// `project wait`: also the next stop is free once.
     Wait,
 }
@@ -302,14 +301,17 @@ fn mark(
             return;
         }
         // The mark belongs to the order the state concerns; a start before
-        // an order runs is bound by the start (Tor 2 R3-B-01).
+        // an order runs is bound by the start (Tor 2 R3-B-01). A submit in
+        // `Idle` is bound by the submit, in `Conflicts` it keeps the
+        // conflicts' key, which the submit binds as well (R32-N-01).
         let order = match how {
             Mark::Start => work.state.order_seq().unwrap_or(project::STARTING_ORDER),
+            Mark::Submit => work.order_key().unwrap_or(project::STARTING_ORDER),
             _ => work.order_key().unwrap_or(0),
         };
         let entry = work.session_mut(session, host_name(host), project::now_ms());
         entry.order = order;
-        if matches!(how, Mark::Action | Mark::Start | Mark::Wait) {
+        if matches!(how, Mark::Action | Mark::Start | Mark::Submit | Mark::Wait) {
             entry.stop_blocks = 0;
         }
         if how == Mark::Wait {
@@ -357,138 +359,4 @@ fn unique(mut ids: Vec<String>) -> Vec<String> {
     ids.sort();
     ids.dedup();
     ids
-}
-
-/// Whether `relative` lies in a work folder of `record` (Windows compares
-/// names without letter case, as the project's platform adapter does).
-fn in_work_folder(record: &ProjectRecord, relative: &str) -> bool {
-    project::path_facts(
-        relative,
-        record.work_folders(),
-        Change::Entry,
-        cfg!(windows),
-    )
-    .work_folder
-    .is_some()
-}
-
-/// The projects and project paths of the files a host write tool changes;
-/// relative paths are taken from the input's `cwd` (else this process's).
-fn host_places(store: &ProjectStore, input: &Value, tool: &str) -> Vec<(ProjectRecord, String)> {
-    let tool_input = &input["tool_input"];
-    let field = |key: &str| text(tool_input, key).map(str::to_owned);
-    let targets: Vec<String> = match tool {
-        "Write" | "Edit" | "MultiEdit" => field("file_path").into_iter().collect(),
-        "NotebookEdit" => field("notebook_path").into_iter().collect(),
-        "apply_patch" => patch_paths(tool_input),
-        _ => Vec::new(),
-    };
-    let cwd = input["cwd"]
-        .as_str()
-        .filter(|cwd| !cwd.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
-    let mut places = Vec::new();
-    for target in targets {
-        let path = Path::new(&target);
-        let path = if path.is_absolute() {
-            path.to_path_buf()
-        } else if let Some(cwd) = &cwd {
-            cwd.join(path)
-        } else {
-            continue;
-        };
-        places.extend(store.containing_all(&path));
-    }
-    places
-}
-
-/// The targets an se write tool names: `target` (`write`, `edit`, `mkdir`,
-/// `remove`, `replace`), `destination` (`copy`), `source` and `destination`
-/// (`move`), the patch's files below `target` (`apply_patch`).
-fn se_targets(name: &str, tool_input: &Value) -> Vec<String> {
-    let field = |key: &str| text(tool_input, key).map(str::to_owned);
-    match name {
-        "copy" => field("destination").into_iter().collect(),
-        "move" => [field("source"), field("destination")]
-            .into_iter()
-            .flatten()
-            .collect(),
-        "apply_patch" => {
-            let base = text(tool_input, "target");
-            patch_paths(tool_input)
-                .into_iter()
-                .map(|path| match base {
-                    Some(base) if !own_spelling(&path) => {
-                        format!("{}/{path}", base.trim_end_matches(['/', '\\']))
-                    }
-                    _ => path,
-                })
-                .collect()
-        }
-        _ => field("target").into_iter().collect(),
-    }
-}
-
-/// The project places of an se target: a `project://` locator of a
-/// registered project, or an absolute local path; nothing else.
-fn se_places(store: &ProjectStore, target: &str) -> Vec<(ProjectRecord, String)> {
-    if project::is_project_locator(target) {
-        let Ok(locator) = project::parse_locator(target) else {
-            return Vec::new();
-        };
-        let (Ok(record), Some(relative)) = (
-            store.find(&locator.project),
-            project::normalize(&locator.path),
-        ) else {
-            return Vec::new();
-        };
-        return vec![(record, relative)];
-    }
-    let path = Path::new(target);
-    if path.is_absolute() {
-        store.containing_all(path)
-    } else {
-        Vec::new()
-    }
-}
-
-/// A patch path with its own target spelling (absolute, a drive, a saved
-/// connection, a Share peer or a URL such as `project://…`), as the se
-/// `apply_patch` reads it.
-fn own_spelling(path: &str) -> bool {
-    path.starts_with('/') || path.starts_with('\\') || path.contains(':')
-}
-
-fn text<'v>(value: &'v Value, key: &str) -> Option<&'v str> {
-    value[key].as_str().filter(|text| !text.trim().is_empty())
-}
-
-/// The files an `apply_patch` patch names (`command`, `input` or `patch`, a
-/// text or a list of texts).
-fn patch_paths(tool_input: &Value) -> Vec<String> {
-    let patch = match ["command", "input", "patch"]
-        .iter()
-        .find_map(|field| tool_input.get(*field))
-    {
-        Some(Value::String(patch)) => patch.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return Vec::new(),
-    };
-    patch
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            PATCH_HEADERS
-                .iter()
-                .find_map(|header| line.strip_prefix(header))
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned)
-        })
-        .collect()
 }

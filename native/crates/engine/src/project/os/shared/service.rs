@@ -224,6 +224,7 @@ fn status_with(env: &Env, project: &str, resume: bool) -> Result<ProjectStatus, 
         env.own_id(),
         &env.contacts,
     ));
+    warnings.extend(super::connection::local_locations(&record));
     let shares = checked.unwrap_or_else(|error| ShareCheck {
         missing: vec![format!("Freigaben nicht prüfbar: {error}")],
         ..ShareCheck::default()

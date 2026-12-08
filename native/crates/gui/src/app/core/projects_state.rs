@@ -44,18 +44,18 @@ pub(in crate::app) enum ProjectAction {
     Open,
 }
 
-/// Whether `action` may run on a device with `role` in `state`. Start and
+/// Whether `action` may run on the device of the shown `status`. Start and
 /// resolve without an order, also with open conflicts (A-29, Tor 2 W-9);
-/// submit while the order runs and in `Submitting`, which only a hub reaches
-/// and where the engine's submit resumes an interrupted one (Tor 2 R4-B-02);
-/// the project's settings and new members only on the hub and not while an
-/// order holds the work folders (the engine refuses those too:
-/// `members::refuse_during_order`).
+/// submit while the order runs, and in `Submitting`, which only a hub
+/// reaches, only when no process submits any more: the engine's submit then
+/// resumes the interrupted one (Tor 2 R4-B-02, R42-B-02); the project's
+/// settings and new members only on the hub and not while an order holds the
+/// work folders (the engine refuses those too: `members::refuse_during_order`).
 pub(in crate::app) fn allowed(
-    role: Role,
-    state: &WorkState,
+    status: &ProjectStatus,
     action: ProjectAction,
 ) -> Result<(), &'static str> {
+    let (role, state) = (status.role, &status.state);
     let hub_only = || match role {
         Role::Hub => Ok(()),
         Role::Member => Err(HUB_ONLY),
@@ -69,12 +69,18 @@ pub(in crate::app) fn allowed(
             WorkState::Active { .. } => Err(ORDER_RUNS),
             WorkState::Submitting { .. } | WorkState::Submitted { .. } => Err(SUBMIT_RUNS),
         },
-        // Only a hub is `Submitting`. Submitting again resumes a submit
-        // whose process ended („Abgabe fortsetzen“; the window's status
-        // query does not) or waits for the process that still submits.
+        // Only a hub is `Submitting`, and only its status view says whether
+        // a process still submits (`submit_interrupted`). Submitting again
+        // resumes a submit whose process ended („Abgabe fortsetzen“; the
+        // window's status query does not); while another process still
+        // submits, a second submit would wait for it and then run every
+        // pair again (Tor 2 R42-B-02), so it waits for the result instead.
         ProjectAction::Submit => match state {
-            WorkState::Active { .. } | WorkState::Submitting { .. } => Ok(()),
-            WorkState::Submitted { .. } => Err(SUBMIT_RUNS),
+            WorkState::Active { .. } => Ok(()),
+            WorkState::Submitting { .. } if role == Role::Hub && status.submit_interrupted => {
+                Ok(())
+            }
+            WorkState::Submitting { .. } | WorkState::Submitted { .. } => Err(SUBMIT_RUNS),
             WorkState::Idle | WorkState::Conflicts { .. } => Err(NO_ORDER),
         },
         // As `check_resolve`: conflicts of background runs stay open in
@@ -100,22 +106,13 @@ pub(in crate::app) fn allowed(
 /// of a status older than the last action (every action but `Open`).
 #[derive(Clone, Copy)]
 pub(in crate::app) struct Gates<'a> {
-    role: Role,
-    state: &'a WorkState,
+    status: &'a ProjectStatus,
     locked: Option<&'static str>,
 }
 
 impl<'a> Gates<'a> {
-    pub(in crate::app) fn new(
-        role: Role,
-        state: &'a WorkState,
-        locked: Option<&'static str>,
-    ) -> Self {
-        Self {
-            role,
-            state,
-            locked,
-        }
+    pub(in crate::app) fn new(status: &'a ProjectStatus, locked: Option<&'static str>) -> Self {
+        Self { status, locked }
     }
 
     pub(in crate::app) fn check(&self, action: ProjectAction) -> Result<(), &'static str> {
@@ -124,7 +121,7 @@ impl<'a> Gates<'a> {
                 return Err(reason);
             }
         }
-        allowed(self.role, self.state, action)
+        allowed(self.status, action)
     }
 }
 
@@ -419,15 +416,16 @@ impl ProjectsUi {
         (text, error)
     }
 
-    /// Running start, submit and resolve ([`ProjectJob::cancellable`]),
-    /// including one whose result waits to be taken over: the exit gate
-    /// keeps the window open for them like for `sync_workers` (Tor 2
-    /// R4-B-07).
-    pub(in crate::app) fn cancellable_runs(&self) -> usize {
-        self.running
-            .iter()
-            .filter(|run| run.cancel.is_some())
-            .count()
+    /// Every running project action, including one whose result waits to
+    /// be taken over: the exit gate keeps the window open for them like for
+    /// `sync_workers` (Tor 2 R4-B-07, R42-N-04). Start, submit and resolve
+    /// ([`ProjectJob::cancellable`]) receive its cancel; the other eight
+    /// (work folders, rules, read cache, add and remove a member, leave,
+    /// create, join) take no cancel flag and are waited for, so closing
+    /// never ends one between its steps (a stored project without its
+    /// setups).
+    pub(in crate::app) fn open_runs(&self) -> usize {
+        self.running.len()
     }
 
     /// Asks every running start, submit and resolve to stop (the exit

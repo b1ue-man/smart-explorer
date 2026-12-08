@@ -619,7 +619,7 @@ impl<'a> GlobBuilder<'a> {
 - Mutagen: Die Doku-Seiten tragen keine Version; Aussagen zu Standards stammen aus dem Quelltext 0.18.1.
 - VFS for Git: Release-Nummer und Wartungsstatus über die README-Empfehlung für Scalar hinaus.
 
-## 7. Nachtrag Tor 2: Hook-Verträge, die der Code voraussetzt (abgerufen 2026-12-08 über Context7)
+## 8. Nachtrag Tor 2: Hook-Verträge, die der Code voraussetzt (abgerufen 2026-12-08 über Context7)
 
 Anlass: Tor-2-Befund R3-N-03 (`docs/plaene/2026-12-08-project-sync/vier-augen-umsetzung-review-r3.md`) nannte
 fünf Annahmen des Codes ohne Beleg in diesem Dokument.

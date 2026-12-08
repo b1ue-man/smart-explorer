@@ -251,6 +251,15 @@ fn project_sync_task_resolve_refuses_changed_loser_large_both_and_running_order(
         "{}",
         report.text
     );
+    // Tor 2 R2-N-06: the refusal tells how to go on (A-17).
+    assert!(
+        report.text.contains("der Konflikt ist aufgefrischt")
+            && report
+                .text
+                .contains("Datei neu lesen, dann erneut `project resolve`"),
+        "{}",
+        report.text
+    );
     assert!(report.text.contains("Laptop"), "{}", report.text);
     assert_eq!(read(&fx.hub, "d.txt"), hub_text("d.txt"));
     assert_eq!(

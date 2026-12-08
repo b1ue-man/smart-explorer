@@ -6,7 +6,8 @@ use super::*;
 use crate::bisync::freeze_marks::FreezeInfo;
 use crate::project::os::members::tests::{connected, Sweep};
 use crate::project::os::store::new_project_id;
-use crate::syncjobs::SyncJob;
+use crate::project::os::test_pair;
+use crate::syncjobs::{JobResult, SyncJob};
 
 fn info(project_id: &str, name: &str) -> FreezeInfo {
     FreezeInfo {
@@ -100,4 +101,126 @@ fn project_sync_task_cleanup_removes_orphaned_setup_and_mark() {
     assert_eq!(jobs::stored(&record.id).unwrap().len(), 1);
     let named = orphans_in(&hub.env, &scope).unwrap();
     assert!(named.is_empty(), "{named:?}");
+}
+
+/// Tor 2 R22-N-02: a job state whose setup is gone (a run that ended after
+/// the tick removed its member) is named by `status` and removed by
+/// `cleanup`, so a member added again starts without it; the state of a
+/// stored setup stays, and so does one of a project outside the scope.
+#[test]
+fn project_sync_task_cleanup_removes_job_states_without_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = test_pair::pair(dir.path());
+    let id = pair.hub_record.id.clone();
+    let failed = |job: &str| {
+        crate::syncjobs::update_job_state(job, |state| {
+            state.last_result = Some(JobResult {
+                when: 1,
+                errors: 1,
+                note: "Fehler".into(),
+                ..JobResult::default()
+            });
+        })
+        .unwrap();
+    };
+    let kept = jobs::stored(&id).unwrap()[0].id.clone();
+    let left = jobs::managed_id(&id, "src", "dev-left");
+    let other = jobs::managed_id(&new_project_id().unwrap(), "src", "dev-x");
+    for job in [&kept, &left, &other] {
+        failed(job.as_str());
+    }
+    let scope = |project: &str| project == id;
+
+    let named = orphans_in(&pair.hub, &scope).unwrap();
+    assert!(
+        named
+            .iter()
+            .any(|text| text.starts_with("Job-Zustand ohne Setup")
+                && text.contains(&left)
+                && text.contains("Projekt Demo")),
+        "{named:?}"
+    );
+    assert!(
+        !named
+            .iter()
+            .any(|text| text.contains(&kept) || text.contains(&other)),
+        "{named:?}"
+    );
+    assert!(crate::syncjobs::load_results().contains_key(&left));
+
+    let report = cleanup_in(&pair.hub, &scope).unwrap();
+    assert!(
+        report.notes.iter().any(|note| note.contains(&left)),
+        "{report:?}"
+    );
+    let states = crate::syncjobs::load_results();
+    assert!(!states.contains_key(&left));
+    assert!(
+        states.contains_key(&kept),
+        "the stored setup keeps its state"
+    );
+    assert!(states.contains_key(&other), "outside the scope");
+    let fresh = crate::syncjobs::load_job_state(&left).unwrap();
+    assert!(fresh.last_result.is_none());
+    let named = orphans_in(&pair.hub, &scope).unwrap();
+    assert!(named.is_empty(), "{named:?}");
+    crate::syncjobs::remove_job_state(&other).unwrap();
+    test_pair::cleanup(&pair);
+}
+
+/// Tor 2 R12-N-03 (A-44): `status` names an unreadable project entry first,
+/// with its unprotected work folders, and its setups as setups of that
+/// entry; `cleanup` keeps the note and removes them as before.
+#[test]
+fn project_sync_task_status_names_an_unreadable_project_entry_unprotected() {
+    let dir = tempfile::tempdir().unwrap();
+    let pair = test_pair::pair(dir.path());
+    let broken = new_project_id().unwrap();
+    let entry_file = pair.hub.store.dir().join(format!("{broken}.conf"));
+    std::fs::write(entry_file, b"{").unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let mut job = SyncJob::new(
+        "Kaputt".to_string(),
+        a.to_string_lossy().into_owned(),
+        b.to_string_lossy().into_owned(),
+    );
+    job.id = jobs::managed_id(&broken, ".", "dev-x");
+    job.project = Some(broken.clone());
+    crate::syncjobs::save_managed(&job).unwrap();
+    let scope = |project: &str| project == pair.hub_record.id || project == broken;
+    let entry = format!("Projekteintrag {broken}.conf unlesbar");
+
+    let named = orphans_in(&pair.hub, &scope).unwrap();
+    assert!(
+        named[0].starts_with(&entry) && named[0].contains("Arbeitsordner sind ungeschützt"),
+        "{named:?}"
+    );
+    let setup_of_entry =
+        |text: &String| text.contains(&job.id) && text.contains("Projekteintrag unlesbar");
+    assert!(
+        named
+            .iter()
+            .any(|text| text.starts_with("Verwaistes Setup") && setup_of_entry(text)),
+        "{named:?}"
+    );
+    // The status of the readable project names it (the scope of `status`).
+    let named = orphans(&pair.hub, &pair.hub_record.id).unwrap();
+    assert!(
+        named.iter().any(|text| text.starts_with(&entry)),
+        "{named:?}"
+    );
+
+    let report = cleanup_in(&pair.hub, &scope).unwrap();
+    assert!(
+        report.notes.iter().any(|note| note.starts_with(&entry)),
+        "{report:?}"
+    );
+    assert!(
+        report.removed_setups.iter().any(setup_of_entry),
+        "{report:?}"
+    );
+    assert!(jobs::stored(&broken).unwrap().is_empty());
+    test_pair::cleanup(&pair);
 }

@@ -7,7 +7,8 @@
 //! A file that lies only on another device is fetched for the read that
 //! needs it and kept in `<AD>/project-cache/<project-id>/` for a fixed time
 //! from the fetch (the project's `cache_minutes`). A later read in that time
-//! reuses it while the device still reports the same size and time. The
+//! reuses it while the device still reports the same size and time (never
+//! for a link: its own size and time do not follow its target). The
 //! entry is removed when its time is up: by the read that finds it expired,
 //! by a sweeper that runs every minute in every process that read through a
 //! project, and by the first project access of a process (leftovers of a
@@ -95,7 +96,8 @@ impl ReadCache {
     /// so an open data file is never replaced (B-17); the old one goes when
     /// no reader holds it any more (now or at a later sweep). A fetch that
     /// brings another byte count than `remote.size` keeps nothing and is an
-    /// error (R1-B-04).
+    /// error (R1-B-04), except for a link: `stat` names the link's own size,
+    /// the read brings its target's content (R12-B-01).
     pub fn read(
         &self,
         device_id: &str,
@@ -108,7 +110,8 @@ impl ReadCache {
         let now = now_ms();
         let previous = read_meta(&meta);
         if let Some(entry) = &previous {
-            if entry.expires_ms > now
+            if !remote.is_symlink
+                && entry.expires_ms > now
                 && entry.size == remote.size
                 && entry.mtime_ms == remote.mtime_ms
             {
@@ -128,7 +131,7 @@ impl ReadCache {
             let mut source = fetch()?;
             let mut file = crate::support_dirs::create_private_file(&stage)?;
             let copied = io::copy(&mut source, &mut file)?;
-            if copied != remote.size {
+            if copied != remote.size && !remote.is_symlink {
                 return Err(length_error(path, copied, remote.size));
             }
             file.flush()?;
@@ -137,7 +140,7 @@ impl ReadCache {
             let entry = EntryMeta {
                 device_id: device_id.to_string(),
                 path: path.to_string(),
-                size: remote.size,
+                size: copied,
                 mtime_ms: remote.mtime_ms,
                 fetched_ms: now,
                 expires_ms: now + self.ttl_ms,
@@ -476,5 +479,21 @@ mod tests {
             b"hello"
         );
         assert_eq!(fetches.get(), 1);
+        // R12-B-01: a link is listed with its own size (19 = its target's
+        // path); its content is read whole and fetched again every time.
+        let link = VfsMeta {
+            size: 19,
+            is_symlink: true,
+            ..remote.clone()
+        };
+        let target = || {
+            fetches.set(fetches.get() + 1);
+            Ok(Box::new(io::Cursor::new(vec![7u8; 2000])) as ReadStream)
+        };
+        for _ in 0..2 {
+            let read = cache.read("dev", "src/l", &link, target).unwrap();
+            assert_eq!(read_all(read).unwrap(), vec![7u8; 2000]);
+        }
+        assert_eq!(fetches.get(), 3);
     }
 }

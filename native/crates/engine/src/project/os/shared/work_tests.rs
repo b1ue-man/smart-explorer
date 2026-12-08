@@ -227,3 +227,65 @@ fn project_sync_task_hub_pair_confirms_only_under_its_current_lock_id() {
     assert!(crate::bisync::frozen_pair(&error).is_some());
     freeze::clear_reason([old_id, new_id], hub).unwrap();
 }
+
+#[test]
+fn project_sync_task_hub_mark_under_an_intermediate_lock_id_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, record) = project(dir.path(), Role::Hub);
+    let ids: Vec<String> = (0..3)
+        .map(|_| crate::project::os::store::new_project_id().unwrap()[..16].to_owned())
+        .collect();
+    let (a, b, c) = (ids[0].as_str(), ids[1].as_str(), ids[2].as_str());
+    let hub = super::super::jobs::HUB_REASON;
+    let marked = |id: &str| freeze::has_mark(id, hub).unwrap();
+    // A confirmed pair under A; the current ID is B now.
+    let pair = PairFreeze {
+        job_id: "prj-test".into(),
+        lock_id: a.into(),
+        device_id: "dev-x".into(),
+        folder: "src".into(),
+        state: FreezeState::Confirmed,
+        seq: 40,
+        previous_lock_id: None,
+    };
+    set_state(&store, &record.id, |work| {
+        work.state = active(40);
+        work.host_quiet_seq = Some(40);
+        work.lock_ids.insert("prj-test".into(), b.into());
+        work.pairs = vec![pair];
+    });
+    let info = freeze::info(&record, "PC", "Parser", 40);
+    crate::bisync::freeze_marks::set(a, hub, &info).unwrap();
+    // A run holds the lock under B: the pair moves to B and stays pending.
+    let run = crate::bisync::PairLock::try_acquire_ignoring_freeze(b).unwrap();
+    confirm(&store, &record.id).unwrap();
+    let work = store.work_file(&record.id).unwrap();
+    assert_eq!(work.pairs[0].lock_id, b);
+    assert_eq!(work.pairs[0].previous_lock_id.as_deref(), Some(a));
+    assert!(marked(a) && marked(b));
+    // Tor 2 R22-N-01: the tick's step takes the next ID C while the pair is
+    // still pending under B. The pair was never confirmed under B, so its
+    // mark there goes at once; A stays until the confirmation under C.
+    let fresh = std::collections::BTreeMap::from([("prj-test".to_owned(), c.to_owned())]);
+    store
+        .update_work(&record.id, |work| {
+            freeze::relocate_locked(work, &fresh, Some(&info))
+        })
+        .unwrap();
+    let work = store.work_file(&record.id).unwrap();
+    assert_eq!(work.pairs[0].lock_id, c);
+    assert_eq!(work.pairs[0].previous_lock_id.as_deref(), Some(a));
+    assert!(marked(c) && marked(a));
+    assert!(!marked(b), "the mark under the intermediate ID stayed");
+    drop(run);
+    // Confirmed under C: the mark under A goes, only C's stays.
+    assert!(confirm(&store, &record.id).unwrap().is_empty());
+    let work = store.work_file(&record.id).unwrap();
+    assert_eq!(work.pairs[0].state, FreezeState::Confirmed);
+    assert!(work.pairs[0].previous_lock_id.is_none());
+    assert!(marked(c) && !marked(a) && !marked(b));
+    // `submit` clears the project's marks: none is left under any of them.
+    freeze::clear_hub_marks(&work).unwrap();
+    assert!(!marked(a) && !marked(b) && !marked(c));
+    freeze::clear_reason([a, b, c], hub).unwrap();
+}

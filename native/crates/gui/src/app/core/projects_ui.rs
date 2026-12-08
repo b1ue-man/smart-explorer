@@ -252,7 +252,7 @@ impl App {
         };
         let input = DetailInput {
             status,
-            gates: Gates::new(status.role, &status.state, locked),
+            gates: Gates::new(status, locked),
             contacts: &projects.contacts,
             running: projects.running.iter().find(|run| run.project == id),
             stale,

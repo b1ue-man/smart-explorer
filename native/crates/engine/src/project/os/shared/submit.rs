@@ -177,8 +177,8 @@ enum Stop {
 }
 
 /// Under the project lock: checks that the state still is the order read
-/// before the lock wait (`expected`), saves `Submitting` and removes the
-/// hub's marks.
+/// before the lock wait (`expected`), saves `Submitting` (a submit without
+/// a running order with its sessions bound) and removes the hub's marks.
 fn begin_hub(env: &Env, record: &ProjectRecord, expected: Option<i64>) -> Result<(), String> {
     let _store = env.store.lock()?;
     let mut work = env.store.work_file(&record.id)?;
@@ -197,7 +197,13 @@ fn begin_hub(env: &Env, record: &ProjectRecord, expected: Option<i64>) -> Result
         (WorkState::Submitting { .. }, _) => {
             return Err(format!("{STILL_SUBMITTING} Ein anderer Vorgang gibt gerade ab."))
         }
-        (WorkState::Idle | WorkState::Conflicts { .. }, None) => work.next_seq(now_ms()),
+        (WorkState::Idle | WorkState::Conflicts { .. }, None) => {
+            let seq = work.next_seq(now_ms());
+            // The sessions that called `submit` without a running order and
+            // those the open conflicts hold take part in it (Tor 2 R32-N-01).
+            work.bind_submitting(seq, now_ms());
+            seq
+        }
         (WorkState::Idle | WorkState::Conflicts { .. }, Some(_)) => {
             return Err(
                 "Der Auftrag wurde während des Wartens auf die Projektsperre von einem anderen Vorgang abgegeben – Ergebnis in `project status`"
@@ -313,10 +319,15 @@ fn submit_member(
             if matches!(work.state, WorkState::Submitted { .. }) {
                 return Err("Abgabe läuft noch – Ergebnis abwarten (`project status`).".to_string());
             }
-            let seq = work
-                .state
-                .order_seq()
-                .unwrap_or_else(|| work.next_seq(now_ms()));
+            let seq = match work.state.order_seq() {
+                Some(seq) => seq,
+                None => {
+                    let seq = work.next_seq(now_ms());
+                    // As on the hub (Tor 2 R32-N-01).
+                    work.bind_submitting(seq, now_ms());
+                    seq
+                }
+            };
             work.requests.push(Request {
                 id: id.clone(),
                 kind: RequestKind::Submit,

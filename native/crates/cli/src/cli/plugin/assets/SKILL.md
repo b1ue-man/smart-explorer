@@ -34,6 +34,8 @@ Ein Projekt von Project Sync ist ein Ordner auf mehreren Geräten. `project://<P
 5. Brauchst du den Nutzer, `wait` mit der Frage (`question`) und dann seine Antwort abwarten.
 6. Einen Sicherheitsstopp (`blocked`) bestätigt nur der Nutzer im Fenster „Sync-Setups“; umgehe ihn nie.
 
+`start`, `submit` und `resolve` können länger als 60 s dauern. Bricht dein Host einen solchen Aufruf wegen Zeitüberschreitung ab, kann er trotzdem gewirkt haben oder noch laufen: dann erst `status` lesen, nicht wiederholen.
+
 Eine Sitzung, die an einem laufenden Auftrag schreibt, endet erst nach `submit` oder `wait`. Schreiben ohne Auftrag in einen Arbeitsordner wird ausgeführt, die Antwort trägt aber einen Unterbrechungshinweis (Feld `project_hint`): ohne Auftrag nur zum Lösen von Konflikten schreiben. Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht.
 
 Läuft auf einem Gerät ein Auftrag, sind seine Arbeitsordner nur gegen Schreiben anderer Geräte über Share eingefroren. Nicht eingefroren sind `exec` und `shell` auf diesem Gerät (sie ändern seine Arbeitsordner auch während seines Auftrags), Bildschirmfernsteuerung und Zugänge außerhalb von Smart Explorer (SMB-Freigabe, SSH/SFTP- oder WebDAV-Server, Cloud-Sync-Programme, Netzlaufwerk als Projektordner). Ändere über diese Wege nichts in den Arbeitsordnern eines Geräts, dessen Auftrag läuft.

@@ -62,10 +62,5 @@ fn project_sync_task_member_conflicts_keep_the_submitted_order() {
     let key = work.conflict_order.expect("a key of its own");
     assert!(key > 5, "{key}");
     assert!(!work.sessions.iter().any(|mark| work.holds(mark)));
-    // An order binds the sessions that called `project start` only.
-    work.sessions
-        .push(mark("s-start", crate::project::STARTING_ORDER));
-    work.bind_starting(9);
-    assert_eq!(work.sessions[2].order, 9);
-    assert_eq!(work.sessions[0].order, 5);
+    // Which sessions `start` and `submit` bind: `session_marks_tests.rs`.
 }
