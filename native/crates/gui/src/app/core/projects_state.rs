@@ -183,8 +183,10 @@ impl ProjectJob {
 /// What the window asks of the app after drawing.
 pub(in crate::app) enum UiAsk {
     Run(ProjectJob),
-    /// An Explorer tab on this device's project folder.
-    Open(String),
+    /// A new Explorer tab on the merged view `project://<ID>/` (plan C2, C7).
+    OpenView,
+    /// A new Explorer tab on this device's project folder.
+    OpenFolder(String),
     /// The window „Sync-Setups“, where the user confirms safety stops.
     SyncSetups,
 }
@@ -301,6 +303,8 @@ pub(in crate::app) struct ProjectsUi {
     /// Queries before this number started before the last action ended.
     pub(in crate::app) fresh_from: u64,
     pub(in crate::app) running: Vec<Running>,
+    /// The merged view being opened on its worker thread („Projekt öffnen“).
+    pub(in crate::app) view: Option<Receiver<crate::connect::ConnectResult>>,
     /// Last result or failure of an action: (text, is error).
     pub(in crate::app) notice: Option<(String, bool)>,
     pub(in crate::app) drafts: Drafts,

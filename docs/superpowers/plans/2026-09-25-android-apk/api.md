@@ -72,7 +72,10 @@ Share-Poller.
 `location`: undurchsichtige Zeichenkette = Desktop-Endpunkt (`EndpointSpec`): lokaler Pfad
 (`/storage/emulated/0/DCIM`), `sftp://user@host:22/pfad`, `ftp://…`, `ftps://…`, `webdav://…`,
 `gdrive:///pfad`, `share://…`; zusätzlich App-intern `zip://<lokaler zip-pfad>!/<innen>`,
-`trash://` (Papierkorb). Kotlin baut nie selbst Orte zusammen, außer über Felder aus Antworten.
+`trash://` (Papierkorb) und `project://<Projekt>/[@<Gerät>/]<pfad>` (zusammengeführte Sicht
+eines Project-Sync-Projekts über alle Geräte; `fs.list` meldet `"backend": "project"`; die
+Seite „Projekte“ öffnet `project://<ID>/` aus der Projektkennung ihrer Antwort). Kotlin baut nie
+selbst Orte zusammen, außer über Felder aus Antworten.
 Backend, Verbindung und Präfix sind Teil der Identität: gleiche relative Pfade auf verschiedenen
 Konten sind unterschiedliche Orte. Remote-Scanner, Picker und Duplikat-Papierkorb erhalten den
 vollständigen Locator einschließlich Share-Direct-/Raumidentität; kein lokaler Ersatzpfad.

@@ -63,6 +63,7 @@ impl App {
     }
 
     fn take_project_results(&mut self, now: Instant) {
+        self.take_project_view();
         let polled = self.projects.poll.as_ref().map(|rx| rx.try_recv());
         match polled {
             Some(Ok(result)) => self.projects.apply_poll(result, now),
@@ -106,14 +107,8 @@ impl App {
     fn project_ask(&mut self, ctx: &egui::Context, project: String, name: &str, ask: UiAsk) {
         match ask {
             UiAsk::Run(job) => self.start_project_job(ctx, project, name, job),
-            UiAsk::Open(folder) => {
-                // Like „Neuer Tab“: a fresh local tab on this device's folder.
-                self.tabs.push(TabState::default());
-                let index = self.tabs.len() - 1;
-                self.switch_tab(index);
-                let folder = folder.replace('/', std::path::MAIN_SEPARATOR_STR);
-                self.start_scan_navigated(PathBuf::from(folder), false);
-            }
+            UiAsk::OpenView => self.open_project_view(ctx, project, name),
+            UiAsk::OpenFolder(folder) => self.open_project_folder(&folder),
             UiAsk::SyncSetups => self.show_sync_jobs = true,
         }
     }
@@ -336,7 +331,7 @@ fn list_line(summary: &ProjectSummary) -> String {
 }
 
 /// Runs `work` on its own thread; its answer wakes the UI.
-fn spawn_worker<T: Send + 'static>(
+pub(in crate::app) fn spawn_worker<T: Send + 'static>(
     ctx: &egui::Context,
     name: &str,
     work: impl FnOnce() -> T + Send + 'static,

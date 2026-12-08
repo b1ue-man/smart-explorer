@@ -4,6 +4,8 @@
 //! A vault (`vault://`) is pooled per site without the browsing cache, so no
 //! cleartext listing outlives a lock, and is reopened once its session is
 //! locked (the next unlock brings a new session).
+//! A project view (`project://`) is pooled per project as written, behind
+//! the browsing cache like the desktop tab; `project.*` changes drop it.
 use super::error::ApiError;
 use super::location::{Loc, LocKind};
 use super::runtime::lock;
@@ -44,6 +46,8 @@ enum Plan {
     Zip(String, String),
     /// Site as written, cleartext path.
     Vault(String, String),
+    /// Project as written (name or ID), view path.
+    Project(String, String),
 }
 
 impl BackendPool {
@@ -167,6 +171,14 @@ impl BackendPool {
                     Plan::Vault(id, loc.path.clone()),
                 )
             }
+            LocKind::Project => {
+                let project = loc
+                    .prefix
+                    .split_once("://")
+                    .map(|(_, project)| project.to_string())
+                    .ok_or_else(|| ApiError::invalid("Ungültiger Projektort"))?;
+                (loc.prefix.clone(), Plan::Project(project, loc.path.clone()))
+            }
         }))
     }
 }
@@ -178,7 +190,8 @@ impl Plan {
             | Plan::GDrive(path)
             | Plan::Share(_, path)
             | Plan::Zip(_, path)
-            | Plan::Vault(_, path) => path,
+            | Plan::Vault(_, path)
+            | Plan::Project(_, path) => path,
         }
     }
 }
@@ -215,6 +228,12 @@ fn open(plan: Plan) -> Result<Opened, ApiError> {
                 None => crate::daemon::open_share_backend_for(target, origin),
             }
             .map_err(ApiError::connection)?;
+            (backend, path)
+        }
+        Plan::Project(project, path) => {
+            // The view opens the other devices' folders itself on the first
+            // request (engine `project::open_view`); its root is `/`.
+            let (backend, _) = crate::project::open_view(&project).map_err(ApiError::not_found)?;
             (backend, path)
         }
         Plan::Zip(archive, path) => {

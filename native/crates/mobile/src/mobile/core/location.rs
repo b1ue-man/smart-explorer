@@ -1,7 +1,8 @@
 //! Location strings (api.md §2): desktop endpoints plus the app-internal
 //! `zip://<archive>!/<inner>` and `trash://`. A location is `prefix + path`,
 //! where `path` is the backend path and `prefix` names the connection;
-//! for `vault://<SITE>/<path>` the prefix names the vault site.
+//! for `vault://<SITE>/<path>` the prefix names the vault site, for
+//! `project://<PROJECT>/<path>` the project as written.
 use super::error::ApiError;
 use crate::share::PeerOpenTarget;
 
@@ -22,6 +23,8 @@ pub(crate) enum LocKind {
     Trash,
     /// The cleartext view of an unlocked vault (`vault://<SITE>/…`).
     Vault,
+    /// The merged view of a project (`project://<PROJECT>/[@<DEVICE>/]…`).
+    Project,
 }
 
 impl LocKind {
@@ -39,6 +42,7 @@ impl LocKind {
             LocKind::Zip => "zip",
             LocKind::Trash => "trash",
             LocKind::Vault => "vault",
+            LocKind::Project => "project",
         }
     }
 }
@@ -102,6 +106,17 @@ impl Loc {
                         .trim_end_matches('/')
                         .to_string(),
                     &locator.path,
+                )
+            }
+            // The merged view of a project (plan 2026-12-08-project-sync C2):
+            // the prefix names the project as written, the path keeps the
+            // `@<DEVICE>` segment like the desktop resolver's view path.
+            crate::project::PROJECT_SCHEME => {
+                let locator = crate::project::parse_locator(location).map_err(project_error)?;
+                Self::with(
+                    LocKind::Project,
+                    format!("{}://{}", crate::project::PROJECT_SCHEME, locator.project),
+                    &crate::project::view_path(&locator),
                 )
             }
             scheme @ ("sftp" | "ftp" | "ftps" | "webdav" | "smb") => {
@@ -202,6 +217,11 @@ impl Loc {
             _ => crate::connect::location_key(Some(&self.prefix), &self.path),
         }
     }
+}
+
+/// A `project://` locator the engine refuses.
+fn project_error(error: String) -> ApiError {
+    ApiError::invalid(format!("Ungültiger Projektort: {error}"))
 }
 
 /// `true` for `zip://` and `trash://` locations, which never enter desktop
@@ -342,5 +362,36 @@ mod vault_loc_tests {
             assert_eq!(Loc::parse(location).unwrap().kind, kind, "{location}");
         }
         assert!(Loc::parse("http://example.org/x").is_err());
+    }
+}
+
+#[cfg(test)]
+mod project_loc_tests {
+    use super::{Loc, LocKind};
+
+    /// „Projekt öffnen“ on Android (plan C2, C7): `project://` is a place of
+    /// the Files tab; its path keeps the `@<DEVICE>` segment of the view.
+    #[test]
+    fn project_sync_task_android_loc_project_kind() {
+        let loc = Loc::parse("project://p-1234/src/main.rs").unwrap();
+        assert_eq!(loc.kind, LocKind::Project);
+        assert_eq!(loc.kind.as_str(), "project");
+        assert_eq!(loc.prefix, "project://p-1234");
+        assert_eq!(loc.path, "/src/main.rs");
+        assert_eq!(loc.location(), "project://p-1234/src/main.rs");
+        assert_eq!(loc.parent(), Some("project://p-1234/src".to_string()));
+        assert_eq!(loc.child("a"), "project://p-1234/src/main.rs/a");
+        assert_eq!(loc.favorite_key(), "project://p-1234/src/main.rs");
+        assert!(!loc.is_local());
+        assert!(!loc.is_app_internal());
+        let root = Loc::parse("PROJECT://p-1234").unwrap();
+        assert_eq!((root.kind, root.path.as_str()), (LocKind::Project, "/"));
+        assert_eq!(root.location(), "project://p-1234/");
+        assert_eq!(root.parent(), None);
+        let device = Loc::parse("project://Demo/@Laptop/src").unwrap();
+        assert_eq!(device.prefix, "project://Demo");
+        assert_eq!(device.path, "/@Laptop/src");
+        assert!(Loc::parse("project:///src").is_err());
+        assert!(Loc::parse("project://p-1234/../x").is_err());
     }
 }

@@ -22,8 +22,10 @@ pub(in crate::app) use text::{contact_combo, line_edit, role_text, state_name_te
 type Ask = Option<UiAsk>;
 type Ready = Result<(), &'static str>;
 
-const OPEN_HINT: &str = "Neuer Tab im Projektordner dieses Geräts; die Sicht aller Geräte \
-(`project://`) bieten CLI und MCP.";
+const OPEN_HINT: &str = "Neuer Tab mit der zusammengeführten Sicht aller Geräte \
+(`project://<ID>/`): liest alle Geräte, schreibt nur in den Projektordner dieses Geräts.";
+const FOLDER_HINT: &str = "Neuer Tab im Projektordner dieses Geräts – die lokale Dateiansicht mit \
+Vorschau, Umbenennen und Papierkorb.";
 const IDLE: &str = "Kein Auftrag – die Arbeitsordner gleichen laufend ab.";
 const SUBMITTING: &str = "Abgabe läuft – Schreiben in die Arbeitsordner wartet auf ihr Ende.";
 const SUBMITTED: &str = "Abgabe angefragt – das Hauptgerät antwortet.";
@@ -94,10 +96,16 @@ fn header(ui: &mut egui::Ui, input: &DetailInput, ask: &mut Ask) {
     if status.role == Role::Member {
         note(ui, format!("Hauptgerät: {}", status.hub));
     }
-    let open = gated(ui, &input.gates, Act::Open, "Projekt öffnen", Ok(()));
-    if open.on_hover_text(OPEN_HINT).clicked() {
-        *ask = Some(UiAsk::Open(status.folder.clone()));
-    }
+    ui.horizontal_wrapped(|ui| {
+        let view = gated(ui, &input.gates, Act::Open, "Projekt öffnen", Ok(()));
+        if view.on_hover_text(OPEN_HINT).clicked() {
+            *ask = Some(UiAsk::OpenView);
+        }
+        let folder = gated(ui, &input.gates, Act::Open, "Ordner öffnen", Ok(()));
+        if folder.on_hover_text(FOLDER_HINT).clicked() {
+            *ask = Some(UiAsk::OpenFolder(status.folder.clone()));
+        }
+    });
     if let Some(run) = input.running {
         ui.horizontal_wrapped(|ui| {
             ui.spinner();

@@ -23,6 +23,8 @@ import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.CoreEvent
 import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.core.TaskInfo
+import app.smartexplorer.android.ui.AppNav
+import app.smartexplorer.android.ui.NavRequest
 import app.smartexplorer.android.ui.common.Snackbars
 import kotlinx.coroutines.launch
 
@@ -53,6 +55,9 @@ internal fun actionsOf(status: ProjectStatus, busy: Boolean): ProjectActions {
         removeMember = !busy && status.isHub,
     )
 }
+
+/** The merged view of the project [id] over every device (plan C2): `project://<ID>/`. */
+internal fun projectViewLocation(id: String): String = "project://$id/"
 
 /**
  * State of the page „Projekte“ of the Sync tab (plan C7 „Android“, M10): the project list, the
@@ -158,6 +163,18 @@ internal class ProjectsViewModel : ViewModel() {
         openId = null
         status = null
         statusError = null
+    }
+
+    /** „Projekt öffnen“ (plan C2, C7): the merged view in the Files tab; it writes only into this device's folder. */
+    fun openView() {
+        val id = openId ?: return
+        AppNav.send(NavRequest.OpenLocation(projectViewLocation(id)))
+    }
+
+    /** „Ordner öffnen“: this device's project folder in the Files tab, the plain local view. */
+    fun openFolder() {
+        val folder = status?.folder ?: projects.firstOrNull { it.id == openId }?.folder
+        folder?.takeIf { it.isNotBlank() }?.let { AppNav.send(NavRequest.OpenLocation(it)) }
     }
 
     fun refreshStatus() {

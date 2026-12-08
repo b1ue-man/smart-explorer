@@ -195,6 +195,7 @@ private fun ProjectDetailPage(vm: ProjectsViewModel) {
                 vm.statusError?.let { error ->
                     item(key = "error") { ErrorCard(error, title = "Status nicht geladen", actionLabel = "Erneut laden", onAction = vm::refreshStatus) }
                 }
+                item(key = "open") { OpenCard(onView = vm::openView, onFolder = vm::openFolder) }
                 if (status != null) {
                     val actions = actionsOf(status, vm.busy != null)
                     item(key = "order") {
@@ -309,6 +310,21 @@ private fun ProjectDetailDialogs(vm: ProjectsViewModel, status: ProjectStatus?, 
             valid = { true },
         )
         else -> Unit
+    }
+}
+
+/** „Projekt öffnen“ (plan C2, C7): the merged view in the Files tab; „Ordner öffnen“ keeps the local view. */
+@Composable
+private fun OpenCard(onView: () -> Unit, onFolder: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onView) { Text("Projekt öffnen") }
+                OutlinedButton(onClick = onFolder) { Text("Ordner öffnen") }
+            }
+            Hint("„Projekt öffnen“ zeigt die Dateien aller Geräte zusammengeführt im Dateien-Tab und schreibt nur in den Ordner dieses Geräts.")
+            Hint("„Ordner öffnen“ zeigt nur den Ordner dieses Geräts.")
+        }
     }
 }
 

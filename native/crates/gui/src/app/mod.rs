@@ -258,6 +258,8 @@ mod prefs_tabs;
 mod prelude;
 #[path = "core/preview_core.rs"]
 mod preview_core;
+#[path = "core/projects_open.rs"]
+mod projects_open;
 #[path = "core/projects_state.rs"]
 mod projects_state;
 #[path = "core/projects_ui.rs"]

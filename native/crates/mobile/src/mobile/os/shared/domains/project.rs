@@ -252,7 +252,10 @@ where
 }
 
 /// `{"type":"projects"}`: the page reloads its list and an open status.
+/// Pooled project views (`project://`) close: devices, rules and cache time
+/// are those of the record they opened with; the next access reopens them.
 fn notify(rt: &Runtime) {
+    rt.drop_backends(&|key| crate::project::is_project_locator(key));
     rt.emit(json!({ "type": "projects" }));
 }
 
