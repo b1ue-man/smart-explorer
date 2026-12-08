@@ -175,11 +175,14 @@ struct RulesArgs {
     project: String,
     #[arg(
         value_name = "REGEL",
-        required = true,
+        required_unless_present = "clear",
         num_args = 1..,
         help = "Sync-Regeln in gitignore-Form; sie ersetzen die bisherigen"
     )]
     rules: Vec<String>,
+    /// Empties the rules on purpose, as MCP `rules: []` does (Tor 2 R3-N-08).
+    #[arg(long, conflicts_with = "rules", help = "Alle eigenen Regeln entfernen")]
+    clear: bool,
 }
 
 #[derive(Args)]
@@ -381,6 +384,7 @@ fn run_in(
             })?;
         }
         ProjectCommand::Rules(args) => {
+            // `--clear` leaves `rules` empty (clap refuses both together).
             let record = members::set_rules(&context.env()?, &args.project, args.rules)?;
             output::emit(out, json, &record, |record| {
                 output::record_lines("Regeln gesetzt", record)

@@ -2,8 +2,8 @@
 //! Draws only the cached status; every engine call goes back to the window as a [`UiAsk`].
 use super::prelude::*;
 use super::projects_state::{
-    folder_lines, parse_minutes, rule_lines, Drafts, Gates, ProjectAction as Act, ProjectJob,
-    Running, UiAsk,
+    allowed, folder_lines, parse_minutes, rule_lines, Drafts, Gates, ProjectAction as Act,
+    ProjectJob, Running, UiAsk,
 };
 use crate::app::theme;
 use crate::project::{
@@ -133,7 +133,9 @@ fn order(ui: &mut egui::Ui, input: &DetailInput, drafts: &mut Drafts, ask: &mut 
     if let Some(answer) = &status.hub_answer {
         shown(ui, answer_text(answer, "Auftrag beim Hauptgerät"));
     }
-    if status.state == WorkState::Idle {
+    // The fields wherever starting is offered, also with open conflicts (A-29,
+    // Tor 2 W-9); a running action only locks the button.
+    if allowed(status.role, &status.state, Act::Start).is_ok() {
         line_edit(ui, &mut drafts.goal, "Ziel des Auftrags (Pflicht)");
         line_edit(ui, &mut drafts.reason, "Grund des Auftrags (Pflicht)");
     }

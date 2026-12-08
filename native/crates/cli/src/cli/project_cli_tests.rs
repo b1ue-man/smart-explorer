@@ -147,6 +147,10 @@ fn project_sync_task_cli_parses_documented_arguments() {
         ProjectCommand::Cache(args) => assert_eq!(args.minutes, 45),
         _ => panic!("cache"),
     }
+    match parse(&["rules", "Demo", "--clear"]).unwrap().command {
+        ProjectCommand::Rules(args) => assert!(args.clear && args.rules.is_empty()),
+        _ => panic!("rules --clear"),
+    }
     let accepted: [&[&str]; 9] = [
         &["list"],
         &["cleanup"],
@@ -161,7 +165,7 @@ fn project_sync_task_cli_parses_documented_arguments() {
     for good in accepted {
         assert!(parse(good).is_ok(), "{good:?} must parse");
     }
-    let refused: [&[&str]; 9] = [
+    let refused: [&[&str]; 10] = [
         &["wait", "Demo"],
         &["create", "Demo"],
         &["resolve", "Demo", "a"],
@@ -169,6 +173,7 @@ fn project_sync_task_cli_parses_documented_arguments() {
         &["start", "Demo", "--goal", "Parser"],
         &["folders", "Demo"],
         &["rules", "Demo"],
+        &["rules", "Demo", "*.tmp", "--clear"],
         &["cache", "Demo", "viel"],
         &["status"],
     ];

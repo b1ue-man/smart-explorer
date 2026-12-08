@@ -177,6 +177,12 @@ fn post_tool_use_in(
     if !hook_policy::is_host_write(host, tool) || no_projects(store)? {
         return Ok(None);
     }
+    // Claude Code runs a managed PostToolUse hook also after some failed
+    // calls; their `tool_response` is the error text (CC-hooks
+    // „PostToolUse input“). Codex sends no PostToolUse for a failed tool.
+    if host == HookHost::Claude && input["tool_response"].is_string() {
+        return Ok(None);
+    }
     let mut hints: Vec<String> = Vec::new();
     for (record, relative) in host_places(store, input, tool) {
         let work = store.work_file(&record.id)?;
@@ -203,7 +209,9 @@ fn note_action(
     let Some(action) = tool_input["action"].as_str() else {
         return Ok(());
     };
-    let (Some(session), Some(name)) = (session_id(input), tool_input["project"].as_str()) else {
+    // The tool trims the name the same way (Tor 2 R3-N-07).
+    let name = tool_input["project"].as_str().map(str::trim);
+    let (Some(session), Some(name)) = (session_id(input), name) else {
         return Ok(());
     };
     if !PROJECT_ACTIONS.contains(&action) || no_projects(store)? {
