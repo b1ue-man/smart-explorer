@@ -120,7 +120,7 @@ fn start_floor(scheme: crate::vfs::Scheme, path: &str) -> Option<usize> {
             Some(REMOTE_START)
         }
         crate::vfs::Scheme::Ftp | crate::vfs::Scheme::GDrive => Some(SESSION_START),
-        crate::vfs::Scheme::Vault => None,
+        crate::vfs::Scheme::Vault | crate::vfs::Scheme::Project => None,
     }
 }
 

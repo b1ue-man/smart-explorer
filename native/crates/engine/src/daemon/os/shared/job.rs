@@ -8,6 +8,10 @@ use std::sync::Arc;
 
 use super::hooks::{run_job_hook, HookPhase};
 use super::state::{log, now_secs};
+use vault::vault_attempt;
+
+#[path = "job_vault.rs"]
+mod vault;
 
 pub fn run_one(job: &SyncJob, cancel: &AtomicBool) {
     let _ = run_for(
@@ -26,29 +30,14 @@ pub(super) fn run_for(
     progress: Arc<AtomicI64>,
     started: i64,
 ) -> AttemptOutcome {
+    if job.project.is_some() {
+        // Project setups run under their project lock (plan C5, B4-04).
+        return super::job_project::run_from_daemon(job, started, cause, cancel, progress);
+    }
     let _awake = crate::keep_awake::hold(crate::keep_awake::Reason::SyncRun);
-    let mut admitted = false;
-    let stored = crate::syncjobs::update_job_state(&job.id, |state| {
-        if state
-            .running_now(started)
-            .is_some_and(|mark| mark.runner != Runner::Daemon)
-        {
-            return;
-        }
-        admitted = true;
-        state.running = Some(RunMark {
-            runner: Runner::Daemon,
-            cause,
-            started,
-            alive: started,
-            stalled_since: None,
-        });
-        state.last_attempt = Some(started);
-        state.last_runner = Some(Runner::Daemon);
-        state.last_cause = Some(cause);
-    });
-    let state = match stored {
-        Ok(state) => state,
+    let state = match admit(job, Runner::Daemon, cause, started) {
+        Ok(Some(state)) => state,
+        Ok(None) => return AttemptOutcome::Cancelled,
         Err(error) => {
             log(&format!(
                 "job '{}' not started: state cannot be stored: {error}",
@@ -56,20 +45,25 @@ pub(super) fn run_for(
             ));
             return AttemptOutcome::Failed(JobError {
                 kind: FailureKind::Internal,
-                message: error.to_string(),
+                message: error,
             });
         }
     };
-    if !admitted {
-        return AttemptOutcome::Cancelled;
-    }
     crate::bisync::job_log_line(
         &job.id,
         "Auslöser",
         &format!("{cause:?}: Hintergrunddienst startet den Lauf"),
     );
     let cursor = super::job_triggers::host_cursor(job);
-    let (mut outcome, result) = attempt(job, &state, cancel, cause, progress);
+    let (mut outcome, result) = attempt(
+        job,
+        &state,
+        cancel,
+        cause,
+        progress,
+        AttemptWith::daemon(),
+        &mut None,
+    );
     if !persist(job, started, cause, outcome.clone(), result) {
         outcome = AttemptOutcome::Failed(JobError { kind: FailureKind::Internal,
             message: "Ergebnis konnte nicht sicher gespeichert werden; erledigte Dateien bleiben in der Sync-Basis.".into() });
@@ -93,12 +87,65 @@ pub(super) fn run_for(
     outcome
 }
 
-fn attempt(
+/// Writes the run mark of `runner` unless another run holds the job
+/// (`Ok(None)`): the daemon yields only to other runners, every other
+/// runner to any live mark (`running_now`).
+pub(super) fn admit(
+    job: &SyncJob,
+    runner: Runner,
+    cause: RunCause,
+    started: i64,
+) -> Result<Option<crate::syncjobs::JobState>, String> {
+    let mut admitted = false;
+    let state = crate::syncjobs::update_job_state(&job.id, |state| {
+        if state
+            .running_now(started)
+            .is_some_and(|mark| runner != Runner::Daemon || mark.runner != Runner::Daemon)
+        {
+            return;
+        }
+        admitted = true;
+        state.running = Some(RunMark {
+            runner,
+            cause,
+            started,
+            alive: started,
+            stalled_since: None,
+        });
+        state.last_attempt = Some(started);
+        state.last_runner = Some(runner);
+        state.last_cause = Some(cause);
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(admitted.then_some(state))
+}
+
+/// How an attempt runs besides the job: its runner (only the daemon
+/// observes its own writes) and a pair lock wait other than the job's.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AttemptWith {
+    pub runner: Runner,
+    pub lock_wait: Option<std::time::Duration>,
+}
+
+impl AttemptWith {
+    fn daemon() -> Self {
+        Self {
+            runner: Runner::Daemon,
+            lock_wait: None,
+        }
+    }
+}
+
+/// One attempt; `outcome` receives the engine's outcome when a sync ran.
+pub(super) fn attempt(
     job: &SyncJob,
     state: &crate::syncjobs::JobState,
     cancel: &AtomicBool,
     cause: RunCause,
     progress: Arc<AtomicI64>,
+    with: AttemptWith,
+    outcome: &mut Option<crate::bisync::Outcome>,
 ) -> (AttemptOutcome, JobResult) {
     if (super::platform::requires_storage_access(&job.source)
         || super::platform::requires_storage_access(&job.target))
@@ -191,11 +238,17 @@ fn attempt(
     let filter = prepared
         .ignore
         .walk_filter(job.include_hidden, prepared.bounds);
-    let settings = match run_settings(job, state, cause) {
+    let mut settings = match run_settings(job, state, cause) {
         Ok(settings) => settings,
         Err(error) => return cleanup(job, failed(FailureKind::Internal, error), cancel),
     };
-    super::own_writes::forget(&job.id);
+    if let Some(wait) = with.lock_wait {
+        settings.lock_wait = wait;
+    }
+    let observe = with.runner == Runner::Daemon;
+    if observe {
+        super::own_writes::forget(&job.id);
+    }
     let observer = super::own_writes::Observer {
         job_id: job.id.clone(),
         a: a.clone(),
@@ -216,7 +269,7 @@ fn attempt(
         filter: &filter,
         cancel,
         settings,
-        observer: Some(&observer),
+        observer: if observe { Some(&observer) } else { None },
     });
     let result = crate::syncjobs::classify_run(&out, cancel.load(Ordering::Acquire), now_secs());
     log(&format!(
@@ -236,6 +289,7 @@ fn attempt(
             job.name
         ));
     }
+    *outcome = Some(out);
     finish(job, result, cancel)
 }
 
@@ -274,57 +328,6 @@ fn run_settings(
         .map_err(|error| error.to_string())?;
     }
     Ok(settings)
-}
-
-/// The vault sync (`vault::run_vault_job`; tests pass their own).
-type VaultRunner<'a> =
-    &'a dyn Fn(crate::vault::VaultRunRequest<'_>) -> crate::vault::VaultRunOutcome;
-
-/// A vault job (`vault-jobs/`, `kind=vault`, C5.8) runs only through the
-/// vault sync with its rules R1–R11 (`vault::run_vault_job`): always a full
-/// scan over the encrypted storage, strict conflicts, no automatic conflict
-/// resolution. Hooks and confirmed stops behave as for every job.
-fn vault_attempt(
-    job: &SyncJob,
-    state: &crate::syncjobs::JobState,
-    cancel: &AtomicBool,
-    cause: RunCause,
-    run_vault: VaultRunner<'_>,
-) -> (AttemptOutcome, JobResult) {
-    if let Err(error) = job.validate() {
-        return failed(FailureKind::Config, error);
-    }
-    if let Err(error) = run_job_hook(job, HookPhase::Before, None, cancel) {
-        let result = if cancel.load(Ordering::Acquire) {
-            cancelled()
-        } else {
-            failed(FailureKind::Hook, error)
-        };
-        return cleanup(job, result, cancel);
-    }
-    let settings = match run_settings(job, state, cause) {
-        Ok(settings) => settings,
-        Err(error) => return cleanup(job, failed(FailureKind::Internal, error), cancel),
-    };
-    let run = run_vault(crate::vault::VaultRunRequest {
-        job,
-        dry_run: false,
-        cancel,
-        settings,
-        observer: None,
-    });
-    let result = match run.unavailable {
-        // R7/R1: the run did not start; nothing changed on either side.
-        Some(reason) => failed(FailureKind::Unreachable, reason),
-        None => {
-            crate::syncjobs::classify_run(&run.outcome, cancel.load(Ordering::Acquire), now_secs())
-        }
-    };
-    log(&format!("ran vault job '{}': {}", job.id, result.1.note));
-    if let Some(site) = run.seeded {
-        log(&format!("vault job '{}': copy {site} is complete", job.id));
-    }
-    finish(job, result, cancel)
 }
 
 /// The after hook of a finished attempt, the cleanup hook of a cancelled one.
@@ -403,9 +406,20 @@ pub(super) fn persist(
     outcome: AttemptOutcome,
     result: JobResult,
 ) -> bool {
+    persist_as(job, Runner::Daemon, started, cause, outcome, result)
+}
+
+pub(super) fn persist_as(
+    job: &SyncJob,
+    runner: Runner,
+    started: i64,
+    cause: RunCause,
+    outcome: AttemptOutcome,
+    result: JobResult,
+) -> bool {
     let finished = now_secs();
     let report = AttemptReport {
-        runner: Runner::Daemon,
+        runner,
         cause,
         started,
         finished,
@@ -440,53 +454,5 @@ impl PreparedJob {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn review_task_job_preparation_precedes_every_runtime_effect() {
-        let mut job = SyncJob::new("job".into(), "/source".into(), "/target".into());
-        job.max_delete_pct = 101;
-        assert!(PreparedJob::new(&job, 1_700_000_000).is_err());
-        job.max_delete_pct = 0;
-        job.ignore = vec!["[".into()];
-        assert!(PreparedJob::new(&job, 1_700_000_000).is_err());
-    }
-
-    #[test]
-    fn vault_task_daemon_runs_vault_job_through_vault_sync() {
-        use std::cell::Cell;
-        let job = SyncJob::new_vault(
-            "Tresor".into(),
-            "0123456789abcdef0123456789abcdef",
-            "fedcba9876543210fedcba9876543210",
-        );
-        let state = crate::syncjobs::JobState::default();
-        let cancel = AtomicBool::new(false);
-        let called = Cell::new(false);
-        let runner = |request: crate::vault::VaultRunRequest<'_>| {
-            called.set(true);
-            assert_eq!(request.job.id, job.id);
-            assert!(!request.dry_run);
-            let mut outcome = crate::vault::VaultRunOutcome::default();
-            outcome.outcome.stats.a_to_b = 2;
-            outcome
-        };
-        let (outcome, result) = vault_attempt(&job, &state, &cancel, RunCause::Other, &runner);
-        assert!(called.get());
-        assert_eq!(outcome, AttemptOutcome::Success);
-        assert_eq!(result.a_to_b, 2);
-        // R7/R1: a run that could not start fails without touching a side.
-        let refuse = |_: crate::vault::VaultRunRequest<'_>| crate::vault::VaultRunOutcome {
-            unavailable: Some("Tresor-Job: anderer Tresor".into()),
-            ..Default::default()
-        };
-        let (outcome, _) = vault_attempt(&job, &state, &cancel, RunCause::Other, &refuse);
-        assert!(matches!(
-            outcome,
-            AttemptOutcome::Failed(JobError {
-                kind: FailureKind::Unreachable,
-                ..
-            })
-        ));
-    }
-}
+#[path = "job_tests.rs"]
+mod tests;

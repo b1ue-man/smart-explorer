@@ -129,8 +129,18 @@ mod ipc_vault_compare_client;
 mod ipc_vault_compare_wait;
 #[path = "os/shared/job.rs"]
 mod job;
+#[path = "os/shared/job_project.rs"]
+pub mod job_project;
+#[path = "os/shared/job_project_run.rs"]
+mod job_project_run;
 #[path = "os/shared/job_supervisor.rs"]
 mod job_supervisor;
+#[path = "os/shared/project_tick.rs"]
+pub mod project_tick;
+pub use job_project::{
+    run_project_job, Heartbeat, ProjectConfirmation, ProjectRunContext, ProjectRunReport,
+    RunHandle, RunKind,
+};
 #[path = "os/shared/lan_runtime.rs"]
 mod lan_runtime;
 #[path = "os/shared/lan_uplink_runtime.rs"]

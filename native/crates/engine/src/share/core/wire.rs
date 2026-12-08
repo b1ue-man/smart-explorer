@@ -350,6 +350,9 @@ pub enum FsErrorKind {
     FileTooLarge,
     /// RV1: the host's file system cannot take this name.
     InvalidName,
+    /// Project Sync (B7-04): the host refused a write into a frozen work
+    /// folder (`bisync::FrozenPair`). Older peers read it as `Unknown`.
+    Frozen,
     #[serde(other)]
     Unknown,
 }

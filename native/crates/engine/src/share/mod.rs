@@ -539,6 +539,11 @@ mod fair_admission;
 mod fs_delete;
 #[path = "core/fs_guard_backend.rs"]
 mod fs_guard_backend;
+#[cfg(test)]
+#[path = "core/fs_guard_gate_task_tests.rs"]
+mod fs_guard_gate_task_tests;
+#[path = "core/fs_guard_hold.rs"]
+pub(crate) mod fs_guard_hold;
 #[path = "os/shared/fs_host_destructive.rs"]
 mod fs_host_destructive;
 #[path = "os/shared/fs_host_policy.rs"]

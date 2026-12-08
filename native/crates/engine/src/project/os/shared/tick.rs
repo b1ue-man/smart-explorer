@@ -1,0 +1,296 @@
+//! The project tick of the background service (plan C9): short steps
+//! without sync runs and without waiting for pair locks. On the hub it
+//! reads the members' states (marks, answers, requests for the run thread,
+//! `left`), renews lock IDs and the heartbeat; on a member it takes over
+//! the hub's reply, the shared definition and watches the hub's heartbeat.
+use std::sync::atomic::AtomicBool;
+
+use super::answers::{self, HubPlace};
+use super::cache;
+use super::env::{now_ms, open_location, own_backend, Env};
+use super::freeze;
+use super::jobs;
+use super::member_reply;
+use super::member_state::{self, OwnPlace};
+use super::pair_gate;
+use super::shared_files::{self, Checked};
+use crate::project::core::files::{FileKind, HeartbeatFile, HubAnswer, Request};
+use crate::project::core::types::ProjectRecord;
+use crate::project::core::work::{self, WorkState};
+
+/// A hub's heartbeat unchanged this long means its service is silent (C9).
+pub const SILENT_HUB_MS: i64 = 3 * 60 * 1000;
+
+/// Requests of one member for the run thread (C9 „Lauf-Faden“).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedRequests {
+    pub project_id: String,
+    pub device_id: String,
+    pub requests: Vec<Request>,
+}
+
+/// What one tick asks of the service.
+#[derive(Clone, Debug, Default)]
+pub struct TickOutcome {
+    pub queued: Vec<QueuedRequests>,
+    /// Problems worth one log line (not per attempt).
+    pub notes: Vec<String>,
+}
+
+/// One pass over every project of this device. `slow` adds the 60 s
+/// steps (heartbeat, lock IDs, shared definition, cache); `paused` is the
+/// service's pause state for the heartbeat.
+pub fn background_tick(env: &Env, slow: bool, paused: bool) -> TickOutcome {
+    let mut outcome = TickOutcome::default();
+    let load = match env.store.load() {
+        Ok(load) => load,
+        Err(error) => {
+            outcome.notes.push(format!("Projektliste: {error}"));
+            return outcome;
+        }
+    };
+    for record in &load.projects {
+        let result = if record.is_hub() {
+            hub_tick(env, record, slow, paused, &mut outcome)
+        } else {
+            member_tick(env, record, slow)
+        };
+        if let Err(error) = result {
+            outcome
+                .notes
+                .push(format!("Projekt {}: {error}", record.name));
+        }
+    }
+    if slow {
+        cache::sweep_all(&cache::cache_root());
+    }
+    outcome
+}
+
+fn hub_tick(
+    env: &Env,
+    record: &ProjectRecord,
+    slow: bool,
+    paused: bool,
+    outcome: &mut TickOutcome,
+) -> Result<(), String> {
+    let setups = jobs::wanted(record, crate::masks::host_setting_tails())?;
+    let label = record
+        .shared
+        .as_ref()
+        .map(|shared| shared.hub_label.clone())
+        .unwrap_or_else(|| env.device_label.clone());
+    if slow {
+        let (fresh, _) = freeze::current_lock_ids(&setups);
+        let _guard = env.store.lock()?;
+        let mut work = env.store.work_file(&record.id)?;
+        let info = match &work.state {
+            WorkState::Active { goal, since_ms, .. } => {
+                Some(freeze::info(record, &label, goal, *since_ms))
+            }
+            _ => None,
+        };
+        freeze::relocate_locked(&mut work, &fresh, info.as_ref())?;
+        freeze::clear_stale_hub_marks_locked(&work)?;
+        env.store.set_work_file_locked(&record.id, &work)?;
+        drop(_guard);
+        let backend = own_backend(record);
+        let place = HubPlace {
+            backend: &*backend,
+            root: &record.root,
+            project_id: &record.id,
+        };
+        let beat = HeartbeatFile {
+            paused,
+            hub_goal: work.state.goal().unwrap_or_default().to_owned(),
+        };
+        answers::publish_heartbeat(&env.store, &place, &*env.keys, now_ms(), &beat)?;
+        if !std::path::Path::new(&shared_files::shared_path(&record.root)).exists() {
+            if let Some(shared) = &record.shared {
+                answers::publish_project(&env.store, &place, &*env.keys, now_ms(), shared)?;
+            }
+        }
+    }
+    // The hub's own pending pairs: confirmed without waiting (C9).
+    let work = env.store.work_file(&record.id)?;
+    if let Some(seq) = work.state.order_seq().filter(|_| work.state.is_active()) {
+        if !work.all_confirmed(seq) {
+            super::work::confirm(&env.store, &record.id)?;
+        }
+    }
+    let never = AtomicBool::new(false);
+    for member in &record.members {
+        let read = match pair_gate::read_member(env, record, &setups, &member.device_id, true) {
+            Ok(read) => read,
+            Err(_) => continue,
+        };
+        if read.seen.left {
+            if let Err(error) = super::members::remove_member(env, &record.id, &member.device_id) {
+                outcome
+                    .notes
+                    .push(format!("{} verlassen: {error}", member.label));
+            }
+            continue;
+        }
+        if read.seen.frozen {
+            confirm_member(env, record, &setups, &read.seen, &never)?;
+        }
+        let work = env.store.work_file(&record.id)?;
+        let last = work
+            .replies
+            .get(&member.device_id)
+            .map(|reply| reply.last_request_id.clone())
+            .unwrap_or_default();
+        let open = work::open_requests(&read.requests, &last);
+        if !open.is_empty() {
+            outcome.queued.push(QueuedRequests {
+                project_id: record.id.clone(),
+                device_id: member.device_id.clone(),
+                requests: open.to_vec(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A frozen member: answers `confirmed` once every pair lock of the member
+/// is free right now (no wait, C9), else `pending`.
+fn confirm_member(
+    env: &Env,
+    record: &ProjectRecord,
+    setups: &[jobs::WantedSetup],
+    seen: &crate::project::core::work::MemberSeen,
+    _cancel: &AtomicBool,
+) -> Result<(), String> {
+    let work = env.store.work_file(&record.id)?;
+    let current = work
+        .replies
+        .get(&seen.device_id)
+        .and_then(|reply| reply.answer.as_ref());
+    if current.is_some_and(|answer| answer.order_seq == seen.order_seq && answer.confirmed) {
+        return Ok(());
+    }
+    let mut cause = String::new();
+    for id in freeze::member_lock_ids(setups, &work.lock_ids, &seen.device_id) {
+        match crate::bisync::PairLock::try_acquire_ignoring_freeze(id) {
+            Ok(probe) => probe.release(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                cause = freeze::LOCK_HELD.into();
+                break;
+            }
+            Err(error) => {
+                cause = error.to_string();
+                break;
+            }
+        }
+    }
+    let answer = HubAnswer {
+        order_seq: seen.order_seq,
+        confirmed: cause.is_empty(),
+        cause,
+    };
+    if current == Some(&answer) {
+        return Ok(());
+    }
+    let backend = own_backend(record);
+    let place = HubPlace {
+        backend: &*backend,
+        root: &record.root,
+        project_id: &record.id,
+    };
+    answers::update_reply(
+        &env.store,
+        &place,
+        &*env.keys,
+        &seen.device_id,
+        now_ms(),
+        |reply| {
+            reply.answer = Some(answer);
+        },
+    )?;
+    Ok(())
+}
+
+fn member_tick(env: &Env, record: &ProjectRecord, slow: bool) -> Result<(), String> {
+    if slow {
+        if let super::members::Adopted::Dissolved = super::members::adopt_shared(env, record)? {
+            return Ok(());
+        }
+    }
+    let _ = member_reply::poll(env, record)?;
+    ensure_own_state(env, record)?;
+    if slow {
+        watch_heartbeat(env, record)?;
+    }
+    Ok(())
+}
+
+/// The member writes its state file again when it is missing or invalid
+/// (C4 B6-04 Nr. 3), so a deleted file never holds its pairs for good.
+pub fn ensure_own_state(env: &Env, record: &ProjectRecord) -> Result<bool, String> {
+    let backend = own_backend(record);
+    let path = shared_files::state_path(&record.root, env.own_id());
+    let valid = match shared_files::read_signed(&*backend, &path) {
+        // Its own file: written by this device for the hub.
+        Ok(Some(file)) => {
+            file.check_place(
+                &record.id,
+                FileKind::MemberState,
+                env.own_id(),
+                &record.hub_device_id,
+            )
+            .is_ok()
+                && file.signing_bytes().is_ok_and(|bytes| {
+                    crate::share::verify_iroh_signature(
+                        env.keys.own_public_key(),
+                        &bytes,
+                        &file.signature,
+                    )
+                })
+        }
+        _ => false,
+    };
+    if valid {
+        return Ok(false);
+    }
+    let place = OwnPlace {
+        backend: &*backend,
+        root: &record.root,
+        project_id: &record.id,
+        hub_id: &record.hub_device_id,
+    };
+    member_state::publish_own(&env.store, &place, &*env.keys, now_ms(), false, |_| Ok(()))?;
+    Ok(true)
+}
+
+/// C9 (B5-04): the member notes since when it sees the same heartbeat,
+/// with its own clock only.
+fn watch_heartbeat(env: &Env, record: &ProjectRecord) -> Result<(), String> {
+    let Some(location) = record.hub_location() else {
+        return Ok(());
+    };
+    let Ok((backend, root)) = open_location(location) else {
+        return Ok(());
+    };
+    let work = env.store.work_file(&record.id)?;
+    let seq = match shared_files::read_checked::<HeartbeatFile>(
+        &*backend,
+        &shared_files::heartbeat_path(&root),
+        &*env.keys,
+        &record.id,
+        FileKind::Heartbeat,
+        &record.hub_device_id,
+        &work,
+    ) {
+        Checked::New { seq, .. } | Checked::Unchanged { seq, .. } => seq,
+        _ => return Ok(()),
+    };
+    env.store.update_work(&record.id, |work| {
+        if work.hub_beat_seq != seq {
+            work.mark_processed(&record.hub_device_id, FileKind::Heartbeat.name(), seq);
+            work.hub_beat_seq = seq;
+            work.hub_beat_since_ms = now_ms();
+        }
+        Ok(())
+    })
+}

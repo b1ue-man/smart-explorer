@@ -7,8 +7,9 @@
 //! fixtures in `ipc_protocol_mount_fixtures/` pin the form of v0.5.182
 //! (commit `da2646d2`); the additions since then are
 //! `MountHostConfig::path_dialect`, `MountHostConfig::location` (written
-//! only when set) and `MountBackendScheme::Vault` (wire name `vault`,
-//! appended to the scheme list).
+//! only when set), `MountBackendScheme::Vault` (wire name `vault`,
+//! appended to the scheme list) and `MountBackendScheme::Project` (wire
+//! name `project`, appended after it; never mounted).
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -25,6 +26,10 @@ pub(in crate::daemon) enum MountBackendScheme {
     Peer,
     /// The cleartext view of a vault (`vault://`).
     Vault,
+    /// The merged view of a project (`project://`). Never mounted (the
+    /// drive host refuses it, plan 2026-12-08-project-sync C2); present so
+    /// the mapping stays total.
+    Project,
 }
 
 impl From<crate::vfs::Scheme> for MountBackendScheme {
@@ -38,6 +43,7 @@ impl From<crate::vfs::Scheme> for MountBackendScheme {
             crate::vfs::Scheme::GDrive => Self::GoogleDrive,
             crate::vfs::Scheme::Peer => Self::Peer,
             crate::vfs::Scheme::Vault => Self::Vault,
+            crate::vfs::Scheme::Project => Self::Project,
         }
     }
 }
@@ -53,6 +59,7 @@ impl From<MountBackendScheme> for crate::vfs::Scheme {
             MountBackendScheme::GoogleDrive => Self::GDrive,
             MountBackendScheme::Peer => Self::Peer,
             MountBackendScheme::Vault => Self::Vault,
+            MountBackendScheme::Project => Self::Project,
         }
     }
 }

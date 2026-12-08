@@ -238,6 +238,8 @@ impl App {
         let s = out.stats;
         let mut summary = if let Some(block) = &out.blocked {
             block.message()
+        } else if let Some(frozen) = &out.frozen {
+            frozen.clone()
         } else if out.busy {
             "Sync ist bereits in einem anderen Fenster oder Dienst aktiv.".into()
         } else {

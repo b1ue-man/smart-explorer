@@ -21,6 +21,11 @@ pub(crate) struct Target {
     /// saved connection's configured root. Destructive commands must require
     /// an explicit preserve-root override for these targets.
     preserved_root: bool,
+    /// The path in this device's own project folder for a project target
+    /// (plan 2026-12-08-project-sync C2, B2-03): set for the transparent
+    /// view and for `project://` paths without `@<another device>`; the
+    /// MCP mask guard checks it like a local target.
+    pub(crate) local_path: Option<String>,
     #[allow(dead_code)]
     pub(crate) net: Option<crate::net::NetConnection>,
 }
@@ -49,6 +54,7 @@ impl Target {
             namespace_key: actual.namespace,
             rename_key: format!("recovery-unverified:{}", crate::transfer::new_job_id()),
             preserved_root: true,
+            local_path: None,
             net: None,
         })
     }
@@ -93,6 +99,7 @@ impl Target {
             namespace_key: self.namespace_key.clone(),
             rename_key: self.rename_key.clone(),
             preserved_root: false,
+            local_path: None,
             net: None,
         }
     }
@@ -131,6 +138,7 @@ impl Target {
             namespace_key: namespace_key.into(),
             rename_key: rename_key.into(),
             preserved_root: false,
+            local_path: None,
             net: None,
         }
     }
@@ -140,19 +148,39 @@ impl Target {
 pub(super) type OpenSaved<'a> =
     &'a dyn Fn(&SavedConnection, &str) -> Result<(BackendHandle, String), String>;
 
+/// Which view of a local path a target opens (plan 2026-12-08-project-sync
+/// C2 „Transparenz je Befehl“).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// The path itself: a local path stays on this device's folder.
+    Plain,
+    /// Metadata and single-file reads (`se ls`, `se stat`, `se cat`; MCP
+    /// `list`, `stat`, `read`): a local path inside a registered project
+    /// folder opens the project view; without a project it stays local.
+    View,
+}
+
 /// The target `spec` for operations of `origin`: `User` for a command a
 /// person waits on (`ls`, `stat`, ...), `Job` for the copy engine (E4).
 pub(crate) fn resolve(spec: &str, origin: OperationOrigin) -> Result<Target, String> {
-    resolve_with(spec, None, origin)
+    resolve_with(spec, None, origin, Access::Plain)
+}
+
+/// [`resolve`] for `se ls`, `se stat` and `se cat` ([`Access::View`]).
+pub(crate) fn resolve_view(spec: &str, origin: OperationOrigin) -> Result<Target, String> {
+    resolve_with(spec, None, origin, Access::View)
 }
 
 /// [`resolve`] for a long-running caller that reuses one login per saved URL
 /// connection (`open`). Windows UNC shares, Share peers, Google Drive and
-/// local paths resolve exactly as in [`resolve`].
+/// local paths resolve exactly as in [`resolve`]. `project://` opens the
+/// project view; with [`Access::View`] a local path inside a registered
+/// project folder does as well.
 pub(super) fn resolve_with(
     spec: &str,
     open: Option<OpenSaved<'_>>,
     origin: OperationOrigin,
+    access: Access,
 ) -> Result<Target, String> {
     if let Some((conn, path)) = saved_shorthand(spec)? {
         let preserved_root = same_normalized_path(&path, &conn.root);
@@ -169,10 +197,14 @@ pub(super) fn resolve_with(
             namespace_key: saved_namespace_key(&conn),
             rename_key: saved_rename_key(&conn),
             preserved_root,
+            local_path: None,
             net,
         });
     }
     let normalized = normalize_local(spec);
+    if let Some(target) = project_target(&normalized, access)? {
+        return Ok(target);
+    }
     let (namespace_key, rename_key) = endpoint_backend_keys(&normalized);
     let saved = crate::connect::saved_and_path(&normalized);
     let saved_configured_root = saved
@@ -198,8 +230,38 @@ pub(super) fn resolve_with(
         namespace_key,
         rename_key,
         preserved_root,
+        local_path: None,
         net: None,
     })
+}
+
+/// The project view for a `project://` locator, or with [`Access::View`]
+/// for a local path inside a registered project folder; `None` otherwise.
+/// One project is one namespace of its own; its root is preserved.
+fn project_target(spec: &str, access: Access) -> Result<Option<Target>, String> {
+    let view = if crate::project::is_project_locator(spec) {
+        crate::project::view_at(spec)?
+    } else if access == Access::View {
+        let Ok(Some(local)) = crate::connect::local_endpoint_path(spec) else {
+            return Ok(None);
+        };
+        match crate::project::view_for_local(&local) {
+            Some(view) => view,
+            None => return Ok(None),
+        }
+    } else {
+        return Ok(None);
+    };
+    let key = view.backend.state_identity();
+    Ok(Some(Target {
+        preserved_root: view.path.trim_matches('/').is_empty(),
+        backend: view.backend,
+        path: view.path,
+        namespace_key: key.clone(),
+        rename_key: key,
+        local_path: view.local_path,
+        net: None,
+    }))
 }
 
 fn saved_namespace_key(c: &SavedConnection) -> String {

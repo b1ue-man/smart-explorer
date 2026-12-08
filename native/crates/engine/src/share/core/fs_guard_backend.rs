@@ -1,4 +1,5 @@
 //! Preserve provider operations behind the export and live session boundary.
+use super::fs_guard_hold::{all_held, Hold};
 use super::{fs_access::AccessAuthority, fs_host_policy::TargetPolicy, fs_policy::private_name};
 use crate::vfs::{self, Backend, BackendExtensions, BackendHandle, Scheme, VfsMeta, VfsResult};
 use std::{
@@ -47,14 +48,23 @@ impl GuardedBackend {
         names::check(self.inner.scheme(), path)?;
         self.policy.read(path)
     }
-    fn write(&self, path: &str) -> io::Result<()> {
+    /// Project Sync: the holder of a write is kept until the operation
+    /// ends or, for a writer, until it closes (`fs_guard_hold.rs`).
+    fn write(&self, path: &str) -> io::Result<Hold> {
         if let Some(authority) = &self.authority {
             authority.check_write()?;
         }
         names::check(self.inner.scheme(), path)?;
         self.policy.write(path)
     }
-    fn destructive(&self, path: &str) -> io::Result<()> {
+    fn write_ungated(&self, path: &str) -> io::Result<()> {
+        if let Some(authority) = &self.authority {
+            authority.check_write()?;
+        }
+        names::check(self.inner.scheme(), path)?;
+        self.policy.write_ungated(path)
+    }
+    fn destructive(&self, path: &str) -> io::Result<Hold> {
         self.write(path)?;
         self.policy.destructive(path)
     }
@@ -64,10 +74,11 @@ impl GuardedBackend {
             authority: self.authority.clone(),
         })
     }
-    fn writer(&self, inner: Box<dyn Write + Send>) -> Box<dyn Write + Send> {
+    fn writer(&self, inner: Box<dyn Write + Send>, hold: Hold) -> Box<dyn Write + Send> {
         Box::new(GuardedWriter {
             inner,
             authority: self.authority.clone(),
+            _hold: hold,
         })
     }
     fn filter(&self, path: &str, entries: Vec<VfsMeta>) -> Vec<VfsMeta> {
@@ -96,14 +107,14 @@ macro_rules! read_delegate {
 macro_rules! write_delegate {
     ($name:ident($($arg:ident:$ty:ty),*) -> $out:ty; $($path:ident),+) => {
         fn $name(&self, $($arg:$ty),*) -> VfsResult<$out> {
-            $(self.write($path)?;)+ self.inner.$name($($arg),*)
+            let _holds = ($(self.write($path)?,)+); self.inner.$name($($arg),*)
         }
     }
 }
 macro_rules! destructive_delegate {
     ($name:ident($($arg:ident:$ty:ty),*); $($path:ident),+) => {
         fn $name(&self, $($arg:$ty),*) -> VfsResult<()> {
-            $(self.destructive($path)?;)+ self.inner.$name($($arg),*)
+            let _holds = ($(self.destructive($path)?,)+); self.inner.$name($($arg),*)
         }
     }
 }
@@ -175,43 +186,45 @@ impl Backend for GuardedBackend {
             .map(|reader| self.reader(reader)))
     }
     fn open_write(&self, path: &str) -> VfsResult<Box<dyn Write + Send>> {
-        self.write(path)?;
-        Ok(self.writer(self.inner.open_write(path)?))
+        let hold = self.write(path)?;
+        Ok(self.writer(self.inner.open_write(path)?, hold))
     }
     fn open_write_new(&self, path: &str) -> VfsResult<Box<dyn Write + Send>> {
-        self.write(path)?;
-        Ok(self.writer(self.inner.open_write_new(path)?))
+        let hold = self.write(path)?;
+        Ok(self.writer(self.inner.open_write_new(path)?, hold))
     }
     fn open_write_copy_stage(&self, path: &str) -> VfsResult<Box<dyn Write + Send>> {
-        self.write(path)?;
-        Ok(self.writer(self.inner.open_write_copy_stage(path)?))
+        let hold = self.write(path)?;
+        Ok(self.writer(self.inner.open_write_copy_stage(path)?, hold))
     }
     fn open_write_copy_stage_sized(
         &self,
         path: &str,
         size: u64,
     ) -> VfsResult<Box<dyn Write + Send>> {
-        self.write(path)?;
-        Ok(self.writer(self.inner.open_write_copy_stage_sized(path, size)?))
+        let hold = self.write(path)?;
+        let writer = self.inner.open_write_copy_stage_sized(path, size)?;
+        Ok(self.writer(writer, hold))
     }
     fn open_write_copy_stage_unsynced(
         &self,
         path: &str,
         size: u64,
     ) -> VfsResult<Box<dyn Write + Send>> {
-        self.write(path)?;
-        Ok(self.writer(self.inner.open_write_copy_stage_unsynced(path, size)?))
+        let hold = self.write(path)?;
+        let writer = self.inner.open_write_copy_stage_unsynced(path, size)?;
+        Ok(self.writer(writer, hold))
     }
     fn open_write_fresh(&self, path: &str, size: u64) -> VfsResult<Option<Box<dyn Write + Send>>> {
-        self.write(path)?;
+        let hold = self.write(path)?;
         Ok(self
             .inner
             .open_write_fresh(path, size)?
-            .map(|writer| self.writer(writer)))
+            .map(|writer| self.writer(writer, hold)))
     }
     fn copy_file(&self, src: &str, dst: &str) -> VfsResult<u64> {
         self.read(src)?;
-        self.write(dst)?;
+        let _hold = self.write(dst)?;
         vfs::copy_between(self, src, self, dst)
     }
     fn server_copy_to_stage(
@@ -222,7 +235,7 @@ impl Backend for GuardedBackend {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> VfsResult<Option<u64>> {
         self.read(src)?;
-        self.write(stage)?;
+        let _hold = self.write(stage)?;
         let copied = stream::cancellable(self.authority.as_ref(), cancel, |cancelled| {
             self.inner.server_copy_to_stage(src, stage, size, cancelled)
         })?;
@@ -272,7 +285,7 @@ impl Backend for GuardedBackend {
         self.policy.access.allows_write() && self.inner.rename_overwrites()
     }
     fn staged_write_capabilities(&self, root: &str) -> vfs::StagedWriteCapabilities {
-        if self.write(root).is_err() {
+        if self.write_ungated(root).is_err() {
             vfs::StagedWriteCapabilities::default()
         } else {
             self.inner.staged_write_capabilities(root)
@@ -284,7 +297,7 @@ impl Backend for GuardedBackend {
     ) -> VfsResult<vfs::StagedWriteCapabilities> {
         self.read(root)?;
         let mut capabilities = self.inner.probe_staged_write_capabilities(root)?;
-        if self.write(root).is_err() {
+        if self.write_ungated(root).is_err() {
             capabilities = vfs::StagedWriteCapabilities::default();
         }
         Ok(capabilities)
@@ -292,7 +305,7 @@ impl Backend for GuardedBackend {
     fn mount_path_capabilities(&self, root: &str) -> VfsResult<vfs::MountPathCapabilities> {
         self.read(root)?;
         let mut capabilities = self.inner.mount_path_capabilities(root)?;
-        if self.write(root).is_err() {
+        if self.write_ungated(root).is_err() {
             capabilities.staged_write = vfs::StagedWriteCapabilities::default();
         }
         Ok(capabilities)
@@ -368,7 +381,7 @@ impl Backend for GuardedBackend {
         bulk::get_tree(self, root, dst)
     }
     fn put_tree(&self, src: &std::path::Path, root: &str) -> VfsResult<u64> {
-        self.write(root)?;
+        let _hold = self.write(root)?;
         bulk::put_tree(self, src, root)
     }
     fn batch_limits(&self, dir: &str) -> Option<vfs::BatchLimits> {
@@ -383,9 +396,7 @@ impl Backend for GuardedBackend {
         entries: &[vfs::BatchPut],
         data: &mut dyn Read,
     ) -> VfsResult<Vec<vfs::BatchPutOutcome>> {
-        for entry in entries {
-            self.write(&entry.path)?;
-        }
+        let _holds = all_held(entries.iter().map(|entry| self.write(&entry.path)))?;
         let mut guarded = bulk::Upload {
             inner: data,
             authority: self.authority.as_deref(),

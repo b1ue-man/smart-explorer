@@ -14,6 +14,9 @@
 //!   or finished range is refused.
 //! * The write right is checked again at every range, at every chunk and at
 //!   the finish; when it is gone, the request is refused and the stage removed.
+//! * Project Sync's host gate is checked again at every chunk and held while
+//!   the chunk is written (plan C4 „Bereichsstufen“, B7-02 (b)); a range
+//!   accepted before a `start` writes no further, the finish is refused.
 //! * The stage belongs to the connection that opened it (and so to its
 //!   principal); at most `admission` stages are open per connection (`Busy`
 //!   beyond), and a stage goes with its connection, after a stall, and at
@@ -24,10 +27,12 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::agent_proto::{random_stage_name, Claim, Journal, RangeStages};
+use crate::project::Change;
 use crate::share::blocking;
 use crate::share::framing::lz4_stream::{self, classify, Content};
 use crate::share::framing::{recv_content_frame_or_end, reply, reply_err};
 use crate::share::fs_access::FsAccess;
+use crate::share::fs_host_policy;
 use crate::share::fs_path_adapter;
 use crate::share::io_deadline;
 use crate::share::mount_lease::{run_authorized, MountLeaseAuthorization};
@@ -236,8 +241,8 @@ pub(super) async fn write_at(stream: FsStream, request: FsStageWrite) -> io::Res
         })
         .await
     };
-    let claim = match claim {
-        Ok(claim) => claim,
+    let (claim, stage_path) = match claim {
+        Ok(claimed) => claimed,
         Err(error) => return reply_err(&mut send, error).await,
     };
     reply(&mut send, FsResponse::Ready).await?;
@@ -248,7 +253,7 @@ pub(super) async fn write_at(stream: FsStream, request: FsStageWrite) -> io::Res
     let (tx, rx) = mpsc::channel(STREAM_BUFFER_CHUNKS);
     let worker_access = access.clone();
     let worker = blocking::spawn_holding("Share stage range write", slot, move || {
-        write_range(claim, worker_access, rx)
+        write_range(claim, &stage_path, worker_access, rx)
     });
     let received = receive_range(&mut recv, &tx, request.len, lz4, stall).await;
     let outcome = match received {
@@ -279,19 +284,23 @@ pub(super) async fn write_at(stream: FsStream, request: FsStageWrite) -> io::Res
     }
 }
 
-/// Checks the right again and enters the range as taken.
+/// Checks the right again and enters the range as taken; with the stage's
+/// local path for the host gate at every chunk.
 fn admit_range(
     access: &FsAccess,
     stages: &Arc<RangeStages>,
     stage: &str,
     offset: u64,
     len: u64,
-) -> io::Result<Claim> {
-    if let Err(error) = access.resolve_write(stage) {
-        stages.discard(stage);
-        return Err(error);
-    }
-    stages.claim(stage, offset, len)
+) -> io::Result<(Claim, String)> {
+    let target = match access.resolve_write(stage) {
+        Ok(target) => target,
+        Err(error) => {
+            stages.discard(stage);
+            return Err(error);
+        }
+    };
+    Ok((stages.claim(stage, offset, len)?, target.path))
 }
 
 /// Reads the content frames of one range: exactly `len` raw bytes, then the
@@ -355,10 +364,12 @@ async fn receive_range(
 }
 
 /// Writes the chunks of one range through the stage's handle. The right to
-/// write is checked again before every chunk and before the range counts as
-/// finished.
+/// write and the host gate for `stage_path` are checked again before every
+/// chunk and before the range counts as finished; the gate's holder is kept
+/// while the chunk is written.
 fn write_range(
     mut claim: Claim,
+    stage_path: &str,
     access: FsAccess,
     mut commands: mpsc::Receiver<Command>,
 ) -> io::Result<()> {
@@ -366,6 +377,7 @@ fn write_range(
         match command {
             Command::Data(bytes) => {
                 access.check_write()?;
+                let _hold = fs_host_policy::gate(stage_path, Change::Entry)?;
                 let writing = stats::Timer::start();
                 let written = claim.write(&bytes);
                 writing.stop(stats::Phase::StageWrite);
@@ -373,6 +385,7 @@ fn write_range(
             }
             Command::Complete => {
                 access.check_write()?;
+                let _hold = fs_host_policy::gate(stage_path, Change::Entry)?;
                 return claim.complete();
             }
         }

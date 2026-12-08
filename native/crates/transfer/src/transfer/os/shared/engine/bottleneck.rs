@@ -83,6 +83,7 @@ pub(super) fn endpoint_name(side: Side<'_>) -> String {
         Scheme::GDrive => "Google Drive",
         Scheme::Peer => "Share-Gerät",
         Scheme::Vault => "Tresor",
+        Scheme::Project => "Projektsicht",
         Scheme::Local => "",
     };
     name.to_string()

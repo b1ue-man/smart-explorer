@@ -6,6 +6,12 @@ use crate::syncjobs::{
 };
 use std::sync::atomic::{AtomicI64, Ordering};
 
+#[path = "sync_run_project.rs"]
+mod project;
+
+/// The `started` of a lease that wrote no run mark (project runs).
+const UNMARKED: i64 = i64::MIN;
+
 pub(super) struct Lease {
     job: String,
     started: i64,
@@ -16,7 +22,9 @@ pub(super) struct Lease {
 }
 
 impl Lease {
-    pub(super) fn acquire(job: &SyncJob, ctx: &TaskCtx) -> Result<Self, ApiError> {
+    /// `run`: the task is a run of the setup (`sync.run`), not a conflict
+    /// check, resolution or merge.
+    pub(super) fn acquire(job: &SyncJob, ctx: &TaskCtx, run: bool) -> Result<Self, ApiError> {
         let cancel = ctx.cancel_flag();
         let storage = crate::daemon::register_storage_run(&job.source, &job.target, &cancel);
         if storage.access_missing() {
@@ -27,6 +35,9 @@ impl Lease {
         }
         if ctx.cancelled() {
             return Err(ApiError::new("canceled", "Abgebrochen"));
+        }
+        if run && job.project.is_some() {
+            return Ok(Self::unmarked(job, storage));
         }
         let started = super::super::args::now_secs();
         let mut admitted = false;
@@ -80,11 +91,29 @@ impl Lease {
     }
 }
 
+impl Lease {
+    /// The lease of a project run: `run_project_job` writes and renews the
+    /// run mark itself (Project Sync C5).
+    fn unmarked(job: &SyncJob, storage: crate::daemon::StorageRunGuard) -> Self {
+        Self {
+            job: job.id.clone(),
+            started: UNMARKED,
+            stop: std::sync::mpsc::channel().0,
+            beat: None,
+            _storage: storage,
+            _awake: crate::keep_awake::hold(crate::keep_awake::Reason::SyncRun),
+        }
+    }
+}
+
 impl Drop for Lease {
     fn drop(&mut self) {
         let _ = self.stop.send(());
         if let Some(beat) = self.beat.take() {
             let _ = beat.join();
+        }
+        if self.started == UNMARKED {
+            return;
         }
         let _ =
             crate::syncjobs::update_job_state(&self.job, |state| {
@@ -195,6 +224,9 @@ fn take_confirmation(
 
 pub(super) fn run_job(ctx: &TaskCtx, job: &SyncJob) -> Result<serde_json::Value, ApiError> {
     use crate::daemon::{run_job_hook, HookPhase};
+    if job.project.is_some() {
+        return project::run(ctx, job);
+    }
     let initial = crate::syncjobs::load_job_state(&job.id)
         .map_err(|e| ApiError::new("internal", e.to_string()))?;
     let started = initial

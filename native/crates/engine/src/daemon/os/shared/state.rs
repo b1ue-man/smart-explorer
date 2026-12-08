@@ -220,6 +220,9 @@ pub(super) fn scheduling_controls() -> SchedulingControls {
 
 pub fn write_heartbeat() {
     let _ = std::fs::write(heartbeat_path(), now_secs().to_string());
+    // Project Sync (plan C4 „Fassung des eigenen Dienstes“, N7-01): this
+    // version's share host gate is in force.
+    let _ = crate::project::host_gate::announce();
 }
 
 pub fn clear_heartbeat() {

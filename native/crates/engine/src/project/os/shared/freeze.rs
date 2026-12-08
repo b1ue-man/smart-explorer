@@ -1,0 +1,319 @@
+//! The freeze marks of the hub's pairs and their confirmation (plan C4
+//! „Einfrier-Marken“, „Kennung der Marke“, „Bestätigung auf dem
+//! Hauptgerät“, „Reihenfolge Zustand → Marken“). Every step here is local:
+//! marks are files below the sync data folder, the confirmation is one
+//! probe of the pair lock without waiting (`try_acquire_ignoring_freeze`)
+//! or, outside the store lock, with a bounded wait.
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use super::jobs::{self, WantedSetup, HUB_REASON};
+use crate::bisync::freeze_marks::{self, FreezeInfo};
+use crate::bisync::PairLock;
+use crate::project::core::types::ProjectRecord;
+use crate::project::core::work::{FreezeState, PairFreeze, WorkFile, WorkState};
+
+/// A hub mark younger than this stays when the tick finds no order (C4:
+/// „älter als 60 s“).
+pub const HUB_MARK_GRACE: Duration = Duration::from_secs(60);
+
+/// Cause of a pair whose holder was not probed yet.
+pub const NOT_PROBED: &str = "Paarsperre noch nicht geprüft";
+/// Cause of a pair whose lock is held.
+pub const LOCK_HELD: &str = "Paarsperre belegt";
+
+/// What a mark records for an order of `device_label` in `record`.
+pub fn info(record: &ProjectRecord, device_label: &str, goal: &str, since_ms: i64) -> FreezeInfo {
+    FreezeInfo {
+        project_id: record.id.clone(),
+        project_name: record.name.clone(),
+        device_name: device_label.to_owned(),
+        goal: goal.to_owned(),
+        since_ms,
+    }
+}
+
+/// The current lock ID of every wanted setup, resolved like its run
+/// (C4 „Kennung der Marke“), and the setups that did not resolve with the
+/// reason. Resolving opens no connection (local endpoint parsing and the
+/// saved Share contact).
+pub fn current_lock_ids(
+    setups: &[WantedSetup],
+) -> (BTreeMap<String, String>, Vec<(String, String)>) {
+    let mut ids = BTreeMap::new();
+    let mut failed = Vec::new();
+    for setup in setups {
+        match jobs::lock_id(&setup.job) {
+            Ok(id) => {
+                ids.insert(setup.job.id.clone(), id);
+            }
+            Err(error) => failed.push((setup.job.id.clone(), error)),
+        }
+    }
+    (ids, failed)
+}
+
+/// The pairs of a new order `seq` of the hub, all pending.
+pub fn order_pairs(
+    setups: &[WantedSetup],
+    lock_ids: &BTreeMap<String, String>,
+    seq: i64,
+) -> Vec<PairFreeze> {
+    setups
+        .iter()
+        .map(|setup| {
+            let lock_id = lock_ids.get(&setup.job.id).cloned().unwrap_or_default();
+            let cause = if lock_id.is_empty() {
+                "Paarkennung nicht bestimmbar".to_owned()
+            } else {
+                NOT_PROBED.to_owned()
+            };
+            PairFreeze {
+                job_id: setup.job.id.clone(),
+                lock_id,
+                device_id: setup.device_id.clone(),
+                folder: setup.folder.clone(),
+                state: FreezeState::Pending { cause },
+                seq,
+                previous_lock_id: None,
+            }
+        })
+        .collect()
+}
+
+/// Sets the mark `hub` of every pair with a known lock ID (C4: `start`
+/// sets them after saving `Active`; `AlreadyExists` counts as set).
+pub fn set_hub_marks(pairs: &[PairFreeze], info: &FreezeInfo) -> Result<(), String> {
+    for pair in pairs.iter().filter(|pair| !pair.lock_id.is_empty()) {
+        freeze_marks::set(&pair.lock_id, HUB_REASON, info)
+            .map_err(|error| format!("Einfrier-Marke von {}: {error}", pair.job_id))?;
+    }
+    Ok(())
+}
+
+/// Removes the mark `hub` under every lock ID of the project's pairs,
+/// including IDs of a relocation not yet finished.
+pub fn clear_hub_marks(work: &WorkFile) -> Result<(), String> {
+    let mut ids: Vec<&str> = work.lock_ids.values().map(String::as_str).collect();
+    for pair in &work.pairs {
+        ids.push(&pair.lock_id);
+        if let Some(previous) = &pair.previous_lock_id {
+            ids.push(previous);
+        }
+    }
+    clear_reason(ids, HUB_REASON)
+}
+
+/// Removes the mark `reason` under every one of `lock_ids`.
+pub fn clear_reason<'a>(
+    lock_ids: impl IntoIterator<Item = &'a str>,
+    reason: &str,
+) -> Result<(), String> {
+    for id in lock_ids.into_iter().filter(|id| !id.is_empty()) {
+        freeze_marks::clear(id, reason).map_err(|error| format!("Einfrier-Marke: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Whether the mark `reason` lies under `lock_id`.
+pub fn has_mark(lock_id: &str, reason: &str) -> io::Result<bool> {
+    if lock_id.is_empty() {
+        return Ok(false);
+    }
+    Ok(freeze_marks::reasons(lock_id)?
+        .iter()
+        .any(|mark| mark.reason == reason))
+}
+
+/// The lock IDs of the pairs of member `device_id`.
+pub fn member_lock_ids<'a>(
+    setups: &'a [WantedSetup],
+    lock_ids: &'a BTreeMap<String, String>,
+    device_id: &'a str,
+) -> impl Iterator<Item = &'a str> + 'a {
+    setups
+        .iter()
+        .filter(move |setup| setup.device_id == device_id)
+        .filter_map(move |setup| lock_ids.get(&setup.job.id).map(String::as_str))
+}
+
+/// Sets (`frozen`) or removes the mark `member-<X>` under every lock ID of
+/// X's pairs (C4: after a valid read with a sequence number not smaller
+/// than the stored one; the caller holds the store lock).
+pub fn align_member_marks(
+    setups: &[WantedSetup],
+    lock_ids: &BTreeMap<String, String>,
+    device_id: &str,
+    frozen: Option<&FreezeInfo>,
+) -> Result<(), String> {
+    let reason = jobs::member_reason(device_id);
+    for id in member_lock_ids(setups, lock_ids, device_id) {
+        match frozen {
+            Some(info) => freeze_marks::set(id, &reason, info),
+            None => freeze_marks::clear(id, &reason),
+        }
+        .map_err(|error| format!("Einfrier-Marke: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The result of one probe of a pair lock without freeze check.
+fn probe(lock_id: &str, wait: Duration, cancel: &AtomicBool) -> Result<(), String> {
+    let taken = if wait.is_zero() {
+        PairLock::try_acquire_ignoring_freeze(lock_id)
+    } else {
+        PairLock::acquire_ignoring_freeze_wait(lock_id, wait, cancel)
+    };
+    match taken {
+        Ok(probe) => {
+            probe.release();
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(LOCK_HELD.to_owned()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Hub, under the store lock: checks the pairs of the running order
+/// locally (C4 „Bestätigung“): a confirmed pair stays confirmed while its
+/// mark `hub` lies under the current ID; a pending pair is confirmed when
+/// the mark lies there and the pair lock is free right now. Returns the
+/// work folders of the unconfirmed pairs with their cause. Without an
+/// order there is nothing to confirm.
+pub fn confirm_locked(work: &mut WorkFile) -> Vec<(String, String)> {
+    let Some(seq) = (match &work.state {
+        WorkState::Active { seq, .. } => Some(*seq),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let never = AtomicBool::new(false);
+    let mut unconfirmed = Vec::new();
+    for pair in work.pairs.iter_mut().filter(|pair| pair.seq == seq) {
+        let current = work.lock_ids.get(&pair.job_id);
+        if current.is_some_and(|id| *id != pair.lock_id) {
+            pair.state = FreezeState::Pending {
+                cause: "Paarkennung gewechselt".into(),
+            };
+        }
+        let marked = has_mark(&pair.lock_id, HUB_REASON);
+        pair.state = match (&pair.state, marked) {
+            (_, Err(error)) => FreezeState::Pending {
+                cause: format!("Einfrier-Marke nicht lesbar: {error}"),
+            },
+            (_, Ok(false)) => FreezeState::Pending {
+                cause: "Einfrier-Marke fehlt – `project start` erneut aufrufen".into(),
+            },
+            (FreezeState::Confirmed, Ok(true)) => FreezeState::Confirmed,
+            (FreezeState::Pending { .. }, Ok(true)) => {
+                match probe(&pair.lock_id, Duration::ZERO, &never) {
+                    Ok(()) => FreezeState::Confirmed,
+                    Err(cause) => FreezeState::Pending { cause },
+                }
+            }
+        };
+        if pair.state == FreezeState::Confirmed {
+            if let Some(previous) = pair.previous_lock_id.take() {
+                // Relocation done: the old mark goes once the new one holds.
+                let _ = freeze_marks::clear(&previous, HUB_REASON);
+            }
+        }
+        if let FreezeState::Pending { cause } = &pair.state {
+            unconfirmed.push((pair.folder.clone(), cause.clone()));
+        }
+    }
+    unconfirmed
+}
+
+/// Hub `start`, outside the store lock: waits for the holder of every
+/// pending pair, at most `total` together (C4: 120 s). Returns per job ID
+/// whether its lock was free (`Ok(awaited)`: a holder was awaited) or the
+/// cause it stays pending with.
+pub fn await_holders(
+    pairs: &[PairFreeze],
+    total: Duration,
+    cancel: &AtomicBool,
+) -> BTreeMap<String, Result<bool, String>> {
+    let deadline = Instant::now() + total;
+    let mut outcome = BTreeMap::new();
+    for pair in pairs.iter().filter(|pair| !pair.lock_id.is_empty()) {
+        let first = probe(&pair.lock_id, Duration::ZERO, cancel);
+        let result = match first {
+            Ok(()) => Ok(false),
+            Err(cause) if cause == LOCK_HELD => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                probe(&pair.lock_id, left, cancel).map(|()| true)
+            }
+            Err(cause) => Err(cause),
+        };
+        outcome.insert(pair.job_id.clone(), result);
+    }
+    outcome
+}
+
+/// The tick on the hub, under the store lock (C4 „Kennung der Marke“):
+/// takes the freshly resolved lock IDs. While `Active`, a pair whose ID
+/// changed gets the mark `hub` under the new ID and falls back to pending;
+/// the old mark stays until the new one is confirmed.
+pub fn relocate_locked(
+    work: &mut WorkFile,
+    fresh: &BTreeMap<String, String>,
+    info: Option<&FreezeInfo>,
+) -> Result<(), String> {
+    for (job_id, id) in fresh {
+        work.lock_ids.insert(job_id.clone(), id.clone());
+    }
+    let Some(info) = info else {
+        return Ok(());
+    };
+    for pair in &mut work.pairs {
+        let Some(id) = fresh.get(&pair.job_id) else {
+            continue;
+        };
+        if *id == pair.lock_id {
+            continue;
+        }
+        freeze_marks::set(id, HUB_REASON, info)
+            .map_err(|error| format!("Einfrier-Marke: {error}"))?;
+        let old = std::mem::replace(&mut pair.lock_id, id.clone());
+        if !old.is_empty() {
+            pair.previous_lock_id.get_or_insert(old);
+        }
+        pair.state = FreezeState::Pending {
+            cause: "Paarkennung gewechselt".into(),
+        };
+    }
+    Ok(())
+}
+
+/// Tick and `cleanup` on the hub, under the store lock: removes marks
+/// `hub` of the project when its state is neither `Active` nor
+/// `Submitting` and the mark is older than [`HUB_MARK_GRACE`].
+pub fn clear_stale_hub_marks_locked(work: &WorkFile) -> Result<usize, String> {
+    if work.state.is_frozen() {
+        return Ok(0);
+    }
+    let mut ids: Vec<&str> = work.lock_ids.values().map(String::as_str).collect();
+    ids.extend(work.pairs.iter().map(|pair| pair.lock_id.as_str()));
+    ids.sort_unstable();
+    ids.dedup();
+    let mut removed = 0;
+    for id in ids.into_iter().filter(|id| !id.is_empty()) {
+        let marks =
+            freeze_marks::reasons(id).map_err(|error| format!("Einfrier-Marke: {error}"))?;
+        for mark in marks.iter().filter(|mark| mark.reason == HUB_REASON) {
+            let old = mark
+                .modified
+                .and_then(|time| time.elapsed().ok())
+                .is_none_or(|age| age >= HUB_MARK_GRACE);
+            if old {
+                freeze_marks::clear(id, HUB_REASON)
+                    .map_err(|error| format!("Einfrier-Marke: {error}"))?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}

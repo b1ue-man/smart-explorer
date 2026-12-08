@@ -437,7 +437,7 @@ fn run_inner(cli: Cli) -> Result<i32, String> {
         Command::Plugin(args) => plugin::run(args),
         Command::Licenses(args) => Ok(licenses::run(args.json)),
         Command::Ls(args) => {
-            let t = target::resolve(&args.target, OperationOrigin::User)?;
+            let t = target::resolve_view(&args.target, OperationOrigin::User)?;
             if args.recursive {
                 return ls_recursive::list(&t, args.json);
             }
@@ -445,12 +445,12 @@ fn run_inner(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
         Command::Stat(args) => {
-            let t = target::resolve(&args.target, OperationOrigin::User)?;
+            let t = target::resolve_view(&args.target, OperationOrigin::User)?;
             ops::stat(&t)?;
             Ok(0)
         }
         Command::Cat(args) => {
-            let t = target::resolve(&args.target, OperationOrigin::User)?;
+            let t = target::resolve_view(&args.target, OperationOrigin::User)?;
             ops::cat(&t)?;
             Ok(0)
         }

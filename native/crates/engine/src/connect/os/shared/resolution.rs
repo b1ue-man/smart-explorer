@@ -56,6 +56,23 @@ pub fn resolve_endpoint_for(
         EndpointSpec::Vault { site, path } => crate::vault::open_vault_location(&site, &path),
         // The vault's own storage location, without a wrapper (C2.3).
         EndpointSpec::VaultStore { site } => crate::vault::resolve_vault_store(&site),
+        // The merged view of a project (plan 2026-12-08-project-sync C2):
+        // this device's folder plus the other devices' folders over Share,
+        // which it opens itself. Never a local path.
+        EndpointSpec::Project { project, path } => {
+            let (backend, root) = crate::project::open_view(&project)?;
+            Ok((backend, view_join(&root, &path)))
+        }
+    }
+}
+
+/// `path` (starting with `/`) below the view root `root`.
+fn view_join(root: &str, path: &str) -> String {
+    let root = root.trim_end_matches('/');
+    if root.is_empty() {
+        path.to_string()
+    } else {
+        format!("{root}{path}")
     }
 }
 

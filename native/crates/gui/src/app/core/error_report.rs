@@ -60,6 +60,7 @@ impl App {
             Scheme::GDrive => "Google Drive",
             Scheme::Peer => "Gerätefreigabe",
             Scheme::Vault => "Cryptomator-Tresor",
+            Scheme::Project => "Projektsicht",
         };
         let root = if self.root_path.is_empty() {
             "Keine aktive Scan-Wurzel"

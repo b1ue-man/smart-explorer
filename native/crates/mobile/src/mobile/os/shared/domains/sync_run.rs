@@ -132,7 +132,7 @@ where
                     "Die Sync-Orte haben sich geändert. Bitte neu laden.",
                 ));
             }
-            let _lease = match attempt::Lease::acquire(&job, ctx) {
+            let _lease = match attempt::Lease::acquire(&job, ctx, actual_attempt) {
                 Ok(lease) => lease,
                 Err(error) => {
                     if actual_attempt && error.kind != "busy" {

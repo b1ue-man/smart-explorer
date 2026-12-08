@@ -352,6 +352,8 @@ mod sync_jobs;
 #[cfg(test)]
 #[path = "os/shared/sync_links_task_tests.rs"]
 mod sync_links_task_tests;
+#[path = "os/shared/sync_manual_project.rs"]
+mod sync_manual_project;
 #[path = "os/shared/sync_manual_run.rs"]
 mod sync_manual_run;
 #[path = "os/shared/sync_merge_task.rs"]

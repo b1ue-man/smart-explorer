@@ -35,7 +35,8 @@ pub(super) fn check(
                 return Err(denied());
             }
             let child = top.path.join(&entry.name);
-            policy.write(&child.to_string_lossy())?;
+            // Project Sync's holder goes at once; the operation holds its own.
+            drop(policy.write(&child.to_string_lossy())?);
             if entry.is_dir && !entry.is_link_like {
                 let handle = top.handle.open_child(&entry.name)?;
                 stack.push(frame(handle, child, budget, &mut used)?);

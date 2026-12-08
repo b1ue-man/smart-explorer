@@ -341,6 +341,13 @@ impl ProjectStore {
     }
 }
 
+/// A new project ID: 32 random lowercase hex digits.
+pub fn new_project_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|error| format!("Zufallszahl: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn busy() -> String {
     "Projektzustand gerade belegt – erneut versuchen.".into()
 }

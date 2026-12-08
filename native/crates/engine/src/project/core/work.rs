@@ -144,6 +144,10 @@ pub struct PairFreeze {
     pub state: FreezeState,
     /// Order sequence number this state belongs to.
     pub seq: i64,
+    /// The ID before a relocation; its mark `hub` goes once the pair is
+    /// confirmed under the new ID (C4 „Kennung der Marke“).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_lock_id: Option<String>,
 }
 
 /// A session of an agent host that works on the order (C6).
@@ -229,6 +233,17 @@ pub struct WorkFile {
     /// Hauptgeräts“); the signed `state/hub/<X>.json` is written from it.
     #[serde(default)]
     pub replies: BTreeMap<String, HubReplyFile>,
+    /// The open conflicts this device last learned of (hub: every pair,
+    /// its own view; member: the hub's reply), also while an order runs
+    /// (C4: „die Konflikte bleiben in `status`“).
+    #[serde(default)]
+    pub conflicts: Vec<ConflictRecord>,
+    /// Member: sequence number of the hub's last heartbeat file and since
+    /// when (own clock) this device sees it unchanged (C9, B5-04).
+    #[serde(default)]
+    pub hub_beat_seq: i64,
+    #[serde(default)]
+    pub hub_beat_since_ms: i64,
 }
 
 /// Most results and refusals kept.

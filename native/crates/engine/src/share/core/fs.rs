@@ -288,6 +288,8 @@ pub(super) fn guard_target(
     Ok(target)
 }
 
+/// The holder of Project Sync's gate is dropped at once: the operation
+/// itself checks again through `GuardedBackend` (plan C4 „Alle Wege“).
 pub(super) fn require_target_write(target: &ResolvedTarget) -> io::Result<()> {
     super::fs_host_policy::TargetPolicy::new(
         target.access,
@@ -296,6 +298,7 @@ pub(super) fn require_target_write(target: &ResolvedTarget) -> io::Result<()> {
     )
     .with_root(&target.backend.root_display())
     .write(&target.path)
+    .map(drop)
 }
 
 pub(super) fn require_target_destructive(target: &ResolvedTarget) -> io::Result<()> {
@@ -304,6 +307,7 @@ pub(super) fn require_target_destructive(target: &ResolvedTarget) -> io::Result<
 
 /// `require_target_destructive`, reporting every entry of the protection walk
 /// below a local folder to `visit` (`TargetPolicy::destructive_observed`).
+/// The gate's holder is dropped at once, as in `require_target_write`.
 pub(super) fn require_target_destructive_observed(
     target: &ResolvedTarget,
     visit: &dyn Fn() -> io::Result<()>,
@@ -315,6 +319,7 @@ pub(super) fn require_target_destructive_observed(
     )
     .with_root(&target.backend.root_display())
     .destructive_observed(&target.path, visit)
+    .map(drop)
 }
 
 /// Whether the virtual `path` names `/`, an export or an exported connection

@@ -11,7 +11,7 @@
 //! opened again by the next call.
 use super::root_path::{self, Place, WorkRoot};
 use super::tab_cache::{self, Failure, Slots};
-use crate::cli::target::{self, Target};
+use crate::cli::target::{self, Access, Target};
 use crate::creds::{Protocol, SavedConnection};
 use crate::share::OperationOrigin;
 use crate::vfs::BackendHandle;
@@ -38,7 +38,9 @@ enum Kept {
     Tab(Arc<Target>),
 }
 
-/// A resolved target of one call.
+/// A resolved target of one call. A project target carries the path in
+/// this device's own folder as `local_path` (through `Deref`, from
+/// [`Target`]; plan 2026-12-08-project-sync C2, B2-03).
 pub(super) struct Resolved {
     target: Target,
     kept: Kept,
@@ -70,17 +72,33 @@ impl Targets {
         self.resolve_for(spec, OperationOrigin::User)
     }
 
+    /// A target of `list`, `stat` and `read`: a local path inside a
+    /// registered project folder opens the project view
+    /// ([`Access::View`]); every other tool stays local.
+    pub(super) fn resolve_view(&self, spec: &str) -> Result<Resolved, String> {
+        self.resolve_access(spec, OperationOrigin::User, Access::View)
+    }
+
     /// A target for operations of `origin` (`Job` for `copy` and `move`).
     pub(super) fn resolve_for(
         &self,
         spec: &str,
         origin: OperationOrigin,
     ) -> Result<Resolved, String> {
+        self.resolve_access(spec, origin, Access::Plain)
+    }
+
+    fn resolve_access(
+        &self,
+        spec: &str,
+        origin: OperationOrigin,
+        access: Access,
+    ) -> Result<Resolved, String> {
         match root_path::place(spec, self.root())? {
-            Place::Under(root, rel) => self.resolve_under(&root, &rel, origin),
+            Place::Under(root, rel) => self.resolve_under(&root, &rel, origin, access),
             Place::Absolute(spec) => {
                 require_absolute_local(&spec)?;
-                self.resolve_absolute(&spec, origin)
+                self.resolve_absolute(&spec, origin, access)
             }
         }
     }
@@ -106,7 +124,8 @@ impl Targets {
             kind,
             path: String::new(),
         };
-        let resolved = self.resolve_under(&provisional, "", OperationOrigin::User)?;
+        let resolved =
+            self.resolve_under(&provisional, "", OperationOrigin::User, Access::Plain)?;
         let meta = resolved
             .backend
             .stat(&resolved.path)
@@ -139,10 +158,11 @@ impl Targets {
         root: &WorkRoot,
         rel: &str,
         origin: OperationOrigin,
+        access: Access,
     ) -> Result<Resolved, String> {
         let spec = root_path::join_spec(&root.spec, rel);
         if !root.kind.shares_root_connection() {
-            let mut resolved = self.resolve_absolute(&spec, origin)?;
+            let mut resolved = self.resolve_absolute(&spec, origin, access)?;
             resolved.protected |= rel.is_empty();
             return Ok(resolved);
         }
@@ -165,7 +185,12 @@ impl Targets {
         })
     }
 
-    fn resolve_absolute(&self, spec: &str, origin: OperationOrigin) -> Result<Resolved, String> {
+    fn resolve_absolute(
+        &self,
+        spec: &str,
+        origin: OperationOrigin,
+        access: Access,
+    ) -> Result<Resolved, String> {
         let normalized = spec.replace('\\', "/");
         if let Some((peer, path)) = crate::share::PeerOpenTarget::from_endpoint(&normalized) {
             // One connection per Share mount, the scope of renames there.
@@ -189,7 +214,7 @@ impl Targets {
                 }
                 Ok((backend, opened))
             };
-        let target = target::resolve_with(spec, Some(&open), origin)?;
+        let target = target::resolve_with(spec, Some(&open), origin, access)?;
         let kept = match login.into_inner() {
             Some(probe) => Kept::Login { probe },
             None => Kept::Fresh,
@@ -210,7 +235,8 @@ impl Targets {
                 self.open(connection, path)
                     .map(|(backend, opened, _)| (backend, opened))
             };
-            target::resolve_with(anchor, Some(&open), origin).map(Arc::new)
+            let target = target::resolve_with(anchor, Some(&open), origin, Access::Plain)?;
+            Ok(Arc::new(target))
         })?;
         Ok(base)
     }

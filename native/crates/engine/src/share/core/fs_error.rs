@@ -103,6 +103,10 @@ pub(super) fn kind_of(error: &io::Error) -> Option<FsErrorKind> {
     if crate::vfs::congestion_of(error).is_some() {
         return Some(FsErrorKind::Busy);
     }
+    // Project Sync (B7-04): a refusal of the host gate keeps its own kind.
+    if crate::bisync::frozen_pair(error).is_some() {
+        return Some(FsErrorKind::Frozen);
+    }
     match error.kind() {
         io::ErrorKind::NotFound => Some(FsErrorKind::NotFound),
         io::ErrorKind::PermissionDenied => Some(FsErrorKind::PermissionDenied),
@@ -139,6 +143,12 @@ pub(super) fn into_io(kind: Option<FsErrorKind>, message: String) -> io::Error {
         Some(FsErrorKind::ReadOnly) => io::Error::new(io::ErrorKind::ReadOnlyFilesystem, message),
         Some(FsErrorKind::FileTooLarge) => io::Error::new(io::ErrorKind::FileTooLarge, message),
         Some(FsErrorKind::InvalidName) => io::Error::new(io::ErrorKind::InvalidFilename, message),
+        // The client's form of the host gate's refusal: `PermissionDenied`
+        // with a `FrozenPair`, so a run counts it as frozen, not failed.
+        Some(FsErrorKind::Frozen) => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::bisync::FrozenPair::from_text(message),
+        ),
         Some(FsErrorKind::Unknown) | None => io::Error::other(message),
     }
 }

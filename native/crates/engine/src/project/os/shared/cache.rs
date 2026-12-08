@@ -267,8 +267,9 @@ fn start_sweeper() {
     });
 }
 
-/// Reads a whole stream (for small files and tests).
-pub fn read_all(mut stream: ReadStream) -> io::Result<Vec<u8>> {
+/// Reads a whole stream (tests).
+#[cfg(test)]
+fn read_all(mut stream: ReadStream) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     stream.read_to_end(&mut bytes)?;
     Ok(bytes)

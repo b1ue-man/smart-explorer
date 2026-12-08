@@ -226,6 +226,9 @@ fn attach(id: MountId, environment: HostEnvironment) -> Result<MountHostSession,
     set_stream_timeout(&control, None);
 
     let scheme: Scheme = scheme.into();
+    if scheme == Scheme::Project {
+        return Err("Eine Projektsicht (project://) wird nie als Laufwerk eingebunden.".into());
+    }
     let vault = scheme == Scheme::Vault;
     let backend = connect_backend(ipc_addr, scheme, capabilities, &id, backend_token)?;
     let (stop_send, stop_receive) = mpsc::sync_channel(1);

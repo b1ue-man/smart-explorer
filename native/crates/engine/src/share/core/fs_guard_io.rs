@@ -1,6 +1,7 @@
 //! Readers and writers of a guarded backend check the live session around
 //! every block, so a revoked right ends a running transfer.
 use super::super::fs_access::AccessAuthority;
+use super::super::fs_guard_hold::Hold;
 use std::{
     io::{self, Read, Write},
     sync::Arc,
@@ -25,6 +26,9 @@ impl Read for GuardedReader {
 pub(super) struct GuardedWriter {
     pub(super) inner: Box<dyn Write + Send>,
     pub(super) authority: Option<Arc<AccessAuthority>>,
+    /// Project Sync's holder of the host gate: released only after `inner`
+    /// closed (fields drop in declaration order).
+    pub(super) _hold: Hold,
 }
 impl Write for GuardedWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

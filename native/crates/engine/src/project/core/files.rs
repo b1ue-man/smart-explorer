@@ -113,6 +113,10 @@ pub struct RequestResult {
     pub text: String,
     #[serde(default)]
     pub at_ms: i64,
+    /// The request waits for the end of the hub's own order and stays open
+    /// (C5 „Sonderfälle“); a later result answers it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
 }
 
 /// `state/hub/<member>.json`: everything the hub tells one member (C5

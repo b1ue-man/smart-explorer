@@ -41,6 +41,7 @@ fn project_two_writers_of_the_reply_file_keep_both_parts() {
                             ok: true,
                             text: "übertragen".into(),
                             at_ms: 100,
+                            waiting: false,
                         });
                         reply.last_request_id = "r1".into();
                     }

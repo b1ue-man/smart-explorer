@@ -217,6 +217,15 @@ fn run_leased(
     platform: &mut dyn HostPlatform,
     update_stop: &UpdateStopCheck,
 ) -> Ended {
+    // A project view (`project://`) is never a drive (plan
+    // 2026-12-08-project-sync C2): its other devices are read-only Share
+    // folders behind a time limit.
+    if backend.scheme() == Scheme::Project {
+        return Ended::failed(report_failure(
+            control,
+            "a project view (project://) is never mounted as a drive",
+        ));
+    }
     let dialect = platform.path_dialect();
     if config.path_dialect != dialect {
         return Ended::failed(report_failure(

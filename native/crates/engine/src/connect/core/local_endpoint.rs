@@ -8,6 +8,7 @@ pub fn local_endpoint_path(endpoint: &str) -> Result<Option<String>, String> {
         | EndpointSpec::Drive(_)
         | EndpointSpec::Peer(_, _)
         | EndpointSpec::Vault { .. }
-        | EndpointSpec::VaultStore { .. } => Ok(None),
+        | EndpointSpec::VaultStore { .. }
+        | EndpointSpec::Project { .. } => Ok(None),
     }
 }

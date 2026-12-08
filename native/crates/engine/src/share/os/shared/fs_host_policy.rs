@@ -21,9 +21,11 @@ use std::{
 };
 
 use crate::local_access::DirectoryHandle;
+use crate::project::Change;
 
 use super::{
     export_config::ExportAccess,
+    fs_guard_hold::Hold,
     fs_host_destructive, fs_local_paths, fs_path_adapter,
     fs_policy::{normalized, private_path, system_write, within},
 };
@@ -106,19 +108,20 @@ impl TargetPolicy {
         Ok(())
     }
 
-    pub(super) fn destructive(&self, path: &str) -> io::Result<()> {
+    pub(super) fn destructive(&self, path: &str) -> io::Result<Hold> {
         self.destructive_observed(path, &|| Ok(()))
     }
 
     /// `destructive`, reporting every entry the protection walk below a
     /// local folder visits to `visit` (a count, a cancel check); its error
-    /// ends the walk. Non-local targets have no walk.
+    /// ends the walk. Non-local targets have no walk. Project Sync's gate
+    /// checks the path as a tree (a folder that contains a work folder).
     pub(super) fn destructive_observed(
         &self,
         path: &str,
         visit: &dyn Fn() -> io::Result<()>,
-    ) -> io::Result<()> {
-        self.write(path)?;
+    ) -> io::Result<Hold> {
+        let hold = self.checked(path, Change::Tree)?;
         if self.local {
             let effective = effective(path)
                 .map(|path| path.to_string_lossy().into_owned())
@@ -135,10 +138,27 @@ impl TargetPolicy {
                 fs_host_destructive::check(self, path, visit)?;
             }
         }
-        Ok(())
+        Ok(hold)
     }
 
-    pub(super) fn write(&self, path: &str) -> io::Result<()> {
+    /// The checks of a write, then for a local export Project Sync's gate
+    /// (plan C4 „Schutz im Share-Host“): the holder keeps the touched
+    /// projects' host locks shared until it drops.
+    pub(super) fn write(&self, path: &str) -> io::Result<Hold> {
+        self.checked(path, Change::Entry)
+    }
+
+    fn checked(&self, path: &str, change: Change) -> io::Result<Hold> {
+        self.write_ungated(path)?;
+        if !self.local {
+            return Ok(None);
+        }
+        gate(path, change)
+    }
+
+    /// The checks of a write without Project Sync's gate: capability
+    /// queries report no reduction while a project is frozen (B7-02 (d)).
+    pub(super) fn write_ungated(&self, path: &str) -> io::Result<()> {
         self.read(path)?;
         if !self.access.allows_write() {
             return Err(io::Error::new(
@@ -158,6 +178,20 @@ impl TargetPolicy {
         }
         Ok(())
     }
+}
+
+/// Project Sync's gate for another device's `change` of the local `path`,
+/// compared by its effective target (plan C4 „Schutz im Share-Host“); also
+/// every block of a ranged upload (B7-02 (b)).
+pub(super) fn gate(path: &str, change: Change) -> io::Result<Hold> {
+    crate::project::host_gate::check_remote_change(path, effective(path).as_deref(), change)
+}
+
+/// The physical identity of the existing folder `path` (volume and file ID)
+/// as text; `None` for a file or a path that cannot be read. Project Sync's
+/// host gate compares folders by it (B7-03).
+pub(crate) fn directory_key(path: &Path) -> Option<String> {
+    fs_path_adapter::directory_identity(path).map(|identity| format!("{identity:?}"))
 }
 
 fn effective(path: &str) -> Option<PathBuf> {

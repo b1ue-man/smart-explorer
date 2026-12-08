@@ -1,0 +1,168 @@
+use super::*;
+use crate::project::core::types::{ProjectShared, Role};
+use crate::project::core::work::{FreezeState, PairFreeze, WorkFile};
+
+fn project(dir: &Path, role: Role) -> (ProjectStore, ProjectRecord) {
+    let store = ProjectStore::at(dir.join("projects"));
+    let root = dir.join("demo");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let id = crate::project::os::store::new_project_id().unwrap();
+    let mut shared = ProjectShared::new(id.clone(), "Demo".into(), "dev-hub".into(), "PC".into());
+    shared.work_folders = vec!["src".into()];
+    let record = ProjectRecord {
+        id,
+        name: "Demo".into(),
+        root: root.to_string_lossy().into_owned(),
+        role,
+        hub_device_id: "dev-hub".into(),
+        members: Vec::new(),
+        shared: Some(shared),
+    };
+    store.save(&record).unwrap();
+    (store, record)
+}
+
+fn set_state(store: &ProjectStore, id: &str, change: impl FnOnce(&mut WorkFile)) {
+    store
+        .update_work(id, |work| {
+            change(work);
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn active(seq: i64) -> WorkState {
+    WorkState::Active {
+        seq,
+        goal: "Parser".into(),
+        reason: "Fehler".into(),
+        since_ms: seq,
+    }
+}
+
+#[test]
+fn project_sync_task_write_check_follows_order_host_lock_and_pair_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, record) = project(dir.path(), Role::Member);
+    let root = Path::new(&record.root);
+    let inside = root.join("src").join("main.rs");
+    let outside = root.join("docs").join("x.md");
+
+    // Without an order: allowed, with the interruption hint inside a work folder.
+    let idle = write_check_local_in(&store, &inside, Change::Entry)
+        .unwrap()
+        .unwrap();
+    assert!(
+        idle.allowed
+            && idle
+                .hint
+                .as_deref()
+                .unwrap()
+                .contains("Kein Arbeitsauftrag")
+    );
+    assert!(
+        write_check_local_in(&store, &dir.path().join("elsewhere"), Change::Entry)
+            .unwrap()
+            .is_none()
+    );
+
+    // Member, active, a writer of another device holds the host lock: refused.
+    set_state(&store, &record.id, |work| work.state = active(10));
+    let holder = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(store.host_lock_path(&record.id))
+        .unwrap();
+    holder.lock_shared().unwrap();
+    let held = write_check_local_in(&store, &inside, Change::Entry)
+        .unwrap()
+        .unwrap();
+    assert!(!held.allowed && held.hint.unwrap().contains("Übertragung"));
+    drop(holder);
+    // Once the writer closed, the check notes `host_quiet` and allows.
+    let quiet = write_check_local_in(&store, &inside, Change::Entry)
+        .unwrap()
+        .unwrap();
+    assert!(quiet.allowed && quiet.hint.is_none());
+    assert_eq!(
+        store.work_file(&record.id).unwrap().host_quiet_seq,
+        Some(10)
+    );
+    // Outside the work folders during an order: refused (T6).
+    assert!(
+        !write_check_local_in(&store, &outside, Change::Entry)
+            .unwrap()
+            .unwrap()
+            .allowed
+    );
+    // `Submitted` writes like without an order.
+    set_state(&store, &record.id, |work| {
+        work.state = WorkState::Submitted {
+            seq: 11,
+            request_id: "r".into(),
+        }
+    });
+    assert!(
+        write_check_local_in(&store, &outside, Change::Entry)
+            .unwrap()
+            .unwrap()
+            .allowed
+    );
+}
+
+#[test]
+fn project_sync_task_hub_write_waits_for_its_pair_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut record) = project(dir.path(), Role::Hub);
+    record.role = Role::Hub;
+    let inside = Path::new(&record.root).join("src").join("main.rs");
+    let random = crate::project::os::store::new_project_id().unwrap();
+    let lock_id = &random[..16];
+    let pair = PairFreeze {
+        job_id: "prj-test".into(),
+        lock_id: lock_id.into(),
+        device_id: "dev-x".into(),
+        folder: "src".into(),
+        state: FreezeState::Pending {
+            cause: freeze::NOT_PROBED.into(),
+        },
+        seq: 20,
+        previous_lock_id: None,
+    };
+    set_state(&store, &record.id, |work| {
+        work.state = active(20);
+        work.host_quiet_seq = Some(20);
+        work.lock_ids.insert("prj-test".into(), lock_id.into());
+        work.pairs = vec![pair];
+    });
+    // No mark `hub`: the pair stays pending and writing is refused.
+    let refused = write_check_local_in(&store, &inside, Change::Entry)
+        .unwrap()
+        .unwrap();
+    assert!(!refused.allowed && refused.hint.unwrap().contains("nicht bestätigt"));
+    // Mark set and the pair lock held by a run that began earlier: pending.
+    let info = freeze::info(&record, "PC", "Parser", 20);
+    crate::bisync::freeze_marks::set(lock_id, super::super::jobs::HUB_REASON, &info).unwrap();
+    let run = crate::bisync::PairLock::try_acquire_ignoring_freeze(lock_id).unwrap();
+    assert!(
+        !write_check_local_in(&store, &inside, Change::Entry)
+            .unwrap()
+            .unwrap()
+            .allowed
+    );
+    // The run ended: the check confirms locally and allows.
+    drop(run);
+    assert!(
+        write_check_local_in(&store, &inside, Change::Entry)
+            .unwrap()
+            .unwrap()
+            .allowed
+    );
+    let work = store.work_file(&record.id).unwrap();
+    assert_eq!(work.pairs[0].state, FreezeState::Confirmed);
+    // A writing taker of the pair lock now gets the freeze.
+    let error = crate::bisync::PairLock::acquire(lock_id).unwrap_err();
+    assert!(crate::bisync::frozen_pair(&error).is_some());
+    crate::bisync::freeze_marks::clear(lock_id, super::super::jobs::HUB_REASON).unwrap();
+}

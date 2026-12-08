@@ -13,13 +13,20 @@ pub(super) struct Activity {
     pub(super) exec_jobs: bool,
     pub(super) screen_sessions: bool,
     pub(super) transfers: bool,
+    /// The project run thread executes a request (Project Sync C9, B4-11).
+    pub(super) project_runs: bool,
 }
 
 impl Activity {
     /// Idle only without a running sync job, exec job, screen session and
     /// transfer job.
     pub(super) fn trigger(self) -> AutoTrigger {
-        if self.sync_jobs || self.exec_jobs || self.screen_sessions || self.transfers {
+        if self.sync_jobs
+            || self.exec_jobs
+            || self.screen_sessions
+            || self.transfers
+            || self.project_runs
+        {
             AutoTrigger::Observer
         } else {
             AutoTrigger::IdleWorker
@@ -39,6 +46,7 @@ pub(super) fn tick(supervisor: &JobSupervisor, host: &ShareHost) {
         exec_jobs: !exec.outgoing_active.is_empty() || !exec.incoming_active.is_empty(),
         screen_sessions: host.screen_sessions_running(),
         transfers: super::transfer_job_ipc::transfers_running(),
+        project_runs: super::project_tick::runs_active(),
     };
     spawn_if_due(activity.trigger());
 }
@@ -67,6 +75,10 @@ mod tests {
             },
             Activity {
                 transfers: true,
+                ..Activity::default()
+            },
+            Activity {
+                project_runs: true,
                 ..Activity::default()
             },
         ];

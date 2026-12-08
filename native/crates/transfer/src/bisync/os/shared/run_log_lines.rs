@@ -237,7 +237,9 @@ pub(super) fn outcome_lines(
     if let Some(stop) = &out.stopped {
         log.line("Gestoppt", &format!("Lauf vorzeitig beendet: {stop:?}"));
     }
-    let status = if out.busy {
+    let status = if let Some(frozen) = &out.frozen {
+        frozen.as_str()
+    } else if out.busy {
         "Paar belegt (anderer Lauf, Konfliktlösung oder Wiederherstellung); nichts getan"
     } else if out.canceled {
         "abgebrochen"

@@ -1,0 +1,357 @@
+//! `cleanup` (plan C3 „Aufräumen“, B3-16; C4 „Reihenfolge Zustand →
+//! Marken“, N6-02 Nr. 3): removes the managed setups whose project is
+//! missing or unreadable on this device, and the freeze marks without a
+//! reason: marks of a project this device no longer has, marks under a
+//! lock ID that is no pair of the project, marks of a member that is no
+//! member or not frozen by its last valid state, and the hub's own marks
+//! without an order (`freeze::clear_stale_hub_marks_locked`). Marks change
+//! only under the store lock; the lock IDs of the wanted setups are
+//! resolved before it (local, no connection). Marks of a project whose
+//! entry is unreadable stay (a mark that stays only blocks writes).
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+
+use super::env::Env;
+use super::freeze;
+use super::jobs::{self, HUB_REASON};
+use crate::bisync::freeze_marks::{self, FreezeMark};
+use crate::project::core::types::ProjectRecord;
+use crate::project::core::work::WorkFile;
+
+/// Prefix of a member's freeze reason (`jobs::member_reason`).
+const MEMBER_REASON_PREFIX: &str = "member-";
+
+/// What `cleanup` removed and what it left with a reason.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CleanupReport {
+    /// „<Name> (<Setup-ID>, Projekt <ID>)“.
+    pub removed_setups: Vec<String>,
+    /// „<Projekt> (<Grund>): Marke `<Grund>` unter Paar <ID>…“.
+    pub removed_marks: Vec<String>,
+    /// What stayed or failed, each with the next step.
+    pub notes: Vec<String>,
+}
+
+/// The pairs of one hub project as far as its marks are concerned.
+#[derive(Default)]
+struct Pairs {
+    /// Every lock ID of the project's pairs (resolved now, kept by the
+    /// tick, of the running order, of a relocation not finished yet).
+    all: BTreeSet<String>,
+    /// Per member reason the lock IDs of that member's pairs.
+    member: BTreeMap<String, BTreeSet<String>>,
+    /// Member reasons whose member is a member and frozen by its last valid
+    /// state.
+    frozen: BTreeSet<String>,
+    /// Setup ID → member device of the wanted setups.
+    devices: BTreeMap<String, String>,
+}
+
+impl Pairs {
+    fn add(&mut self, device_id: &str, lock_id: &str) {
+        if lock_id.is_empty() {
+            return;
+        }
+        let lock_id = lock_id.to_ascii_lowercase();
+        self.all.insert(lock_id.clone());
+        if !device_id.is_empty() {
+            self.member
+                .entry(jobs::member_reason(device_id))
+                .or_default()
+                .insert(lock_id);
+        }
+    }
+
+    /// What the work file of the hub adds (read under the store lock).
+    fn add_work(&mut self, record: &ProjectRecord, work: &WorkFile) {
+        for (job_id, lock_id) in &work.lock_ids {
+            let device = self.devices.get(job_id).cloned().unwrap_or_default();
+            self.add(&device, lock_id);
+        }
+        for pair in &work.pairs {
+            self.add(&pair.device_id, &pair.lock_id);
+            if let Some(previous) = &pair.previous_lock_id {
+                self.add(&pair.device_id, previous);
+            }
+        }
+        for seen in &work.members {
+            let member = record
+                .members
+                .iter()
+                .any(|member| member.device_id == seen.device_id);
+            if seen.frozen && member {
+                self.frozen.insert(jobs::member_reason(&seen.device_id));
+            }
+        }
+    }
+}
+
+/// What happens to one mark.
+enum Verdict {
+    Keep,
+    /// Stays; the text says why and what to do.
+    Note(String),
+    /// Goes; the text names the project and why.
+    Remove(String),
+}
+
+/// Removes orphaned setups and marks without a reason on this device.
+pub fn cleanup(env: &Env) -> Result<CleanupReport, String> {
+    cleanup_in(env, &|_| true)
+}
+
+/// [`cleanup`] for the projects `scope` accepts (by project ID; marks whose
+/// project is unknown are asked with an empty ID). Tests run beside the
+/// setups and marks of other tests in the same data folder.
+fn cleanup_in(env: &Env, scope: &dyn Fn(&str) -> bool) -> Result<CleanupReport, String> {
+    let mut report = CleanupReport::default();
+    let load = env
+        .store
+        .load()
+        .map_err(|error| format!("Projektliste: {error}"))?;
+    let registered: BTreeMap<&str, &ProjectRecord> = load
+        .projects
+        .iter()
+        .map(|record| (record.id.as_str(), record))
+        .collect();
+    let mut broken = BTreeSet::new();
+    for (file, reason) in &load.broken {
+        if let Some(id) = file.strip_suffix(".conf") {
+            broken.insert(id.to_owned());
+        }
+        report.notes.push(format!(
+            "Projekteintrag {file} unlesbar: {reason} – seine Setups gelten als verwaist, seine Marken bleiben; den Eintrag reparieren oder entfernen."
+        ));
+    }
+    remove_orphaned_setups(&registered, scope, &mut report);
+    let mut pairs = wanted_pairs(&load.projects, scope, &mut report);
+
+    let _guard = env.store.lock()?;
+    for record in load
+        .projects
+        .iter()
+        .filter(|record| record.is_hub() && scope(record.id.as_str()))
+    {
+        let work = match env.store.work_file(&record.id) {
+            Ok(work) => work,
+            Err(error) => {
+                pairs.remove(&record.id);
+                report.notes.push(format!(
+                    "Projekt {}: Arbeitszustand unlesbar ({error}) – seine Marken bleiben.",
+                    record.name
+                ));
+                continue;
+            }
+        };
+        match freeze::clear_stale_hub_marks_locked(&work) {
+            Ok(0) => {}
+            Ok(count) => report.removed_marks.push(format!(
+                "{}: {count} Marke(n) `{HUB_REASON}` ohne laufenden Auftrag",
+                record.name
+            )),
+            Err(error) => report.notes.push(format!(
+                "Projekt {}: {error} – erneut `project cleanup` aufrufen.",
+                record.name
+            )),
+        }
+        if let Some(found) = pairs.get_mut(&record.id) {
+            found.add_work(record, &work);
+        }
+    }
+    let marks =
+        freeze_marks::all().map_err(|error| format!("Einfrier-Marken nicht lesbar: {error}"))?;
+    for (lock_id, mark) in &marks {
+        let verdict = judge(lock_id, mark, &registered, &broken, &pairs, scope);
+        match verdict {
+            Verdict::Keep => {}
+            Verdict::Note(text) => report.notes.push(text),
+            Verdict::Remove(why) => match freeze_marks::clear(lock_id, &mark.reason) {
+                Ok(()) => report.removed_marks.push(format!(
+                    "{why}: Marke `{}` unter Paar {}",
+                    mark.reason,
+                    short(lock_id)
+                )),
+                Err(error) => report.notes.push(format!(
+                    "Marke `{}` unter Paar {} nicht entfernt: {error} – erneut `project cleanup` aufrufen.",
+                    mark.reason,
+                    short(lock_id)
+                )),
+            },
+        }
+    }
+    Ok(report)
+}
+
+/// Removes every setup that names a project this device does not have (or
+/// cannot read).
+fn remove_orphaned_setups(
+    registered: &BTreeMap<&str, &ProjectRecord>,
+    scope: &dyn Fn(&str) -> bool,
+    report: &mut CleanupReport,
+) {
+    let jobs = match crate::syncjobs::load_report() {
+        Ok(loaded) => loaded.jobs,
+        Err(error) => {
+            report.notes.push(format!(
+                "Sync-Setups nicht lesbar: {error} – verwaiste Setups nicht geprüft; erneut `project cleanup` aufrufen."
+            ));
+            return;
+        }
+    };
+    for job in jobs {
+        let Some(project) = job.project.as_deref() else {
+            continue;
+        };
+        if registered.contains_key(project) || !scope(project) {
+            continue;
+        }
+        match crate::syncjobs::remove_managed(&job.id) {
+            Ok(()) => report
+                .removed_setups
+                .push(format!("{} ({}, Projekt {project})", job.name, job.id)),
+            Err(error) => report.notes.push(format!(
+                "Setup {} nicht entfernt: {error} – erneut `project cleanup` aufrufen.",
+                job.id
+            )),
+        }
+    }
+}
+
+/// The pairs of every hub project in scope from its wanted setups, their
+/// lock IDs resolved like the run. A project whose setups or lock IDs are
+/// not all known is left out: its marks stay.
+fn wanted_pairs(
+    projects: &[ProjectRecord],
+    scope: &dyn Fn(&str) -> bool,
+    report: &mut CleanupReport,
+) -> BTreeMap<String, Pairs> {
+    let mut found = BTreeMap::new();
+    for record in projects
+        .iter()
+        .filter(|record| record.is_hub() && scope(record.id.as_str()))
+    {
+        let setups = match jobs::wanted(record, crate::masks::host_setting_tails()) {
+            Ok(setups) => setups,
+            Err(error) => {
+                report.notes.push(format!(
+                    "Projekt {}: Setups nicht bestimmbar ({error}) – seine Marken bleiben.",
+                    record.name
+                ));
+                continue;
+            }
+        };
+        let (lock_ids, failed) = freeze::current_lock_ids(&setups);
+        if !failed.is_empty() {
+            let named: Vec<String> = failed
+                .iter()
+                .map(|(job_id, error)| format!("{job_id}: {error}"))
+                .collect();
+            report.notes.push(format!(
+                "Projekt {}: Paarkennung nicht bestimmbar ({}) – seine Marken bleiben.",
+                record.name,
+                named.join("; ")
+            ));
+            continue;
+        }
+        let mut pairs = Pairs::default();
+        for setup in &setups {
+            pairs
+                .devices
+                .insert(setup.job.id.clone(), setup.device_id.clone());
+            if let Some(lock_id) = lock_ids.get(&setup.job.id) {
+                pairs.add(&setup.device_id, lock_id);
+            }
+        }
+        found.insert(record.id.clone(), pairs);
+    }
+    found
+}
+
+/// Whether the mark `mark` under `lock_id` still has a reason.
+fn judge(
+    lock_id: &str,
+    mark: &FreezeMark,
+    registered: &BTreeMap<&str, &ProjectRecord>,
+    broken: &BTreeSet<String>,
+    pairs: &BTreeMap<String, Pairs>,
+    scope: &dyn Fn(&str) -> bool,
+) -> Verdict {
+    let owner = match &mark.info {
+        Some(info) => Some(info.project_id.clone()),
+        None => pairs
+            .iter()
+            .find(|(_, found)| found.all.contains(lock_id))
+            .map(|(id, _)| id.clone()),
+    };
+    let Some(project) = owner else {
+        if !scope("") {
+            return Verdict::Keep;
+        }
+        if !broken.is_empty() {
+            return Verdict::Note(format!(
+                "Marke `{}` unter Paar {} unlesbar und keinem Projekt zuzuordnen – bleibt, solange Projekteinträge unlesbar sind.",
+                mark.reason,
+                short(lock_id)
+            ));
+        }
+        return Verdict::Remove("unbekanntes Projekt".into());
+    };
+    if !scope(project.as_str()) {
+        return Verdict::Keep;
+    }
+    let label = registered
+        .get(project.as_str())
+        .map(|record| record.name.clone())
+        .or_else(|| mark.info.as_ref().map(|info| info.project_name.clone()))
+        .unwrap_or_else(|| project.clone());
+    if broken.contains(&project) {
+        return Verdict::Note(format!(
+            "{label}: Marke `{}` unter Paar {} bleibt – Projekteintrag unlesbar.",
+            mark.reason,
+            short(lock_id)
+        ));
+    }
+    let Some(record) = registered.get(project.as_str()) else {
+        return Verdict::Remove(format!("{label} (Projekt fehlt auf diesem Gerät)"));
+    };
+    if !record.is_hub() {
+        return Verdict::Remove(format!("{label} (Mitgliedsgerät, kein Paar)"));
+    }
+    let Some(found) = pairs.get(&project) else {
+        return Verdict::Keep;
+    };
+    if mark.reason == HUB_REASON {
+        return if found.all.contains(lock_id) {
+            Verdict::Keep
+        } else {
+            Verdict::Remove(format!("{label} (kein Paar des Projekts)"))
+        };
+    }
+    if mark.reason.starts_with(MEMBER_REASON_PREFIX) {
+        let paired = found
+            .member
+            .get(&mark.reason)
+            .is_some_and(|ids| ids.contains(lock_id));
+        return match (paired, found.frozen.contains(&mark.reason)) {
+            (true, true) => Verdict::Keep,
+            (false, _) => Verdict::Remove(format!("{label} (kein Paar dieses Mitglieds)")),
+            (true, false) => Verdict::Remove(format!("{label} (Mitglied nicht eingefroren)")),
+        };
+    }
+    Verdict::Note(format!(
+        "{label}: Marke mit unbekanntem Grund `{}` unter Paar {} bleibt – Herkunft prüfen.",
+        mark.reason,
+        short(lock_id)
+    ))
+}
+
+/// The first 12 digits of a lock ID.
+fn short(lock_id: &str) -> String {
+    let head: String = lock_id.chars().take(12).collect();
+    format!("{head}…")
+}
+
+#[cfg(test)]
+#[path = "cleanup_tests.rs"]
+mod tests;

@@ -14,11 +14,31 @@
 //! - Active work folders sync continuously; a work order (`start`) freezes
 //!   them on this device and bars writes elsewhere in the project, `submit`
 //!   syncs and returns conflicts.
-#![allow(dead_code)] // used by MCP, CLI, GUI and Android from M3 on (plan D)
-#![allow(unused_imports)]
 
 mod core;
 mod os;
+
+pub use self::os::backend::{DeviceSource, ProjectViewBackend, Reach, WriteCheck};
+pub use self::os::backend_read::{DeviceIssue, ViewEntry, ViewListing, QUERY_LIMIT, SKIP_FOR};
+pub use self::os::env::{now_ms, open_location, own_backend, Env};
+/// The share host gate (plan C4 „Schutz im Share-Host“).
+pub use self::os::host_gate;
+pub use self::os::resolve::{resolve, resolve_in, resolve_on_hub, Requester, ResolveReport};
+pub use self::os::resolve_both::BOTH_LIMIT;
+pub use self::os::run_lock::ProjectLockGuard;
+pub use self::os::service::{
+    list, status, status_in, wait, DeviceStatus, ProjectStatus, ProjectSummary,
+};
+pub use self::os::share_check::{check_hub, check_member, export_of, ShareCheck};
+pub use self::os::start::{start, start_in, StartReport, StartWaits};
+pub use self::os::submit::{submit, submit_in, SubmitReport};
+#[cfg(any(test, feature = "test-support"))]
+pub use self::os::view::test_views;
+pub use self::os::view::{
+    device_sources, member_location, merged_listing, open_view, view_at, view_for_local, view_path,
+    ProjectView, NO_CONTACT,
+};
+pub use self::os::{cleanup, freeze, jobs, members, pair_gate, requests, run_lock, tick};
 
 pub use self::core::files::{
     FileKind, HeartbeatFile, HubAnswer, HubReplyFile, MemberFile, MemberStateFile, Request,
@@ -51,12 +71,15 @@ pub use self::os::member_state::{
     add_request, adopt_member, own_state, publish_own, publish_own_locked, read_fresh, record_seen,
     write_join_files, Fresh, OwnPlace, READ_LIMIT,
 };
+pub use self::os::share_keys::{ContactKey, ShareKeys};
 pub use self::os::shared_files::{
     check, device_file_name, heartbeat_path, join, member_path, publish, read_checked, read_signed,
     read_signed_within, reply_path, shared_path, state_path, write_signed, Checked,
 };
-pub use self::os::share_keys::{ContactKey, ShareKeys};
 pub use self::os::signed_io::{open as open_signed, seal, ProjectKeys, StaticKeys};
 pub use self::os::store::{
     relative_below, resolve_existing, ProjectLoad, ProjectStore, StoreGuard, PROJECTS_DIR,
+};
+pub use self::os::work::{
+    write_check_in, write_check_local, write_check_local_in, write_check_with,
 };

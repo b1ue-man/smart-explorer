@@ -1,0 +1,278 @@
+//! `submit` (plan C5 „Hauptgerät“, „Mitglied X“, „Sicherheitsstopps“,
+//! `SubmitReport`): the hub saves `Submitting`, removes its marks and runs
+//! every pair once under the project lock, then the members' submits that
+//! waited for its order; a member writes its request and waits for the
+//! hub's result.
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use super::env::{now_ms, own_backend, Env};
+use super::freeze;
+use super::member_reply;
+use super::member_state::{self, OwnPlace};
+use super::requests;
+use crate::daemon::{ProjectRunReport, RunKind};
+use crate::project::core::files::{Request, RequestKind, RequestResult};
+use crate::project::core::types::ProjectRecord;
+use crate::project::core::work::{ConflictRecord, WorkFile, WorkState};
+use crate::syncjobs::Runner;
+
+/// A member waits this long for the hub's result (C5: 10 min, every 2 s).
+pub const MEMBER_WAIT: Duration = Duration::from_secs(600);
+const MEMBER_POLL: Duration = Duration::from_secs(2);
+
+/// What `submit` returns (C5).
+#[derive(Clone, Debug, Serialize)]
+pub struct SubmitReport {
+    pub project: String,
+    /// Hub: one entry per pair.
+    pub runs: Vec<ProjectRunReport>,
+    /// Pairs not run, with the reason (a member works, unreadable state).
+    pub skipped: Vec<String>,
+    /// Safety stops: only the user confirms them (`project wait`).
+    pub blocked: Vec<String>,
+    pub conflicts: Vec<ConflictRecord>,
+    pub state: WorkState,
+    /// Member: the hub's result, `None` while it is pending.
+    pub result: Option<RequestResult>,
+    pub notes: Vec<String>,
+}
+
+/// `submit` with the default project context.
+pub fn submit(project: &str, cancel: &AtomicBool) -> Result<SubmitReport, String> {
+    let env = Env::load()?;
+    submit_in(&env, project, MEMBER_WAIT, cancel)
+}
+
+/// `submit` in `env`; a member waits at most `wait` for the result.
+pub fn submit_in(
+    env: &Env,
+    project: &str,
+    wait: Duration,
+    cancel: &AtomicBool,
+) -> Result<SubmitReport, String> {
+    let record = env.find(project)?;
+    let mut notes = Vec::new();
+    if !crate::daemon::is_running() {
+        notes.push(super::start::NO_SERVICE.to_owned());
+    }
+    if record.is_hub() {
+        submit_hub(env, &record, notes, cancel)
+    } else {
+        submit_member(env, &record, notes, wait, cancel)
+    }
+}
+
+/// C5 „Hauptgerät“: `Submitting` before the marks go (C4 „Reihenfolge“).
+fn submit_hub(
+    env: &Env,
+    record: &ProjectRecord,
+    notes: Vec<String>,
+    cancel: &AtomicBool,
+) -> Result<SubmitReport, String> {
+    {
+        let _guard = env.store.lock()?;
+        let mut work = env.store.work_file(&record.id)?;
+        let seq = match &work.state {
+            WorkState::Active { seq, .. } | WorkState::Submitting { seq } => *seq,
+            WorkState::Submitted { .. } => {
+                return Err("Abgabe läuft noch – Ergebnis abwarten (`project status`).".into())
+            }
+            WorkState::Idle | WorkState::Conflicts { .. } => work.next_seq(now_ms()),
+        };
+        work.state = WorkState::Submitting { seq };
+        env.store.set_work_file_locked(&record.id, &work)?;
+        freeze::clear_hub_marks(&work)?;
+    }
+    let runs = crate::daemon::job_project::with_project_lock(
+        &record.id,
+        requests::RUN_WAIT,
+        cancel,
+        |guard| {
+            let runs = requests::run_pairs(env, record, None, Runner::Cli, guard, cancel)?;
+            // Members whose submit waited for this order (C5).
+            let mut waited = Vec::new();
+            for member in &record.members {
+                let open = waiting_requests(&env.store.work_file(&record.id)?, &member.device_id);
+                if !open.is_empty() {
+                    requests::execute(
+                        env,
+                        record,
+                        &member.device_id,
+                        &open,
+                        false,
+                        Runner::Cli,
+                        guard,
+                        cancel,
+                    )?;
+                    waited.push(member.label.clone());
+                }
+            }
+            Ok::<_, String>((runs, waited))
+        },
+    );
+    let (runs, waited) = match runs {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) | Err(error) => {
+            // The order stays `Submitting`; the next `submit` or `status` goes on.
+            return Err(format!(
+                "{error} – Abgabe erneut aufrufen (`project submit`)"
+            ));
+        }
+    };
+    let (ok, text) = requests::runs_text(&runs);
+    let work = env.store.update_work(&record.id, |work| {
+        work.pairs.clear();
+        work.host_quiet_seq = None;
+        work.state = if work.conflicts.is_empty() {
+            WorkState::Idle
+        } else {
+            WorkState::Conflicts {
+                conflicts: work.conflicts.clone(),
+                waiting_for_hub: false,
+            }
+        };
+        work.push_result(RequestResult {
+            request_id: String::new(),
+            kind: "submit".into(),
+            ok,
+            text: text.clone(),
+            at_ms: now_ms(),
+            waiting: false,
+        });
+        Ok(work.clone())
+    })?;
+    let mut report = report_of(record, runs, &work, notes);
+    if !waited.is_empty() {
+        report.notes.push(format!(
+            "Wartende Abgaben ausgeführt: {}",
+            waited.join(", ")
+        ));
+    }
+    Ok(report)
+}
+
+/// The submit requests of `device_id` the hub answered as waiting; the
+/// requests themselves come from the member's state, which the tick reads.
+fn waiting_requests(work: &WorkFile, device_id: &str) -> Vec<Request> {
+    let Some(reply) = work.replies.get(device_id) else {
+        return Vec::new();
+    };
+    match &reply.result {
+        Some(result) if result.waiting && !result.request_id.is_empty() => vec![Request {
+            id: result.request_id.clone(),
+            kind: match result.kind.as_str() {
+                "submit" => RequestKind::Submit,
+                _ => return Vec::new(),
+            },
+        }],
+        _ => Vec::new(),
+    }
+}
+
+fn report_of(
+    record: &ProjectRecord,
+    runs: Vec<ProjectRunReport>,
+    work: &WorkFile,
+    notes: Vec<String>,
+) -> SubmitReport {
+    let skipped = runs
+        .iter()
+        .filter(|run| !matches!(run.kind, RunKind::Ran))
+        .map(|run| format!("{} ({}): {}", run.folder, run.device_id, run.text))
+        .collect();
+    let blocked = runs.iter().filter_map(|run| run.blocked.clone()).collect();
+    SubmitReport {
+        project: record.name.clone(),
+        runs,
+        skipped,
+        blocked,
+        conflicts: work.conflicts.clone(),
+        state: work.state.clone(),
+        result: work.results.last().cloned(),
+        notes,
+    }
+}
+
+/// C5 „Mitglied X“: `frozen: false` plus the submit request in one signed
+/// state file, state `Submitted`; then the result is awaited.
+fn submit_member(
+    env: &Env,
+    record: &ProjectRecord,
+    mut notes: Vec<String>,
+    wait: Duration,
+    cancel: &AtomicBool,
+) -> Result<SubmitReport, String> {
+    let backend = own_backend(record);
+    let place = OwnPlace {
+        backend: &*backend,
+        root: &record.root,
+        project_id: &record.id,
+        hub_id: &record.hub_device_id,
+    };
+    let request_id = member_state::new_request_id()?;
+    let id = request_id.clone();
+    member_state::publish_own(
+        &env.store,
+        &place,
+        &*env.keys,
+        now_ms(),
+        false,
+        move |work| {
+            if matches!(work.state, WorkState::Submitted { .. }) {
+                return Err("Abgabe läuft noch – Ergebnis abwarten (`project status`).".to_string());
+            }
+            let seq = work
+                .state
+                .order_seq()
+                .unwrap_or_else(|| work.next_seq(now_ms()));
+            work.requests.push(Request {
+                id: id.clone(),
+                kind: RequestKind::Submit,
+            });
+            work.state = WorkState::Submitted {
+                seq,
+                request_id: id,
+            };
+            work.host_quiet_seq = None;
+            Ok(())
+        },
+    )?;
+    let waiting_for = request_id.clone();
+    let done = move |work: &WorkFile| {
+        !matches!(work.state, WorkState::Submitted { .. })
+            || work
+                .results
+                .iter()
+                .any(|result| result.request_id == waiting_for && result.waiting)
+    };
+    member_reply::wait_for(env, record, wait, MEMBER_POLL, cancel, done)?;
+    let work = env.store.work_file(&record.id)?;
+    if matches!(work.state, WorkState::Submitted { .. }) {
+        notes.push(
+            match work
+                .results
+                .iter()
+                .rev()
+                .find(|result| result.request_id == request_id && result.waiting)
+            {
+                Some(result) => result.text.clone(),
+                None => "Abgabe angenommen, Ergebnis folgt (`project status`).".into(),
+            },
+        );
+    }
+    let mut report = report_of(record, Vec::new(), &work, notes);
+    report.result = work
+        .results
+        .iter()
+        .rev()
+        .find(|result| result.request_id == request_id)
+        .cloned();
+    Ok(report)
+}
+
+#[cfg(test)]
+#[path = "submit_tests.rs"]
+mod tests;

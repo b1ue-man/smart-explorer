@@ -53,12 +53,22 @@ pub(super) fn target_spec(args: &Args<'_>) -> Result<String, String> {
 }
 
 pub(super) fn list(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
-    let target = session.targets.resolve(&target_spec(args)?)?;
+    let target = session.targets.resolve_view(&target_spec(args)?)?;
     check(session, &target, Reach::Look)?;
-    let mut entries = target
-        .backend
-        .list_dir(&target.path)
+    let merged = crate::project::merged_listing(&target.backend, &target.path)
+        .transpose()
         .map_err(|error| session.targets.io_error(&target, error))?;
+    let mut entries = match &merged {
+        Some(listing) => listing
+            .entries
+            .iter()
+            .map(|entry| entry.meta.clone())
+            .collect(),
+        None => target
+            .backend
+            .list_dir(&target.path)
+            .map_err(|error| session.targets.io_error(&target, error))?,
+    };
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     let total = entries.len();
     let offset = usize::try_from(args.opt_u64("offset")?.unwrap_or(0))
@@ -68,12 +78,19 @@ pub(super) fn list(session: &Session, args: &Args<'_>) -> Result<CallToolResult,
     let mut used = 0usize;
     let mut page = Vec::new();
     for entry in &entries[offset..] {
-        let value = json!({
+        let mut value = json!({
             "name": entry.name,
             "type": kind(entry),
             "size": entry.size,
             "mtime_ms": entry.mtime_ms,
         });
+        if let Some(view) = merged
+            .as_ref()
+            .and_then(|listing| listing.entry(&entry.name))
+        {
+            value["devices"] = json!(view.devices);
+            value["differs"] = json!(view.differs);
+        }
         let cost = value.to_string().len() + 1;
         if !page.is_empty() && used + cost > budget {
             break;
@@ -82,17 +99,26 @@ pub(super) fn list(session: &Session, args: &Args<'_>) -> Result<CallToolResult,
         page.push(value);
     }
     let next = offset + page.len();
-    Ok(response::ok(json!({
+    let mut body = json!({
         "path": target.path,
         "total": total,
         "offset": offset,
         "entries": page,
         "next_offset": (next < total).then_some(next),
-    })))
+    });
+    if let Some(listing) = &merged {
+        let issues: Vec<Value> = listing
+            .unreachable
+            .iter()
+            .map(|issue| json!({ "device": issue.device, "reason": issue.reason }))
+            .collect();
+        body["unreachable"] = Value::Array(issues);
+    }
+    Ok(response::ok(body))
 }
 
 pub(super) fn stat(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
-    let target = session.targets.resolve(&target_spec(args)?)?;
+    let target = session.targets.resolve_view(&target_spec(args)?)?;
     check(session, &target, Reach::Look)?;
     let meta = target
         .backend
@@ -106,7 +132,7 @@ pub(super) fn stat(session: &Session, args: &Args<'_>) -> Result<CallToolResult,
 /// points to; its size is unknown (`size` and `etag` are null) and one byte
 /// more than the page shows whether the file continues.
 pub(super) fn read(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
-    let target = session.targets.resolve(&target_spec(args)?)?;
+    let target = session.targets.resolve_view(&target_spec(args)?)?;
     check(session, &target, Reach::Look)?;
     let meta = target
         .backend

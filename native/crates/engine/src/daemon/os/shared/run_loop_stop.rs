@@ -23,7 +23,8 @@ pub(super) fn stop_daemon(
     for error in supervisor.cancel_and_join() {
         log(&error);
     }
-    log("daemon stop: sync jobs ended");
+    super::super::project_tick::stop_threads();
+    log("daemon stop: sync jobs and project threads ended");
     crate::vault::lock_all_for_exit();
     log("daemon stop: vaults locked");
     // E29 (M11): a se-managed Remote Desktop sharing is switched off with the worker.

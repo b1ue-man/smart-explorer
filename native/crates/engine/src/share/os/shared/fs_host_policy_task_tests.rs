@@ -170,9 +170,9 @@ fn vault_task_host_policy_refuses_an_unlocked_vault_drive_and_frees_it_when_it_e
     let policy = TargetPolicy::new(ExportAccess::ReadWrite, false, true).with_root(&text(&folder));
     for refused in [
         policy.read(&secret),
-        policy.write(&secret),
+        policy.write(&secret).map(drop),
         policy.read(&text(&drive)),
-        policy.destructive(&text(&folder)),
+        policy.destructive(&text(&folder)).map(drop),
     ] {
         assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }

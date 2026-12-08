@@ -118,6 +118,7 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
     // 2 s beat for the GUI status line.
     let embedded = live::is_embedded();
     let mut job_supervisor = JobSupervisor::new();
+    super::project_tick::start_threads(); // Project Sync C9
     let mut sync_enabled = super::run_start_reason::sync_enabled();
 
     let mut realtime = super::realtime::Realtime::new();
@@ -144,6 +145,7 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
                 }
             }
         }
+        super::project_tick::set_permitted(sync_enabled && controls.permit_mutation);
         if sync_enabled && controls.permit_mutation {
             poll_jobs(&mut job_supervisor);
         } else if sync_enabled {

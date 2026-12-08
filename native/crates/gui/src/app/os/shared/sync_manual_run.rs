@@ -187,6 +187,11 @@ fn execute(
 ) -> crate::bisync::Outcome {
     let result = (|| -> Result<crate::bisync::Outcome, String> {
         let job = current_job(id)?;
+        if job.project.is_some() {
+            return Ok(super::sync_manual_project::run(
+                &job, started, confirmed, cancel, mailbox,
+            ));
+        }
         let mut busy = false;
         let mut state_error = None;
         let mut accepted = false;

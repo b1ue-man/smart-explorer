@@ -15,11 +15,9 @@ impl BackendExtensions for GuardedBackend {
         size: u64,
         mtime_ms: i64,
     ) -> VfsResult<Option<Box<dyn Write + Send>>> {
-        self.write(path)?;
-        Ok(
-            vfs::open_write_fresh_timed(&*self.inner, path, size, mtime_ms)?
-                .map(|writer| self.writer(writer)),
-        )
+        let hold = self.write(path)?;
+        let writer = vfs::open_write_fresh_timed(&*self.inner, path, size, mtime_ms)?;
+        Ok(writer.map(|writer| self.writer(writer, hold)))
     }
 
     fn directory_reservation_supported(&self, root: &str) -> bool {
@@ -31,9 +29,9 @@ impl BackendExtensions for GuardedBackend {
     }
 
     fn create_dir_exclusive(&self, path: &str) -> VfsResult<()> {
-        self.write(path)?;
+        let _hold = self.write(path)?;
         vfs::create_dir_exclusive(&*self.inner, path)?;
-        self.write(path)
+        self.write(path).map(drop)
     }
     fn directory_identity(&self, path: &str) -> VfsResult<Option<String>> {
         self.read(path)?;
@@ -42,10 +40,10 @@ impl BackendExtensions for GuardedBackend {
         Ok(identity)
     }
     fn rename_reserved_directory(&self, source: &str, destination: &str) -> VfsResult<()> {
-        self.destructive(source)?;
-        self.destructive(destination)?;
+        let _source = self.destructive(source)?;
+        let _destination = self.destructive(destination)?;
         vfs::rename_reserved_directory(&*self.inner, source, destination)?;
-        self.write(destination)
+        self.write(destination).map(drop)
     }
     fn file_identity(&self, path: &str) -> VfsResult<Option<String>> {
         self.read(path)?;
@@ -91,9 +89,9 @@ impl BackendExtensions for GuardedBackend {
         destination: &str,
         retained: &str,
     ) -> VfsResult<bool> {
-        self.destructive(staged)?;
-        self.destructive(destination)?;
-        self.destructive(retained)?;
+        let _staged = self.destructive(staged)?;
+        let _destination = self.destructive(destination)?;
+        let _retained = self.destructive(retained)?;
         let replaced = vfs::replace_staged_reversible(&*self.inner, staged, destination, retained)?;
         self.write(destination)?;
         Ok(replaced)
@@ -117,24 +115,20 @@ impl BackendExtensions for GuardedBackend {
         size: u64,
         mtime_ms: i64,
     ) -> VfsResult<Box<dyn Write + Send>> {
-        self.write(path)?;
-        Ok(self.writer(vfs::open_write_copy_stage_timed(
-            &*self.inner,
-            path,
-            size,
-            mtime_ms,
-        )?))
+        let hold = self.write(path)?;
+        let writer = vfs::open_write_copy_stage_timed(&*self.inner, path, size, mtime_ms)?;
+        Ok(self.writer(writer, hold))
     }
     fn finish_stage(&self, stage: &str, finish: vfs::StageFinish) -> VfsResult<vfs::StageFinished> {
-        self.write(stage)?;
+        let _hold = self.write(stage)?;
         vfs::finish_stage(&*self.inner, stage, finish)
     }
     fn sync_filesystem(&self, root: &str) -> VfsResult<bool> {
-        self.write(root)?;
+        let _hold = self.write(root)?;
         vfs::sync_filesystem(&*self.inner, root)
     }
     fn confirm_namespace(&self, parent: &str) -> VfsResult<bool> {
-        self.write(parent)?;
+        let _hold = self.write(parent)?;
         let durable = vfs::confirm_namespace(&*self.inner, parent)?;
         self.write(parent)?;
         Ok(durable)
@@ -258,7 +252,7 @@ impl BackendExtensions for GuardedBackend {
         path: &str,
         expected: &vfs::RecycleExpectation,
     ) -> VfsResult<vfs::RecycleOutcome> {
-        self.destructive(path)?;
+        let _hold = self.destructive(path)?;
         vfs::recycle(&*self.inner, path, expected)
     }
     fn change_signal_mode(&self, root: &str) -> VfsResult<Option<vfs::ChangeSignalMode>> {

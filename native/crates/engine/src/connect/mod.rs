@@ -25,6 +25,8 @@ mod local_endpoint;
 mod location;
 #[path = "os/shared/location_prefs.rs"]
 mod location_prefs;
+#[path = "core/location_project.rs"]
+mod location_project;
 #[path = "os/shared/persistence.rs"]
 mod persistence;
 #[path = "os/shared/poll_signal.rs"]

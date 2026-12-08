@@ -8,6 +8,8 @@ use super::endpoint::parse_remote_url;
 pub use crate::vfs::location_paths::paths_overlap;
 use crate::vfs::location_paths::{path_key, paths_overlap_one_way};
 
+/// Why a general sync refuses a project view as one of its sides.
+pub use super::location_project::PROJECT_SIDE_REFUSED;
 /// Why a general sync refuses a vault locator as one of its sides; the text
 /// lives with the endpoint-rules port of the storage layer (D13), so its
 /// stand-in in the lower layers' tests answers with the same words.
@@ -28,6 +30,14 @@ pub enum EndpointSpec {
     /// resolved without a wrapper to the site's own location.
     VaultStore {
         site: String,
+    },
+    /// `project://<PROJECT>[/@<DEVICE>]/<path>`: the merged view of a
+    /// project (plan 2026-12-08-project-sync C2; `location_project.rs`).
+    /// `project` as written (name, ID or ID prefix); `path` is the view's
+    /// path, starting with `/`, with the `@<DEVICE>` segment kept.
+    Project {
+        project: String,
+        path: String,
     },
 }
 
@@ -82,6 +92,7 @@ impl EndpointSpec {
             }
             crate::vault::VAULT_STORE_SCHEME => crate::vault::VaultStoreLocator::parse(endpoint)
                 .map(|locator| Self::VaultStore { site: locator.site }),
+            crate::project::PROJECT_SCHEME => super::location_project::parse(endpoint),
             _ => Err(format!("Nicht unterstütztes Pfadprotokoll: {scheme}")),
         }
     }
@@ -170,6 +181,10 @@ fn hosts_equal(a: &str, b: &str) -> bool {
 /// Vault locators are no side of a sync job, mirror or other general sync:
 /// a cleartext view would put vault cleartext into sync state and copies
 /// outside the vault (C2.7, K6); vault sync jobs check their own sides.
+/// A project view (`project://`) is no side either: it merges several
+/// devices' folders and reads the others over Share with a time limit
+/// (plan 2026-12-08-project-sync C2, B-18); a project syncs through its
+/// own setups.
 pub fn validate_sync_endpoints(source: &str, target: &str) -> Result<(), String> {
     for side in [EndpointSpec::parse(source)?, EndpointSpec::parse(target)?] {
         if matches!(
@@ -177,6 +192,9 @@ pub fn validate_sync_endpoints(source: &str, target: &str) -> Result<(), String>
             EndpointSpec::Vault { .. } | EndpointSpec::VaultStore { .. }
         ) {
             return Err(VAULT_SIDE_REFUSED.into());
+        }
+        if matches!(side, EndpointSpec::Project { .. }) {
+            return Err(PROJECT_SIDE_REFUSED.into());
         }
     }
     let source = endpoint_key(source);
@@ -215,6 +233,9 @@ fn endpoint_key(endpoint: &str) -> (String, String) {
         }
         Ok(EndpointSpec::VaultStore { site }) => {
             (crate::vault::vault_store_location(&site), String::new())
+        }
+        Ok(EndpointSpec::Project { project, path }) => {
+            (super::location_project::key(&project), path_key(&path))
         }
         Ok(EndpointSpec::Peer(target, path)) => (target.endpoint_prefix(), path_key(&path)),
         Ok(EndpointSpec::Saved(url)) => {
@@ -281,6 +302,7 @@ mod vault_locator_tests {
             }
             Ok(EndpointSpec::Vault { site, path }) => format!("vault {site} {path}"),
             Ok(EndpointSpec::VaultStore { site }) => format!("vault-store {site}"),
+            Ok(EndpointSpec::Project { project, path }) => format!("project {project} {path}"),
             Err(error) => format!("error {error}"),
         }
     }
