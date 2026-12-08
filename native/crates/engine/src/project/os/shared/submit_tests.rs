@@ -1,119 +1,12 @@
-use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::project::core::types::{Member, ProjectShared, Role, SharedMember};
-use crate::project::os::signed_io::test_keys;
-use crate::project::os::start::{start_in, StartWaits};
-use crate::project::os::store::{new_project_id, ProjectStore};
+use crate::project::os::start::start_in;
+use crate::project::os::test_pair::{cleanup, pair, pair_with, waits};
 use crate::project::os::{jobs, requests, tick};
 use crate::syncjobs::Runner;
-
-struct Pair {
-    hub: Env,
-    member: Env,
-    hub_record: ProjectRecord,
-    member_record: ProjectRecord,
-    hub_root: PathBuf,
-    member_root: PathBuf,
-}
-
-fn waits() -> StartWaits {
-    StartWaits {
-        host: Duration::from_millis(200),
-        pairs: Duration::from_millis(300),
-        answer: Duration::from_millis(200),
-    }
-}
-
-fn pair(dir: &Path) -> Pair {
-    pair_with(dir, &["src"])
-}
-
-/// A hub and a member with the work folders `folders`.
-fn pair_with(dir: &Path, folders: &[&str]) -> Pair {
-    let (hub_keys, member_keys, _) = test_keys();
-    let hub_root = dir.join("hub");
-    let member_root = dir.join("member");
-    for root in [&hub_root, &member_root] {
-        for folder in folders {
-            std::fs::create_dir_all(root.join(folder)).unwrap();
-        }
-    }
-    let id = new_project_id().unwrap();
-    let mut shared = ProjectShared::new(id.clone(), "Demo".into(), "dev-hub".into(), "PC".into());
-    shared.work_folders = folders.iter().map(|folder| folder.to_string()).collect();
-    shared.members = vec![SharedMember {
-        device_id: "dev-x".into(),
-        label: "Laptop".into(),
-        export: String::new(),
-        path: member_root.to_string_lossy().into_owned(),
-    }];
-    let record = |role: Role, root: &Path, other: Member| ProjectRecord {
-        id: id.clone(),
-        name: "Demo".into(),
-        root: root.to_string_lossy().into_owned(),
-        role,
-        hub_device_id: "dev-hub".into(),
-        members: vec![other],
-        shared: Some(shared.clone()),
-    };
-    let hub_record = record(
-        Role::Hub,
-        &hub_root,
-        Member {
-            device_id: "dev-x".into(),
-            label: "Laptop".into(),
-            location: member_root.to_string_lossy().into_owned(),
-        },
-    );
-    let member_record = record(
-        Role::Member,
-        &member_root,
-        Member {
-            device_id: "dev-hub".into(),
-            label: "PC".into(),
-            location: hub_root.to_string_lossy().into_owned(),
-        },
-    );
-    let hub = Env::new(
-        ProjectStore::at(dir.join("hub-projects")),
-        Arc::new(hub_keys),
-        Vec::new(),
-        "PC",
-    );
-    let member = Env::new(
-        ProjectStore::at(dir.join("member-projects")),
-        Arc::new(member_keys),
-        Vec::new(),
-        "Laptop",
-    );
-    hub.store.save(&hub_record).unwrap();
-    member.store.save(&member_record).unwrap();
-    jobs::apply(&hub_record).unwrap();
-    Pair {
-        hub,
-        member,
-        hub_record,
-        member_record,
-        hub_root,
-        member_root,
-    }
-}
-
-fn cleanup(pair: &Pair) {
-    let work = pair
-        .hub
-        .store
-        .work_file(&pair.hub_record.id)
-        .unwrap_or_default();
-    let _ = super::super::freeze::clear_hub_marks(&work);
-    let setups = jobs::wanted(&pair.hub_record, &[]).unwrap_or_default();
-    let _ = super::super::freeze::align_member_marks(&setups, &work.lock_ids, "dev-x", None);
-    let _ = jobs::remove_all(&pair.hub_record.id);
-}
 
 #[test]
 fn project_sync_task_hub_submit_transfers_and_thaws() {

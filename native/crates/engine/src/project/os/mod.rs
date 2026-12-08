@@ -68,6 +68,9 @@ pub mod store;
 pub mod submit;
 #[path = "shared/tick.rs"]
 pub mod tick;
+#[cfg(test)]
+#[path = "shared/test_pair.rs"]
+pub(crate) mod test_pair;
 #[path = "shared/view.rs"]
 pub mod view;
 #[path = "shared/work.rs"]
