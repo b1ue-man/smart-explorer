@@ -179,7 +179,8 @@ pub(super) fn run_locked(
     }
     report.outcome = Some(outcome);
     // C4 Schritt 5: the member may have frozen meanwhile.
-    if let Ok(read) = pair_gate::read_member(env, record, &setups, &setup.device_id, remember) {
+    let reader = pair_gate::Reader::Run { remember };
+    if let Ok(read) = pair_gate::read_member(env, record, &setups, &setup.device_id, reader) {
         if read.seen.frozen {
             pair_gate::answer_frozen(env, record, &read.seen, &lock_id, cancel);
         }

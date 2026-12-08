@@ -274,10 +274,12 @@ fn project_sync_task_unreadable_member_is_reported_once_and_skipped_for_30_s() {
     // the device stays skipped.
     std::fs::remove_file(state).unwrap();
     let setups = jobs::wanted(&record, &[]).unwrap();
-    let skipped = pair_gate::read_member(&env, &record, &setups, &device, true).unwrap_err();
+    let skipped =
+        pair_gate::read_member(&env, &record, &setups, &device, Reader::Tick).unwrap_err();
     assert!(skipped.contains("nicht lesbar – übersprungen"), "{skipped}");
     // A read outside the service process keeps no such memory.
-    assert!(pair_gate::read_member(&env, &record, &setups, &device, false).is_ok());
+    let run = Reader::Run { remember: false };
+    assert!(pair_gate::read_member(&env, &record, &setups, &device, run).is_ok());
     assert_eq!(pair_gate::RETRY_AFTER, Duration::from_secs(30));
 }
 

@@ -14,7 +14,7 @@ use super::jobs;
 use super::member_open;
 use super::member_reply;
 use super::member_state::{self, OwnPlace, READ_LIMIT};
-use super::pair_gate;
+use super::pair_gate::{self, Reader};
 use super::share_check;
 use super::shared_files::{self, Checked};
 use crate::project::core::files::{
@@ -120,10 +120,11 @@ fn hub_tick(
     let active = env.store.work_file(&record.id)?.state.is_active();
     let never = AtomicBool::new(false);
     for member in &record.members {
-        let read = match pair_gate::read_member(env, record, &setups, &member.device_id, true) {
-            Ok(read) => read,
-            Err(_) => continue,
-        };
+        let read =
+            match pair_gate::read_member(env, record, &setups, &member.device_id, Reader::Tick) {
+                Ok(read) => read,
+                Err(_) => continue,
+            };
         if read.seen.left {
             if let Err(error) = super::members::remove_member(env, &record.id, &member.device_id) {
                 outcome

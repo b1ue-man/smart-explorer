@@ -316,7 +316,10 @@ fn refused_if_frozen(
     text: String,
 ) -> String {
     let frozen = pair_gate::setup_of(record, job)
-        .and_then(|(setups, _, _)| pair_gate::read_member(env, record, &setups, device_id, false))
+        .and_then(|(setups, _, _)| {
+            let reader = pair_gate::Reader::Run { remember: false };
+            pair_gate::read_member(env, record, &setups, device_id, reader)
+        })
         .is_ok_and(|read| read.seen.frozen);
     if frozen {
         format!("{text} – {REFUSED_FROZEN}")

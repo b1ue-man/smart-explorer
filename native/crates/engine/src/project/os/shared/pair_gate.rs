@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::answers::{self, HubPlace};
-use super::env::{now_ms, own_backend, Env};
+use super::env::{now_ms, open_location, own_backend, Env};
 use super::freeze;
 use super::jobs::{self, WantedSetup};
 use super::member_open;
@@ -39,6 +39,27 @@ pub enum Gate {
     Left,
 }
 
+/// Who reads a member's state (Tor 2 R24-B-01, R24-N-03).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    /// The hub's tick in the service process: opens the member's location
+    /// within [`READ_LIMIT`] through [`member_open`] (one running open per
+    /// device and location, C9 „nur kurze Schritte“) and skips a device for
+    /// [`RETRY_AFTER`] after a failure.
+    Tick,
+    /// A run, `resolve` or a check: opens the location itself, without a
+    /// time limit and without [`member_open`], so a running open of the
+    /// tick never makes the member unreadable for it; `remember` skips the
+    /// device for [`RETRY_AFTER`] after a failure (service process only).
+    Run { remember: bool },
+}
+
+impl Reader {
+    fn remembers(self) -> bool {
+        matches!(self, Reader::Tick | Reader::Run { remember: true })
+    }
+}
+
 fn recently_unreadable(device_id: &str) -> Option<Duration> {
     let guard = UNREADABLE.lock().unwrap_or_else(|e| e.into_inner());
     let since = guard.as_ref()?.get(device_id)?;
@@ -66,15 +87,16 @@ pub struct MemberRead {
 
 /// Reads member `device_id`'s state and records it (C4 Schritte 1–2 und
 /// die Markenregel): returns the member's last valid state when this read
-/// was valid, else the reason. `remember` skips a device for
-/// [`RETRY_AFTER`] after a failure (service process only).
+/// was valid, else the reason. [`Reader`] decides how the location opens
+/// and whether a failure skips the device for [`RETRY_AFTER`].
 pub fn read_member(
     env: &Env,
     record: &ProjectRecord,
     setups: &[WantedSetup],
     device_id: &str,
-    remember: bool,
+    reader: Reader,
 ) -> Result<MemberRead, String> {
+    let remember = reader.remembers();
     let label = record
         .shared
         .as_ref()
@@ -87,8 +109,15 @@ pub fn read_member(
         return Err(format!("{label} ist kein Mitglied mehr"));
     };
     let work = env.store.work_file(&record.id)?;
-    // At most READ_LIMIT for the open as for the read (C9, Tor 2 R23-B-01).
-    let fresh = match member_open::open_within(device_id, &member.location, READ_LIMIT) {
+    let opened = match reader {
+        // The tick: at most READ_LIMIT for the open as for the read (C9,
+        // Tor 2 R23-B-01).
+        Reader::Tick => member_open::open_within(device_id, &member.location, READ_LIMIT),
+        // A run waits for its connection as before Tor 2 round 3; only the
+        // read has its limit (C4 Schritt 1; Tor 2 R24-B-01, R24-N-03).
+        Reader::Run { .. } => open_location(&member.location),
+    };
+    let fresh = match opened {
         Ok((backend, root)) => member_state::read_fresh(
             backend, &root, &*env.keys, &record.id, device_id, &work, READ_LIMIT,
         ),
@@ -142,7 +171,8 @@ pub fn member_gate(
     remember: bool,
     cancel: &AtomicBool,
 ) -> Gate {
-    let seen = match read_member(env, record, setups, &setup.device_id, remember) {
+    let reader = Reader::Run { remember };
+    let seen = match read_member(env, record, setups, &setup.device_id, reader) {
         Ok(read) => read.seen,
         Err(text) => return Gate::Unreadable(text),
     };
@@ -347,3 +377,7 @@ pub fn setup_of(
     let lock_id = jobs::lock_id(job)?;
     Ok((setups, index, lock_id))
 }
+
+#[cfg(test)]
+#[path = "pair_gate_reader_tests.rs"]
+mod reader_tests;
