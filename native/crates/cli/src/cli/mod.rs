@@ -45,6 +45,7 @@ mod ops_transfer_tests;
 mod os;
 mod plugin;
 mod private_file;
+mod project_cli;
 mod rdp;
 mod replace;
 mod screen;
@@ -151,6 +152,8 @@ enum Command {
     Connections(connections::ConnectionsArgs),
     #[command(about = "Manage saved sync setups (every setting of the GUI editor)")]
     Sync(sync_jobs::SyncArgs),
+    #[command(about = "Project Sync: ein Projekt auf mehreren Geräten")]
+    Project(project_cli::ProjectArgs),
     #[command(about = "Background sync worker: login start, check interval, pause")]
     Background(background::BackgroundArgs),
     #[command(about = "Desktop integration settings (Windows Explorer context menu)")]
@@ -420,6 +423,7 @@ fn run_inner(cli: Cli) -> Result<i32, String> {
         Command::Drive(args) => drive::run(args),
         Command::Connections(args) => connections::run(args),
         Command::Sync(args) => sync_jobs::run(args),
+        Command::Project(args) => project_cli::run(args),
         Command::Background(args) => background::run(args),
         Command::Integration(args) => integration::run(args),
         Command::Desktop(args) => desktop::run(args),
