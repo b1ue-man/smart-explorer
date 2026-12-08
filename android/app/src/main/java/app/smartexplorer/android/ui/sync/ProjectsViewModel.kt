@@ -30,8 +30,9 @@ import kotlinx.coroutines.launch
 
 /**
  * What the open project allows now (plan C4/C5, engine `policy::check_start`/`check_resolve`,
- * `members::refuse_during_order`): settings and members only on the hub, work folders, rules and
- * new members not while an order freezes the work folders.
+ * `members::refuse_during_order`, desktop `projects_state::allowed`): settings and members only on
+ * the hub, work folders, rules and new members not while an order freezes the work folders. A hub
+ * in `submitting` may submit again: the engine's submit resumes the interrupted one (R4-B-02).
  */
 internal data class ProjectActions(
     val start: Boolean,
@@ -46,9 +47,11 @@ internal fun actionsOf(status: ProjectStatus, busy: Boolean): ProjectActions {
     val phase = status.state.phase
     val frozen = phase == ProjectApi.PHASE_ACTIVE || phase == ProjectApi.PHASE_SUBMITTING
     val idleOrConflicts = phase == ProjectApi.PHASE_IDLE || phase == ProjectApi.PHASE_CONFLICTS
+    // Only a hub is ever `submitting`; a member goes from `active` to `submitted`.
+    val resumable = phase == ProjectApi.PHASE_SUBMITTING && status.isHub
     return ProjectActions(
         start = !busy && idleOrConflicts,
-        submit = !busy && phase == ProjectApi.PHASE_ACTIVE,
+        submit = !busy && (phase == ProjectApi.PHASE_ACTIVE || resumable),
         resolve = !busy && idleOrConflicts && status.openConflicts.isNotEmpty(),
         editSettings = !busy && status.isHub && !frozen,
         addMember = !busy && status.isHub && !frozen,
@@ -58,6 +61,19 @@ internal fun actionsOf(status: ProjectStatus, busy: Boolean): ProjectActions {
 
 /** The merged view of the project [id] over every device (plan C2): `project://<ID>/`. */
 internal fun projectViewLocation(id: String): String = "project://$id/"
+
+/**
+ * Rule lines as the desktop and the engine read them (`projects_state.rs`, `rules.rs`, R4-N-01):
+ * only trailing blanks go, so ` #alt` stays a pattern and ` !keep` no re-include; blank lines drop.
+ */
+internal fun ruleLines(text: String): List<String> = text.lines().map { it.trimEnd() }.filter { it.isNotEmpty() }
+
+/**
+ * The lines after „Auftrag gestartet“: the report's notes, the hub's cause and, as in the desktop's
+ * `start_text`, the engine's hint to read files again before changing them (R4-N-02).
+ */
+internal fun startNotes(report: ProjectStartReport?): List<String> =
+    report?.notes.orEmpty() + listOfNotNull(report?.hubAnswer?.cause?.ifBlank { null }, report?.rereadHint?.ifBlank { null })
 
 /**
  * State of the page „Projekte“ of the Sync tab (plan C7 „Android“, M10): the project list, the
@@ -228,7 +244,7 @@ internal class ProjectsViewModel : ViewModel() {
     }
 
     fun setRules(text: String) = withOpen("Regeln werden gespeichert…") { id ->
-        ProjectApi.setRules(id, lines(text))
+        ProjectApi.setRules(id, ruleLines(text))
     }
 
     fun setCacheMinutes(minutes: Int) = withOpen("Lesecache wird gespeichert…") { id ->
@@ -250,7 +266,7 @@ internal class ProjectsViewModel : ViewModel() {
         val id = openId ?: return
         runTask("Auftrag wird gestartet…", { ProjectApi.start(id, goal.trim(), reason.trim()) }) { end ->
             val report = end.resultAs<ProjectStartReport>()
-            val notes = report?.notes.orEmpty() + listOfNotNull(report?.hubAnswer?.cause?.ifBlank { null })
+            val notes = startNotes(report)
             val text = if (report?.joined == true) "Auftrag lief bereits – beigetreten" else "Auftrag gestartet"
             if (notes.isEmpty()) Snackbars.show(text) else details = (listOf("$text.") + notes).joinToString("\n")
         }
@@ -340,5 +356,6 @@ internal class ProjectsViewModel : ViewModel() {
         if (report.notes.isEmpty()) Snackbars.show(text) else details = (listOf("$text.") + report.notes).joinToString("\n")
     }
 
+    /** Work folders: each line trimmed (rules keep leading blanks, [ruleLines]). */
     private fun lines(text: String): List<String> = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
 }

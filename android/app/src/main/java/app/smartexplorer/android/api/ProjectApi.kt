@@ -144,6 +144,8 @@ data class ProjectStatus(
     val overlapping: List<String> = emptyList(),
     val refused: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
+    /** A hub in `submitting` whose submit no process runs any more: „Abgeben“ resumes it (R4-B-02). */
+    @SerialName("submit_interrupted") val submitInterrupted: Boolean = false,
 ) {
     val isHub: Boolean get() = role == ProjectApi.ROLE_HUB
 
@@ -223,8 +225,9 @@ object ProjectApi {
     suspend fun list(): List<ProjectSummary> = Core.request<List<ProjectSummary>>("project.list")
 
     /**
-     * The status: the hub answers at once, a member runs a task that reads the hub's answer over
-     * Share; this waits for it. Throws [CoreException] on failure.
+     * The status: the hub answers at once (an interrupted submit only shows as
+     * [ProjectStatus.submitInterrupted], [submit] resumes it), a member runs a task that reads the
+     * hub's answer over Share; this waits for it. Throws [CoreException] on failure.
      */
     suspend fun status(project: String): ProjectStatus {
         val answer = Core.request<StatusAnswer>("project.status", projectArgs(project))

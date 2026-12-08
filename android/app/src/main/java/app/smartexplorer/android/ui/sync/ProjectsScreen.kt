@@ -334,7 +334,8 @@ private fun OrderCard(status: ProjectStatus, actions: ProjectActions, onStart: (
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("${roleText(status.role)} · Hauptgerät: ${status.hub}", style = MaterialTheme.typography.labelLarge)
-            Text(phaseText(state.phase, state.goal), style = MaterialTheme.typography.bodyMedium)
+            val phase = if (status.submitInterrupted) "Abgabe unterbrochen" else phaseText(state.phase, state.goal)
+            Text(phase, style = MaterialTheme.typography.bodyMedium)
             state.reason?.takeIf { it.isNotBlank() }?.let { Hint("Grund: $it") }
             state.sinceMs?.takeIf { it > 0 }?.let { Hint("Seit ${BackgroundText.moment(it)}") }
             if (state.waitingForHub) Hint("Die Lösung wartet auf das Ende des Auftrags am Hauptgerät.")
@@ -350,7 +351,10 @@ private fun OrderCard(status: ProjectStatus, actions: ProjectActions, onStart: (
             status.results.takeLast(3).forEach { result -> Hint("${if (result.ok) "✓" else "✕"} ${result.text}") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onStart, enabled = actions.start) { Text("Auftrag starten") }
-                OutlinedButton(onClick = onSubmit, enabled = actions.submit) { Text("Abgeben") }
+                // R4-B-02: the status no longer resumes an interrupted submit; this button does, as a task.
+                OutlinedButton(onClick = onSubmit, enabled = actions.submit) {
+                    Text(if (status.submitInterrupted) "Abgabe fortsetzen" else "Abgeben")
+                }
             }
         }
     }
