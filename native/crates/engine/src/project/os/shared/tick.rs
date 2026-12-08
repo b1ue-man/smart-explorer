@@ -21,7 +21,7 @@ use crate::project::core::files::{
     FileKind, HeartbeatFile, HubAnswer, Request, RequestKind, RequestResult,
 };
 use crate::project::core::types::ProjectRecord;
-use crate::project::core::work::{self, WorkState};
+use crate::project::core::work::{self, MemberSeen, WorkState};
 
 /// A hub's heartbeat unchanged this long means its service is silent (C9).
 pub const SILENT_HUB_MS: i64 = 3 * 60 * 1000;
@@ -134,7 +134,7 @@ fn hub_tick(
             continue;
         }
         if slow || active || read.seen.frozen {
-            if let Err(error) = relocate_member(env, record, &setups, &member.device_id, &label) {
+            if let Err(error) = relocate_member(env, record, &setups, &read.seen, &label) {
                 outcome.notes.push(format!(
                     "Projekt {}: {}: {error}",
                     record.name, member.label
@@ -170,19 +170,22 @@ fn hub_tick(
     Ok(())
 }
 
-/// C4 „Kennung der Marke“: the current lock IDs of the pairs of member
-/// `device_id`, which this pass has just read validly. While the hub's
-/// order runs a pair whose ID changed gets its mark `hub` under the new ID
-/// within one pass (Tor 2 R22-B-01); the tick resolves only the pairs of a
-/// member it reached, so an unreachable member costs no resolution
-/// (R23-B-01). The work file is written only when an ID changed.
+/// C4 „Kennung der Marke“: the current lock IDs of the pairs of the member
+/// `seen`, which this pass has just read validly. While the hub's order
+/// runs a pair whose ID changed gets its mark `hub` under the new ID within
+/// one pass (Tor 2 R22-B-01); the tick resolves only the pairs of a member
+/// it reached, so an unreachable member costs no resolution (R23-B-01). The
+/// work file is written only when an ID changed; a frozen member's marks
+/// `member-<X>` follow to the new IDs in the same pass, before its
+/// confirmation (C4 Schritt 3, Tor 2 R24-N-01). `label` is the hub's.
 fn relocate_member(
     env: &Env,
     record: &ProjectRecord,
     setups: &[jobs::WantedSetup],
-    device_id: &str,
+    seen: &MemberSeen,
     label: &str,
 ) -> Result<(), String> {
+    let device_id = seen.device_id.as_str();
     let own: Vec<jobs::WantedSetup> = setups
         .iter()
         .filter(|setup| setup.device_id == device_id)
@@ -201,7 +204,17 @@ fn relocate_member(
         _ => None,
     };
     freeze::relocate_locked(&mut work, &fresh, info.as_ref())?;
-    env.store.set_work_file_locked(&record.id, &work)
+    env.store.set_work_file_locked(&record.id, &work)?;
+    if !seen.frozen {
+        return Ok(());
+    }
+    let member = record
+        .shared
+        .as_ref()
+        .map(|shared| shared.label_of(device_id))
+        .unwrap_or_else(|| device_id.to_owned());
+    let frozen = freeze::info(record, &member, &seen.goal, now_ms());
+    freeze::align_member_marks(setups, &work.lock_ids, device_id, Some(&frozen))
 }
 
 /// A frozen member: answers `confirmed` once every pair lock of the member
@@ -210,7 +223,7 @@ fn confirm_member(
     env: &Env,
     record: &ProjectRecord,
     setups: &[jobs::WantedSetup],
-    seen: &crate::project::core::work::MemberSeen,
+    seen: &MemberSeen,
     _cancel: &AtomicBool,
 ) -> Result<(), String> {
     let work = env.store.work_file(&record.id)?;
