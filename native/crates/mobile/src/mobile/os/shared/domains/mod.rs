@@ -1,6 +1,6 @@
 //! Domain methods of the Android facade (api.md §4.6–§4.10, §5): sync jobs
 //! and the background worker, connections and Google Drive, Share, storage
-//! analysis and duplicates, app updates. Each handler reuses the desktop
+//! analysis and duplicates, app updates, Project Sync. Each handler reuses the desktop
 //! core function; the core facade routes every method it does not own here.
 use serde_json::Value;
 
@@ -54,6 +54,9 @@ mod docs_ids;
 mod docs_io;
 #[path = "docs_vault.rs"]
 mod docs_vault;
+// Project Sync (plan C7 „Android“, M10): `project.*`.
+#[path = "project.rs"]
+mod project;
 #[path = "rdp.rs"]
 mod rdp;
 #[path = "route_status.rs"]
@@ -164,6 +167,7 @@ pub(crate) fn dispatch(
         "screen" => screen_host::handle(method, args).or_else(|| screen_view::handle(method, args)),
         "docs" => docs::handle(rt, method, args),
         "vault" => vaults::handle(rt, method, args),
+        "project" => project::handle(rt, method, args),
         _ => None,
     }
 }

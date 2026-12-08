@@ -55,9 +55,10 @@ import app.smartexplorer.android.ui.settings.BackgroundSettingsSection
 private const val STATUS_INTERVAL_MS = 10_000L
 
 /**
- * Tab "Sync" (spec F14–F17): background status, job cards, editor, conflict list, line merge and
- * the background settings as sub-pages. Handles `NavRequest.OpenJobConflicts` from notifications
- * and job prefills from the mirror dialog ([SyncLaunch]).
+ * Tab "Sync" (spec F14–F17): background status, job cards, editor, conflict list, line merge,
+ * the background settings and the projects of Project Sync (plan C7 „Android“) as sub-pages.
+ * Handles `NavRequest.OpenJobConflicts` from notifications and job prefills from the mirror dialog
+ * ([SyncLaunch]).
  */
 @Composable
 fun SyncScreen() {
@@ -90,6 +91,7 @@ fun SyncScreen() {
         )
         is SyncPage.Merge -> MergeScreen(page.merge, onBack = vm::back)
         SyncPage.Background -> BackgroundPage(onBack = vm::back)
+        SyncPage.Projects -> ProjectsScreen(onBack = vm::back)
         is SyncPage.Versions -> VersionsScreen(page.job, onBack = vm::back)
         is SyncPage.Log -> SyncLogScreen(page.job, onBack = vm::back)
     }
@@ -128,7 +130,7 @@ private fun JobsPage(vm: SyncViewModel) {
                 title = { Text("Sync") },
                 actions = {
                     IconButton(onClick = vm::refresh) { SeIcon(R.drawable.ic_refresh, contentDescription = "Aktualisieren") }
-                    PageMenu(onMirror = { mirror = true }, onBackground = vm::showBackground)
+                    PageMenu(onMirror = { mirror = true }, onBackground = vm::showBackground, onProjects = vm::showProjects)
                 },
             )
         },
@@ -197,7 +199,7 @@ private fun JobsPage(vm: SyncViewModel) {
 }
 
 @Composable
-private fun PageMenu(onMirror: () -> Unit, onBackground: () -> Unit) {
+private fun PageMenu(onMirror: () -> Unit, onBackground: () -> Unit, onProjects: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { SeIcon(R.drawable.ic_more_vert, contentDescription = "Weitere Aktionen") }
@@ -214,6 +216,13 @@ private fun PageMenu(onMirror: () -> Unit, onBackground: () -> Unit) {
                 onClick = {
                     open = false
                     onBackground()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Projekte") },
+                onClick = {
+                    open = false
+                    onProjects()
                 },
             )
         }

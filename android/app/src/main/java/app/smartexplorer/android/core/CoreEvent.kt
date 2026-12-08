@@ -15,6 +15,9 @@ sealed interface CoreEvent {
     data object Jobs : CoreEvent
     data class SyncProblem(val jobId: String, val title: String, val text: String) : CoreEvent
 
+    /** Project Sync changed (`project.*` actions): reload `project.list` and an open status. */
+    data object Projects : CoreEvent
+
     /** An opened remote copy was changed locally: reload `fs.edits`. */
     data object Edits : CoreEvent
 

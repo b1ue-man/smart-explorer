@@ -32,6 +32,9 @@ internal sealed interface SyncPage {
     data class Merge(val merge: MergeSession) : SyncPage
 
     data object Background : SyncPage
+
+    /** Project Sync (plan C7 „Android“): projects, their status and work orders. */
+    data object Projects : SyncPage
     data class Versions(val job: SyncJob) : SyncPage
     data class Log(val job: SyncJob) : SyncPage
 }
@@ -124,6 +127,10 @@ internal class SyncViewModel : ViewModel() {
 
     fun showBackground() {
         page = SyncPage.Background
+    }
+
+    fun showProjects() {
+        page = SyncPage.Projects
     }
 
     /**

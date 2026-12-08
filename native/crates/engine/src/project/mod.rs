@@ -27,7 +27,7 @@ pub use self::os::resolve::{resolve, resolve_in, resolve_on_hub, Requester, Reso
 pub use self::os::resolve_both::BOTH_LIMIT;
 pub use self::os::run_lock::ProjectLockGuard;
 pub use self::os::service::{
-    list, status, status_in, wait, DeviceStatus, ProjectStatus, ProjectSummary,
+    list, list_in, status, status_in, wait, DeviceStatus, ProjectStatus, ProjectSummary,
 };
 pub use self::os::share_check::{check_hub, check_member, export_of, ShareCheck};
 pub use self::os::start::{start, start_in, StartReport, StartWaits};
