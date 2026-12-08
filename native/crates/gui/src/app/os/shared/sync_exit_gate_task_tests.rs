@@ -1,5 +1,6 @@
 //! RV1 fixtures: result delivery is distinct from actual worker completion.
 use super::{App, ExitIntent, ReadyUpdate, SYNC_EXIT_WAIT};
+use crate::app::projects_state::{ProjectJob, Running};
 use crate::app::sync_preview_types::PreviewApplyResult;
 use crate::bisync::{Action, Preview};
 use crossbeam_channel::{bounded, Receiver, Sender};
@@ -98,37 +99,7 @@ impl HeldWorker {
     }
 
     fn frame(&mut self, ctx: &egui::Context, close_requested: bool) -> GateFrame {
-        let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 900.0),
-            )),
-            ..Default::default()
-        };
-        if close_requested {
-            input
-                .viewports
-                .entry(egui::ViewportId::ROOT)
-                .or_default()
-                .events
-                .push(egui::ViewportEvent::Close);
-        }
-        let mut intercepted = false;
-        let output = ctx.run(input, |ctx| {
-            // Same ordering as frame_update, without unrelated network work.
-            self.app.drain_apply_one();
-            intercepted |= self.app.sync_exit_gate_frame(ctx);
-        });
-        let commands = output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .expect("root viewport output")
-            .commands
-            .clone();
-        GateFrame {
-            intercepted,
-            commands,
-        }
+        gate_frame(&mut self.app, ctx, close_requested)
     }
 
     fn complete(&mut self) {
@@ -158,6 +129,41 @@ impl Drop for HeldWorker {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.app.drain_desktop_sync_workers();
+    }
+}
+
+/// One frame of `app` with the exit gate, optionally with an OS close request.
+fn gate_frame(app: &mut App, ctx: &egui::Context, close_requested: bool) -> GateFrame {
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    if close_requested {
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+    }
+    let mut intercepted = false;
+    let output = ctx.run(input, |ctx| {
+        // Same ordering as frame_update, without unrelated network work.
+        app.drain_apply_one();
+        intercepted |= app.sync_exit_gate_frame(ctx);
+    });
+    let commands = output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .expect("root viewport output")
+        .commands
+        .clone();
+    GateFrame {
+        intercepted,
+        commands,
     }
 }
 
@@ -287,4 +293,66 @@ fn review_task_y156_update_preflight_waits_for_actual_completion() {
         Some(ReadyUpdate::Staged(current)) if current == &bundle
     ));
     assert!(!directory.path().join("never-launch-helper").exists());
+}
+
+/// Tor 2 R4-B-07: a running submit of the window „Projekte“ holds the close
+/// like a sync worker. Closing alone cancels nothing; „Abbrechen und
+/// schließen“ sets the submit's cancel flag; the window stays open until the
+/// submit's result arrived, which the holding gate takes over itself while
+/// the window „Projekte“ is not drawn. A settings write takes no cancel flag
+/// and does not hold the close.
+#[test]
+#[ignore = "needs isolated app data and SMART_EXPLORER_COPY_PASTE_TASK=1; Suite project-sync-task"]
+fn project_sync_task_close_waits_for_cancelled_project_action() {
+    let mut app = App::new_for_copy_task();
+    app.error_msg = None;
+    app.update_ready = None;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (result_tx, rx) = bounded(1);
+    app.projects.running.push(Running {
+        project: "p1".into(),
+        label: "Abgeben".into(),
+        job: ProjectJob::Submit,
+        cancel: Some(cancel.clone()),
+        rx,
+    });
+    let (_settings_tx, settings_rx) = bounded(1);
+    app.projects.running.push(Running {
+        project: "p2".into(),
+        label: "Lesecache speichern".into(),
+        job: ProjectJob::CacheMinutes(30),
+        cancel: None,
+        rx: settings_rx,
+    });
+    assert!(app.desktop_sync_active());
+    assert_eq!(app.drain_desktop_sync_workers(), 1);
+    let ctx = egui::Context::default();
+    gate_frame(&mut app, &ctx, true).assert_held();
+    assert!(
+        !cancel.load(Ordering::Acquire),
+        "closing alone cancels nothing"
+    );
+    // „Abbrechen und schließen“.
+    app.cancel_desktop_sync();
+    app.sync_exit_gate.started = Some(Instant::now());
+    assert!(cancel.load(Ordering::Acquire));
+    gate_frame(&mut app, &ctx, false).assert_held();
+    assert!(app.prepare_for_exit(false).is_err());
+    assert!(!app.shutdown_prepared);
+    // The engine answers the cancel.
+    result_tx
+        .send(Err("abgebrochen".into()))
+        .expect("deliver the submit's result");
+    let finished = gate_frame(&mut app, &ctx, false);
+    assert!(finished.intercepted);
+    assert!(finished.commands.contains(&egui::ViewportCommand::Close));
+    assert!(app.shutdown_prepared);
+    assert!(!app.desktop_sync_active());
+    let notice = app.projects.notice.clone();
+    assert_eq!(notice, Some(("Abgeben: abgebrochen".to_owned(), true)));
+    assert_eq!(
+        app.projects.running.len(),
+        1,
+        "settings write not waited for"
+    );
 }

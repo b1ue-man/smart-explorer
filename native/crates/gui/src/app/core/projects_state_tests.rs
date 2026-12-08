@@ -74,6 +74,7 @@ fn status(id: &str, cache_minutes: u32) -> ProjectStatus {
         ambiguous: Vec::new(),
         overlapping: Vec::new(),
         refused: Vec::new(),
+        submit_interrupted: false,
         warnings: Vec::new(),
     }
 }
@@ -96,8 +97,10 @@ fn failed(query: u64, ids: &[&str], id: &str, error: &str) -> PollResult {
     }
 }
 
-/// Start only at `Idle`, submit only at `Active`, resolve only at
-/// `Conflicts`, on the hub and on a member alike (C4 „Arbeitszustände“).
+/// Start and resolve at `Idle` and `Conflicts` (A-29, Tor 2 W-9), submit at
+/// `Active` and at `Submitting`, which only a hub reaches and where submit
+/// resumes an interrupted submit (Tor 2 R4-B-02); the same gate for hub and
+/// member (C4 „Arbeitszustände“).
 #[test]
 fn project_sync_task_desktop_order_actions_follow_work_state() {
     for role in [Role::Hub, Role::Member] {
@@ -105,7 +108,7 @@ fn project_sync_task_desktop_order_actions_follow_work_state() {
             let expected = match name {
                 "idle" => [Ok(()), Err(NO_ORDER), Ok(())],
                 "active" => [Err(ORDER_RUNS), Ok(()), Err(SUBMIT_FIRST)],
-                "submitting" => [Err(SUBMIT_RUNS), Err(SUBMIT_RUNS), Err(SUBMIT_FIRST)],
+                "submitting" => [Err(SUBMIT_RUNS), Ok(()), Err(SUBMIT_FIRST)],
                 "submitted" => [Err(SUBMIT_RUNS); 3],
                 "conflicts" => [Ok(()), Err(NO_ORDER), Ok(())],
                 other => panic!("Zustand {other} fehlt in der Erwartung"),
@@ -228,4 +231,46 @@ fn project_sync_task_desktop_poll_keeps_selection_and_timing() {
     assert_eq!(ui.selected.as_deref(), Some("b"));
     ui.apply_poll(answer(5, &[], None), now);
     assert_eq!(ui.selected, None);
+}
+
+/// The window's part of the exit gate (Tor 2 R4-B-07): running start,
+/// submit and resolve count and receive the cancel of „Abbrechen und
+/// schließen“; a settings write takes no cancel flag and does not count.
+#[test]
+fn project_sync_task_desktop_exit_gate_counts_cancellable_actions() {
+    let mut ui = ProjectsUi::default();
+    assert_eq!(ui.cancellable_runs(), 0);
+    let jobs = [
+        ProjectJob::Start {
+            goal: "Ziel".into(),
+            reason: "Grund".into(),
+        },
+        ProjectJob::Submit,
+        ProjectJob::Resolve {
+            path: "src/a.rs".into(),
+            keep: Keep::Both,
+            device: "d2".into(),
+        },
+        ProjectJob::CacheMinutes(30),
+    ];
+    let mut flags = Vec::new();
+    for (index, job) in jobs.into_iter().enumerate() {
+        let cancel = job.cancellable().then(|| Arc::new(AtomicBool::new(false)));
+        flags.push(cancel.clone());
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        ui.running.push(Running {
+            project: format!("p{index}"),
+            label: job.label().into(),
+            job,
+            cancel,
+            rx,
+        });
+    }
+    assert_eq!(ui.cancellable_runs(), 3);
+    ui.cancel_runs();
+    let cancelled: Vec<Option<bool>> = flags
+        .iter()
+        .map(|flag| flag.as_ref().map(|flag| flag.load(Ordering::Acquire)))
+        .collect();
+    assert_eq!(cancelled, [Some(true), Some(true), Some(true), None]);
 }

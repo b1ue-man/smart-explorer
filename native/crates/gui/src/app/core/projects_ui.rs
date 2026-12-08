@@ -3,20 +3,21 @@
 //! status of the selected one and the actions of `se project` but `wait`
 //! and `cleanup`. No engine call runs on the UI thread: one query at a time
 //! (list, contacts, status), again 5 s after its answer while the window is
-//! open, and every action on its own thread; results come over channels.
+//! open, and every action on its own thread (`projects_jobs.rs`); results
+//! come over channels.
 use super::prelude::*;
 use super::projects_state::{
-    folder_lines, Gates, JobOutcome, JobResult, NewMode, NewProject, PollResult, ProjectJob,
-    Running, UiAsk, POLL_EVERY,
+    folder_lines, Gates, NewMode, NewProject, PollResult, ProjectJob, UiAsk, POLL_EVERY,
 };
 use super::projects_ui_detail::{self as detail, DetailInput};
 use super::*;
 use crate::app::theme;
-use crate::project::{self, members, Env, ProjectSummary, ShareCheck, WorkState};
+use crate::project::{self, Env, ProjectSummary};
 use crossbeam_channel::TryRecvError;
-use std::sync::atomic::AtomicBool;
 
-const NO_RESULT: &str = "Vorgang ohne Ergebnis beendet.";
+#[path = "projects_jobs.rs"]
+mod jobs;
+
 const NO_PROJECTS: &str = "Noch keine Projekte – „＋ Projekt anlegen“ auf dem Hauptgerät, \
 „Beitreten“ auf jedem weiteren Gerät.";
 const LOADING: &str = "Projekte werden gelesen …";
@@ -27,9 +28,6 @@ const HUB_FOLDER: &str =
     "Projektordner des Hauptgeräts: share://direct/<Kontakt>/<Freigabe>/<Pfad>";
 const JOIN_FOLDER: &str = "Eigener Projektordner (absoluter Pfad)";
 const JOIN_HINT: &str = "Danach nimmt das Hauptgerät dieses Gerät mit „Mitglied hinzufügen“ auf.";
-const STARTED: &str = "Auftrag gestartet.";
-const JOINED: &str = "Dem laufenden Auftrag beigetreten.";
-const RESULT_PENDING: &str = "Ergebnis des Hauptgeräts steht aus – der Status zeigt es.";
 
 /// Project ID, project name and what the window asked for.
 type Asked = (String, String, UiAsk);
@@ -70,26 +68,7 @@ impl App {
             Some(Err(TryRecvError::Disconnected)) => self.projects.poll_failed(now),
             Some(Err(TryRecvError::Empty)) | None => {}
         }
-        for run in std::mem::take(&mut self.projects.running) {
-            let result = match run.rx.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Empty) => {
-                    self.projects.running.push(run);
-                    continue;
-                }
-                Err(TryRecvError::Disconnected) => Err(NO_RESULT.to_owned()),
-            };
-            let (text, error) = self.projects.finish(&run, result);
-            // A closed window still reports through the main window.
-            if self.projects.open {
-                continue;
-            }
-            if error {
-                self.error_msg = Some(text);
-            } else {
-                self.notice = Some((text, now));
-            }
-        }
+        self.take_project_runs(now);
     }
 
     fn start_project_poll(&mut self, ctx: &egui::Context) {
@@ -109,37 +88,11 @@ impl App {
             UiAsk::Run(job) => self.start_project_job(ctx, project, name, job),
             UiAsk::OpenView => self.open_project_view(ctx, project, name),
             UiAsk::OpenFolder(folder) => self.open_project_folder(&folder),
-            UiAsk::SyncSetups => self.show_sync_jobs = true,
-        }
-    }
-
-    fn start_project_job(
-        &mut self,
-        ctx: &egui::Context,
-        project: String,
-        name: &str,
-        job: ProjectJob,
-    ) {
-        if self.projects.busy(&project) {
-            return;
-        }
-        let label = match name {
-            "" => job.label().to_owned(),
-            name => format!("{name} – {}", job.label()),
-        };
-        let cancel = job.cancellable().then(|| Arc::new(AtomicBool::new(false)));
-        let flag = cancel.clone().unwrap_or_default();
-        let (id, work) = (project.clone(), job.clone());
-        match spawn_worker(ctx, "project-action", move || run_job(&id, work, &flag)) {
-            Ok(rx) => self.projects.running.push(Running {
-                project,
-                label,
-                job,
-                cancel,
-                rx,
-            }),
-            Err(error) => {
-                self.projects.notice = Some((format!("{label}: nicht gestartet: {error}"), true));
+            UiAsk::SyncSetups => {
+                // Background runs or project actions may have changed the
+                // setups since the list was read (Tor 2 R4-B-04).
+                self.reload_sync_jobs("Sync-Setups neu laden");
+                self.show_sync_jobs = true;
             }
         }
     }
@@ -349,7 +302,9 @@ pub(in crate::app) fn spawn_worker<T: Send + 'static>(
 }
 
 /// One query: the list, the accepted direct contacts and the status of the
-/// selected project (a member reads it over Share).
+/// selected project (a member reads it over Share). `status_view` never
+/// resumes a hub's interrupted submit inside the query; „Abgabe fortsetzen“
+/// does, as a cancellable action (Tor 2 R4-B-02).
 fn poll(query: u64, selected: Option<String>) -> PollResult {
     let list = project::list();
     let contacts = match Env::load() {
@@ -365,130 +320,8 @@ fn poll(query: u64, selected: Option<String>) -> PollResult {
         list,
         contacts,
         status: selected.map(|id| {
-            let status = project::status(&id);
+            let status = project::status_view(&id);
             (id, status)
         }),
     }
-}
-
-/// One action on its worker thread.
-fn run_job(id: &str, job: ProjectJob, cancel: &AtomicBool) -> JobResult {
-    let text = |text: String| JobOutcome { text, select: None };
-    match job {
-        ProjectJob::Start { goal, reason } => {
-            let report = project::start(id, &goal, &reason, cancel)?;
-            Ok(text(start_text(&report)))
-        }
-        ProjectJob::Submit => {
-            let report = project::submit(id, cancel)?;
-            Ok(text(submit_text(&report)))
-        }
-        ProjectJob::Resolve { path, keep, device } => {
-            let report = project::resolve(id, &path, keep, Some(device.as_str()), cancel)?;
-            match report.ok {
-                true => Ok(text(report.text)),
-                false => Err(report.text),
-            }
-        }
-        ProjectJob::WorkFolders(folders) => {
-            members::set_work_folders(&Env::load()?, id, folders)?;
-            Ok(text("Arbeitsordner gespeichert.".into()))
-        }
-        ProjectJob::Rules(rules) => {
-            members::set_rules(&Env::load()?, id, rules)?;
-            Ok(text("Regeln gespeichert.".into()))
-        }
-        ProjectJob::CacheMinutes(minutes) => {
-            members::set_cache_minutes(&Env::load()?, id, minutes)?;
-            Ok(text(format!("Lesecache {minutes} min.")))
-        }
-        ProjectJob::AddMember { contact, folder } => {
-            let env = Env::load()?;
-            let report = members::add_member(&env, id, &contact, folder.as_deref())?;
-            Ok(text(hints_text(
-                "Mitglied aufgenommen.",
-                &report.hints,
-                &report.shares,
-            )))
-        }
-        ProjectJob::RemoveMember { device } => {
-            members::remove_member(&Env::load()?, id, &device)?;
-            Ok(text("Mitglied entfernt.".into()))
-        }
-        ProjectJob::Leave => {
-            let report = members::leave(&Env::load()?, id)?;
-            let done = match report.dissolved {
-                true => "Projekt aufgelöst",
-                false => "Projekt verlassen",
-            };
-            let done = format!("{done}, {} Sync-Setup(s) entfernt.", report.removed_setups);
-            Ok(text(hints_text(
-                &done,
-                &report.hints,
-                &ShareCheck::default(),
-            )))
-        }
-        ProjectJob::Create {
-            name,
-            folder,
-            work_folders,
-        } => {
-            let record = members::create(&Env::load()?, &name, &folder, work_folders)?;
-            Ok(JobOutcome {
-                text: format!("Projekt „{}“ angelegt.", record.name),
-                select: Some(record.id),
-            })
-        }
-        ProjectJob::Join {
-            contact,
-            hub_folder,
-            folder,
-        } => {
-            let env = Env::load()?;
-            let report = members::join(&env, &contact, &hub_folder, &folder)?;
-            let done = format!("Projekt „{}“ beigetreten.", report.record.name);
-            Ok(JobOutcome {
-                text: hints_text(&done, &report.hints, &report.shares),
-                select: Some(report.record.id),
-            })
-        }
-    }
-}
-
-fn start_text(report: &project::StartReport) -> String {
-    let first = if report.joined { JOINED } else { STARTED };
-    let mut parts = vec![first.to_owned()];
-    parts.extend(report.notes.iter().cloned());
-    parts.push(report.reread_hint.clone());
-    parts.join(" ")
-}
-
-fn submit_text(report: &project::SubmitReport) -> String {
-    let mut parts = Vec::new();
-    if !report.runs.is_empty() {
-        parts.push(format!("{} Paar(e) abgeglichen.", report.runs.len()));
-    }
-    let errors: u64 = report.runs.iter().map(|run| run.errors).sum();
-    if errors > 0 {
-        parts.push(format!("{errors} Fehler."));
-    }
-    parts.push(format!("{} offene(r) Konflikt(e).", report.conflicts.len()));
-    if let Some(result) = &report.result {
-        parts.push(format!("Hauptgerät: {}", result.text));
-    } else if matches!(report.state, WorkState::Submitted { .. }) {
-        parts.push(RESULT_PENDING.to_owned());
-    }
-    parts.extend(report.skipped.iter().cloned());
-    parts.extend(report.blocked.iter().cloned());
-    parts.extend(report.notes.iter().cloned());
-    parts.join(" ")
-}
-
-/// `done`, the engine's hints and what the shares lack (C8).
-fn hints_text(done: &str, hints: &[String], shares: &ShareCheck) -> String {
-    let mut parts = vec![done.to_owned()];
-    parts.extend(hints.iter().cloned());
-    parts.extend(shares.missing.iter().cloned());
-    parts.extend(shares.warnings.iter().cloned());
-    parts.join(" ")
 }

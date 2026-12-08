@@ -22,7 +22,9 @@ Jobs (--job):
               in the test list (unless gated to the other platform) and passes; then every test of
               the directly affected modules (project, bisync, syncjobs, daemon, share, masks,
               connect, vfs scheme, cli, mobile, app). A failing test of those modules counts only
-              when v0.5.220 passes the same selection's test (built from a git worktree)
+              when v0.5.220 passes the same selection's test (built from a git worktree); the
+              ignored `project_sync_task_` tests that need this job's environment (isolated app
+              data, SMART_EXPLORER_COPY_PASTE_TASK=1, Suite project-sync-task) run by name and pass
   android     (Linux) the Android build stage of android/test-android-task.sh (NDK check of the
               bridge with the new `project.*` domain, APKs with the Kotlin page "Projekte", JVM unit
               tests); a JVM test class whose file name contains "ProjectSync" must have run green
@@ -240,6 +242,18 @@ def stage_baseline(results, log_root, env, failed, selection):
         run(["git", "worktree", "remove", "--force", str(tree)], cwd=ROOT, timeout=300)
 
 
+def stage_ignored(results, log_root, command, env):
+    """The `project_sync_task_` tests ignored in ordinary runs because they need this job's
+    environment (isolated app data, SMART_EXPLORER_COPY_PASTE_TASK=1; their `#[ignore]` names Suite
+    project-sync-task): each runs by name and must pass."""
+    names = sorted({leaf(name) for name in speed.list_tests(command, ignored=True, env=env)
+                    if TEST_PREFIX in leaf(name)})
+    if not names:
+        results.record("ignored", f"no ignored `{TEST_PREFIX}` test", True)
+        return
+    speed.run_named(results, "ignored", command, names, env, log_root / "ignored.log")
+
+
 def job_functional(results, log_root):
     work = Path(tempfile.mkdtemp(prefix="se-project-functional-"))
     env = dict(os.environ, SMART_EXPLORER_COPY_PASTE_TASK="1", SMART_EXPLORER_GUI_TASK="1", RUST_BACKTRACE="1")
@@ -266,6 +280,10 @@ def job_functional(results, log_root):
                            getattr(speed.stage_unit, "selection", []))
         except Exception as error:  # noqa: BLE001
             results.record("unit", "baseline comparison", False, f"{type(error).__name__}: {error}")
+        try:
+            stage_ignored(results, log_root, command, env)
+        except Exception as error:  # noqa: BLE001
+            results.record("ignored", "stage", False, f"{type(error).__name__}: {error}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

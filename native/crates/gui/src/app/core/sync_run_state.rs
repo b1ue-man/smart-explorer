@@ -33,6 +33,8 @@ impl App {
     ) {
         self.sync_workers.push(SyncWorker { worker, cancel });
     }
+    /// Also start, submit and resolve of the window „Projekte“: submit and
+    /// resolve run pairs and write files in this process (Tor 2 R4-B-07).
     pub(in crate::app) fn desktop_sync_active(&self) -> bool {
         self.sync_workers
             .iter()
@@ -41,6 +43,7 @@ impl App {
                 .conflict_resolution
                 .as_ref()
                 .is_some_and(|task| task.worker_active())
+            || self.projects.cancellable_runs() > 0
     }
     pub(in crate::app) fn desktop_job_busy(&self, id: &str) -> bool {
         (self.bisync_running && self.running_job.as_deref() == Some(id))
@@ -68,10 +71,14 @@ impl App {
         {
             cancel.store(true, Ordering::Release);
         }
+        self.projects.cancel_runs();
         self.cancel_conflict_resolution();
     }
     /// Join only finished workers. Close/update gates keep the window alive meanwhile.
     pub(in crate::app) fn drain_desktop_sync_workers(&mut self) -> usize {
+        // A holding gate skips the window „Projekte“, which takes the
+        // results of its actions over otherwise.
+        self.take_project_runs(std::time::Instant::now());
         let mut index = 0;
         while index < self.sync_workers.len() {
             if self.sync_workers[index].worker.is_finished() {
@@ -89,5 +96,6 @@ impl App {
                     .as_ref()
                     .is_some_and(|task| task.worker_active()),
             )
+            + self.projects.cancellable_runs()
     }
 }

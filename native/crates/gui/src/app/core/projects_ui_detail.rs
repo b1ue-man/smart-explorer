@@ -29,7 +29,9 @@ Vorschau, Umbenennen und Papierkorb.";
 const IDLE: &str = "Kein Auftrag – die Arbeitsordner gleichen laufend ab.";
 const SUBMITTING: &str = "Abgabe läuft – Schreiben in die Arbeitsordner wartet auf ihr Ende.";
 const SUBMITTED: &str = "Abgabe angefragt – das Hauptgerät antwortet.";
-const CONFLICTS: &str = "Offene Konflikte – erst lösen, dann einen neuen Auftrag starten.";
+const SUBMIT_HALTED: &str = "Abgabe unterbrochen – Schreiben in die Arbeitsordner wartet, bis \
+„Abgabe fortsetzen“ sie beendet.";
+const CONFLICTS: &str = "Offene Konflikte – lösen, oder einen neuen Auftrag starten.";
 const CONFLICTS_WAIT: &str = "Offene Konflikte – die Lösung wartet auf das Hauptgerät.";
 const HOST_QUIET: &str = "Share-Host ruhig: kein anderes Gerät schreibt mehr hinein.";
 const HOST_BUSY: &str = "Share-Host noch nicht ruhig: andere Geräte können noch schreiben.";
@@ -124,7 +126,12 @@ fn header(ui: &mut egui::Ui, input: &DetailInput, ask: &mut Ask) {
 fn order(ui: &mut egui::Ui, input: &DetailInput, drafts: &mut Drafts, ask: &mut Ask) {
     let status = input.status;
     theme::section(ui, "AUFTRAG");
-    ui.label(state_text(&status.state));
+    // A hub's `Submitting` that no process runs (Tor 2 R4-B-02).
+    let state = match status.submit_interrupted {
+        true => SUBMIT_HALTED.to_owned(),
+        false => state_text(&status.state),
+    };
+    ui.label(state);
     if status.state.is_active() {
         let quiet = status.host_quiet;
         let text = if quiet { HOST_QUIET } else { HOST_BUSY };
@@ -149,7 +156,11 @@ fn order(ui: &mut egui::Ui, input: &DetailInput, drafts: &mut Drafts, ask: &mut 
                 reason: drafts.reason.trim().to_owned(),
             }));
         }
-        let submit = gated(ui, &input.gates, Act::Submit, "Abgeben", Ok(()));
+        let label = match status.submit_interrupted {
+            true => "Abgabe fortsetzen",
+            false => "Abgeben",
+        };
+        let submit = gated(ui, &input.gates, Act::Submit, label, Ok(()));
         if submit.clicked() {
             *ask = Some(UiAsk::Run(ProjectJob::Submit));
         }
