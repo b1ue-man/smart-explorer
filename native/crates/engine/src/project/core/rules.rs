@@ -9,8 +9,8 @@
 //!   excluded only outside a folder named `src` (built-in re-include
 //!   `**/src/**/<name>`, model `Gradle.gitignore`). The setup of a work
 //!   folder sees paths relative to that folder, so for a work folder in a
-//!   folder named `src` (any letter case where the platform compares names
-//!   without it) the re-include covers every depth
+//!   folder named `src` (any letter case, on every platform, as the pairs
+//!   compare; Tor 2 R13-N-02) the re-include covers every depth
 //!   ([`ProjectRules::compile_in`], Tor 2 R1-B-01, R12-N-02).
 //! - Fixed excludes (`.se-project` and the agent host settings the mask
 //!   lock protects, passed in from `crate::masks`) apply before every rule;

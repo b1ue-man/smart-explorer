@@ -330,7 +330,7 @@ pub fn run_project_job_in(
         // cleanup` would remove the setups of a project that may stay (A-44,
         // Tor 2 R13-N-03).
         Err(error) if env.store.has_record_file(&project_id) => {
-            let file = format!("{project_id}.conf");
+            let file = crate::project::ProjectStore::record_file_name(&project_id);
             let text = crate::project::unreadable_entry(&file, &error);
             return ProjectRunReport::new(job, RunKind::Skipped, text);
         }

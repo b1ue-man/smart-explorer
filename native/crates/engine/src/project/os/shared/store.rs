@@ -335,8 +335,13 @@ impl ProjectStore {
         self.record_path(id).exists()
     }
 
+    /// The file name of project `id`'s entry, as messages name it.
+    pub fn record_file_name(id: &str) -> String {
+        format!("{id}{RECORD_SUFFIX}")
+    }
+
     fn record_path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}{RECORD_SUFFIX}"))
+        self.dir.join(Self::record_file_name(id))
     }
 
     fn work_path(&self, id: &str) -> PathBuf {

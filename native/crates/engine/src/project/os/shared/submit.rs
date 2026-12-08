@@ -177,7 +177,8 @@ const SUBMIT_LEFT_OVER: &str = "Eine unterbrochene Abgabe liegt vor – `project
 enum Stop {
     /// Nothing changed: the state no longer matches the submitted order.
     Refused(String),
-    /// After `Submitting` was saved or while saving it.
+    /// Taking the store lock, reading or saving the state, or removing the
+    /// marks failed; `Submitting` may already be saved (Tor 2 R13-N-01).
     Failed(String),
 }
 
@@ -394,6 +395,9 @@ fn submit_member(
     Ok(report)
 }
 
+#[cfg(test)]
+#[path = "submit_hub_check_tests.rs"]
+mod hub_check_tests;
 #[cfg(test)]
 #[path = "submit_flow_tests.rs"]
 mod submit_flow_tests;

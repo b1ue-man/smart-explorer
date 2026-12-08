@@ -74,6 +74,22 @@ fn project_sync_task_status_names_ambiguous_build_folders_within_limits() {
         MAX_ENTRIES,
     );
     assert_eq!(found.folders, ["app/build – mit `!/build` einschließen"]);
+    // A build name in another letter case is named too, on every platform,
+    // as the pairs compare without it (Tor 2 R13-N-02).
+    folders(dir.path(), &["web/Bin"]);
+    let found = search(
+        &root,
+        &["web".to_string()],
+        &rules,
+        &[],
+        MAX_DEPTH,
+        MAX_ENTRIES,
+    );
+    assert!(
+        found.folders.len() == 1 && found.folders[0].starts_with("web/Bin – mit `!"),
+        "{:?}",
+        found.folders
+    );
 
     // More entries than the limit: the search stops and says so.
     let found = search(&root, &whole(), &rules, &[], MAX_DEPTH, 3);
