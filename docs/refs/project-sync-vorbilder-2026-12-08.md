@@ -618,3 +618,37 @@ impl<'a> GlobBuilder<'a> {
   content“ (SS nennt nur den Richtlinienbereich 0–365).
 - Mutagen: Die Doku-Seiten tragen keine Version; Aussagen zu Standards stammen aus dem Quelltext 0.18.1.
 - VFS for Git: Release-Nummer und Wartungsstatus über die README-Empfehlung für Scalar hinaus.
+
+## 7. Nachtrag Tor 2: Hook-Verträge, die der Code voraussetzt (abgerufen 2026-12-08 über Context7)
+
+Anlass: Tor-2-Befund R3-N-03 (`docs/plaene/2026-12-08-project-sync/vier-augen-umsetzung-review-r3.md`) nannte
+fünf Annahmen des Codes ohne Beleg in diesem Dokument.
+
+**Claude Code** (Quelle `https://code.claude.com/docs/en/hooks`, über Context7 `/websites/code_claude`):
+- „PostToolUse input“: Eingabe mit `tool_input`, `tool_response` und `tool_use_id` (Beispiel mit
+  `"tool_use_id": "toolu_01ABC123..."`); „For a failed call, `tool_response` is the error text as a string.“
+- „PostToolUse“: „Runs immediately after a tool completes successfully. In the main conversation, `PostToolUse`
+  hooks from managed settings also run after some failed calls, so write them to handle both.“ Fehlgeschlagene
+  Aufrufe meldet sonst das eigene Ereignis `PostToolUseFailure`.
+- „PostToolUse decision control“: `decision: "block"` „adds the `reason` next to the tool result. Claude still sees
+  the original output; to replace it, use `updatedToolOutput`“.
+- „Hook handler fields“: „If you define the same handler in more than one settings file, it runs once. A plugin's or
+  skill's copy of the same handler stays separate.“ Plugin-Hook und Hook der verwalteten Einstellungen laufen also
+  beide.
+
+**Codex** (Quelle `github.com/openai/codex`, Zweig `main`, über Context7 `/openai/codex`):
+- `codex-rs/core/src/tools/hook_names.rs`: `apply_patch()` hat den kanonischen Namen `apply_patch`; `Write` und
+  `Edit` sind nur zusätzliche Matcher-Aliasse. Ein Matcher `apply_patch` trifft also den kanonischen Namen.
+- `codex-rs/core/src/tools/registry.rs` (`function_post_tool_use_payload`): bei `!result.success_for_logging()` gibt
+  es kein PostToolUse-Ereignis; fehlgeschlagene Werkzeuge erreichen PostToolUse-Hooks nicht.
+- `codex-rs/core/src/tools/registry.rs` (`dispatch_any_with_state`): blockiert ein PostToolUse-Hook
+  (`should_block`), wird das Werkzeugergebnis verworfen und das Modell sieht nur den Grund; eine Rückmeldung ohne
+  Block ersetzt die für das Modell sichtbare Ausgabe ebenfalls durch den Text.
+- `codex-rs/config/src/requirements_layers/stack_tests.rs` (`hooks_append_groups_and_reject_conflicting_managed_dirs`):
+  Hook-Gruppen der Anforderungsschichten werden angehängt, nicht ersetzt. Dass Hooks aus `config.toml` und aus
+  `requirements.toml` beide laufen, folgt daraus nur für Anforderungsschichten untereinander; für die Kombination
+  mit `config.toml` bleibt es eine **Annahme** (Folge, falls falsch: die verwaltete Installation ersetzt die
+  Nutzer-Installation statt sie zu ergänzen; beide tragen dieselben Hooks, also keine Schutzlücke).
+- `codex-rs/config/src/mcp_types.rs`: `tool_timeout_sec` ist die Zeitgrenze je MCP-Werkzeugaufruf eines Servers.
+  Ob Codex beim Ablauf eine MCP-Abbruchmeldung (`notifications/cancelled`) an den Server sendet, ist dort nicht
+  belegt und bleibt **offen** (betrifft A-24: ein abgebrochener `submit` oder `resolve` läuft im Server weiter).
