@@ -18,6 +18,8 @@ pub mod backend;
 pub mod backend_read;
 #[path = "shared/cache.rs"]
 pub mod cache;
+#[path = "shared/calls.rs"]
+pub mod calls;
 #[path = "shared/cleanup.rs"]
 pub mod cleanup;
 #[path = "shared/env.rs"]

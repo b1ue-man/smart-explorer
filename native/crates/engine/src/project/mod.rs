@@ -38,7 +38,7 @@ pub use self::os::view::{
     device_sources, member_location, merged_listing, open_view, view_at, view_for_local, view_path,
     ProjectView, NO_CONTACT,
 };
-pub use self::os::{cleanup, freeze, jobs, members, pair_gate, requests, run_lock, tick};
+pub use self::os::{calls, cleanup, freeze, jobs, members, pair_gate, requests, run_lock, tick};
 
 pub use self::core::files::{
     FileKind, HeartbeatFile, HubAnswer, HubReplyFile, MemberFile, MemberStateFile, Request,

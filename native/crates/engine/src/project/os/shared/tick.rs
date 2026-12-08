@@ -63,6 +63,7 @@ pub fn background_tick(env: &Env, slow: bool, paused: bool) -> TickOutcome {
     }
     if slow {
         cache::sweep_all(&cache::cache_root());
+        super::calls::sweep_calls(&env.store);
     }
     outcome
 }
