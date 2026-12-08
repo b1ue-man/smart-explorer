@@ -422,7 +422,8 @@ private fun notices(status: ProjectStatus): List<String> = buildList {
     addAll(status.shares.warnings)
     if (status.shares.otherWriters.isNotEmpty()) add("Weitere Geräte mit Schreibrecht: ${status.shares.otherWriters.joinToString(", ")}")
     if (status.shares.otherReaders.isNotEmpty()) add("Weitere Geräte mit Lesezugriff: ${status.shares.otherReaders.joinToString(", ")}")
-    if (status.ambiguous.isNotEmpty()) add("Ausgeschlossen trotz mehrdeutigem Namen: ${status.ambiguous.joinToString(", ")}")
+    // Each entry carries its own rule to include it again.
+    status.ambiguous.forEach { add("Ausgeschlossen trotz mehrdeutigem Namen: $it") }
     if (status.overlapping.isNotEmpty()) add("Setups ohne Projekt in einem Arbeitsordner: ${status.overlapping.joinToString(", ")}")
     addAll(status.refused)
 }

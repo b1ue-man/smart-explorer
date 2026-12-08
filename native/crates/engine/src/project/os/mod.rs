@@ -10,6 +10,8 @@ pub mod platform;
 #[path = "linux_os.rs"]
 pub mod platform;
 
+#[path = "shared/ambiguous.rs"]
+pub mod ambiguous;
 #[path = "shared/answers.rs"]
 pub mod answers;
 #[path = "shared/backend.rs"]
@@ -22,6 +24,8 @@ pub mod cache;
 pub mod calls;
 #[path = "shared/cleanup.rs"]
 pub mod cleanup;
+#[path = "shared/connection.rs"]
+pub mod connection;
 #[path = "shared/env.rs"]
 pub mod env;
 #[path = "shared/freeze.rs"]

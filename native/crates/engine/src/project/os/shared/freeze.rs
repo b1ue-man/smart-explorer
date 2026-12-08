@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use super::jobs::{self, WantedSetup, HUB_REASON};
-use crate::bisync::freeze_marks::{self, FreezeInfo};
+use crate::bisync::freeze_marks::{self, FreezeInfo, FreezeMark};
 use crate::bisync::PairLock;
 use crate::project::core::types::ProjectRecord;
 use crate::project::core::work::{FreezeState, PairFreeze, WorkFile, WorkState};
@@ -292,28 +292,42 @@ pub fn relocate_locked(
 /// `hub` of the project when its state is neither `Active` nor
 /// `Submitting` and the mark is older than [`HUB_MARK_GRACE`].
 pub fn clear_stale_hub_marks_locked(work: &WorkFile) -> Result<usize, String> {
+    let stale = stale_hub_marks(work)?;
+    for id in &stale {
+        freeze_marks::clear(id, HUB_REASON).map_err(|error| format!("Einfrier-Marke: {error}"))?;
+    }
+    Ok(stale.len())
+}
+
+/// The lock IDs of the project's pairs under which a mark `hub` lies
+/// without a reason: the state is neither `Active` nor `Submitting` and
+/// the mark is older than [`HUB_MARK_GRACE`]. Removes nothing (`status`
+/// names them, C3 „Aufräumen“).
+pub fn stale_hub_marks(work: &WorkFile) -> Result<Vec<String>, String> {
     if work.state.is_frozen() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let mut ids: Vec<&str> = work.lock_ids.values().map(String::as_str).collect();
     ids.extend(work.pairs.iter().map(|pair| pair.lock_id.as_str()));
     ids.sort_unstable();
     ids.dedup();
-    let mut removed = 0;
+    let mut stale = Vec::new();
     for id in ids.into_iter().filter(|id| !id.is_empty()) {
         let marks =
             freeze_marks::reasons(id).map_err(|error| format!("Einfrier-Marke: {error}"))?;
-        for mark in marks.iter().filter(|mark| mark.reason == HUB_REASON) {
-            let old = mark
-                .modified
-                .and_then(|time| time.elapsed().ok())
-                .is_none_or(|age| age >= HUB_MARK_GRACE);
-            if old {
-                freeze_marks::clear(id, HUB_REASON)
-                    .map_err(|error| format!("Einfrier-Marke: {error}"))?;
-                removed += 1;
-            }
+        let old = marks
+            .iter()
+            .filter(|mark| mark.reason == HUB_REASON)
+            .any(is_old);
+        if old {
+            stale.push(id.to_owned());
         }
     }
-    Ok(removed)
+    Ok(stale)
+}
+
+/// Whether `mark` is older than [`HUB_MARK_GRACE`] or of unknown age.
+fn is_old(mark: &FreezeMark) -> bool {
+    let age = mark.modified.and_then(|time| time.elapsed().ok());
+    age.is_none_or(|age| age >= HUB_MARK_GRACE)
 }

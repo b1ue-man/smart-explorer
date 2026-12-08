@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::*;
+use crate::project::core::files::Request;
 use crate::project::core::types::{Member, ProjectShared, Role};
 use crate::project::os::shared_files;
 use crate::project::os::signed_io::test_keys;
@@ -97,11 +98,43 @@ fn project_sync_task_member_start_without_hub_answer_still_allows_work() {
     let record = record(dir.path(), Role::Member, &dir.path().join("hub"));
     store.save(&record).unwrap();
     let env = Env::new(store.clone(), Arc::new(member), Vec::new(), "Laptop");
+    // Open conflicts with a resolve request the hub has not acknowledged
+    // (N7-03 Nr. 9): the new order withdraws it and says so.
+    store
+        .update_work(&record.id, |work| {
+            work.state = WorkState::Conflicts {
+                conflicts: Vec::new(),
+                waiting_for_hub: false,
+            };
+            work.requests = vec![Request {
+                id: "r-1".into(),
+                kind: RequestKind::Resolve {
+                    path: "src/a.rs".into(),
+                    keep: crate::project::core::work::Keep::This,
+                },
+            }];
+            Ok(())
+        })
+        .unwrap();
     let cancel = AtomicBool::new(false);
     let report = start_in(&env, "Demo", "Parser", "Fehler", short(), &cancel).unwrap();
     assert!(report.host_quiet);
     assert!(report.hub_answer.is_none());
     assert!(report.notes.iter().any(|note| note.contains("ausstehend")));
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("zurückgezogen") && note.contains("src/a.rs (this)")),
+        "{:?}",
+        report.notes
+    );
+    let work = store.work_file(&record.id).unwrap();
+    assert!(work.requests.is_empty(), "{:?}", work.requests);
+    assert!(work
+        .results
+        .iter()
+        .any(|result| result.request_id == "r-1" && !result.ok && !result.waiting));
     // The frozen state for the hub lies signed in the own folder.
     let state = shared_files::state_path(&record.root, "dev-x");
     assert!(Path::new(&state).exists());

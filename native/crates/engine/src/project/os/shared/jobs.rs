@@ -203,6 +203,12 @@ mod tests {
         assert_eq!(job.project.as_deref(), Some(id));
         assert!(job.keep.contains(&"!node_modules/pkg".to_string()));
         assert!(job.fixed.contains(&"**/.claude/settings.json".to_string()));
+        // C3: both directions, the strict conflict mode, versions 30 days
+        // (the defaults of `SyncJob::new`, which `wanted` keeps).
+        assert_eq!(job.direction, crate::bisync::Direction::Both);
+        assert_eq!(job.conflict, crate::bisync::ConflictMode::FileLevel);
+        assert_eq!(job.versioning_scheme, crate::bisync::VersioningScheme::Days);
+        assert_eq!(job.retain_days, 30);
         assert_ne!(setups[1].job.id, job.id);
         // A member device has no setups.
         let mut member = record.clone();

@@ -20,7 +20,7 @@ use super::resolve_both::{self, Sides};
 use super::run_lock::{ProjectLockGuard, LONG_WAIT};
 use crate::bisync::{Conflict, PendingMerge, RecordedMergeChoice, StateKey};
 use crate::daemon::job_project::{
-    run_project_job_in, with_project_lock, Heartbeat, ProjectRunContext, ProjectRunReport,
+    run_project_job_in, with_project_lock, Heartbeat, ProjectRunContext, ProjectRunReport, RunKind,
 };
 use crate::project::core::files::{RequestKind, RequestResult};
 use crate::project::core::policy;
@@ -40,6 +40,8 @@ const POLL_EVERY: Duration = Duration::from_secs(2);
 pub const HUB_WORKING: &str = "Hauptgerät arbeitet – die Lösung läuft, sobald es abgibt";
 /// A member's answer when the hub's result did not come within the wait.
 pub const RESULT_FOLLOWS: &str = "Lösung angefragt, Ergebnis folgt (`project status`)";
+/// A resolution the pair's frozen member refuses (Tor-1 N7-03 Nr. 9).
+pub const REFUSED_FROZEN: &str = "abgelehnt: eingefroren";
 
 /// What `resolve` returns (C5).
 #[derive(Clone, Debug, Serialize)]
@@ -246,6 +248,12 @@ pub fn resolve_on_hub(
         return Err("abgebrochen".into());
     }
     let shown = stored.project_path();
+    if report.kind == RunKind::Frozen {
+        // Tor-1 N7-03 Nr. 9: the member of the pair began an order.
+        let text = &report.text;
+        let why = text.strip_prefix("eingefroren: ").unwrap_or(text);
+        return Err(format!("{shown}: {REFUSED_FROZEN} – {why}"));
+    }
     let Some(key) = report.state_key.clone() else {
         return Err(format!(
             "{shown}: frischer Lauf des Paars ohne Ergebnis ({}) – erneut versuchen",
@@ -266,7 +274,7 @@ pub fn resolve_on_hub(
         Keep::This | Keep::Both => requester == Requester::Hub,
         Keep::Other => requester != Requester::Hub,
     };
-    Course {
+    let course = Course {
         env,
         record,
         stored: &stored,
@@ -277,8 +285,30 @@ pub fn resolve_on_hub(
         keep,
         keep_a,
         cancel,
+    };
+    course
+        .execute()
+        .map_err(|text| refused_if_frozen(env, record, &job, &stored.device_id, text))
+}
+
+/// Tor-1 N7-03 Nr. 9: a resolution that failed while the pair's member
+/// began an order (its share host refuses the hub's writes) is refused as
+/// frozen; any other failure keeps its text.
+fn refused_if_frozen(
+    env: &Env,
+    record: &ProjectRecord,
+    job: &SyncJob,
+    device_id: &str,
+    text: String,
+) -> String {
+    let frozen = pair_gate::setup_of(record, job)
+        .and_then(|(setups, _, _)| pair_gate::read_member(env, record, &setups, device_id, false))
+        .is_ok_and(|read| read.seen.frozen);
+    if frozen {
+        format!("{text} – {REFUSED_FROZEN}")
+    } else {
+        text
     }
-    .execute()
 }
 
 #[cfg(test)]

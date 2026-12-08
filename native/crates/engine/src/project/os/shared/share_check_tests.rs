@@ -112,10 +112,10 @@ fn project_sync_task_member_with_read_write_export_and_hub_write_is_complete() {
         vec![export("Arbeit", "work", ExportAccess::ReadWrite)],
         vec![grant("hub", "Hauptgerät", true)],
     );
-    let check = check_member_in(&share, &folder, "hub");
-    assert!(check.missing.is_empty(), "{check:?}");
-    assert!(check.other_writers.is_empty(), "{check:?}");
-    assert!(check.warnings.is_empty(), "{check:?}");
+    let complete = check_member_in(&share, &folder, "hub");
+    assert!(complete.missing.is_empty(), "{complete:?}");
+    assert!(complete.other_writers.is_empty(), "{complete:?}");
+    assert!(complete.warnings.is_empty(), "{complete:?}");
     assert_eq!(
         export_of(&share, &folder),
         Some(("Arbeit".to_string(), "app".to_string()))
@@ -140,6 +140,22 @@ fn project_sync_task_member_with_read_write_export_and_hub_write_is_complete() {
     let check = check_member_in(&share, &folder, "hub");
     assert_eq!(check.missing.len(), 1, "{check:?}");
     assert!(check.missing[0].contains("sieht die"), "{check:?}");
+
+    // C9: the member's tick repeats the check; the log gets one line per
+    // changed result, none for a first complete pass or a repeat.
+    fn note(seen: &mut BTreeMap<String, Vec<String>>, check: &ShareCheck) -> Option<String> {
+        changed_note(seen, "p1", "Demo", Ok(check.clone()))
+    }
+    let mut seen = BTreeMap::new();
+    assert_eq!(note(&mut seen, &complete), None);
+    let gap = note(&mut seen, &check).unwrap_or_default();
+    assert!(gap.starts_with("Projekt Demo: Freigaben – "), "{gap}");
+    assert!(gap.contains("sieht die"), "{gap}");
+    assert_eq!(note(&mut seen, &check), None);
+    let back = note(&mut seen, &complete).unwrap_or_default();
+    assert!(back.contains("wieder vollständig"), "{back}");
+    let failed = changed_note(&mut seen, "p1", "Demo", Err("kaputt".into()));
+    assert!(failed.unwrap_or_default().contains("nicht prüfbar: kaputt"));
 }
 
 #[test]

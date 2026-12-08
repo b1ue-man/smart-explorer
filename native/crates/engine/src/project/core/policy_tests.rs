@@ -64,7 +64,12 @@ fn project_write_decision_follows_the_work_state() {
         stale_gate: true,
         ..member(true)
     };
-    assert!(!decide("demo", &inside, &active(), &stale).allowed);
+    let refused = decide("demo", &inside, &active(), &stale);
+    assert!(!refused.allowed);
+    // N6-03: the hint names the restart of every se process.
+    let hint = refused.hint.unwrap_or_default();
+    assert!(hint.contains("alle se-Prozesse"), "{hint}");
+    assert!(hint.contains("`se mcp`"), "{hint}");
 
     // Hub: an unconfirmed pair of the folder blocks it.
     let unconfirmed = [("src".to_string(), "Paarsperre belegt".to_string())];

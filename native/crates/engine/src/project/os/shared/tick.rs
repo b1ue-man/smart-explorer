@@ -2,7 +2,8 @@
 //! without sync runs and without waiting for pair locks. On the hub it
 //! reads the members' states (marks, answers, requests for the run thread,
 //! `left`), renews lock IDs and the heartbeat; on a member it takes over
-//! the hub's reply, the shared definition and watches the hub's heartbeat.
+//! the hub's reply, the shared definition, repeats the share check (C8)
+//! and watches the hub's heartbeat.
 use std::sync::atomic::AtomicBool;
 
 use super::answers::{self, HubPlace};
@@ -13,6 +14,7 @@ use super::jobs;
 use super::member_reply;
 use super::member_state::{self, OwnPlace};
 use super::pair_gate;
+use super::share_check;
 use super::shared_files::{self, Checked};
 use crate::project::core::files::{FileKind, HeartbeatFile, HubAnswer, Request};
 use crate::project::core::types::ProjectRecord;
@@ -38,8 +40,8 @@ pub struct TickOutcome {
 }
 
 /// One pass over every project of this device. `slow` adds the 60 s
-/// steps (heartbeat, lock IDs, shared definition, cache); `paused` is the
-/// service's pause state for the heartbeat.
+/// steps (heartbeat, lock IDs, shared definition, share check, cache);
+/// `paused` is the service's pause state for the heartbeat.
 pub fn background_tick(env: &Env, slow: bool, paused: bool) -> TickOutcome {
     let mut outcome = TickOutcome::default();
     let load = match env.store.load() {
@@ -53,7 +55,7 @@ pub fn background_tick(env: &Env, slow: bool, paused: bool) -> TickOutcome {
         let result = if record.is_hub() {
             hub_tick(env, record, slow, paused, &mut outcome)
         } else {
-            member_tick(env, record, slow)
+            member_tick(env, record, slow, &mut outcome)
         };
         if let Err(error) = result {
             outcome
@@ -212,10 +214,20 @@ fn confirm_member(
     Ok(())
 }
 
-fn member_tick(env: &Env, record: &ProjectRecord, slow: bool) -> Result<(), String> {
+fn member_tick(
+    env: &Env,
+    record: &ProjectRecord,
+    slow: bool,
+    outcome: &mut TickOutcome,
+) -> Result<(), String> {
     if slow {
         if let super::members::Adopted::Dissolved = super::members::adopt_shared(env, record)? {
             return Ok(());
+        }
+        // C9: the share check C8 again, one log line per changed result.
+        let check = share_check::check_member(&record.root, &record.hub_device_id);
+        if let Some(note) = share_check::tick_note(&record.id, &record.name, check) {
+            outcome.notes.push(note);
         }
     }
     let _ = member_reply::poll(env, record)?;

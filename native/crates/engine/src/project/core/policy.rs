@@ -10,6 +10,11 @@
 use super::types::PROJECT_DIR;
 use super::work::WorkState;
 
+/// The refusal while the running service has no host gate (N7-01), with the
+/// limit of N6-03: processes of an older version (desktop window, `se mcp`,
+/// Android app) know no freeze marks and are not detectable.
+pub const STALE_GATE: &str = "Hintergrunddienst neu starten – die laufende Fassung schützt die Arbeitsordner nicht. Nach einem Update alle se-Prozesse dieses Geräts neu starten (Hintergrunddienst, Desktop-Fenster, `se mcp` der Agenten, Android-App) – ältere Fassungen kennen die Einfrier-Marken nicht.";
+
 /// What a write touches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -171,9 +176,7 @@ pub fn decide(
         )),
         WorkState::Active { .. } => {
             if write.stale_gate {
-                return WriteDecision::refuse(
-                    "Project Sync: Hintergrunddienst neu starten – die laufende Fassung schützt die Arbeitsordner nicht.".into(),
-                );
+                return WriteDecision::refuse(format!("Project Sync: {STALE_GATE}"));
             }
             if write.is_hub {
                 if let Some(folder) = &facts.work_folder {

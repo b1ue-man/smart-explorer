@@ -13,9 +13,8 @@ use super::member_reply;
 use super::share_check::{self, ShareCheck};
 use super::tick::{self, SILENT_HUB_MS};
 use crate::project::core::files::{HubAnswer, RequestResult};
-use crate::project::core::rules::{ProjectRules, AMBIGUOUS_BUILD_NAMES};
 use crate::project::core::types::{ProjectRecord, Role};
-use crate::project::core::work::{ConflictRecord, MemberSeen, PairFreeze, WorkFile, WorkState};
+use crate::project::core::work::{ConflictRecord, MemberSeen, PairFreeze, WorkState};
 
 /// One line of `list`.
 #[derive(Clone, Debug, Serialize)]
@@ -69,7 +68,8 @@ pub struct ProjectStatus {
     pub blocked: Vec<String>,
     pub shares: ShareCheck,
     /// Excluded folders with an ambiguous name (`build`, `bin`, …) per work
-    /// folder (C3).
+    /// folder, each „<Pfad> – mit `!<Regel>` einschließen“ (C3; a search
+    /// stopped at its limit is named in `warnings`).
     pub ambiguous: Vec<String>,
     /// Setups without `project` whose local side lies in a work folder or
     /// contains one (C4 „Grenzen“).
@@ -179,10 +179,26 @@ pub fn status_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
             if mark.host.is_empty() { "?" } else { &mark.host },
         ));
     }
-    let shares = shares_of(&record).unwrap_or_else(|error| ShareCheck {
+    let checked = shares_of(&record);
+    let devices = super::connection::devices(
+        &record,
+        env.own_id(),
+        &env.contacts,
+        &work,
+        checked.as_ref().ok(),
+    );
+    let shares = checked.unwrap_or_else(|error| ShareCheck {
         missing: vec![format!("Freigaben nicht prüfbar: {error}")],
         ..ShareCheck::default()
     });
+    let ambiguous = super::ambiguous::ambiguous(&record);
+    warnings.extend(ambiguous.stopped);
+    // C3 „Aufräumen“: what `project cleanup` would remove for this project
+    // or for no project (orphaned setups, marks without a reason).
+    match super::cleanup::orphans(env, &record.id) {
+        Ok(orphans) => warnings.extend(orphans),
+        Err(error) => warnings.push(format!("Aufräumen nicht prüfbar: {error}")),
+    }
     Ok(ProjectStatus {
         id: record.id.clone(),
         name: record.name.clone(),
@@ -202,13 +218,13 @@ pub fn status_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
             .unwrap_or_default(),
         pairs: work.pairs.clone(),
         host_quiet,
-        devices: devices(env, &record, &work),
+        devices,
         hub_answer: work.hub_answer.clone(),
         results: work.results.clone(),
         conflicts: work.conflicts.clone(),
         blocked: blocked(&record),
         shares,
-        ambiguous: ambiguous(&record),
+        ambiguous: ambiguous.folders,
         overlapping: overlapping(&record),
         refused: work.refused.clone(),
         state: work.state,
@@ -244,47 +260,6 @@ fn resume_submit(env: &Env, record: &ProjectRecord, warnings: &mut Vec<String>) 
     }
 }
 
-fn devices(env: &Env, record: &ProjectRecord, work: &WorkFile) -> Vec<DeviceStatus> {
-    let Some(shared) = &record.shared else {
-        return Vec::new();
-    };
-    let mut ids: Vec<(String, String, bool)> =
-        vec![(shared.hub_device_id.clone(), shared.hub_label.clone(), true)];
-    ids.extend(
-        shared
-            .members
-            .iter()
-            .map(|member| (member.device_id.clone(), member.label.clone(), false)),
-    );
-    ids.into_iter()
-        .filter(|(id, _, _)| id != env.own_id())
-        .map(|(device_id, label, hub)| {
-            let reachable = record.members.iter().any(|m| m.device_id == device_id)
-                || !env.contacts_of(&device_id).is_empty();
-            let connection = if reachable {
-                "verbunden".to_owned()
-            } else {
-                format!("nicht verbunden: kein angenommener Direktkontakt zu {label}")
-            };
-            DeviceStatus {
-                seen: work
-                    .members
-                    .iter()
-                    .find(|seen| seen.device_id == device_id)
-                    .cloned(),
-                answer: work
-                    .replies
-                    .get(&device_id)
-                    .and_then(|reply| reply.answer.clone()),
-                device_id,
-                label,
-                hub,
-                connection,
-            }
-        })
-        .collect()
-}
-
 fn shares_of(record: &ProjectRecord) -> Result<ShareCheck, String> {
     if record.is_hub() {
         let members: Vec<String> = record.members.iter().map(|m| m.device_id.clone()).collect();
@@ -310,52 +285,6 @@ fn blocked(record: &ProjectRecord) -> Vec<String> {
             ))
         })
         .collect()
-}
-
-/// Excluded folders with an ambiguous build name below each work folder
-/// (at most four levels deep).
-fn ambiguous(record: &ProjectRecord) -> Vec<String> {
-    let Some(shared) = &record.shared else {
-        return Vec::new();
-    };
-    let Ok(rules) = ProjectRules::compile(&shared.rules, crate::masks::host_setting_tails()) else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for folder in &shared.work_folders {
-        let base = jobs::folder_location(&record.root, folder);
-        let mut stack = vec![(Path::new(&base).to_path_buf(), String::new(), 0usize)];
-        while let Some((dir, relative, depth)) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    continue;
-                }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let rel = if relative.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{relative}/{name}")
-                };
-                let project_rel = if folder == "." {
-                    rel.clone()
-                } else {
-                    format!("{folder}/{rel}")
-                };
-                if rules.excludes(&project_rel, true) {
-                    if AMBIGUOUS_BUILD_NAMES.contains(&name.as_str()) {
-                        found.push(project_rel);
-                    }
-                } else if depth < 3 {
-                    stack.push((entry.path(), rel, depth + 1));
-                }
-            }
-        }
-    }
-    found.sort();
-    found
 }
 
 /// Setups without `project` whose local side touches a work folder.

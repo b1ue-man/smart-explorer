@@ -1,6 +1,7 @@
-//! Task test of `cleanup` (plan C3 „Aufräumen“, B3-16, M4). Setups and
-//! marks live in the real app data folder beside those of other tests, so
-//! the test cleans only its own projects (`cleanup_in` with a scope).
+//! Task test of `cleanup` and of what `status` names from it (plan C3
+//! „Aufräumen“, B3-16, M4). Setups and marks live in the real app data
+//! folder beside those of other tests, so the test cleans only its own
+//! projects (`cleanup_in` with a scope).
 use super::*;
 use crate::bisync::freeze_marks::FreezeInfo;
 use crate::project::os::members::tests::{connected, Sweep};
@@ -55,6 +56,26 @@ fn project_sync_task_cleanup_removes_orphaned_setup_and_mark() {
     .unwrap();
 
     let scope = |id: &str| id == orphan || id == record.id;
+    // `status` names both with the next step and removes nothing (C3
+    // „Aufräumen“: „`status` nennt beides“).
+    let named = orphans_in(&hub.env, &scope).unwrap();
+    assert!(
+        named
+            .iter()
+            .any(|text| text.starts_with("Verwaistes Setup") && text.contains(&job.id)),
+        "{named:?}"
+    );
+    assert!(
+        named
+            .iter()
+            .any(|text| text.starts_with("Marke ohne Grund") && text.contains("Waise")),
+        "{named:?}"
+    );
+    assert!(named.iter().all(|text| text.contains("`project cleanup`")));
+    assert_eq!(jobs::stored(&orphan).unwrap().len(), 1);
+    assert_eq!(freeze_marks::reasons(&orphan_lock).unwrap().len(), 1);
+    assert_eq!(freeze_marks::reasons(&stray_lock).unwrap().len(), 1);
+
     let report = cleanup_in(&hub.env, &scope).unwrap();
 
     assert!(
@@ -75,6 +96,8 @@ fn project_sync_task_cleanup_removes_orphaned_setup_and_mark() {
             .any(|text| text.contains("Waise")),
         "{report:?}"
     );
-    // The registered project keeps its setup.
+    // The registered project keeps its setup; nothing is left to name.
     assert_eq!(jobs::stored(&record.id).unwrap().len(), 1);
+    let named = orphans_in(&hub.env, &scope).unwrap();
+    assert!(named.is_empty(), "{named:?}");
 }

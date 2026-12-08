@@ -2,19 +2,22 @@
 //! with the work folder `src`; conflicts from changes on both sides,
 //! resolved with `this` (after a merged version was written on the hub),
 //! `other` and `both`, and the refusals: changed losing side, `both` above
-//! 16 MiB, running order.
+//! 16 MiB, frozen member, running order.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
-use crate::daemon::job_project::RunKind;
+use crate::bisync::freeze_marks;
+use crate::project::core::files::{FileKind, MemberStateFile};
 use crate::project::core::types::{Member, ProjectShared, Role, SharedMember};
 use crate::project::os::jobs;
 use crate::project::os::resolve_both::BOTH_LIMIT;
+use crate::project::os::shared_files;
 use crate::project::os::signed_io::test_keys;
 use crate::project::os::store::{new_project_id, ProjectStore};
+use crate::vfs::LocalBackend;
 
 /// The managed setups live in this device's setup list: one test at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -33,8 +36,17 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // No freeze marks exist: no test calls `start`, the running order
-        // below is written into the work file directly.
+        // The frozen member's marks of this project (no test calls `start`,
+        // the running order below is written into the work file directly).
+        for (lock_id, mark) in freeze_marks::all().unwrap_or_default() {
+            if mark
+                .info
+                .as_ref()
+                .is_some_and(|info| info.project_id == self.record.id)
+            {
+                let _ = freeze_marks::clear(&lock_id, &mark.reason);
+            }
+        }
         let _ = jobs::remove_all(&self.record.id);
     }
 }
@@ -254,6 +266,35 @@ fn project_sync_task_resolve_refuses_changed_loser_large_both_and_running_order(
     assert_eq!(read(&fx.member, "e.bin"), member_text("e.bin"));
     assert_eq!(copies(&fx.member, "e.bin", &large), 0);
     assert!(report.conflicts.iter().any(|c| c.path == "e.bin"));
+
+    // The member began an order after the conflict (Tor-1 N7-03 Nr. 9): the
+    // fresh run meets its frozen state, the resolution is refused.
+    let (_, member_keys, _) = test_keys();
+    let member_root = fx.member.parent().unwrap().to_string_lossy().into_owned();
+    let frozen = MemberStateFile {
+        frozen: true,
+        order_seq: 7,
+        goal: "Parser".into(),
+        ..MemberStateFile::default()
+    };
+    shared_files::publish(
+        &LocalBackend::new(&member_root),
+        &shared_files::state_path(&member_root, "dev-x"),
+        &member_keys,
+        &fx.record.id,
+        FileKind::MemberState,
+        "dev-hub",
+        1,
+        now_ms(),
+        &frozen,
+    )
+    .unwrap();
+    let report = resolve_at(&fx, "src/d.txt", Keep::Other);
+    assert!(!report.ok);
+    assert!(report.text.contains(REFUSED_FROZEN), "{}", report.text);
+    assert!(report.text.contains("Laptop"), "{}", report.text);
+    assert_eq!(read(&fx.hub, "d.txt"), hub_text("d.txt"));
+    assert!(report.conflicts.iter().any(|c| c.path == "d.txt"));
 
     // A running order of the hub: no resolve before `submit`.
     fx.env

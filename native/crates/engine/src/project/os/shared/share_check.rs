@@ -9,7 +9,9 @@
 //! selection (`ShareExportConfig::visible_to`); the members of a room write
 //! where the room allows writing (`members_may_write`) and exports
 //! read-write.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 
@@ -57,6 +59,52 @@ pub struct ShareCheck {
 pub fn check_member(folder: &str, hub_device_id: &str) -> Result<ShareCheck, String> {
     let profiles = ShareProfiles::load_checked(None)?;
     Ok(check_member_in(&profiles, folder, hub_device_id))
+}
+
+/// What the member's tick last found per project ID in this process.
+static TICK_SEEN: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::new());
+
+/// C9: the member's tick repeats [`check_member`] in its 60 s step. The
+/// result becomes a note for the service log only when it differs from the
+/// last pass of this process (one line per change, not per pass).
+pub fn tick_note(
+    project_id: &str,
+    project_name: &str,
+    check: Result<ShareCheck, String>,
+) -> Option<String> {
+    let mut seen = TICK_SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    changed_note(&mut seen, project_id, project_name, check)
+}
+
+/// [`tick_note`] against the results `seen` of earlier passes: the gaps
+/// and warnings of `check` when they changed; „wieder vollständig“ when
+/// they went; nothing for a first pass without findings.
+pub fn changed_note(
+    seen: &mut BTreeMap<String, Vec<String>>,
+    project_id: &str,
+    project_name: &str,
+    check: Result<ShareCheck, String>,
+) -> Option<String> {
+    let lines: Vec<String> = match check {
+        Ok(check) => check.missing.into_iter().chain(check.warnings).collect(),
+        Err(error) => vec![format!("Freigaben nicht prüfbar: {error}")],
+    };
+    let before = seen.insert(project_id.to_owned(), lines.clone());
+    if before.as_ref() == Some(&lines) {
+        return None;
+    }
+    if lines.is_empty() {
+        if before.is_none() {
+            return None;
+        }
+        return Some(format!(
+            "Projekt {project_name}: Freigaben wieder vollständig."
+        ));
+    }
+    Some(format!(
+        "Projekt {project_name}: Freigaben – {}",
+        lines.join(" ")
+    ))
 }
 
 /// Hub: a direct export containing `folder`; readers that are not members;

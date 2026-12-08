@@ -15,19 +15,19 @@ use super::host_gate;
 use super::jobs;
 use super::member_reply;
 use super::member_state::{self, OwnPlace};
-use crate::project::core::files::HubAnswer;
+use crate::project::core::files::{HubAnswer, RequestKind, RequestResult};
 use crate::project::core::policy;
 use crate::project::core::types::{validate_order_text, ProjectRecord};
 use crate::project::core::work::{FreezeState, PairFreeze, WorkFile, WorkState};
 
 /// Always part of the report (N6-04).
 pub const REREAD_HINT: &str = "Dateien, die vor `start` gelesen wurden, vor dem Ändern neu lesen.";
-/// The refusal when the running service has no host gate (N7-01).
-pub const STALE_GATE: &str =
-    "Hintergrunddienst neu starten – die laufende Fassung schützt die Arbeitsordner nicht.";
-/// The note when the service does not run (C9, B2-20).
-pub const NO_SERVICE: &str =
-    "Hintergrunddienst läuft nicht – ohne ihn gleicht das Projekt nicht ab.";
+/// The refusal when the running service has no host gate (N7-01), with the
+/// restart of every se process after an update (N6-03).
+pub const STALE_GATE: &str = crate::project::core::policy::STALE_GATE;
+/// The note when the service does not run (C9, B2-20); a service started
+/// after an update leaves older processes of the device running (N6-03).
+pub const NO_SERVICE: &str = "Hintergrunddienst läuft nicht – ohne ihn gleicht das Projekt nicht ab. Nach einem Update alle se-Prozesse dieses Geräts neu starten (Desktop-Fenster, `se mcp` der Agenten, Android-App) – ältere Fassungen kennen die Einfrier-Marken nicht.";
 
 /// How long `start` waits (C4: host lock 60 s, pair holders 120 s, the
 /// hub's answer 10 s).
@@ -315,8 +315,10 @@ fn start_member(
         return Ok(new_report(record, true, &work));
     }
     let now = now_ms();
+    let mut withdrawn = Vec::new();
     let published =
         member_state::publish_own_locked(&env.store, &place, &*env.keys, now, false, |work| {
+            withdrawn = withdraw_resolves(work, now);
             let seq = work.next_seq(now);
             work.state = WorkState::Active {
                 seq,
@@ -327,6 +329,12 @@ fn start_member(
             work.host_quiet_seq = None;
             Ok(())
         });
+    if !withdrawn.is_empty() {
+        notes.push(format!(
+            "Lösungsanfragen zurückgezogen (der Auftrag friert diesen Ordner ein): {} – nach `project submit` erneut `project resolve`.",
+            withdrawn.join(", ")
+        ));
+    }
     let work = env.store.work_file(&record.id)?;
     if let Err(error) = published {
         if !work.state.is_active() {
@@ -339,6 +347,32 @@ fn start_member(
         ));
     }
     Ok(new_report(record, false, &work))
+}
+
+/// Tor-1-Befund N7-03 Nr. 9: a new order on a member withdraws its resolve
+/// requests the hub has not acknowledged (its share host would refuse the
+/// hub's writes now); each gets a result, so a waiting `resolve` and
+/// `status` name it. Returns „<Pfad> (<keep>)“ per request withdrawn.
+fn withdraw_resolves(work: &mut WorkFile, now: i64) -> Vec<String> {
+    let mut withdrawn = Vec::new();
+    for request in std::mem::take(&mut work.requests) {
+        let RequestKind::Resolve { path, keep } = &request.kind else {
+            work.requests.push(request);
+            continue;
+        };
+        withdrawn.push(format!("{path} ({})", keep.name()));
+        work.push_result(RequestResult {
+            request_id: request.id.clone(),
+            kind: "resolve".into(),
+            ok: false,
+            text: format!(
+                "{path}: Lösungsanfrage zurückgezogen – ein Auftrag begann; nach `project submit` erneut `project resolve`"
+            ),
+            at_ms: now,
+            waiting: false,
+        });
+    }
+    withdrawn
 }
 
 #[cfg(test)]

@@ -290,7 +290,6 @@ fn hints(ui: &mut egui::Ui, status: &ProjectStatus, ask: &mut Ask) {
             &shares.other_writers,
         ),
         ("Den Projektordner sehen auch: ", &shares.other_readers),
-        ("Ausgeschlossen mit mehrdeutigem Namen: ", &status.ambiguous),
         (
             "Sync-Setups ohne Projekt in Arbeitsordnern: ",
             &status.overlapping,
@@ -299,6 +298,10 @@ fn hints(ui: &mut egui::Ui, status: &ProjectStatus, ask: &mut Ask) {
     let mut lines = shares.missing.clone();
     for (lead, names) in named.into_iter().filter(|(_, names)| !names.is_empty()) {
         lines.push(format!("{lead}{}", names.join(", ")));
+    }
+    // Each entry carries its own rule to include it again.
+    for entry in &status.ambiguous {
+        lines.push(format!("Ausgeschlossen mit mehrdeutigem Namen: {entry}"));
     }
     let rest = [&shares.warnings, &status.refused, &status.warnings];
     lines.extend(rest.into_iter().flatten().cloned());
