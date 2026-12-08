@@ -417,7 +417,7 @@ fn item_in_scope(rel: &str, item: Option<&ItemRecord>, filter: &WalkFilter) -> b
 fn path_in_scope(rel: &str, hidden: bool, filter: &WalkFilter) -> bool {
     !rel.split('/')
         .any(|name| super::is_engine_name(name) || crate::vfs::is_staging_name(name))
-        && !filter.ignore.is_match(rel)
+        && !filter.ignored(rel, false)
         && (filter.include_hidden
             || (!hidden
                 && !rel

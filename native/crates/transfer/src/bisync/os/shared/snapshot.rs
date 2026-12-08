@@ -23,6 +23,9 @@ pub struct WalkFilter<'a> {
     /// `ignore`; empty = the walk applies no pattern). Only ever a subset of
     /// `ignore`: such a walk never leaves out more than this device does.
     pub host_ignore: &'a [String],
+    /// The setup's `keep` and `fixed` rules (`syncjobs::JobIgnore::keep`);
+    /// `None` = `ignore` alone decides, as before.
+    pub keep: Option<&'a super::KeepRules>,
     /// Only include files with `min_size <= size <= max_size` (bytes; 0 = off).
     pub min_size: u64,
     pub max_size: u64,
@@ -33,9 +36,17 @@ pub struct WalkFilter<'a> {
 }
 
 impl<'a> WalkFilter<'a> {
+    /// Left out of the walk: not listed and not entered. With `keep` rules
+    /// an excluded folder holding an anchored `!` line is entered, and its
+    /// entries decide for themselves (`bisync::KeepRules::skips`).
     pub(super) fn ignored(&self, relative: &str, directory_like: bool) -> bool {
-        self.ignore.is_match(relative)
-            || (directory_like && self.ignore.is_match(format!("{relative}/")))
+        match self.keep {
+            Some(rules) => rules.skips(self.ignore, relative, directory_like),
+            None => {
+                self.ignore.is_match(relative)
+                    || (directory_like && self.ignore.is_match(format!("{relative}/")))
+            }
+        }
     }
 
     /// A filter with no size/age bounds (the common case).
@@ -44,6 +55,7 @@ impl<'a> WalkFilter<'a> {
             include_hidden,
             ignore,
             host_ignore: &[],
+            keep: None,
             min_size: 0,
             max_size: 0,
             after_mtime_ms: 0,
@@ -370,3 +382,7 @@ pub(super) fn with_walk_context<T>(
 #[cfg(test)]
 #[path = "snapshot_walk_tests.rs"]
 mod walk_tests;
+
+#[cfg(test)]
+#[path = "snapshot_keep_tests.rs"]
+mod keep_tests;

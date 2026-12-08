@@ -37,6 +37,13 @@ const HOST_SETTING_TAILS: &[&str] = &[
     ".codex/requirements.toml",
 ];
 
+/// The project-level host settings the mask lock guards wherever they
+/// appear (relative paths with `/`); Project Sync never transfers them
+/// (plan docs/plaene/2026-12-08-project-sync C3, `fixed`).
+pub fn host_setting_tails() -> &'static [&'static str] {
+    HOST_SETTING_TAILS
+}
+
 /// Every guarded path of this user and host.
 pub fn guarded_paths() -> Vec<PathBuf> {
     let mut paths = vec![crate::support_dirs::app_data_dir()];

@@ -15,7 +15,25 @@ pub fn serialize_kv(j: &SyncJob) -> String {
     let mut s = serialize_kv_core(j);
     push_rv1_keys(&mut s, j);
     push_vault_keys(&mut s, j);
+    push_project_keys(&mut s, j);
     s
+}
+
+/// Keys of Project Sync (plan docs/plaene/2026-12-08-project-sync C3),
+/// one line per pattern like `ignore=`; written only when set, so every
+/// other job keeps exactly the bytes of earlier versions.
+fn push_project_keys(s: &mut String, j: &SyncJob) {
+    if let Some(project) = &j.project {
+        s.push_str(&format!("project={}\n", san(project)));
+    }
+    for (key, patterns) in [("keep", &j.keep), ("fixed", &j.fixed)] {
+        for pattern in patterns {
+            let pattern = san(pattern);
+            if !pattern.trim().is_empty() {
+                s.push_str(&format!("{key}={pattern}\n"));
+            }
+        }
+    }
 }
 
 /// Keys of vault jobs (C5.8), written only for them: a general job keeps
@@ -217,6 +235,9 @@ pub fn parse_kv_checked(body: &str) -> Result<SyncJob, String> {
             "kind" => job.kind = parse_enum(key, value, JobKind::parse)?,
             "vault_site_a" => job.vault_site_a = value.to_string(),
             "vault_site_b" => job.vault_site_b = value.to_string(),
+            "project" if !value.is_empty() => job.project = Some(value.to_string()),
+            "keep" if !value.is_empty() => job.keep.push(value.to_string()),
+            "fixed" if !value.is_empty() => job.fixed.push(value.to_string()),
             _ => {}
         }
     }

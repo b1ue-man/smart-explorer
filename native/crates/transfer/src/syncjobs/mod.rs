@@ -73,7 +73,8 @@ pub use job_state_store::{
 };
 #[allow(unused_imports)]
 pub use persistence::{
-    jobs_dir, jobs_path, load, load_report, remove, upsert, BrokenJob, JobLoadReport,
+    jobs_dir, jobs_path, load, load_report, remove, remove_managed, save_managed, upsert,
+    BrokenJob, JobLoadReport,
 };
 pub use results::{load_results, mark_run, record_result, JobResult};
 #[allow(unused_imports)]

@@ -1,6 +1,6 @@
 //! Authorized process-restart inputs and pending-path guard for the engine.
 use super::merge_inputs::PendingMerge;
-use super::pair_lock::PairLock;
+use super::pair_lock::{PairHeld, PairLock};
 use super::run_types::StateKey;
 use crate::vfs::Backend;
 use std::io;
@@ -14,7 +14,8 @@ pub fn pending_merge_for_key(
     key: &StateKey,
     rel: &str,
 ) -> io::Result<Option<PendingMerge>> {
-    let _lock = PairLock::acquire(&key.lock_id)?;
+    // Reads stored inputs only: allowed while the pair is frozen.
+    let _lock = PairLock::acquire_for_reading(&key.lock_id)?;
     super::single_recorded::validate_state(
         super::incremental::SyncEndpoints::new(a, root_a, b, root_b),
         key,
@@ -62,7 +63,8 @@ pub fn pending_merge_for_key(
 /// The normal engine already holds this lock and has validated StateKey.
 /// Protect every returned original/sibling on both sides before planning,
 /// complete-index creation and any baseline-convergence checkpoint.
-pub fn pending_merge_relatives(lock: &PairLock, key: &StateKey) -> io::Result<Vec<String>> {
+/// Takes either lock kind (`PairLock` or `PairReadLock`).
+pub fn pending_merge_relatives<L: PairHeld>(lock: &L, key: &StateKey) -> io::Result<Vec<String>> {
     if lock.id() != key.lock_id {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

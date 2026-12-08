@@ -22,7 +22,8 @@ pub fn recorded_original_paths_for_key(
     key: &StateKey,
     rel: &str,
 ) -> io::Result<RecordedPaths> {
-    let _lock = super::pair_lock::PairLock::acquire(&key.lock_id)?;
+    // Reads recorded paths only: allowed while the pair is frozen.
+    let _lock = super::pair_lock::PairLock::acquire_for_reading(&key.lock_id)?;
     let endpoints = super::incremental::SyncEndpoints::new(a, root_a, b, root_b);
     super::single_recorded::validate_state(endpoints, key)?;
     super::sync_relative_path::SyncRelativePath::parse(rel)?;

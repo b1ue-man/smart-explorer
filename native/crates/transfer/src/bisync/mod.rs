@@ -103,6 +103,10 @@ mod engine_provider_task_tests;
 mod folder_key_cache;
 #[path = "os/shared/folder_key_file.rs"]
 mod folder_key_file;
+#[path = "os/shared/freeze_marks.rs"]
+pub mod freeze_marks;
+#[path = "core/frozen.rs"]
+mod frozen;
 #[path = "core/guards.rs"]
 mod guards;
 #[path = "os/shared/incremental.rs"]
@@ -111,6 +115,8 @@ mod incremental;
 mod incremental_changes;
 #[path = "os/shared/incremental_collect.rs"]
 mod incremental_collect;
+#[path = "core/keep.rs"]
+mod keep;
 #[path = "core/keys.rs"]
 mod keys;
 #[path = "os/shared/legacy_backup_path.rs"]
@@ -280,6 +286,8 @@ pub use apply::apply;
 pub use completion::{ApplySink, CompletedAction, CompletedKind, DirAction};
 pub use core::{plan, update_baseline};
 pub use duplicate_types::{DuplicateConflict, FileVariant};
+pub use frozen::{frozen_pair, FrozenPair};
+pub use keep::KeepRules;
 pub use keys::{KeyPolicy, Spellings};
 pub use limits::SyncLimits;
 pub use merge_inputs::{PendingMerge, RecordedMergeChoice};
@@ -289,7 +297,10 @@ pub use merge_recorded::{
 pub use merge_resume::{pending_merge_for_key, pending_merge_relatives};
 pub use omissions::{OmissionKind, SyncOmissions};
 pub use orchestration::{pair_key_policy, run, run_with, Outcome, RunRequest};
-pub use pair_lock::{pair_lock_id, PairLock};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use pair_lock::hooks as pair_lock_hooks;
+pub use pair_lock::{pair_lock_id, PairHeld, PairLock, PairProbe, PairReadLock};
 pub use paths::{is_engine_name, REPLICA_MARKER_NAME, VERSIONS_DIR_NAME};
 pub use persistence::{
     baseline_path, load_baseline, pair_id, pair_id_for, prune_versions, save_baseline, versions_dir,
@@ -338,6 +349,9 @@ pub mod link_fixture;
 #[cfg(test)]
 #[path = "core/plan_review_tests.rs"]
 mod plan_review_tests;
+#[cfg(test)]
+#[path = "os/shared/project_freeze_task_tests.rs"]
+mod project_freeze_task_tests;
 #[cfg(test)]
 #[path = "os/shared/replica_review_tests.rs"]
 mod replica_review_tests;

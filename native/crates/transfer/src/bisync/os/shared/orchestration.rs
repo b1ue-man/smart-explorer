@@ -31,6 +31,11 @@ pub struct Outcome {
     /// Another run, conflict resolution or restore of the pair held its
     /// lock; nothing was done.
     pub busy: bool,
+    /// The pair is frozen by a project's running work (Project Sync, plan
+    /// C4): the pair lock or an old identity's lock carried a freeze mark,
+    /// or a write was refused as frozen (also by a share host). The message
+    /// (`FrozenPair`); not an error, the run counts like `busy`.
+    pub frozen: Option<String>,
     /// The run was canceled.
     pub canceled: bool,
     /// The stored state this run used; conflict resolutions record into it.
@@ -185,6 +190,7 @@ fn run_at_inner(request: RunRequest<'_>, store_path: Option<&Path>) -> Outcome {
     let endpoints = SyncEndpoints::new(a, root_a, b, root_b);
     let finish = |mut out: Outcome| {
         out.canceled = cancel.load(Ordering::Acquire);
+        take_frozen_errors(&mut out);
         out
     };
     if let Err(error) = crate::vfs::validate_sync_roots(a, root_a, b, root_b) {
@@ -193,6 +199,9 @@ fn run_at_inner(request: RunRequest<'_>, store_path: Option<&Path>) -> Outcome {
     let id = pair_lock_id(a, root_a, b, root_b);
     let lock = match super::PairLock::acquire_wait(&id, settings.lock_wait, cancel) {
         Ok(lock) => lock,
+        Err(error) if super::frozen_pair(&error).is_some() => {
+            return finish(frozen(&error));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             return finish(Outcome {
                 busy: true,
@@ -207,6 +216,9 @@ fn run_at_inner(request: RunRequest<'_>, store_path: Option<&Path>) -> Outcome {
     let _identity_locks = match super::backend_identity_migration::migrate(&lock, endpoints, cancel)
     {
         Ok(locks) => locks,
+        Err(error) if super::frozen_pair(&error).is_some() => {
+            return finish(frozen(&error));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             return finish(Outcome {
                 busy: true,
@@ -378,6 +390,35 @@ fn run_at_inner(request: RunRequest<'_>, store_path: Option<&Path>) -> Outcome {
         }
     }
     finish(out)
+}
+
+/// A run refused because its pair is frozen: nothing was done.
+fn frozen(error: &std::io::Error) -> Outcome {
+    Outcome {
+        frozen: Some(error.to_string()),
+        ..Outcome::default()
+    }
+}
+
+/// Write errors that carried a `FrozenPair` (a share host refused the write
+/// of a frozen project folder, B7-04) survive only as text in `errors`; they
+/// make the run frozen instead of failed and leave the error count.
+fn take_frozen_errors(out: &mut Outcome) {
+    let mut first = None;
+    let mut removed = 0u64;
+    out.errors
+        .retain(|(_, message)| match super::frozen::frozen_text(message) {
+            Some(text) => {
+                first.get_or_insert_with(|| text.to_string());
+                removed += 1;
+                false
+            }
+            None => true,
+        });
+    out.stats.errors = out.stats.errors.saturating_sub(removed);
+    if out.frozen.is_none() {
+        out.frozen = first;
+    }
 }
 
 pub(super) fn failure(stage: &str, error: impl std::fmt::Display) -> Outcome {

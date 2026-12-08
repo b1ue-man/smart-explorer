@@ -269,15 +269,29 @@ pub fn load_report() -> io::Result<JobLoadReport> {
 
 /// Add or replace a job (by id) - rewrites just that job's file.
 /// A vault job goes to `vault-jobs/`, every other job to `jobs/`; an ID
-/// is never used in both folders (C5.8).
+/// is never used in both folders (C5.8). A setup managed by a project of
+/// this device (the stored or the new job names it) is refused: the project
+/// changes it (`save_managed`).
 pub fn upsert(job: &SyncJob) -> io::Result<()> {
     let directory = ensure_jobs_dir()?;
+    let orphan = refuse_managed(&directory, &projects_dir(), Some(job), &job.id)?;
+    save_in(&directory, job)?;
+    note_orphan(orphan, &job.id, "gespeichert");
+    Ok(())
+}
+
+/// `upsert` for the project that manages the setup: no managed check.
+pub fn save_managed(job: &SyncJob) -> io::Result<()> {
+    save_in(&ensure_jobs_dir()?, job)
+}
+
+fn save_in(directory: &Path, job: &SyncJob) -> io::Result<()> {
     let vault_dir = super::vault_jobs_dir::vault_jobs_dir();
     if job.is_vault() {
-        super::vault_jobs_dir::write_in(&directory, &vault_dir, job)?;
+        super::vault_jobs_dir::write_in(directory, &vault_dir, job)?;
     } else {
         super::vault_jobs_dir::general_id_free(&vault_dir, &job.id)?;
-        write_job(&directory, job)?;
+        write_job(directory, job)?;
     }
     super::job_state_store::recheck_after_edit(&job.id);
     Ok(())
@@ -286,7 +300,22 @@ pub fn upsert(job: &SyncJob) -> io::Result<()> {
 /// Removes a job's configuration and its runtime state (one deletion path
 /// for every surface). Its synchronization state and versions are offered
 /// separately (`bisync::forget_job_state`, `bisync::versions::remove_versions`).
+/// A setup managed by a project of this device is refused (`remove_managed`).
 pub fn remove(id: &str) -> io::Result<()> {
+    if id != san_id(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsafe sync job id",
+        ));
+    }
+    let orphan = refuse_managed(&jobs_dir(), &projects_dir(), None, id)?;
+    remove_managed(id)?;
+    note_orphan(orphan, id, "entfernt");
+    Ok(())
+}
+
+/// `remove` for the project that manages the setup: no managed check.
+pub fn remove_managed(id: &str) -> io::Result<()> {
     if id != san_id(id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -301,6 +330,53 @@ pub fn remove(id: &str) -> io::Result<()> {
     super::vault_jobs_dir::remove_in(&super::vault_jobs_dir::vault_jobs_dir(), id)?;
     super::baseline_migration::remove_pending(id)?;
     super::job_state_store::remove_job_state(id)
+}
+
+/// `<app data>/projects`: a project of this device is `<id>.conf` there
+/// (the project module's store; only the file's presence counts here).
+fn projects_dir() -> PathBuf {
+    crate::support_dirs::app_data_dir().join("projects")
+}
+
+/// Refuses a change of setup `id` while the stored job (in `jobs`) or the
+/// new one names a project whose file exists in `projects`. A named project
+/// without its file leaves an orphaned setup: allowed, its ID is returned.
+pub(super) fn refuse_managed(
+    jobs: &Path,
+    projects: &Path,
+    new: Option<&SyncJob>,
+    id: &str,
+) -> io::Result<Option<String>> {
+    let stored = (id == san_id(id))
+        .then(|| load_job_file(&job_file(jobs, id)).ok())
+        .flatten();
+    let mut orphan = None;
+    for project in stored
+        .iter()
+        .chain(new)
+        .filter_map(|job| job.project.as_deref())
+    {
+        if !super::validation::is_project_id(project) {
+            // Not a project ID: never a path; `validate` refuses the job.
+            continue;
+        }
+        if std::fs::symlink_metadata(projects.join(format!("{project}.conf"))).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("vom Projekt {project} verwaltet – über `project` ändern"),
+            ));
+        }
+        orphan = Some(project.to_string());
+    }
+    Ok(orphan)
+}
+
+fn note_orphan(orphan: Option<String>, id: &str, done: &str) {
+    if let Some(project) = orphan {
+        crate::worker_log::log(&format!(
+            "verwaistes Projekt-Setup {id} (Projekt {project} fehlt) {done}"
+        ));
+    }
 }
 
 pub(super) fn atomic_write(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -385,3 +461,7 @@ fn invalid_data(error: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 #[path = "persistence_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "persistence_managed_tests.rs"]
+mod managed_tests;

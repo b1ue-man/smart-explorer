@@ -289,8 +289,9 @@ pub(super) fn protect_pending(
     )
 }
 
-pub(super) fn protect_pending_spelled(
-    lock: &super::PairLock,
+/// Takes either lock kind (`PairHeld`): it only reads pending state.
+pub(super) fn protect_pending_spelled<L: super::PairHeld>(
+    lock: &L,
     key: &super::StateKey,
     endpoints: SyncEndpoints<'_>,
     keys: KeyPolicy,
@@ -318,8 +319,8 @@ pub(super) fn protect_pending_spelled(
     Ok(())
 }
 
-pub(super) fn pending_paths(
-    lock: &super::PairLock,
+pub(super) fn pending_paths<L: super::PairHeld>(
+    lock: &L,
     key: &super::StateKey,
     endpoints: SyncEndpoints<'_>,
 ) -> io::Result<Vec<String>> {

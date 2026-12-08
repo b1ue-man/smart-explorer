@@ -171,6 +171,16 @@ pub struct SyncJob {
     /// `vault-store://<site>`. Empty for general jobs.
     pub vault_site_a: String,
     pub vault_site_b: String,
+
+    // Project Sync (plan docs/plaene/2026-12-08-project-sync C3)
+    /// The project (32 lowercase hex characters) that manages this setup;
+    /// `None` for every other setup.
+    pub project: Option<String>,
+    /// Rule lines after `ignore`, in order: `!<glob>` includes, `<glob>`
+    /// excludes (`bisync::KeepRules`).
+    pub keep: Vec<String>,
+    /// Globs that are always excluded, before every other rule.
+    pub fixed: Vec<String>,
 }
 
 fn gen_id() -> String {
@@ -242,6 +252,9 @@ impl SyncJob {
             kind: super::vault_job::JobKind::General,
             vault_site_a: String::new(),
             vault_site_b: String::new(),
+            project: None,
+            keep: Vec::new(),
+            fixed: Vec::new(),
         }
     }
 

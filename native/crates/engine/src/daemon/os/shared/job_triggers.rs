@@ -25,6 +25,9 @@ pub(super) fn filter(job: &SyncJob, fold_case: bool) -> Result<WatchFilter, Stri
         );
     }
     let ignore = builder.build().map_err(|error| error.to_string())?;
+    // The walk's `keep` and `fixed` rules (Project Sync, plan C3/M5): a
+    // re-included folder below an excluded one still triggers a run.
+    let keep = crate::bisync::KeepRules::compile(&job.keep, &job.fixed, fold_case)?;
     let hidden = job.include_hidden;
     Ok(WatchFilter::new(move |entry: &WatchEntry<'_>| {
         if entry.rel.split('/').any(|name| {
@@ -34,7 +37,12 @@ pub(super) fn filter(job: &SyncJob, fold_case: bool) -> Result<WatchFilter, Stri
         }) {
             return false;
         }
-        !ignore.is_match(entry.rel) && !ignore.is_match(format!("{}/", entry.rel))
+        match &keep {
+            // `false` for a folder stops watching below it: a folder the
+            // walk enters is admitted.
+            Some(rules) => !rules.skips(&ignore, entry.rel, entry.is_dir != Some(false)),
+            None => !ignore.is_match(entry.rel) && !ignore.is_match(format!("{}/", entry.rel)),
+        }
     }))
 }
 
@@ -112,6 +120,45 @@ pub(super) fn connect_failure(message: &str) -> FailureKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_sync_task_realtime_filter_applies_keep_and_fixed() {
+        let mut job = SyncJob::new("p".into(), "/work".into(), "/peer".into());
+        job.ignore = vec!["**/node_modules".into(), "**/.claude/settings.json".into()];
+        job.keep = vec!["!node_modules/pkg".into(), "!.claude/settings.json".into()];
+        job.fixed = vec!["**/.claude/settings.json".into()];
+        let filter = filter(&job, false).unwrap();
+        let admits = |rel: &str, is_dir: Option<bool>| filter.admits(&WatchEntry { rel, is_dir });
+        // The excluded folder stays watched, so its re-included part reports.
+        assert!(admits("node_modules", Some(true)));
+        for rel in ["node_modules/pkg", "node_modules/pkg/index.js", "src/a.rs"] {
+            assert!(admits(rel, None), "{rel}");
+        }
+        assert!(admits("node_modules/pkg/index.js", Some(false)));
+        for rel in [
+            "node_modules/other",
+            "node_modules/other/x.js",
+            "node_modules/a.js",
+        ] {
+            assert!(!admits(rel, None), "{rel}");
+        }
+        assert!(!admits(".claude/settings.json", None));
+        assert!(!admits(".claude/settings.json", Some(false)));
+        assert!(admits(".claude/commands.md", Some(false)));
+        // Without `keep` and `fixed` only the path itself counts, as before.
+        job.keep.clear();
+        job.fixed.clear();
+        let plain = super::filter(&job, false).unwrap();
+        assert!(!plain.admits(&WatchEntry {
+            rel: "node_modules",
+            is_dir: Some(true)
+        }));
+        assert!(plain.admits(&WatchEntry {
+            rel: "node_modules/pkg/index.js",
+            is_dir: None
+        }));
+    }
+
     #[test]
     fn review_task_one_way_watches_only_the_source_and_applies_job_filters() {
         let mut job = SyncJob::new("x".into(), "sftp://a/x".into(), "sftp://b/x".into());

@@ -188,16 +188,9 @@ fn attempt(
         Ok(ignore) => ignore,
         Err(error) => return cleanup(job, failed(FailureKind::Config, error), cancel),
     };
-    let (min_size, max_size, after, before) = prepared.bounds;
-    let filter = crate::bisync::WalkFilter {
-        include_hidden: job.include_hidden,
-        ignore: &prepared.ignore.globs,
-        host_ignore: &prepared.ignore.host,
-        min_size,
-        max_size,
-        after_mtime_ms: after,
-        before_mtime_ms: before,
-    };
+    let filter = prepared
+        .ignore
+        .walk_filter(job.include_hidden, prepared.bounds);
     let settings = match run_settings(job, state, cause) {
         Ok(settings) => settings,
         Err(error) => return cleanup(job, failed(FailureKind::Internal, error), cancel),

@@ -65,7 +65,7 @@ impl App {
                             return Ok(Vec::new());
                         };
                         let relatives = {
-                            let lock = crate::bisync::PairLock::acquire(&key.lock_id)?;
+                            let lock = crate::bisync::PairLock::acquire_for_reading(&key.lock_id)?;
                             crate::bisync::pending_merge_relatives(&lock, key)?
                         };
                         let mut pending = Vec::new();
@@ -286,15 +286,7 @@ fn execute(
             });
             let ignore = job.checked_ignore()?;
             let bounds = job.checked_filter_bounds(now_secs_i64())?;
-            let filter = crate::bisync::WalkFilter {
-                include_hidden: job.include_hidden,
-                ignore: &ignore.globs,
-                host_ignore: &ignore.host,
-                min_size: bounds.0,
-                max_size: bounds.1,
-                after_mtime_ms: bounds.2,
-                before_mtime_ms: bounds.3,
-            };
+            let filter = ignore.walk_filter(job.include_hidden, bounds);
             let mut request = crate::bisync::RunRequest::new(
                 &*a,
                 &root_a,

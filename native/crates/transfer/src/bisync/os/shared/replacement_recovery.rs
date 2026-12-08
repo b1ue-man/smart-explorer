@@ -31,8 +31,9 @@ pub(super) fn recover_locked(
     Ok(())
 }
 
-pub(super) fn relatives(
-    lock: &super::PairLock,
+/// Takes either lock kind (`PairHeld`): it only reads the recorded intents.
+pub(super) fn relatives<L: super::PairHeld>(
+    lock: &L,
     key: &StateKey,
     endpoints: SyncEndpoints<'_>,
 ) -> io::Result<Vec<String>> {
@@ -42,8 +43,8 @@ pub(super) fn relatives(
         .collect())
 }
 
-fn collect_owned(
-    lock: &super::PairLock,
+fn collect_owned<L: super::PairHeld>(
+    lock: &L,
     key: &StateKey,
     endpoints: SyncEndpoints<'_>,
 ) -> io::Result<Vec<Intent>> {

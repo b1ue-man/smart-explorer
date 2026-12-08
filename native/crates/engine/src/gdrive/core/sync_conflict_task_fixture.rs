@@ -194,6 +194,7 @@ pub(super) fn filter(ignore: &globset::GlobSet) -> WalkFilter<'_> {
         include_hidden: true,
         ignore,
         host_ignore: &[],
+        keep: None,
         min_size: 0,
         max_size: 0,
         after_mtime_ms: 0,

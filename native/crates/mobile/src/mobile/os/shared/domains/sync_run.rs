@@ -265,15 +265,7 @@ fn run_bisync_with(
                 .fold_case,
         )
         .map_err(invalid)?;
-    let filter = crate::bisync::WalkFilter {
-        include_hidden: job.include_hidden,
-        ignore: &ignore.globs,
-        host_ignore: &ignore.host,
-        min_size: bounds.0,
-        max_size: bounds.1,
-        after_mtime_ms: bounds.2,
-        before_mtime_ms: bounds.3,
-    };
+    let filter = ignore.walk_filter(job.include_hidden, bounds);
     let cancel = ctx.cancel_flag();
     let observer = attempt::Observer {
         ctx,

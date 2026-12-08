@@ -226,6 +226,7 @@ impl App {
                     include_hidden,
                     ignore: &ignore,
                     host_ignore: &host_ignore,
+                    keep: None,
                     min_size: bounds.0,
                     max_size: bounds.1,
                     after_mtime_ms: bounds.2,

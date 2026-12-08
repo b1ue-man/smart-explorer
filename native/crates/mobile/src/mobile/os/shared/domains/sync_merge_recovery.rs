@@ -34,7 +34,8 @@ pub(in super::super) fn conflicts(
 ) -> Result<Vec<Conflict>, ApiError> {
     super::check(cancel)?;
     let relatives = {
-        let lock = crate::bisync::PairLock::acquire(&key.lock_id)
+        // Listing pending merges reads only: allowed while the pair is frozen.
+        let lock = crate::bisync::PairLock::acquire_for_reading(&key.lock_id)
             .map_err(|e| super::super::args::io_error("Merge-Paarsperre", e))?;
         crate::bisync::pending_merge_relatives(&lock, key)
             .map_err(|e| super::super::args::io_error("Offene Merge-Aufträge", e))?

@@ -11,6 +11,8 @@ const MAX_NAME_LEN: usize = 4096;
 const MAX_ENDPOINT_LEN: usize = 65_536;
 const MAX_IGNORE_PATTERNS: usize = 4096;
 const MAX_PATTERN_LEN: usize = 4096;
+/// A project ID: 32 lowercase hexadecimal characters.
+const PROJECT_ID_LEN: usize = 32;
 
 impl SyncJob {
     /// Validate every persisted setting before it is allowed to influence a
@@ -21,6 +23,8 @@ impl SyncJob {
         validate_modes(self)?;
         validate_filters(self)?;
         validate_conversions(self)?;
+        validate_project(self)?;
+        crate::bisync::KeepRules::compile(&self.keep, &self.fixed, false)?;
         compile_ignore_patterns(&self.ignore).map(|_| ())
     }
 
@@ -40,13 +44,13 @@ impl SyncJob {
     /// `checked_glob_set` with the patterns a walk next to the data applies
     /// with the same meaning (`JobIgnore::host`).
     pub fn checked_ignore(&self) -> Result<JobIgnore, String> {
-        compile_with_host(&self.ignore, false)
+        compile_job_ignore(self, false)
     }
 
     /// `checked_glob_set_for` with the patterns a walk next to the data
     /// applies with the same meaning (`JobIgnore::host`).
     pub fn checked_ignore_for(&self, case_insensitive: bool) -> Result<JobIgnore, String> {
-        compile_with_host(&self.ignore, case_insensitive)
+        compile_job_ignore(self, case_insensitive)
     }
 }
 
@@ -54,10 +58,49 @@ impl SyncJob {
 /// the same compiled globs, the patterns a walk next to the data evaluates
 /// with exactly their meaning (`host`: each glob's regular expression as
 /// globset formed it, those `agent_proto::host_patterns` accepts). Pass both
-/// to one `bisync::WalkFilter` (`ignore`, `host_ignore`).
+/// to one `bisync::WalkFilter` (`ignore`, `host_ignore`, `keep`), most
+/// simply through [`JobIgnore::walk_filter`].
 pub struct JobIgnore {
     pub globs: globset::GlobSet,
     pub host: Vec<String>,
+    /// The job's `keep` and `fixed` rules; `None` when it has neither.
+    pub keep: Option<crate::bisync::KeepRules>,
+}
+
+impl JobIgnore {
+    /// The walk filter of a job with these patterns and its size and age
+    /// bounds (`SyncJob::checked_filter_bounds`).
+    pub fn walk_filter(
+        &self,
+        include_hidden: bool,
+        bounds: (u64, u64, i64, i64),
+    ) -> crate::bisync::WalkFilter<'_> {
+        let (min_size, max_size, after_mtime_ms, before_mtime_ms) = bounds;
+        crate::bisync::WalkFilter {
+            include_hidden,
+            ignore: &self.globs,
+            host_ignore: &self.host,
+            keep: self.keep.as_ref(),
+            min_size,
+            max_size,
+            after_mtime_ms,
+            before_mtime_ms,
+        }
+    }
+}
+
+/// A project-managed setup names its project by a valid project ID.
+fn validate_project(job: &SyncJob) -> Result<(), String> {
+    match job.project.as_deref() {
+        Some(id) if !is_project_id(id) => Err(format!(
+            "project must be {PROJECT_ID_LEN} lowercase hexadecimal characters"
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn is_project_id(id: &str) -> bool {
+    id.len() == PROJECT_ID_LEN && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn validate_identity(job: &SyncJob) -> Result<(), String> {
@@ -209,7 +252,41 @@ fn compile_with_host(patterns: &[String], case_insensitive: bool) -> Result<JobI
     Ok(JobIgnore {
         globs,
         host: crate::agent_proto::host_patterns(regexes),
+        keep: None,
     })
+}
+
+/// `compile_with_host` with the job's `keep` and `fixed` rules: a walk next
+/// to the data then applies only the exclusions no `!` line can reach, plus
+/// the `fixed` ones (`KeepRules::host_regexes`). Without both lists exactly
+/// `compile_with_host`.
+fn compile_job_ignore(job: &SyncJob, case_insensitive: bool) -> Result<JobIgnore, String> {
+    JobIgnore::compile_lists(&job.ignore, &job.keep, &job.fixed, case_insensitive)
+}
+
+impl JobIgnore {
+    /// The three rule lists of a setup compiled exactly as
+    /// `SyncJob::checked_ignore_for` compiles them; Project Sync decides
+    /// with it what its setups leave out (plan C3), so its view and the
+    /// sync agree.
+    pub fn compile_lists(
+        ignore: &[String],
+        keep: &[String],
+        fixed: &[String],
+        case_insensitive: bool,
+    ) -> Result<Self, String> {
+        let rules = crate::bisync::KeepRules::compile(keep, fixed, case_insensitive)?;
+        let Some(rules) = rules else {
+            return compile_with_host(ignore, case_insensitive);
+        };
+        let (globs, regexes) = compile_globs(ignore, case_insensitive)?;
+        let trimmed: Vec<String> = ignore.iter().map(|glob| glob.trim().to_string()).collect();
+        Ok(JobIgnore {
+            globs,
+            host: crate::agent_proto::host_patterns(rules.host_regexes(&trimmed, regexes)),
+            keep: Some(rules),
+        })
+    }
 }
 
 /// The set of `patterns` and the regular expression of each compiled glob.
@@ -256,6 +333,10 @@ fn compile_globs(
 #[cfg(test)]
 #[path = "abgleich_task_host_ignore_tests.rs"]
 mod host_ignore_tests;
+
+#[cfg(test)]
+#[path = "project_sync_task_keep_tests.rs"]
+mod project_keep_tests;
 
 #[cfg(test)]
 mod tests {

@@ -16,8 +16,9 @@ const ENGINE_STOP: &str = "abgebrochen";
 /// own cancel flag was set (user, pause, worker stop, host). A safety stop is
 /// a block, never a cancellation, so it is not repeated every minute; a pair
 /// held by another runner (`busy`) counts nothing, like a cancellation, and
-/// keeps the trigger. Errors count `stats.errors`, because the message list is
-/// capped.
+/// keeps the trigger. A frozen pair (`frozen`, Project Sync) counts the same
+/// way: a planned pause, no failure, no backoff, status „eingefroren: …“.
+/// Errors count `stats.errors`, because the message list is capped.
 pub fn classify_run(out: &Outcome, canceled: bool, finished: i64) -> (AttemptOutcome, JobResult) {
     let legacy_stop = out.errors.iter().find(|(kind, _)| kind == ENGINE_STOP);
     let errors = out
@@ -25,7 +26,7 @@ pub fn classify_run(out: &Outcome, canceled: bool, finished: i64) -> (AttemptOut
         .errors
         .max(u64::try_from(out.errors.len()).unwrap_or(u64::MAX));
     let canceled = canceled || out.canceled;
-    let outcome = if canceled || out.busy {
+    let outcome = if canceled || out.busy || out.frozen.is_some() {
         AttemptOutcome::Cancelled
     } else if let Some(block) = &out.blocked {
         AttemptOutcome::Blocked(Blocked {
@@ -64,12 +65,18 @@ pub fn classify_run(out: &Outcome, canceled: bool, finished: i64) -> (AttemptOut
     } else {
         AttemptOutcome::Success
     };
-    let status = match &outcome {
-        AttemptOutcome::Cancelled if out.busy && !canceled => "läuft bereits",
-        AttemptOutcome::Cancelled | AttemptOutcome::Blocked(_) => "abgebrochen",
-        AttemptOutcome::Failed(_) => "Fehler",
-        AttemptOutcome::Success if !out.conflicts.is_empty() => "Konflikte",
-        AttemptOutcome::Success => "ok",
+    let status = match (&outcome, &out.frozen) {
+        (AttemptOutcome::Cancelled, Some(frozen)) if !canceled => format!(
+            "eingefroren: {}",
+            frozen
+                .strip_prefix("Eingefroren: ")
+                .unwrap_or(frozen.as_str())
+        ),
+        (AttemptOutcome::Cancelled, _) if out.busy && !canceled => "läuft bereits".into(),
+        (AttemptOutcome::Cancelled | AttemptOutcome::Blocked(_), _) => "abgebrochen".into(),
+        (AttemptOutcome::Failed(_), _) => "Fehler".into(),
+        (AttemptOutcome::Success, _) if !out.conflicts.is_empty() => "Konflikte".into(),
+        (AttemptOutcome::Success, _) => "ok".into(),
     };
     let result = JobResult {
         when: finished,
@@ -78,7 +85,7 @@ pub fn classify_run(out: &Outcome, canceled: bool, finished: i64) -> (AttemptOut
         deleted: out.stats.deleted,
         conflicts: u64::try_from(out.conflicts.len()).unwrap_or(u64::MAX),
         errors,
-        note: out.omissions.result_note(status),
+        note: out.omissions.result_note(&status),
     };
     (outcome, result)
 }
@@ -223,6 +230,23 @@ mod tests {
             classify_run(&Outcome::default(), true, finished).0,
             AttemptOutcome::Cancelled
         );
+        let frozen = Outcome {
+            frozen: Some(
+                "Eingefroren: Projekt Alpha, Gerät Laptop arbeitet (Ziel X) – nach `submit` wieder möglich"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let (outcome, result) = classify_run(&frozen, false, finished);
+        assert_eq!(outcome, AttemptOutcome::Cancelled, "frozen counts nothing");
+        assert!(
+            result
+                .note
+                .starts_with("eingefroren: Projekt Alpha, Gerät Laptop arbeitet"),
+            "{}",
+            result.note
+        );
+        assert_eq!(result.errors, 0);
         assert_eq!(
             classify_run(&Outcome::default(), false, finished).0,
             AttemptOutcome::Success

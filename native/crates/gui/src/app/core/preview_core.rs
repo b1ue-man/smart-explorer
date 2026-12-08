@@ -30,7 +30,7 @@ impl App {
                     job.validate()
                         .map_err(|error| format!("Ungültiges Setup: {error}"))?;
                     let ignore = job.checked_ignore()?;
-                    let (mn, mx, af, bf) = job.checked_filter_bounds(now)?;
+                    let bounds = job.checked_filter_bounds(now)?;
                     let opts = job.checked_opts(true)?;
                     let (a, ra) =
                         crate::connect::resolve_endpoint(&job.source).map_err(|e| e.to_string())?;
@@ -40,15 +40,7 @@ impl App {
                     if fresh.source != job.source || fresh.target != job.target {
                         return Err("Setup wurde während der Verbindung umgestellt; bitte erneut vergleichen.".into());
                     }
-                    let f = crate::bisync::WalkFilter {
-                        include_hidden: job.include_hidden,
-                        ignore: &ignore.globs,
-                        host_ignore: &ignore.host,
-                        min_size: mn,
-                        max_size: mx,
-                        after_mtime_ms: af,
-                        before_mtime_ms: bf,
-                    };
+                    let f = ignore.walk_filter(job.include_hidden, bounds);
                     let a = crate::vfs::sync_backend(a); let b = crate::vfs::sync_backend(b);
                     Ok(crate::bisync::preview_with(&*a, &ra, &*b, &rb, opts, &worker_cancel, &f,
                         crate::bisync::RunSettings::for_job(&job.id)))

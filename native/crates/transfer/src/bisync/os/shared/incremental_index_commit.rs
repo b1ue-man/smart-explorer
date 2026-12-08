@@ -350,5 +350,11 @@ pub(super) fn mode(state: &RunState<'_>) -> String {
         state.filter.after_mtime_ms,
         state.filter.before_mtime_ms
     );
+    // Project Sync rules (`keep`/`fixed`) only when present, so the
+    // fingerprint of every other setup stays the same.
+    let text = match state.filter.keep {
+        Some(rules) => format!("{text}:{rules:?}"),
+        None => text,
+    };
     format!("mirror-rv2-ancestry:{:x}", Sha256::digest(text.as_bytes()))
 }

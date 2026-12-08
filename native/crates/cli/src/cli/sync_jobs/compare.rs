@@ -19,21 +19,13 @@ pub(super) fn compare(job: &SyncJob, now_secs: i64, json_out: bool) -> Result<i3
     job.validate()
         .map_err(|error| format!("invalid setup {}: {error}", job.id))?;
     let ignore = job.checked_ignore()?;
-    let (min_size, max_size, after, before) = job.checked_filter_bounds(now_secs)?;
+    let bounds = job.checked_filter_bounds(now_secs)?;
     let options = job.checked_opts(true)?;
     let (a, root_a) =
         crate::connect::resolve_endpoint(&job.source).map_err(|error| error.to_string())?;
     let (b, root_b) =
         crate::connect::resolve_endpoint(&job.target).map_err(|error| error.to_string())?;
-    let filter = crate::bisync::WalkFilter {
-        include_hidden: job.include_hidden,
-        ignore: &ignore.globs,
-        host_ignore: &ignore.host,
-        min_size,
-        max_size,
-        after_mtime_ms: after,
-        before_mtime_ms: before,
-    };
+    let filter = ignore.walk_filter(job.include_hidden, bounds);
     let a = crate::vfs::sync_backend(a);
     let b = crate::vfs::sync_backend(b);
     let cancel = AtomicBool::new(false);

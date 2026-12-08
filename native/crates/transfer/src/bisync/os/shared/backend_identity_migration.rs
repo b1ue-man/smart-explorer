@@ -1,7 +1,7 @@
 //! One-time state import under current and every proven previous pair lock.
 use super::backend_identity_state::{self as state, Aliases, Binding};
 use super::incremental::SyncEndpoints;
-use super::pair_lock::PairLock;
+use super::pair_lock::PairHeld;
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::Path;
@@ -9,11 +9,14 @@ use std::sync::atomic::AtomicBool;
 
 /// Retain these guards through the run/preview so an older identity cannot
 /// concurrently mutate the same endpoint after its state was imported.
-pub(super) fn migrate(
-    lock: &PairLock,
+/// The guards are of the held lock's kind: a run (`PairLock`) refuses a
+/// freeze mark under an old identity (`FrozenPair`), a preview
+/// (`PairReadLock`) takes the old identities for reading and is not refused.
+pub(super) fn migrate<L: PairHeld>(
+    lock: &L,
     endpoints: SyncEndpoints<'_>,
     cancel: &AtomicBool,
-) -> io::Result<Vec<PairLock>> {
+) -> io::Result<Vec<L>> {
     let current = Binding::current(endpoints);
     if lock.id() != current.lock {
         return Err(invalid("identity migration has another lock"));
@@ -88,7 +91,7 @@ pub(super) fn migrate(
     for id in ids {
         super::transfer_stream::check(cancel)?;
         if id != lock.id() {
-            guards.push(PairLock::acquire(id)?);
+            guards.push(L::acquire_alongside(id)?);
         }
     }
     let reversed_previous = previous.iter().map(reverse).collect();

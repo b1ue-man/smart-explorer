@@ -67,7 +67,10 @@ pub fn preview_with(
     let result = (|| -> io::Result<Preview> {
         crate::vfs::validate_sync_roots(a, root_a, b, root_b)?;
         let id = super::pair_lock_id(a, root_a, b, root_b);
-        let _lock = super::PairLock::acquire_wait(&id, Default::default(), cancel)?;
+        // Planning writes nothing the user owns: a reading lock, so a frozen
+        // pair can still be previewed. `apply_preview_action` writes and
+        // takes the checked `PairLock`.
+        let _lock = super::PairLock::acquire_for_reading_wait(&id, Default::default(), cancel)?;
         let _identity_locks =
             super::backend_identity_migration::migrate(&_lock, endpoints, cancel)?;
         let replicas = super::replica::identify(endpoints, &settings, false)?;
