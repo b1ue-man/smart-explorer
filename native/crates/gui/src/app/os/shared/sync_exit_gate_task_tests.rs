@@ -1,6 +1,6 @@
 //! RV1 fixtures: result delivery is distinct from actual worker completion.
 use super::{App, ExitIntent, ReadyUpdate, SYNC_EXIT_WAIT};
-use crate::app::projects_state::{ProjectJob, Running};
+use crate::app::projects_state::{JobOutcome, ProjectJob, Running};
 use crate::app::sync_preview_types::PreviewApplyResult;
 use crate::bisync::{Action, Preview};
 use crossbeam_channel::{bounded, Receiver, Sender};
@@ -295,12 +295,12 @@ fn review_task_y156_update_preflight_waits_for_actual_completion() {
     assert!(!directory.path().join("never-launch-helper").exists());
 }
 
-/// Tor 2 R4-B-07: a running submit of the window „Projekte“ holds the close
-/// like a sync worker. Closing alone cancels nothing; „Abbrechen und
-/// schließen“ sets the submit's cancel flag; the window stays open until the
-/// submit's result arrived, which the holding gate takes over itself while
-/// the window „Projekte“ is not drawn. A settings write takes no cancel flag
-/// and does not hold the close.
+/// Tor 2 R4-B-07, R42-N-04: every running action of the window „Projekte“
+/// holds the close like a sync worker. Closing alone cancels nothing;
+/// „Abbrechen und schließen“ sets the submit's cancel flag; a settings write
+/// takes no cancel flag and is waited for. The window stays open until both
+/// results arrived, which the holding gate takes over itself while the
+/// window „Projekte“ is not drawn.
 #[test]
 #[ignore = "needs isolated app data and SMART_EXPLORER_COPY_PASTE_TASK=1; Suite project-sync-task"]
 fn project_sync_task_close_waits_for_cancelled_project_action() {
@@ -316,7 +316,7 @@ fn project_sync_task_close_waits_for_cancelled_project_action() {
         cancel: Some(cancel.clone()),
         rx,
     });
-    let (_settings_tx, settings_rx) = bounded(1);
+    let (settings_tx, settings_rx) = bounded(1);
     app.projects.running.push(Running {
         project: "p2".into(),
         label: "Lesecache speichern".into(),
@@ -325,7 +325,7 @@ fn project_sync_task_close_waits_for_cancelled_project_action() {
         rx: settings_rx,
     });
     assert!(app.desktop_sync_active());
-    assert_eq!(app.drain_desktop_sync_workers(), 1);
+    assert_eq!(app.drain_desktop_sync_workers(), 2);
     let ctx = egui::Context::default();
     gate_frame(&mut app, &ctx, true).assert_held();
     assert!(
@@ -343,16 +343,29 @@ fn project_sync_task_close_waits_for_cancelled_project_action() {
     result_tx
         .send(Err("abgebrochen".into()))
         .expect("deliver the submit's result");
+    // The submit's result is taken over; the settings write still holds.
+    gate_frame(&mut app, &ctx, false).assert_held();
+    assert!(!app.shutdown_prepared);
+    let notice = app.projects.notice.clone();
+    assert_eq!(notice, Some(("Abgeben: abgebrochen".to_owned(), true)));
+    assert_eq!(app.projects.running.len(), 1, "settings write waited for");
+    assert_eq!(app.drain_desktop_sync_workers(), 1);
+    // The settings write ends; now the window closes.
+    settings_tx
+        .send(Ok(JobOutcome {
+            text: "gespeichert".into(),
+            select: None,
+        }))
+        .expect("deliver the settings write's result");
     let finished = gate_frame(&mut app, &ctx, false);
     assert!(finished.intercepted);
     assert!(finished.commands.contains(&egui::ViewportCommand::Close));
     assert!(app.shutdown_prepared);
     assert!(!app.desktop_sync_active());
+    assert!(app.projects.running.is_empty());
     let notice = app.projects.notice.clone();
-    assert_eq!(notice, Some(("Abgeben: abgebrochen".to_owned(), true)));
     assert_eq!(
-        app.projects.running.len(),
-        1,
-        "settings write not waited for"
+        notice,
+        Some(("Lesecache speichern: gespeichert".to_owned(), false))
     );
 }

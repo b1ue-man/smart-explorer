@@ -1,8 +1,8 @@
 //! Actions of the window „Projekte“ (Project Sync M9, plan C7 „Desktop“):
 //! each on its own worker thread, its engine call, and taking its result
 //! over. Split from `projects_ui.rs` to keep it under 500 lines. The exit
-//! gate takes results over too and waits for start, submit and resolve
-//! (Tor 2 R4-B-07).
+//! gate takes results over too and waits for every running action,
+//! cancelling start, submit and resolve (Tor 2 R4-B-07, R42-N-04).
 use super::*;
 use crate::app::projects_state::{JobOutcome, JobResult, ProjectJob, Running};
 use crate::project::{self, members, Env, ShareCheck, WorkState};
