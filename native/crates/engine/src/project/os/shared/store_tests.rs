@@ -1,5 +1,7 @@
 use super::*;
-use crate::project::core::policy::{decide, path_facts, Change, WriteFacts};
+#[cfg(unix)]
+use crate::project::core::policy::{decide, WriteFacts};
+use crate::project::core::policy::{path_facts, Change};
 use crate::project::core::types::{Member, Role};
 use crate::project::core::work::WorkState;
 
