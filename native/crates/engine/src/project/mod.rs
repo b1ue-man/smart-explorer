@@ -1,0 +1,62 @@
+//! Project Sync (plan `docs/plaene/2026-12-08-project-sync`; user
+//! 2026-12-08: „Ich nenn's Project Sync … Die Hauptidee ist, dass man eben
+//! auf an einem Projekt auf unterschiedlichen Geräten arbeiten kann, nicht
+//! unbedingt gleichzeitig, aber ohne dass man dann manuell immer daran denken
+//! muss … dass die dann auf den anderen Geräten auch aktuell sind“).
+//!
+//! - A project is one folder on two or more devices. The shared part
+//!   (`.se-project/project.json`: work folders, rules, cache lifetime)
+//!   travels with the folder; the part of this device (`<AD>/projects/`)
+//!   names its own folder and how it reaches the other devices (Share).
+//! - `project://<PROJECT>/<path>` is the merged view of all devices' folders
+//!   (equal files once, differing ones marked); remote-only files are read
+//!   through a read cache with a fixed lifetime.
+//! - Active work folders sync continuously; a work order (`start`) freezes
+//!   them on this device and bars writes elsewhere in the project, `submit`
+//!   syncs and returns conflicts.
+#![allow(dead_code)] // used by MCP, CLI, GUI and Android from M3 on (plan D)
+#![allow(unused_imports)]
+
+mod core;
+mod os;
+
+pub use self::core::files::{
+    FileKind, HeartbeatFile, HubAnswer, HubReplyFile, MemberFile, MemberStateFile, Request,
+    RequestKind, RequestResult, EVERYONE,
+};
+pub use self::core::locator::{
+    is_project_locator, parse as parse_locator, ProjectLocator, PROJECT_SCHEME, THIS_DEVICE,
+};
+pub use self::core::merge::{merge, same, MergedEntry, THIS};
+pub use self::core::policy::{
+    check_resolve, check_start, decide, normalize, path_facts, validate_work_folders, within,
+    Change, PathFacts, WriteDecision, WriteFacts,
+};
+pub use self::core::rules::{ProjectRules, SetupRules, AMBIGUOUS_BUILD_NAMES, DEFAULT_EXCLUDES};
+pub use self::core::signed::SignedFile;
+pub use self::core::types::{
+    is_project_id, validate_cache_minutes, validate_name, validate_order_text, Member,
+    ProjectRecord, ProjectShared, Role, SharedMember, DEFAULT_CACHE_MINUTES, MAX_CACHE_MINUTES,
+    MIN_CACHE_MINUTES, PROJECT_DIR,
+};
+pub use self::core::work::{
+    acknowledge, open_requests, ConflictRecord, FreezeState, Keep, MemberSeen, PairFreeze,
+    SessionMark, WorkFile, WorkState,
+};
+pub use self::os::answers::{
+    apply_reply, read_reply, update_reply, update_reply_locked, Applied, HubPlace,
+};
+pub use self::os::cache::{cache_root, sweep_all, ReadCache};
+pub use self::os::member_state::{
+    add_request, adopt_member, own_state, publish_own, publish_own_locked, read_fresh, record_seen,
+    write_join_files, Fresh, OwnPlace, READ_LIMIT,
+};
+pub use self::os::shared_files::{
+    check, device_file_name, heartbeat_path, join, member_path, publish, read_checked, read_signed,
+    read_signed_within, reply_path, shared_path, state_path, write_signed, Checked,
+};
+pub use self::os::share_keys::{ContactKey, ShareKeys};
+pub use self::os::signed_io::{open as open_signed, seal, ProjectKeys, StaticKeys};
+pub use self::os::store::{
+    relative_below, resolve_existing, ProjectLoad, ProjectStore, StoreGuard, PROJECTS_DIR,
+};

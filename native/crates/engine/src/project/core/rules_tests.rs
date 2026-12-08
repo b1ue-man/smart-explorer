@@ -1,0 +1,126 @@
+use super::*;
+
+const HOST: &[&str] = &[
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude.json",
+    ".codex/config.toml",
+    ".codex/hooks.json",
+    ".codex/requirements.toml",
+];
+
+fn rules(lines: &[&str]) -> ProjectRules {
+    let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+    ProjectRules::compile(&lines, HOST).unwrap()
+}
+
+#[test]
+fn project_rules_keep_sources_named_like_build_output_inside_src() {
+    let rules = rules(&[]);
+    assert!(!rules.excludes("native/src/bin/se.rs", false));
+    assert!(!rules.excludes("native/src/bin", true));
+    assert!(rules.excludes("native/target", true));
+    assert!(rules.excludes("native/target/debug/se", false));
+    assert!(rules.excludes("web/node_modules", true));
+    assert!(rules.excludes("pkg/foo.egg-info", true));
+    assert!(rules.excludes("a/b/__pycache__/x.pyc", false));
+    assert!(rules.excludes(".git", true));
+    assert!(!rules.excludes("src/main.rs", false));
+    assert!(!rules.excludes("src/targets.rs", false));
+}
+
+#[test]
+fn project_rules_take_dependencies_back_by_rule_and_enter_anchored_keeps() {
+    let rules = rules(&[
+        "# comment",
+        "",
+        "*.log",
+        "/generated/",
+        "!tools/node_modules",
+        "!node_modules/pkg",
+    ]);
+    assert!(rules.excludes("a/b/run.log", false));
+    assert!(rules.excludes("generated", true));
+    assert!(
+        !rules.excludes("src/generated", true),
+        "anchored at the work folder"
+    );
+    assert!(!rules.excludes("tools/node_modules", true), "kept by `!`");
+    assert!(!rules.excludes("tools/node_modules/x/index.js", false));
+    assert!(rules.excludes("web/node_modules", true));
+    assert!(rules.excludes("node_modules", true));
+    assert!(
+        rules.enters("node_modules"),
+        "`!node_modules/pkg` starts below it"
+    );
+    assert!(!rules.enters("web/node_modules"));
+    assert!(!rules.excludes("node_modules/pkg", true));
+    assert!(!rules.excludes("node_modules/pkg/index.js", false));
+    assert!(rules.excludes("node_modules/other/index.js", false));
+}
+
+#[test]
+fn project_rules_beat_built_in_rules_and_never_take_back_fixed_paths() {
+    let rules = rules(&[
+        "src/gen/build/",
+        "!.claude/settings.json",
+        "!.se-project",
+        "!.git",
+    ]);
+    assert!(
+        rules.excludes("src/gen/build", true),
+        "project rule beats the built-in re-include"
+    );
+    assert!(!rules.excludes("src/other/build", true));
+    assert!(rules.excludes(".claude/settings.json", false));
+    assert!(rules.excludes("sub/.claude/settings.local.json", false));
+    assert!(rules.excludes(".se-project/state/x.json", false));
+    assert!(
+        !rules.excludes(".git/HEAD", false),
+        "`!.git` takes the repository in"
+    );
+}
+
+#[test]
+fn project_rules_write_the_setup_lists_in_decision_order() {
+    let rules = rules(&["dist2/", "!keepme"]);
+    let setup = &rules.setup;
+    assert!(setup.ignore.contains(&"**/node_modules".to_string()));
+    assert!(
+        setup
+            .ignore
+            .contains(&"**/.claude/settings.json".to_string()),
+        "fixed also in ignore"
+    );
+    assert!(
+        setup.ignore.contains(&"**/dist2".to_string()),
+        "project excludes for older readers"
+    );
+    assert!(setup.fixed.contains(&"**/.se-project".to_string()));
+    let position = |line: &str| setup.keep.iter().position(|kept| kept == line).unwrap();
+    assert!(position("!**/src/**/build") < position("**/dist2"));
+    assert!(position("**/dist2") < position("!**/keepme"));
+    // The lists compile back to the same decisions.
+    let again = ProjectRules::from_setup(setup.clone()).unwrap();
+    for (path, dir) in [
+        ("x/dist2", true),
+        ("keepme", false),
+        ("src/bin", true),
+        ("bin", true),
+    ] {
+        assert_eq!(
+            again.excludes(path, dir),
+            rules.excludes(path, dir),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn project_rules_refuse_too_many_long_or_broken_rules() {
+    let many: Vec<String> = (0..=MAX_RULES).map(|i| format!("x{i}")).collect();
+    assert!(ProjectRules::compile(&many, HOST).is_err());
+    assert!(ProjectRules::compile(&["a".repeat(MAX_RULE_LEN + 1)], HOST).is_err());
+    assert!(ProjectRules::compile(&["a\nb".into()], HOST).is_err());
+    assert!(ProjectRules::compile(&["[".into()], HOST).is_err());
+}
