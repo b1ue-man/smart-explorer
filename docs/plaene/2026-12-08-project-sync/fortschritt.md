@@ -421,9 +421,9 @@ mit P2-Befunden, R2 `revisions` wegen R24-B-01 (P1). „Doku-Commit Runde 4“ i
 
 | Befund | Ergebnis | Commit |
 |---|---|---|
-| R24-B-01 (P1) | behoben: nur der Takt öffnet ein Mitglied über `member_open` (höchstens 3 s, ein laufendes Öffnen desselben Orts wird nicht wiederholt); Läufe, `resolve` und Prüfungen öffnen den Ort selbst ohne Zeitgrenze wie vor Runde 3, das Lesen bleibt auf 3 s begrenzt (`pair_gate::Reader`); ein laufendes Öffnen des Takts macht ein Mitglied für einen Lauf nie unlesbar und setzt keinen 30-s-Merker; Test `project_sync_task_run_reads_a_member_while_the_tick_opens_it`; Takt-Zeile, Zeile „Läufe verwalteter Setups“, C4-23 und C9-7 ergänzt | `ff461c52`, Doku-Commit Runde 4 |
+| R24-B-01 (P1) | behoben: nur der Takt öffnet ein Mitglied über `member_open` (höchstens 3 s, ein laufendes Öffnen desselben Orts wird nicht wiederholt); Läufe, `resolve` und Prüfungen öffnen den Ort selbst ohne Zeitgrenze wie vor Runde 3, das Lesen bleibt auf 3 s begrenzt (`pair_gate::Reader`); ein laufendes Öffnen des Takts beantwortet einen Lauf nie mit „Verbindungsaufbau läuft noch“ und setzt dadurch keinen 30-s-Merker (den Merker nach einem gescheiterten Lesen teilen Takt und Läufe des Dienstes weiter, Plan C4 Schritt 1, R25-N-01); Test `project_sync_task_run_reads_a_member_while_the_tick_opens_it`; Takt-Zeile, Zeile „Läufe verwalteter Setups“, C4-23 und C9-7 ergänzt | `ff461c52`, Doku-Commit Runde 4 |
 | R24-N-01 | behoben: arbeitet das Mitglied, folgen seine Marken `member-<X>` einer geänderten Kennung im selben Durchgang vor der Bestätigung (`relocate_member`); A-48 ergänzt; kein eigener Test | `a3f89ba8`, Doku-Commit Runde 4 |
-| R24-N-02 | teilweise: Registerzeile 7346 nennt jetzt, was der Test nicht prüft; der neue Test zu R24-B-01 deckt „Lauf neben einem Öffnen des Takts“; ein Takt-Test mit einem nicht zu öffnenden Mitglied neben einem lesbaren fehlt weiter | `ff461c52` |
+| R24-N-02 | teilweise: Registerzeile 7347 nennt jetzt, was der Test nicht prüft; der neue Test zu R24-B-01 deckt „Lauf neben einem Öffnen des Takts“; ein Takt-Test mit einem nicht zu öffnenden Mitglied neben einem lesbaren fehlt weiter | `ff461c52` |
 | R24-N-03 | behoben mit R24-B-01: Läufe öffnen wieder ohne Zeitgrenze | `ff461c52` |
 | R24-N-04 | dokumentiert: das Auflösen der Kennungen eines eben gelesenen Mitglieds hat keine eigene Zeitgrenze (C9-7, Takt-Zeile, A-48) | Doku-Commit Runde 4 |
 | R14-N-01 | behoben: (a) Zeile „Läufe verwalteter Setups“ nennt den unlesbaren Eintrag; (b) Zeilenangaben ohne Symbolnamen nach den Listen der Prüfer berichtigt und alle Angaben über die Code-Änderungen seit `8337dc56` auf `a3f89ba8` nachgeführt; (c) Kommentare `rules.rs` und `Stop::Failed`; (d) doppelte Zeile aus der Tabelle der Runde 2 entfernt; (e) A-44 begründet `list`; (f) Dateiname aus `ProjectStore::record_file_name` | `7f2c10d0`, Doku-Commit Runde 4 |
@@ -437,6 +437,20 @@ mit P2-Befunden, R2 `revisions` wegen R24-B-01 (P1). „Doku-Commit Runde 4“ i
 | R44-N-03 | behoben mit R14-N-01 (b) | Doku-Commit Runde 4 |
 | R44-N-04 | behoben: doppelte Zeile entfernt; `suite-zuordnung.md` führt den Kennungstest unter den geänderten Registerzeilen | Doku-Commit Runde 4 |
 | R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert | – |
+
+## Tor-2-Nacharbeit Runde 5
+
+Protokoll `vier-augen-umsetzung-review-r2-runde5.md` (Kandidat `a547e14b`): R2 `approved`; R1, R3, R4 ohne neue P0/P1,
+ihre Urteile aus Runde 4 (`approved`) gelten. Damit sind alle vier Bereiche `approved`, offen sind nur P2-Befunde.
+„Doku-Commit Runde 5“ ist der Commit, der diese Tabelle anlegt.
+
+| Befund | Ergebnis | Commit |
+|---|---|---|
+| R25-N-01 | dokumentiert: Takt und Läufe des Dienstes teilen das 30-s-Gedächtnis (Plan C4 Schritt 1); C4-23, Zeile „Läufe verwalteter Setups“, Kommentar `Reader::Run` und Zeile R24-B-01 der Runde-4-Tabelle sagen das jetzt statt „nie unlesbar“ | `f3f6d885`, Doku-Commit Runde 5 |
+| R25-N-02 | offen: R24-N-01 ohne Test | – |
+| R25-N-03 | behoben: Registerzeile 7347 in Fortschritt und Suite-Zuordnung, Kommentar `Stop::Failed` nennt alle Fehler | `f3f6d885`, Doku-Commit Runde 5 |
+| R25-N-04 | offen: `relocate_member` setzt Marken `member-<X>` aus der früher im Durchgang gelesenen Fassung; eine überzählige Marke bleibt bis zum nächsten gültigen Lesen, `project cleanup` entfernt sie | – |
+| R24-N-02 | offen (teilweise): Takt-Test mit einem nicht zu öffnenden Mitglied neben einem lesbaren fehlt | – |
 
 ## Offene Punkte aus der Integration
 

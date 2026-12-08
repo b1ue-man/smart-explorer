@@ -467,7 +467,7 @@ Arbeitszustand) und `root_path_tests.rs::mcp_root_task_share_mounts_and_namespac
   `project_sync_task_hub_without_file_access_answers_the_request_waiting` (Arbeitsdatei unverändert, R23-N-01);
   `project_sync_task_hook_stop_holds_only_taking_part_sessions` gab seinen `submit`-Teil an den neuen Test ab.
 - Geänderte Registerzeile ohne geänderten Test: `project_sync_task_tick_takes_a_changed_lock_id_in_every_pass`
-  (R 7346; der Test prüft die Neubildung für ein gültig gelesenes Mitglied, nicht den Fall eines nicht gelesenen,
+  (R 7347; der Test prüft die Neubildung für ein gültig gelesenes Mitglied, nicht den Fall eines nicht gelesenen,
   Tor 2 R24-N-02, R44-N-04).
 - Ignoriert für die Suite (Schritt `ignored`) sind jetzt 9 Tests: die 8 aus Runde 2 und
   `fs_guard_gate_task_tests.rs::project_sync_task_host_prefilter_keeps_a_linked_work_folder` (braucht unter Windows
