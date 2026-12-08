@@ -27,6 +27,24 @@ fn project_rules_keep_sources_named_like_build_output_inside_src() {
     assert!(rules.excludes(".git", true));
     assert!(!rules.excludes("src/main.rs", false));
     assert!(!rules.excludes("src/targets.rs", false));
+
+    // A work folder's setup decides paths relative to it (Tor 2 R1-B-01):
+    // in a work folder inside a folder named `src` nothing is outside `src`.
+    let within = |folder: &str, lines: &[&str]| {
+        let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+        ProjectRules::compile_in(&lines, HOST, folder).unwrap()
+    };
+    let src = within("src", &[]);
+    assert!(!src.excludes("bin/tool.rs", false));
+    assert!(!src.excludes("bin", true));
+    assert!(!src.excludes("a/build", true));
+    assert!(src.excludes("web/node_modules", true));
+    assert!(!within("native/src", &[]).excludes("bin", true));
+    let native = within("native", &[]);
+    assert!(native.excludes("target", true));
+    assert!(!native.excludes("src/bin/se.rs", false));
+    // A project rule still beats the built-in re-include.
+    assert!(within("src", &["/bin"]).excludes("bin", true));
 }
 
 #[test]

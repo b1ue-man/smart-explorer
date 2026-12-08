@@ -32,13 +32,11 @@ pub fn ambiguous(record: &ProjectRecord) -> Found {
     let Some(shared) = &record.shared else {
         return Found::default();
     };
-    let Ok(rules) = ProjectRules::compile(&shared.rules, crate::masks::host_setting_tails()) else {
-        return Found::default();
-    };
     search(
         &record.root,
         &shared.work_folders,
-        &rules,
+        &shared.rules,
+        crate::masks::host_setting_tails(),
         MAX_DEPTH,
         MAX_ENTRIES,
     )
@@ -49,13 +47,18 @@ pub fn ambiguous(record: &ProjectRecord) -> Found {
 pub fn search(
     root: &str,
     folders: &[String],
-    rules: &ProjectRules,
+    rule_lines: &[String],
+    host_settings: &[&str],
     max_depth: usize,
     max_entries: usize,
 ) -> Found {
     let mut found = Found::default();
     let mut read = 0usize;
     'folders: for folder in folders {
+        // The rules of this work folder's setup (`jobs::wanted`).
+        let Ok(rules) = ProjectRules::compile_in(rule_lines, host_settings, folder) else {
+            continue;
+        };
         let base = PathBuf::from(jobs::folder_location(root, folder));
         // (directory, its path relative to the work folder, its level)
         let mut stack = vec![(base, String::new(), 0usize)];

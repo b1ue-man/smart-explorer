@@ -7,7 +7,10 @@
 //!   cache folders; sources in `docs/refs/project-sync-vorbilder-2026-12-08.md`
 //!   §4. The ambiguous build outputs ([`AMBIGUOUS_BUILD_NAMES`]) are
 //!   excluded only outside a folder named `src` (built-in re-include
-//!   `**/src/**/<name>`, model `Gradle.gitignore`).
+//!   `**/src/**/<name>`, model `Gradle.gitignore`). The setup of a work
+//!   folder sees paths relative to that folder, so for a work folder in a
+//!   folder named `src` the re-include covers every depth
+//!   ([`ProjectRules::compile_in`], Tor 2 R1-B-01).
 //! - Fixed excludes (`.se-project` and the agent host settings the mask
 //!   lock protects, passed in from `crate::masks`) apply before every rule;
 //!   no `!` takes them back.
@@ -146,8 +149,22 @@ fn anywhere(name: &str) -> [String; 2] {
 impl ProjectRules {
     /// The built-in rules, the fixed excludes (`.se-project` plus
     /// `host_settings`, the tails `crate::masks::host_setting_tails`
-    /// returns) and `rules`.
+    /// returns) and `rules`, for paths relative to the project folder.
     pub fn compile(rules: &[String], host_settings: &[&str]) -> Result<Self, String> {
+        Self::compile_in(rules, host_settings, ".")
+    }
+
+    /// [`compile`](Self::compile) for paths relative to the work folder
+    /// `work_folder` (relative to the project folder, `.` for the project
+    /// folder itself). In a work folder inside a folder named `src` every
+    /// path lies in that `src`, so the ambiguous build names are taken back
+    /// at every depth (C3: excluded „nur außerhalb eines Ordners namens
+    /// `src`“).
+    pub fn compile_in(
+        rules: &[String],
+        host_settings: &[&str],
+        work_folder: &str,
+    ) -> Result<Self, String> {
         if rules.len() > MAX_RULES {
             return Err(format!("Ein Projekt hat höchstens {MAX_RULES} Regeln."));
         }
@@ -159,8 +176,15 @@ impl ProjectRules {
             setup.fixed.extend(anywhere(tail));
         }
         setup.ignore.extend(setup.fixed.iter().cloned());
+        let in_src = work_folder.split(['/', '\\']).any(|part| part == "src");
         for name in AMBIGUOUS_BUILD_NAMES {
-            setup.keep.push(format!("!**/src/**/{name}"));
+            if in_src {
+                setup
+                    .keep
+                    .extend(anywhere(name).map(|glob| format!("!{glob}")));
+            } else {
+                setup.keep.push(format!("!**/src/**/{name}"));
+            }
         }
         for (index, rule) in rules.iter().enumerate() {
             if rule.len() > MAX_RULE_LEN {

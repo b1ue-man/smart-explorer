@@ -76,10 +76,15 @@ pub fn wanted(record: &ProjectRecord, host_settings: &[&str]) -> Result<Vec<Want
     let Some(shared) = &record.shared else {
         return Err("Projekt ohne gemeinsame Festlegung".into());
     };
-    let rules = ProjectRules::compile(&shared.rules, host_settings)?;
+    // Each setup decides paths relative to its work folder (R1-B-01).
+    let rules = shared
+        .work_folders
+        .iter()
+        .map(|folder| ProjectRules::compile_in(&shared.rules, host_settings, folder))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut setups = Vec::new();
     for member in &record.members {
-        for folder in &shared.work_folders {
+        for (folder, rules) in shared.work_folders.iter().zip(&rules) {
             let mut job = SyncJob::new(
                 format!("{} · {} · {}", shared.name, member.label, folder),
                 folder_location(&record.root, folder),
