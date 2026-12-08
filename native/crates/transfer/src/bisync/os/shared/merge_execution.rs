@@ -227,6 +227,8 @@ pub(super) fn execute(
                     stage.require_backup(backup.signature)?;
                 }
             }
+            #[cfg(any(test, feature = "test-support"))]
+            hooks::before_publish(index)?;
             let outcome = stage.publish(paths[index], &current, true, cancel)?;
             super::apply_stage::require_durable(outcome.durable)?;
             if index == 0 {
@@ -310,4 +312,40 @@ pub(super) fn execute(
     // cannot recreate a pending conflict or revoke that baseline.
     let _ = super::merge_inputs::remove(key, &recovery.rel);
     Ok(())
+}
+
+/// Test hook: runs on this thread before side `index` (0 = A, 1 = B) of a
+/// merge is published; an `Err` fails that publication like a write error, so
+/// a test can leave a merge interrupted after its first write.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod hooks {
+    use std::cell::RefCell;
+    use std::io;
+
+    type Hook = Box<dyn FnMut(usize) -> io::Result<()>>;
+
+    thread_local! {
+        static BEFORE_PUBLISH: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    /// Installs (`Some`) or removes (`None`) the hook for this thread.
+    pub fn set_before_publish(hook: Option<Hook>) {
+        BEFORE_PUBLISH.with(|slot| *slot.borrow_mut() = hook);
+    }
+
+    pub(super) fn before_publish(index: usize) -> io::Result<()> {
+        let hook = BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take());
+        let Some(mut hook) = hook else {
+            return Ok(());
+        };
+        let result = hook(index);
+        BEFORE_PUBLISH.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(hook);
+            }
+        });
+        result
+    }
 }

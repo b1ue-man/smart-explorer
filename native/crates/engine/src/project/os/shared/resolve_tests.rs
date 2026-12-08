@@ -14,9 +14,11 @@ use crate::project::core::files::{FileKind, MemberStateFile};
 use crate::project::core::types::{Member, ProjectShared, Role, SharedMember};
 use crate::project::os::jobs;
 use crate::project::os::resolve_both::BOTH_LIMIT;
+use crate::project::os::service::status_view_in;
 use crate::project::os::shared_files;
 use crate::project::os::signed_io::test_keys;
 use crate::project::os::store::{new_project_id, ProjectStore};
+use crate::project::os::submit::submit_in;
 use crate::vfs::LocalBackend;
 
 /// The managed setups live in this device's setup list: one test at a time.
@@ -318,4 +320,63 @@ fn project_sync_task_resolve_refuses_changed_loser_large_both_and_running_order(
     );
     assert!(report.state.is_active());
     assert_eq!(read(&fx.hub, "d.txt"), hub_text("d.txt"));
+}
+
+/// C5 „Unterbrochenes both“ (M4-76): a `both` whose publication fails after
+/// its stored inputs were saved stays a stored merge; `status` and the next
+/// `submit` name it as an interrupted merge, and a repeated `both` finishes
+/// it with the stored inputs.
+#[test]
+fn project_sync_task_interrupted_both_is_named_and_finished_by_the_next_both() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fx = fixture("Unterbrochen");
+    conflicts(&fx, &["d.txt"]);
+    let interrupted = |c: &ConflictRecord| {
+        c.path == "d.txt"
+            && c.detail == "unterbrochene Zusammenführung (beide behalten)"
+            && c.interrupted.as_deref() == Some("beide behalten")
+    };
+
+    // The first publication of the merge fails on this thread.
+    crate::bisync::merge_hooks::set_before_publish(Some(Box::new(|_| {
+        Err(std::io::Error::other("Testabbruch der Veröffentlichung"))
+    })));
+    let report = resolve_at(&fx, "src/d.txt", Keep::Both);
+    crate::bisync::merge_hooks::set_before_publish(None);
+    assert!(!report.ok, "{}", report.text);
+    assert!(
+        report.text.contains("nicht abgeschlossen"),
+        "{}",
+        report.text
+    );
+
+    let status = status_view_in(&fx.env, &fx.record.id).unwrap();
+    assert!(
+        status.conflicts.iter().any(interrupted),
+        "{:?}",
+        status.conflicts
+    );
+    let cancel = AtomicBool::new(false);
+    let submitted = submit_in(&fx.env, &fx.record.id, Duration::ZERO, &cancel).unwrap();
+    assert!(
+        submitted.conflicts.iter().any(interrupted),
+        "{:?}",
+        submitted.conflicts
+    );
+
+    // The repeated `both` finishes the stored merge.
+    let report = resolve_at(&fx, "src/d.txt", Keep::Both);
+    assert!(report.ok, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("unterbrochene Zusammenführung (beide behalten) abgeschlossen"),
+        "{}",
+        report.text
+    );
+    for side in [&fx.hub, &fx.member] {
+        assert_eq!(read(side, "d.txt"), hub_text("d.txt"));
+        assert_eq!(copies(side, "d.txt", &member_text("d.txt")), 1);
+    }
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
 }

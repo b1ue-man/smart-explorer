@@ -402,5 +402,8 @@ fn hooked() -> Option<(ProjectStore, String)> {
 }
 
 #[cfg(test)]
+#[path = "host_gate_lock_tests.rs"]
+mod host_gate_lock_tests;
+#[cfg(test)]
 #[path = "host_gate_tests.rs"]
 mod tests;

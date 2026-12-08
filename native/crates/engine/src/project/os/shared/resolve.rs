@@ -326,5 +326,8 @@ fn refused_if_frozen(
 }
 
 #[cfg(test)]
+#[path = "resolve_flow_tests.rs"]
+mod resolve_flow_tests;
+#[cfg(test)]
 #[path = "resolve_tests.rs"]
 mod tests;

@@ -304,5 +304,8 @@ fn submit_member(
 }
 
 #[cfg(test)]
+#[path = "submit_flow_tests.rs"]
+mod submit_flow_tests;
+#[cfg(test)]
 #[path = "submit_tests.rs"]
 mod tests;

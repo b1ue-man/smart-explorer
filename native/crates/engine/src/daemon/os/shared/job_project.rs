@@ -216,6 +216,26 @@ pub(super) fn run_from_daemon(
     cancel: &AtomicBool,
     progress: Arc<AtomicI64>,
 ) -> AttemptOutcome {
+    run_from_daemon_with(
+        job,
+        started,
+        cause,
+        cancel,
+        progress,
+        |context, cancel, progress| run_project_job(job, context, cancel, progress, None),
+    )
+}
+
+/// [`run_from_daemon`] with the project run it starts (tests pass one with
+/// their own project context).
+fn run_from_daemon_with(
+    job: &SyncJob,
+    started: i64,
+    cause: RunCause,
+    cancel: &AtomicBool,
+    progress: Arc<AtomicI64>,
+    run: impl FnOnce(ProjectRunContext, &AtomicBool, Arc<AtomicI64>) -> ProjectRunReport,
+) -> AttemptOutcome {
     if let Some(text) = frozen_skip(job) {
         note_once(job, started, cause, Some(&text));
         return AttemptOutcome::Cancelled;
@@ -229,7 +249,7 @@ pub(super) fn run_from_daemon(
         confirmed: None,
         lock_wait: Duration::ZERO,
     };
-    let report = run_project_job(job, context, cancel, progress, None);
+    let report = run(context, cancel, progress);
     match report.kind {
         RunKind::Frozen | RunKind::Unreadable | RunKind::Skipped => {
             note_once(job, started, cause, Some(&report.text));
@@ -351,13 +371,18 @@ pub(super) struct OwnHeartbeat {
 
 impl OwnHeartbeat {
     pub(super) fn start(job_id: &str, runner: Runner, started: i64) -> Self {
+        Self::start_every(job_id, runner, started, Duration::from_secs(30))
+    }
+
+    /// `start` renewing every `every` (tests shorten the 30 s).
+    fn start_every(job_id: &str, runner: Runner, started: i64, every: Duration) -> Self {
         let (stop, rx) = crossbeam_channel::bounded::<()>(1);
         let id = job_id.to_owned();
         let worker = std::thread::Builder::new()
             .name("se-project-alive".into())
             .spawn(move || {
                 while matches!(
-                    rx.recv_timeout(Duration::from_secs(30)),
+                    rx.recv_timeout(every),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout)
                 ) {
                     let renewed = crate::syncjobs::update_job_state(&id, |state| {
@@ -396,4 +421,4 @@ impl Drop for OwnHeartbeat {
 
 #[cfg(test)]
 #[path = "job_project_tests.rs"]
-mod tests;
+pub(super) mod tests;

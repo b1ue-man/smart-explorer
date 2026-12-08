@@ -65,13 +65,21 @@ pub struct ProjectThreads {
 impl ProjectThreads {
     /// Starts both threads (from `run_loop` after the share host exists).
     pub fn start() -> Self {
+        Self::start_with(tick_loop, run_loop)
+    }
+
+    /// Starts both threads with the loops they run (tests inject them).
+    fn start_with(
+        tick_fn: impl FnOnce(&AtomicBool, &Mutex<Vec<QueuedRequests>>) + Send + 'static,
+        runs_fn: impl FnOnce(&AtomicBool, &Mutex<Vec<QueuedRequests>>) + Send + 'static,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let queue: Arc<Mutex<Vec<QueuedRequests>>> = Arc::new(Mutex::new(Vec::new()));
         let tick = {
             let (stop, queue) = (stop.clone(), queue.clone());
             std::thread::Builder::new()
                 .name("se-project-tick".into())
-                .spawn(move || tick_loop(&stop, &queue))
+                .spawn(move || tick_fn(&stop, &queue))
                 .map_err(|error| log(&format!("project tick not started: {error}")))
                 .ok()
         };
@@ -79,7 +87,7 @@ impl ProjectThreads {
             let (stop, queue) = (stop.clone(), queue.clone());
             std::thread::Builder::new()
                 .name("se-project-runs".into())
-                .spawn(move || run_loop(&stop, &queue))
+                .spawn(move || runs_fn(&stop, &queue))
                 .map_err(|error| log(&format!("project runs not started: {error}")))
                 .ok()
         };
@@ -155,6 +163,27 @@ fn tick_loop(stop: &AtomicBool, queue: &Mutex<Vec<QueuedRequests>>) {
 }
 
 fn run_loop(stop: &AtomicBool, queue: &Mutex<Vec<QueuedRequests>>) {
+    run_queue(
+        stop,
+        queue,
+        &CANCEL_RUN,
+        &PERMITTED,
+        &RUNS_ACTIVE,
+        |item, paused| execute(item, paused, &CANCEL_RUN),
+    );
+}
+
+/// The run thread's loop with its flags and its executor (tests pass
+/// their own): each queued request starts through `begin_run` and runs
+/// with `run(item, paused)` while `active` is set.
+fn run_queue(
+    stop: &AtomicBool,
+    queue: &Mutex<Vec<QueuedRequests>>,
+    cancel: &AtomicBool,
+    permitted: &AtomicBool,
+    active: &AtomicBool,
+    mut run: impl FnMut(&QueuedRequests, bool) -> Result<(), String>,
+) {
     while !stop.load(Ordering::Acquire) {
         let next = {
             let mut waiting = queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,12 +193,12 @@ fn run_loop(stop: &AtomicBool, queue: &Mutex<Vec<QueuedRequests>>) {
             sleep_unless(stop, Duration::from_secs(1));
             continue;
         };
-        let Some(permitted) = begin_run(stop, &CANCEL_RUN, &PERMITTED) else {
+        let Some(allowed) = begin_run(stop, cancel, permitted) else {
             break;
         };
-        RUNS_ACTIVE.store(true, Ordering::Release);
-        let result = execute(&item, !permitted, &CANCEL_RUN);
-        RUNS_ACTIVE.store(false, Ordering::Release);
+        active.store(true, Ordering::Release);
+        let result = run(&item, !allowed);
+        active.store(false, Ordering::Release);
         if let Err(error) = result {
             log(&format!("project request of {}: {error}", item.device_id));
         }
@@ -192,7 +221,16 @@ fn begin_run(stop: &AtomicBool, cancel: &AtomicBool, permitted: &AtomicBool) -> 
 }
 
 fn execute(item: &QueuedRequests, paused: bool, cancel: &Arc<AtomicBool>) -> Result<(), String> {
-    let env = Env::load()?;
+    execute_in(&Env::load()?, item, paused, cancel)
+}
+
+/// [`execute`] with an explicit project context (tests).
+fn execute_in(
+    env: &Env,
+    item: &QueuedRequests,
+    paused: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<(), String> {
     let record = env.store.read_record(&item.project_id)?;
     // Android: revoking „Zugriff auf alle Dateien“ cancels the request;
     // without the access it stays open and runs once the access is back.
@@ -210,7 +248,7 @@ fn execute(item: &QueuedRequests, paused: bool, cancel: &Arc<AtomicBool>) -> Res
         cancel,
         |guard| {
             crate::project::requests::execute(
-                &env,
+                env,
                 &record,
                 &item.device_id,
                 &item.requests,

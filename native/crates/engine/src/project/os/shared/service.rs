@@ -367,3 +367,7 @@ fn side_touches(root: &Path, side: &Path, folders: &[String], fold: bool) -> boo
 #[cfg(test)]
 #[path = "service_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "service_status_tests.rs"]
+mod service_status_tests;

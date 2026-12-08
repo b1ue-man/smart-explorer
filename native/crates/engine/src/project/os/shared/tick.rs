@@ -307,3 +307,7 @@ fn watch_heartbeat(env: &Env, record: &ProjectRecord) -> Result<(), String> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+#[path = "tick_tests.rs"]
+mod tick_tests;

@@ -202,6 +202,11 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   Ordner unter zwei aufgelösten Pfaden (Linux-Bind-Mounts) und Namen, die nur nach der Groß/Klein- oder
   Unicode-Faltung des Dateisystems gleich sind (Linux `casefold`, NFD), nicht nach Rusts Kleinschreibung. Dort lässt
   das Tor ein Schreiben bei `Active` zu.
+- **A-52 (M4, wartende Lösungsanfrage):** Eine Lösungsanfrage eines Mitglieds, die das Hauptgerät während seines
+  Auftrags mit `waiting` beantwortet (A-23), führt der nächste Takt nach der Abgabe des Hauptgeräts aus (höchstens
+  5 s, die Anfrage bleibt in der Zustandsdatei des Mitglieds offen). `submit` des Hauptgeräts führt nur wartende
+  Abgabeanfragen selbst aus (`submit.rs:189-203` `waiting_requests`). Plan C5 „die Lösung läuft, sobald es abgibt“
+  gilt damit mit bis zu einem Takt Verzug.
 
 ## Tor-2-Nacharbeit
 
@@ -258,6 +263,7 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
 | R4-N-12 | behoben: Panik im Versuch eines Projektlaufs wird als `Failed` aufgezeichnet | `930b1800` |
 | R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert (M11) | – |
 | R4-N-09 | festgehalten: `gui/src/app/core/state.rs` hat 500 Zeilen; die nächste Zeile verlangt eine Auslagerung | – |
+| Suite-Lücken aus `suite-zuordnung.md` (R4-N-07) | geschlossen: 28 Tests für 22 Fälle der M4-Planzeile und 4 Zeilen der Tor-1-Auflagen B7-02/B7-03; Test-Einhängepunkt `bisync::merge_hooks` (M4-76); Aufteilungen ohne Verhaltensänderung in `project_tick.rs` und `job_project.rs` für Tests; Restlücken im Nachtrag von `suite-zuordnung.md`; A-52 | Commit „Suite-Lücken“ |
 
 ## Offene Punkte aus der Integration
 

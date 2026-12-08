@@ -290,6 +290,9 @@ pub use frozen::{frozen_pair, FrozenPair};
 pub use keep::KeepRules;
 pub use keys::{KeyPolicy, Spellings};
 pub use limits::SyncLimits;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use merge_execution::hooks as merge_hooks;
 pub use merge_inputs::{PendingMerge, RecordedMergeChoice};
 pub use merge_recorded::{
     merge_recorded_for_key, MergeChoice, MergeFailure, MergeFile, MergeReport, OriginalContent,
