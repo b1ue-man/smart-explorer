@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use super::answers::{self, Applied};
 use super::env::{now_ms, open_location, own_backend, Env};
+use super::member_open;
 use super::member_state::{self, OwnPlace};
-use super::shared_files::Checked;
+use super::shared_files::{self, Checked};
 use crate::project::core::files::{FileKind, HubReplyFile, RequestResult};
 use crate::project::core::types::ProjectRecord;
 use crate::project::core::work::{WorkFile, WorkState};
@@ -28,21 +29,45 @@ pub enum Polled {
     Unreadable(String),
 }
 
-/// Member: reads the hub's reply once and takes a new one over.
+/// Member: reads the hub's reply once and takes a new one over. Open and
+/// read wait as long as the connection does (`project status`).
 pub fn poll(env: &Env, record: &ProjectRecord) -> Result<Polled, String> {
+    poll_in(env, record, None)
+}
+
+/// [`poll`] for the tick: the open of the hub's location and the read wait
+/// at most `wait` each (C9 „nur kurze Schritte“), so an unreachable hub
+/// never holds the member's tick for the 45 s of a connection attempt.
+pub fn poll_within(env: &Env, record: &ProjectRecord, wait: Duration) -> Result<Polled, String> {
+    poll_in(env, record, Some(wait))
+}
+
+fn poll_in(env: &Env, record: &ProjectRecord, wait: Option<Duration>) -> Result<Polled, String> {
     let location = record
         .hub_location()
         .ok_or_else(|| "Ort des Hauptgeräts fehlt – `project join` erneut".to_string())?;
-    let (backend, hub_root) = match open_location(location) {
+    let opened = match wait {
+        Some(wait) => member_open::open_within(&record.hub_device_id, location, wait),
+        None => open_location(location),
+    };
+    let (backend, hub_root) = match opened {
         Ok(opened) => opened,
         Err(error) => return Ok(Polled::Unreadable(error)),
     };
     let work = env.store.work_file(&record.id)?;
-    let checked = answers::read_reply(
-        &*backend,
-        &hub_root,
+    let path = shared_files::reply_path(&hub_root, env.keys.own_id());
+    let read = match wait {
+        Some(wait) => match shared_files::read_in_time(backend, &path, wait) {
+            Ok(read) => read,
+            Err(error) => return Ok(Polled::Unreadable(error)),
+        },
+        None => shared_files::read_signed(&*backend, &path),
+    };
+    let checked = shared_files::checked::<HubReplyFile>(
         &*env.keys,
+        read,
         &record.id,
+        FileKind::HubReply,
         &record.hub_device_id,
         &work,
     );

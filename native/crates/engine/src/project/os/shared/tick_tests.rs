@@ -390,7 +390,7 @@ fn project_sync_task_member_state_decides_whether_its_pair_runs() {
 }
 
 /// The hub's heartbeat, signed with the hub's clock at `at_ms`.
-fn publish_beat(pair: &Pair, at_ms: i64) {
+pub(super) fn publish_beat(pair: &Pair, at_ms: i64) {
     let backend = own_backend(&pair.hub_record);
     let place = HubPlace {
         backend: &*backend,

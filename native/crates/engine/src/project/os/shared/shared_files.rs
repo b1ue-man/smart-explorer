@@ -114,6 +114,17 @@ pub fn read_signed_within(
     path: &str,
     wait: Duration,
 ) -> Result<Option<SignedFile>, String> {
+    read_in_time(backend, path, wait)?.map_err(|error| error.to_string())
+}
+
+/// [`read_signed`] with a time limit that keeps the read's own error: the
+/// outer `Err` says only that no answer came within `wait` (C9 „nur kurze
+/// Schritte“), the inner one is what [`read_signed`] returned.
+pub fn read_in_time(
+    backend: BackendHandle,
+    path: &str,
+    wait: Duration,
+) -> Result<io::Result<Option<SignedFile>>, String> {
     let (send, receive) = mpsc::channel();
     let owned = path.to_owned();
     std::thread::Builder::new()
@@ -124,8 +135,7 @@ pub fn read_signed_within(
         })
         .map_err(|error| format!("Lesefaden nicht startbar: {error}"))?;
     match receive.recv_timeout(wait) {
-        Ok(Ok(file)) => Ok(file),
-        Ok(Err(error)) => Err(error.to_string()),
+        Ok(read) => Ok(read),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             Err(format!("keine Antwort binnen {} s", wait.as_secs()))
         }
@@ -271,7 +281,27 @@ pub fn read_checked<T: DeserializeOwned>(
     sender: &str,
     work: &WorkFile,
 ) -> Checked<T> {
-    match read_signed(backend, path) {
+    checked(
+        keys,
+        read_signed(backend, path),
+        project_id,
+        kind,
+        sender,
+        work,
+    )
+}
+
+/// [`check`] of a read already done; a read error is a refusal (as in
+/// [`read_checked`]).
+pub fn checked<T: DeserializeOwned>(
+    keys: &dyn ProjectKeys,
+    read: io::Result<Option<SignedFile>>,
+    project_id: &str,
+    kind: FileKind,
+    sender: &str,
+    work: &WorkFile,
+) -> Checked<T> {
+    match read {
         Ok(file) => check(keys, file, project_id, kind, sender, work),
         Err(error) => Checked::Refused(error.to_string()),
     }

@@ -8,11 +8,12 @@ use std::sync::atomic::AtomicBool;
 
 use super::answers::{self, HubPlace};
 use super::cache;
-use super::env::{now_ms, open_location, own_backend, Env};
+use super::env::{now_ms, own_backend, Env};
 use super::freeze;
 use super::jobs;
+use super::member_open;
 use super::member_reply;
-use super::member_state::{self, OwnPlace};
+use super::member_state::{self, OwnPlace, READ_LIMIT};
 use super::pair_gate;
 use super::share_check;
 use super::shared_files::{self, Checked};
@@ -342,7 +343,7 @@ fn member_tick(
             outcome.notes.push(note);
         }
     }
-    let _ = member_reply::poll(env, record)?;
+    let _ = member_reply::poll_within(env, record, READ_LIMIT)?;
     ensure_own_state(env, record)?;
     if slow {
         watch_heartbeat(env, record)?;
@@ -394,14 +395,20 @@ fn watch_heartbeat(env: &Env, record: &ProjectRecord) -> Result<(), String> {
     let Some(location) = record.hub_location() else {
         return Ok(());
     };
-    let Ok((backend, root)) = open_location(location) else {
+    // Open and read within READ_LIMIT each (C9 „nur kurze Schritte“).
+    let Ok((backend, root)) = member_open::open_within(&record.hub_device_id, location, READ_LIMIT)
+    else {
+        return Ok(());
+    };
+    let Ok(read) =
+        shared_files::read_in_time(backend, &shared_files::heartbeat_path(&root), READ_LIMIT)
+    else {
         return Ok(());
     };
     let work = env.store.work_file(&record.id)?;
-    let seq = match shared_files::read_checked::<HeartbeatFile>(
-        &*backend,
-        &shared_files::heartbeat_path(&root),
+    let seq = match shared_files::checked::<HeartbeatFile>(
         &*env.keys,
+        read,
         &record.id,
         FileKind::Heartbeat,
         &record.hub_device_id,
@@ -423,3 +430,7 @@ fn watch_heartbeat(env: &Env, record: &ProjectRecord) -> Result<(), String> {
 #[cfg(test)]
 #[path = "tick_tests.rs"]
 mod tick_tests;
+
+#[cfg(test)]
+#[path = "tick_member_tests.rs"]
+mod tick_member_tests;

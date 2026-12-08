@@ -1,13 +1,13 @@
-//! The time limit of opening a member's location (plan C9; Tor 2 R23-B-01).
+//! The time limit of opening another device's location (plan C9; Tor 2
+//! R23-B-01).
 use std::time::{Duration, Instant};
 
 use super::{within, STILL_OPENING};
 
 #[test]
 fn project_sync_task_member_open_waits_at_most_its_limit_and_once_per_device() {
-    // A device ID of its own: the set of running opens belongs to the
-    // process.
-    let device = format!("dev-open-{}", std::process::id());
+    // A key of its own: the set of running opens belongs to the process.
+    let device = super::claim_key(&format!("dev-open-{}", std::process::id()), "/p");
     let (release, wait) = std::sync::mpsc::channel::<()>();
     let started = Instant::now();
     let slow = within(&device, Duration::from_millis(100), move || {
@@ -18,12 +18,12 @@ fn project_sync_task_member_open_waits_at_most_its_limit_and_once_per_device() {
     let error = slow.expect_err("the open outlives its limit");
     assert!(error.contains("keine Antwort binnen 100 ms"), "{error}");
     assert!(waited < Duration::from_secs(5), "{waited:?}");
-    // While it runs the device is not opened a second time.
+    // While it runs the same key is not opened a second time.
     assert_eq!(
         within(&device, Duration::from_secs(5), || Ok(2)),
         Err(STILL_OPENING.to_owned())
     );
-    // Once it ended, the device opens again; another device never waited.
+    // Another key never waits; once the open ended, the key opens again.
     assert_eq!(
         within("dev-open-other", Duration::from_secs(5), || Ok(3)),
         Ok(3)
