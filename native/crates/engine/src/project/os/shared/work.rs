@@ -68,7 +68,9 @@ pub fn write_check_with(
     if let WorkState::Active { seq, .. } = work.state {
         stale_gate = host_gate::stale_gate().unwrap_or(false);
         host_quiet = work.host_quiet_seq == Some(seq) || note_quiet(store, &record.id, seq)?;
-        if record.is_hub() && !work.all_confirmed(seq) {
+        // A pair whose lock ID changed is confirmed again under the new
+        // one, also without the tick (Tor 2 R2-B-01).
+        if record.is_hub() && freeze::needs_confirm(&work, seq) {
             unconfirmed = confirm(store, &record.id)?;
         }
     }

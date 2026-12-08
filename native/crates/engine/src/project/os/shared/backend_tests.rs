@@ -277,6 +277,37 @@ fn project_sync_task_view_writes_only_in_the_own_folder() {
     assert!(view.local_path_of("/@Laptop/a.rs").is_none());
 }
 
+#[test]
+fn project_sync_task_view_refuses_parent_steps_with_backslash() {
+    let folders = three_folders();
+    // The file `..\` would reach next to the own folder under Windows.
+    let outside = folders.own.parent().unwrap().join("outside.txt");
+    write(&outside, b"geheim", 1_000);
+    let view = view(&folders, "c307").with_write_check(allow);
+    for path in [
+        "/..\\outside.txt",
+        "/src\\..\\..\\outside.txt",
+        "/src/..\\..\\outside.txt",
+        "/@this/..\\outside.txt",
+        "/@Laptop/..\\outside.txt",
+        "/src/../../outside.txt",
+    ] {
+        let refused = |error: io::Error| error.kind() == io::ErrorKind::InvalidInput;
+        assert!(refused(view.stat(path).unwrap_err()), "stat {path}");
+        assert!(refused(view.open_read(path).err().unwrap()), "read {path}");
+        assert!(refused(view.list_dir(path).unwrap_err()), "list {path}");
+        assert!(
+            refused(view.open_write(path).err().unwrap()),
+            "write {path}"
+        );
+        assert!(view.local_path_of(path).is_none(), "local {path}");
+    }
+    assert_eq!(std::fs::read(&outside).unwrap(), b"geheim");
+    // A `\` without `..` and a name holding `..` stay literal.
+    assert_eq!(super::clean("a\\b.txt").unwrap(), "a\\b.txt");
+    assert_eq!(super::clean("./src//x..y/").unwrap(), "src/x..y");
+}
+
 /// A device that never answers until the test ends.
 struct Blocking {
     release: Mutex<mpsc::Receiver<()>>,

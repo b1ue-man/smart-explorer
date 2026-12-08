@@ -39,6 +39,28 @@ impl ProjectLocator {
     }
 }
 
+/// The path of `locator` in the view: `/[@<DEVICE>/]<path>`.
+pub fn view_path(locator: &ProjectLocator) -> String {
+    let mut path = String::from("/");
+    if let Some(device) = &locator.device {
+        path.push(DEVICE_MARK);
+        path.push_str(device);
+        if !locator.path.is_empty() {
+            path.push('/');
+        }
+    }
+    path.push_str(&locator.path);
+    path
+}
+
+/// Whether `path` holds a `..` part between `/` or `\` (R1-B-05): a Windows
+/// path API climbs at `..\` as well, so the view refuses both forms on
+/// every OS. Only this check splits at `\`; a path stays `/`-separated and
+/// a `\` in a Linux file name stays literal.
+pub fn climbs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| part == "..")
+}
+
 /// Whether `locator` uses the project scheme (any letter case, as
 /// `connect::EndpointSpec` compares schemes).
 pub fn is_project_locator(locator: &str) -> bool {
@@ -72,7 +94,7 @@ pub fn parse(locator: &str) -> Result<ProjectLocator, String> {
         None => (None, path),
     };
     let path = path.trim_end_matches('/');
-    if path.split('/').any(|part| part == "..") {
+    if climbs(path) {
         return Err("a project:// path never climbs above the project folder (`..`)".into());
     }
     Ok(ProjectLocator {
@@ -100,7 +122,19 @@ mod tests {
         assert!(parse("project:///x").is_err());
         assert!(parse("project://demo/@/x").is_err());
         assert!(parse("project://demo/a/../../x").is_err());
+        // R1-B-05: `..` between `\` is refused as well; a `\` alone and a
+        // name holding `..` stay literal.
+        assert!(parse("project://demo/..\\x").is_err());
+        assert!(parse("project://demo/@this/src\\..\\..\\x").is_err());
+        assert!(parse("project://demo/src/..\\x").is_err());
+        assert_eq!(parse("project://demo/a\\b.txt").unwrap().path, "a\\b.txt");
+        assert_eq!(parse("project://demo/x..y").unwrap().path, "x..y");
         assert!(!is_project_locator("share://direct/x"));
         assert_eq!(device.to_text(), "project://demo/@Laptop/src");
+        // The path in the view (R1-N-03: pure, in `core`).
+        assert_eq!(view_path(&view), "/src/main.rs");
+        assert_eq!(view_path(&device), "/@Laptop/src");
+        assert_eq!(view_path(&parse("project://demo/@this").unwrap()), "/@this");
+        assert_eq!(view_path(&parse("project://demo").unwrap()), "/");
     }
 }

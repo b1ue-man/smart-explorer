@@ -68,8 +68,8 @@ pub use job_state::{
 };
 pub use job_state_classify::{block_confirmation, block_kind, classify_run};
 pub use job_state_store::{
-    confirm_block, load_job_state, load_job_states, record_attempt, remove_job_state,
-    take_problem_notices, update_job_state,
+    confirm_block, load_job_state, load_job_states, record_attempt, record_quiet_attempt,
+    remove_job_state, take_problem_notices, update_job_state,
 };
 #[allow(unused_imports)]
 pub use persistence::{

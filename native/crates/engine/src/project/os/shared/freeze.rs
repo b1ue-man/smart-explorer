@@ -23,6 +23,8 @@ pub const HUB_MARK_GRACE: Duration = Duration::from_secs(60);
 pub const NOT_PROBED: &str = "Paarsperre noch nicht geprüft";
 /// Cause of a pair whose lock is held.
 pub const LOCK_HELD: &str = "Paarsperre belegt";
+/// Cause of a pair that moved to a new lock ID.
+pub const ID_CHANGED: &str = "Paarkennung gewechselt";
 
 /// What a mark records for an order of `device_label` in `record`.
 pub fn info(record: &ProjectRecord, device_label: &str, goal: &str, since_ms: i64) -> FreezeInfo {
@@ -176,12 +178,87 @@ fn probe(lock_id: &str, wait: Duration, cancel: &AtomicBool) -> Result<(), Strin
     }
 }
 
+/// Moves `pair` to the lock ID `id` (C4 „Kennung der Marke“): pending
+/// under the new ID; the ID it leaves is kept as `previous_lock_id`, whose
+/// mark `hub` goes once the pair is confirmed under the new one
+/// ([`finish_move`]). An earlier ID still kept stays kept (its mark stays
+/// until then); a move back to it keeps the ID just left instead.
+fn move_pair(pair: &mut PairFreeze, id: &str) {
+    let old = std::mem::replace(&mut pair.lock_id, id.to_owned());
+    if pair.previous_lock_id.as_deref() == Some(id) {
+        pair.previous_lock_id = None;
+    }
+    if !old.is_empty() {
+        pair.previous_lock_id.get_or_insert(old);
+    }
+    pair.state = FreezeState::Pending {
+        cause: ID_CHANGED.into(),
+    };
+}
+
+/// The current lock ID of `pair` (`lock_ids` of the work file) when it
+/// differs from the one its mark sits under.
+fn moved_to<'a>(lock_ids: &'a BTreeMap<String, String>, pair: &PairFreeze) -> Option<&'a str> {
+    lock_ids
+        .get(&pair.job_id)
+        .map(String::as_str)
+        .filter(|id| !id.is_empty() && *id != pair.lock_id)
+}
+
+/// Moves every pair of the order `seq` whose current lock ID differs to
+/// that ID, pending (Tor 2 R2-B-01: a joining `start` takes the fresh IDs
+/// with their pairs). Sets no mark.
+pub fn follow_lock_ids(work: &mut WorkFile, seq: i64) {
+    for pair in work.pairs.iter_mut().filter(|pair| pair.seq == seq) {
+        if let Some(id) = moved_to(&work.lock_ids, pair) {
+            move_pair(pair, id);
+        }
+    }
+}
+
+/// Whether a pair of the order `seq` still has to be confirmed: one is not
+/// confirmed for it, or its lock ID changed (Tor 2 R2-B-01).
+pub fn needs_confirm(work: &WorkFile, seq: i64) -> bool {
+    !work.all_confirmed(seq)
+        || work
+            .pairs
+            .iter()
+            .any(|pair| pair.seq == seq && moved_to(&work.lock_ids, pair).is_some())
+}
+
+/// A confirmed pair that moved: the mark `hub` under the ID it left goes
+/// now (C4 „Kennung der Marke“).
+pub fn finish_move(pair: &mut PairFreeze) {
+    if pair.state != FreezeState::Confirmed {
+        return;
+    }
+    if let Some(previous) = pair.previous_lock_id.take() {
+        if previous != pair.lock_id {
+            let _ = freeze_marks::clear(&previous, HUB_REASON);
+        }
+    }
+}
+
+/// What the mark `hub` under one of `lock_ids` records, the first readable.
+fn hub_info<'a>(lock_ids: impl IntoIterator<Item = &'a str>) -> Option<FreezeInfo> {
+    lock_ids
+        .into_iter()
+        .filter(|id| !id.is_empty())
+        .filter_map(|id| freeze_marks::reasons(id).ok())
+        .flatten()
+        .filter(|mark| mark.reason == HUB_REASON)
+        .find_map(|mark| mark.info)
+}
+
 /// Hub, under the store lock: checks the pairs of the running order
 /// locally (C4 „Bestätigung“): a confirmed pair stays confirmed while its
 /// mark `hub` lies under the current ID; a pending pair is confirmed when
-/// the mark lies there and the pair lock is free right now. Returns the
-/// work folders of the unconfirmed pairs with their cause. Without an
-/// order there is nothing to confirm.
+/// the mark lies there and the pair lock is free right now. A pair whose
+/// current ID changed is never confirmed under the ID it left (Tor 2
+/// R2-B-01): it moves to the new ID once its mark is set there (copied from
+/// the old one), else it stays pending where it is. Returns the work
+/// folders of the unconfirmed pairs with their cause. Without an order
+/// there is nothing to confirm.
 pub fn confirm_locked(work: &mut WorkFile) -> Vec<(String, String)> {
     let Some(seq) = (match &work.state {
         WorkState::Active { seq, .. } => Some(*seq),
@@ -192,11 +269,21 @@ pub fn confirm_locked(work: &mut WorkFile) -> Vec<(String, String)> {
     let never = AtomicBool::new(false);
     let mut unconfirmed = Vec::new();
     for pair in work.pairs.iter_mut().filter(|pair| pair.seq == seq) {
-        let current = work.lock_ids.get(&pair.job_id);
-        if current.is_some_and(|id| *id != pair.lock_id) {
-            pair.state = FreezeState::Pending {
-                cause: "Paarkennung gewechselt".into(),
-            };
+        if let Some(id) = moved_to(&work.lock_ids, pair) {
+            // The mark goes first under the new ID, with what the order
+            // recorded under the old one; then the pair follows it.
+            let previous = pair.previous_lock_id.as_deref().unwrap_or_default();
+            let carried = hub_info([pair.lock_id.as_str(), previous])
+                .is_some_and(|info| freeze_marks::set(id, HUB_REASON, &info).is_ok());
+            if !carried {
+                // Nothing to take along: pending where it is; the tick or
+                // a joining `start` moves it with a mark of its own.
+                let cause = format!("{ID_CHANGED} – `project start` erneut aufrufen");
+                unconfirmed.push((pair.folder.clone(), cause.clone()));
+                pair.state = FreezeState::Pending { cause };
+                continue;
+            }
+            move_pair(pair, id);
         }
         let marked = has_mark(&pair.lock_id, HUB_REASON);
         pair.state = match (&pair.state, marked) {
@@ -214,12 +301,8 @@ pub fn confirm_locked(work: &mut WorkFile) -> Vec<(String, String)> {
                 }
             }
         };
-        if pair.state == FreezeState::Confirmed {
-            if let Some(previous) = pair.previous_lock_id.take() {
-                // Relocation done: the old mark goes once the new one holds.
-                let _ = freeze_marks::clear(&previous, HUB_REASON);
-            }
-        }
+        // Relocation done: the old mark goes once the new one holds.
+        finish_move(pair);
         if let FreezeState::Pending { cause } = &pair.state {
             unconfirmed.push((pair.folder.clone(), cause.clone()));
         }
@@ -277,13 +360,7 @@ pub fn relocate_locked(
         }
         freeze_marks::set(id, HUB_REASON, info)
             .map_err(|error| format!("Einfrier-Marke: {error}"))?;
-        let old = std::mem::replace(&mut pair.lock_id, id.clone());
-        if !old.is_empty() {
-            pair.previous_lock_id.get_or_insert(old);
-        }
-        pair.state = FreezeState::Pending {
-            cause: "Paarkennung gewechselt".into(),
-        };
+        move_pair(pair, id);
     }
     Ok(())
 }

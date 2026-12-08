@@ -234,6 +234,13 @@ pub fn record_attempt(id: &str, report: &AttemptReport) -> io::Result<JobState> 
     stored
 }
 
+/// [`record_attempt`] without its job log line, for an attempt the service
+/// skips quietly (a frozen project pair: once per change of its status,
+/// Project Sync B4-04 „keine Protokollzeile“, Tor 2 R2-B-05).
+pub fn record_quiet_attempt(id: &str, report: &AttemptReport) -> io::Result<JobState> {
+    update_job_state(id, |state| apply_attempt(state, report))
+}
+
 /// A saved edit of the job may have fixed what only the user could fix
 /// (configuration, login, access): one automatic retry. Best effort; the
 /// configuration itself is already stored.

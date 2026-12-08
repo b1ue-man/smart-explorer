@@ -24,7 +24,7 @@ use super::cache::ReadCache;
 use super::share_keys::{ContactKey, ShareKeys};
 use super::signed_io::ProjectKeys;
 use super::store::ProjectStore;
-use crate::project::core::locator::{is_project_locator, parse, ProjectLocator, DEVICE_MARK};
+use crate::project::core::locator::{is_project_locator, parse, view_path, DEVICE_MARK};
 use crate::project::core::types::{
     ProjectRecord, SharedMember, DEFAULT_CACHE_MINUTES, PROJECT_DIR,
 };
@@ -80,20 +80,6 @@ pub fn view_for_local(path: &str) -> Option<ProjectView> {
         path: format!("/{relative}"),
         local_path: Some(path.to_string()),
     })
-}
-
-/// The path of `locator` in the view: `/[@<DEVICE>/]<path>`.
-pub fn view_path(locator: &ProjectLocator) -> String {
-    let mut path = String::from("/");
-    if let Some(device) = &locator.device {
-        path.push(DEVICE_MARK);
-        path.push_str(device);
-        if !locator.path.is_empty() {
-            path.push('/');
-        }
-    }
-    path.push_str(&locator.path);
-    path
 }
 
 /// The merged listing of `dir` with `devices`, `differs` and `unreachable`

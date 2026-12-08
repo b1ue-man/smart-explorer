@@ -4,7 +4,7 @@
 //! the members' queued requests one after another under the project lock
 //! (600 s), so heartbeat and state reads never wait behind a sync.
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -18,8 +18,9 @@ const SLOW_EVERY: u32 = 12;
 
 static RUNS_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PERMITTED: AtomicBool = AtomicBool::new(false);
-/// The cancel flag of the request the run thread executes.
-static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
+/// The cancel flag of the request the run thread executes; an `Arc` so
+/// the shared-storage registration can cancel it (Tor 2 R4-B-03).
+static CANCEL_RUN: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
 
 /// A run of the run thread is going on (auto-update idle check, B4-11).
 pub fn runs_active() -> bool {
@@ -27,11 +28,12 @@ pub fn runs_active() -> bool {
 }
 
 /// The run loop's flag „Projektläufe erlaubt“ (`sync_enabled &&
-/// permit_mutation`); clearing it cancels a running request.
+/// permit_mutation`); clearing it cancels a running request. `SeqCst`
+/// pairs with `begin_run`.
 pub fn set_permitted(permitted: bool) {
-    PERMITTED.store(permitted, Ordering::Release);
+    PERMITTED.store(permitted, Ordering::SeqCst);
     if !permitted {
-        CANCEL_RUN.store(true, Ordering::Release);
+        CANCEL_RUN.store(true, Ordering::SeqCst);
     }
 }
 
@@ -85,9 +87,12 @@ impl ProjectThreads {
     }
 
     /// Cancels a running request and joins both threads (`stop_daemon`).
+    /// `stop` is set before the cancel flag, both `SeqCst` like
+    /// `begin_run`, so a request the run thread is just starting is
+    /// either not started or cancelled (R2-B-03).
     pub fn stop_and_join(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        CANCEL_RUN.store(true, Ordering::Release);
+        self.stop.store(true, Ordering::SeqCst);
+        CANCEL_RUN.store(true, Ordering::SeqCst);
         for handle in [self.tick.take(), self.runs.take()].into_iter().flatten() {
             let _ = handle.join();
         }
@@ -159,11 +164,9 @@ fn run_loop(stop: &AtomicBool, queue: &Mutex<Vec<QueuedRequests>>) {
             sleep_unless(stop, Duration::from_secs(1));
             continue;
         };
-        let permitted = PERMITTED.load(Ordering::Acquire);
-        if stop.load(Ordering::Acquire) {
+        let Some(permitted) = begin_run(stop, &CANCEL_RUN, &PERMITTED) else {
             break;
-        }
-        CANCEL_RUN.store(false, Ordering::Release);
+        };
         RUNS_ACTIVE.store(true, Ordering::Release);
         let result = execute(&item, !permitted, &CANCEL_RUN);
         RUNS_ACTIVE.store(false, Ordering::Release);
@@ -173,9 +176,34 @@ fn run_loop(stop: &AtomicBool, queue: &Mutex<Vec<QueuedRequests>>) {
     }
 }
 
-fn execute(item: &QueuedRequests, paused: bool, cancel: &AtomicBool) -> Result<(), String> {
+/// Clears `cancel` for the next request and reads `permitted`; `None` when
+/// the service stops (R2-B-03). `stop` and `permitted` are read after the
+/// reset, all `SeqCst` like their writers (`stop_and_join` sets `stop`
+/// before `cancel`, `set_permitted(false)` `permitted` before `cancel`): a
+/// writer that came before the reset is seen here, one that came after it
+/// leaves `cancel` set, so neither signal is lost.
+fn begin_run(stop: &AtomicBool, cancel: &AtomicBool, permitted: &AtomicBool) -> Option<bool> {
+    cancel.store(false, Ordering::SeqCst);
+    if stop.load(Ordering::SeqCst) {
+        cancel.store(true, Ordering::SeqCst);
+        return None;
+    }
+    Some(permitted.load(Ordering::SeqCst))
+}
+
+fn execute(item: &QueuedRequests, paused: bool, cancel: &Arc<AtomicBool>) -> Result<(), String> {
     let env = Env::load()?;
     let record = env.store.read_record(&item.project_id)?;
+    // Android: revoking „Zugriff auf alle Dateien“ cancels the request;
+    // without the access it stays open and runs once the access is back.
+    let storage = crate::project::jobs::storage_guards(&record, cancel)?;
+    if storage
+        .iter()
+        .any(crate::daemon::StorageRunGuard::access_missing)
+    {
+        return Ok(());
+    }
+    let cancel: &AtomicBool = cancel;
     let result = super::job_project::with_project_lock(
         &record.id,
         crate::project::requests::RUN_WAIT,
@@ -195,3 +223,7 @@ fn execute(item: &QueuedRequests, paused: bool, cancel: &AtomicBool) -> Result<(
     );
     result.and_then(|executed| executed.map(|_| ()))
 }
+
+#[cfg(test)]
+#[path = "project_tick_tests.rs"]
+mod tests;

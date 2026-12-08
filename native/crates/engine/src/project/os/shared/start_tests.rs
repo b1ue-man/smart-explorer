@@ -161,3 +161,44 @@ fn project_sync_task_member_start_without_hub_answer_still_allows_work() {
         .unwrap_err()
         .contains("Abgabe läuft"));
 }
+
+#[test]
+fn project_sync_task_joining_start_moves_pairs_to_the_current_lock_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, _, _) = test_keys();
+    let store = ProjectStore::at(dir.path().join("projects"));
+    let record = record(dir.path(), Role::Hub, &dir.path().join("member"));
+    store.save(&record).unwrap();
+    let env = Env::new(store.clone(), Arc::new(hub), Vec::new(), "PC");
+    let setups = jobs::wanted(&record, &[]).unwrap();
+    let current = jobs::lock_id(&setups[0].job).unwrap();
+    let cancel = AtomicBool::new(false);
+    let report = start_in(&env, "Demo", "Parser", "Fehler", short(), &cancel).unwrap();
+    assert_eq!(report.pairs[0].state, FreezeState::Confirmed);
+    // The pair and its mark sit under an older ID; the backend identity
+    // changed since (Tor 2 R2-B-01).
+    let random = new_project_id().unwrap();
+    let old = &random[..16];
+    let hub_mark = |id: &str| freeze::has_mark(id, jobs::HUB_REASON).unwrap();
+    let info = freeze::info(&record, "PC", "Parser", 1);
+    crate::bisync::freeze_marks::set(old, jobs::HUB_REASON, &info).unwrap();
+    freeze::clear_reason([current.as_str()], jobs::HUB_REASON).unwrap();
+    store
+        .update_work(&record.id, |work| {
+            work.pairs[0].lock_id = old.into();
+            work.lock_ids
+                .insert(work.pairs[0].job_id.clone(), old.into());
+            Ok(())
+        })
+        .unwrap();
+    // A joining start takes the fresh ID with the pair: the mark moves, the
+    // pair is confirmed under the current ID only, the old mark goes.
+    let joined = start_in(&env, "Demo", "anderes Ziel", "Grund", short(), &cancel).unwrap();
+    assert!(joined.joined);
+    assert_eq!(joined.pairs[0].lock_id, current);
+    assert_eq!(joined.pairs[0].state, FreezeState::Confirmed);
+    assert!(joined.pairs[0].previous_lock_id.is_none());
+    assert!(hub_mark(&current) && !hub_mark(old));
+    freeze::clear_hub_marks(&store.work_file(&record.id).unwrap()).unwrap();
+    freeze::clear_reason([old], jobs::HUB_REASON).unwrap();
+}

@@ -127,3 +127,38 @@ fn project_sync_task_status_names_unconnected_devices() {
     assert!(listed[0].hub && listed[0].connection == CONNECTED);
     assert!(listed.iter().all(|device| device.device_id != "dev-x"));
 }
+
+#[test]
+fn project_sync_task_status_warns_about_several_contacts_of_one_device() {
+    // R1-B-08: `dev-x` was paired again (new key, same device ID); this
+    // device's own ID is never warned about.
+    let hub = record(Role::Hub, Vec::new());
+    let contacts = vec![
+        contact("c-x", "dev-x", "Laptop"),
+        contact("c-y", "dev-y", "Tablet"),
+        contact("c-x2", "dev-x", "Laptop neu"),
+        contact("c-own", "dev-hub", "PC"),
+        contact("c-own2", "dev-hub", "PC alt"),
+    ];
+    let warnings = duplicate_contacts(&hub, "dev-hub", &contacts);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let text = &warnings[0];
+    assert!(
+        text.starts_with("Gerät „Laptop“ (dev-x): 2 angenommene"),
+        "{text}"
+    );
+    assert!(
+        text.contains("„Laptop“ (c-x), „Laptop neu“ (c-x2)"),
+        "{text}"
+    );
+    // One contact per device: no warning.
+    assert!(duplicate_contacts(&hub, "dev-hub", &contacts[..2]).is_empty());
+    // On a member the hub is one of the other devices.
+    let member = record(Role::Member, Vec::new());
+    let warnings = duplicate_contacts(&member, "dev-x", &contacts);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("Gerät „PC“ (dev-hub): 2 angenommene"));
+    assert!(warnings[0].contains("„PC“ (c-own), „PC alt“ (c-own2)"));
+    // The connection text stays as it was; the warning stands beside it.
+    assert_eq!(connection(&hub, "dev-x", &contacts, None), CONNECTED);
+}

@@ -70,8 +70,10 @@ impl ShareKeys {
         &self.contacts
     }
 
-    /// The accepted direct contacts with `device_id` (more than one is
-    /// possible; the first is used, `status` names the others).
+    /// The accepted direct contacts with `device_id`. More than one is
+    /// possible (a device paired again keeps its device ID with a new key):
+    /// a signature of any of them counts (`public_keys`), and `status` warns
+    /// with the names of all of them (`connection::duplicate_contacts`).
     pub fn contacts_of(&self, device_id: &str) -> Vec<&ContactKey> {
         self.contacts
             .iter()
@@ -98,5 +100,12 @@ impl ProjectKeys for ShareKeys {
             .iter()
             .find(|contact| contact.device_id == device_id)
             .map(|contact| contact.public_key.clone())
+    }
+
+    fn public_keys(&self, device_id: &str) -> Vec<String> {
+        self.contacts_of(device_id)
+            .into_iter()
+            .map(|contact| contact.public_key.clone())
+            .collect()
     }
 }

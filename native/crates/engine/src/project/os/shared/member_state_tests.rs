@@ -210,7 +210,12 @@ fn project_smaller_sequence_number_under_the_lock_keeps_the_last_state() {
         new: true,
     };
     record_seen(&mut work, "dev-x", &newer, "p");
-    // A read that started earlier ends later with an older file.
+    // The other reader (tick or run thread) records the same file again:
+    // unchanged, no refusal (Tor 2 R2-N-04).
+    record_seen(&mut work, "dev-x", &newer, "p");
+    // A read that started earlier ends later with an older file: valid
+    // when read, outdated by the other reader meanwhile – the last state
+    // stays and nothing is refused.
     let older = Fresh::Valid {
         seq: 40,
         state: MemberStateFile::default(),
@@ -218,6 +223,20 @@ fn project_smaller_sequence_number_under_the_lock_keeps_the_last_state() {
     };
     let seen = record_seen(&mut work, "dev-x", &older, "p");
     assert!(seen.frozen);
+    assert_eq!(seen.seq, 50);
+    assert!(work.refused.is_empty(), "{:?}", work.refused);
+    // A file already smaller than the processed one when read (replayed or
+    // rolled back) is still refused.
+    let x = member();
+    let (hub, keys, _) = test_keys();
+    publish_own(&x.store, &place(&x), &keys, 30, false, |_| Ok(())).unwrap();
+    let backend: BackendHandle = x.backend.clone();
+    let replayed = read_fresh(backend, &x.root, &hub, PROJECT, "dev-x", &work, READ_LIMIT);
+    assert!(
+        matches!(&replayed, Fresh::Unreadable(reason) if reason.contains("kleiner")),
+        "{replayed:?}"
+    );
+    let seen = record_seen(&mut work, "dev-x", &replayed, "p");
     assert_eq!(seen.seq, 50);
     assert!(work.refused[0].contains("kleiner"), "{:?}", work.refused);
 }

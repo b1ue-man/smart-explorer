@@ -9,6 +9,7 @@ use super::share_keys::{ContactKey, ShareKeys};
 use super::signed_io::ProjectKeys;
 use super::store::ProjectStore;
 use crate::project::core::types::ProjectRecord;
+use crate::syncjobs::Runner;
 use crate::vfs::{BackendHandle, LocalBackend};
 
 /// The project context of this device.
@@ -19,6 +20,10 @@ pub struct Env {
     pub contacts: Vec<ContactKey>,
     /// This device's display name (Share device name).
     pub device_label: String,
+    /// Who runs the hub's `submit` and `resolve` pairs (C5 „Läuferkennung“):
+    /// `Cli` for CLI and MCP, `Desktop`/`Android` for the windows (Tor 2
+    /// R4-N-05).
+    pub runner: Runner,
 }
 
 impl Env {
@@ -32,6 +37,7 @@ impl Env {
             keys: Arc::new(keys),
             contacts,
             device_label,
+            runner: Runner::Cli,
         })
     }
 
@@ -46,7 +52,14 @@ impl Env {
             keys,
             contacts,
             device_label: device_label.into(),
+            runner: Runner::Cli,
         }
+    }
+
+    /// This context with the runner of the calling surface.
+    pub fn with_runner(mut self, runner: Runner) -> Self {
+        self.runner = runner;
+        self
     }
 
     pub fn own_id(&self) -> &str {

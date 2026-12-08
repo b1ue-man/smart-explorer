@@ -212,6 +212,9 @@ fn start_hub(
             work.pairs = freeze::order_pairs(&setups, &work.lock_ids, seq);
         }
         let seq = work.state.order_seq().unwrap_or_default();
+        // A joining start moves the pairs whose ID changed with the fresh
+        // IDs; the marks below follow them (Tor 2 R2-B-01).
+        freeze::follow_lock_ids(&mut work, seq);
         // The sessions that called `project start` take part (R3-B-01).
         work.bind_starting(seq);
         env.store.set_work_file_locked(&record.id, &work)?;
@@ -231,6 +234,12 @@ fn start_hub(
         .filter(|pair| pair.seq == seq && pair.state != FreezeState::Confirmed)
         .collect();
     let probed = freeze::await_holders(&pending, waits.pairs, cancel);
+    // The ID each pair was probed under: a pair moved meanwhile is not
+    // confirmed by a probe of the ID it left (Tor 2 R2-B-01).
+    let probed_ids: BTreeMap<&str, &str> = pending
+        .iter()
+        .map(|pair| (pair.job_id.as_str(), pair.lock_id.as_str()))
+        .collect();
     let names: BTreeMap<&str, &str> = setups
         .iter()
         .map(|setup| (setup.job.id.as_str(), setup.job.name.as_str()))
@@ -244,12 +253,19 @@ fn start_hub(
             }
             for pair in work.pairs.iter_mut().filter(|pair| pair.seq == seq) {
                 let name = names.get(pair.job_id.as_str()).copied().unwrap_or(&pair.job_id);
+                let same_id = probed_ids.get(pair.job_id.as_str()) == Some(&pair.lock_id.as_str());
                 match probed.get(&pair.job_id) {
-                    Some(Ok(waited)) if freeze::has_mark(&pair.lock_id, jobs::HUB_REASON).unwrap_or(false) => {
+                    Some(Ok(waited))
+                        if same_id
+                            && freeze::has_mark(&pair.lock_id, jobs::HUB_REASON)
+                                .unwrap_or(false) =>
+                    {
                         pair.state = FreezeState::Confirmed;
                         if *waited {
                             awaited.push(name.to_owned());
                         }
+                        // The mark under the ID the pair left goes now.
+                        freeze::finish_move(pair);
                     }
                     Some(Err(cause)) => {
                         pair.state = FreezeState::Pending {

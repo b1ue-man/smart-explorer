@@ -20,6 +20,11 @@ pub trait ProjectKeys: Send + Sync {
     fn sign(&self, bytes: &[u8]) -> String;
     /// The public key of the accepted direct contact with `device_id`.
     fn public_key(&self, device_id: &str) -> Option<String>;
+    /// The keys of every accepted direct contact with `device_id` (a device
+    /// paired again keeps its ID with a new key, Tor 2 R1-B-08).
+    fn public_keys(&self, device_id: &str) -> Vec<String> {
+        self.public_key(device_id).into_iter().collect()
+    }
 }
 
 /// A file of `kind` from this device for `recipient`, signed.
@@ -55,17 +60,22 @@ pub fn open<T: DeserializeOwned>(
     sender: &str,
 ) -> Result<T, String> {
     file.check_place(project_id, kind, sender, keys.own_id())?;
-    let key = if sender == keys.own_id() {
-        Some(keys.own_public_key().to_owned())
+    let candidates = if sender == keys.own_id() {
+        vec![keys.own_public_key().to_owned()]
     } else {
-        keys.public_key(sender)
+        keys.public_keys(sender)
     };
-    let Some(key) = key else {
+    if candidates.is_empty() {
         return Err(format!(
             "kein angenommener Direktkontakt für Gerät {sender}"
         ));
-    };
-    if !crate::share::verify_iroh_signature(&key, &file.signing_bytes()?, &file.signature) {
+    }
+    // Any accepted contact of the sender may have signed it.
+    let bytes = file.signing_bytes()?;
+    if !candidates
+        .iter()
+        .any(|key| crate::share::verify_iroh_signature(key, &bytes, &file.signature))
+    {
         return Err("Signatur ungültig".into());
     }
     file.payload()
@@ -115,6 +125,14 @@ impl ProjectKeys for StaticKeys {
             .find(|(id, _)| id == device_id)
             .map(|(_, key)| key.clone())
     }
+
+    fn public_keys(&self, device_id: &str) -> Vec<String> {
+        self.contacts
+            .iter()
+            .filter(|(id, _)| id == device_id)
+            .map(|(_, key)| key.clone())
+            .collect()
+    }
 }
 
 /// Test keys: a hub and a member that know each other, and a stranger.
@@ -137,3 +155,7 @@ pub fn test_keys() -> (StaticKeys, StaticKeys, StaticKeys) {
     );
     (hub, member, stranger)
 }
+
+#[cfg(test)]
+#[path = "signed_io_tests.rs"]
+mod tests;

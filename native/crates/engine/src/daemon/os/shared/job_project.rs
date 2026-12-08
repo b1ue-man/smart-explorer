@@ -16,7 +16,7 @@ use serde::Serialize;
 use super::state::{log, now_secs};
 use crate::project::{ConflictRecord, Env, ProjectLockGuard, ProjectRecord, WorkState};
 use crate::syncjobs::{
-    AttemptOutcome, BlockKind, FailureKind, JobError, RunCause, Runner, SyncJob,
+    AttemptOutcome, AttemptReport, BlockKind, FailureKind, JobError, RunCause, Runner, SyncJob,
 };
 
 /// Who renews the run mark's `alive` (B6-05 Nr. 1).
@@ -176,7 +176,7 @@ pub fn frozen_skip(job: &SyncJob) -> Option<String> {
 static QUIET: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 /// Writes the status `text` of a run that did not start once per change
-/// (no run mark, no log line per attempt, C4 B4-04).
+/// (no run mark, no log line, C4 B4-04).
 fn note_once(job: &SyncJob, started: i64, cause: RunCause, text: Option<&str>) {
     let mut guard = QUIET.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -192,7 +192,17 @@ fn note_once(job: &SyncJob, started: i64, cause: RunCause, text: Option<&str>) {
                 note: text.to_owned(),
                 ..Default::default()
             };
-            super::job::persist(job, started, cause, AttemptOutcome::Cancelled, result);
+            let report = AttemptReport {
+                runner: Runner::Daemon,
+                cause,
+                started,
+                finished: now_secs(),
+                outcome: AttemptOutcome::Cancelled,
+                result: Some(result),
+            };
+            if let Err(error) = crate::syncjobs::record_quiet_attempt(&job.id, &report) {
+                log(&format!("status of '{}' not stored: {error}", job.name));
+            }
         }
     }
 }
@@ -383,3 +393,7 @@ impl Drop for OwnHeartbeat {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "job_project_tests.rs"]
+mod tests;

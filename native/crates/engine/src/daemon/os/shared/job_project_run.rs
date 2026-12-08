@@ -10,7 +10,7 @@ use super::job_project::{
 };
 use crate::project::pair_gate::{self, Gate};
 use crate::project::{ConflictRecord, Env, ProjectRecord};
-use crate::syncjobs::{AttemptOutcome, SyncJob};
+use crate::syncjobs::{AttemptOutcome, FailureKind, JobError, JobResult, SyncJob};
 
 pub(super) fn run_locked(
     env: &Env,
@@ -111,7 +111,8 @@ pub(super) fn run_locked(
         lock_wait: Some(context.lock_wait),
     };
     let mut out = None;
-    let (outcome, result) = attempt(job, &state, cancel, context.cause, progress, with, &mut out);
+    let (outcome, result) =
+        guarded(|| attempt(job, &state, cancel, context.cause, progress, with, &mut out));
     let stored = persist_as(
         job,
         context.runner,
@@ -120,6 +121,7 @@ pub(super) fn run_locked(
         outcome.clone(),
         result.clone(),
     );
+    let outcome = recorded_outcome(outcome, stored);
     if outcome == AttemptOutcome::Success && context.runner == crate::syncjobs::Runner::Daemon {
         super::own_writes::succeeded(&job.id, context.started);
     }
@@ -174,6 +176,40 @@ pub(super) fn run_locked(
         report.run.set(out);
     }
     report
+}
+
+/// The attempt's outcome after recording it: a result that could not be
+/// stored makes the run fail like `run_for` (`job.rs`), so neither
+/// `own_writes::succeeded` nor `last_verify` follows (R2-B-04).
+fn recorded_outcome(outcome: AttemptOutcome, stored: bool) -> AttemptOutcome {
+    if stored {
+        return outcome;
+    }
+    AttemptOutcome::Failed(JobError {
+        kind: FailureKind::Internal,
+        message: "Ergebnis konnte nicht sicher gespeichert werden; erledigte Dateien bleiben in der Sync-Basis.".into(),
+    })
+}
+
+/// The attempt with a panic recorded as a failed attempt like the desktop
+/// worker's (`sync_manual_run.rs`), so the claimed run state gets a result
+/// (Tor 2 R4-N-12).
+fn guarded(run: impl FnOnce() -> (AttemptOutcome, JobResult)) -> (AttemptOutcome, JobResult) {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+        let message = "Lauf ohne verlässliches Ergebnis beendet (interner Fehler)".to_owned();
+        (
+            AttemptOutcome::Failed(JobError {
+                kind: FailureKind::Internal,
+                message: message.clone(),
+            }),
+            JobResult {
+                when: super::state::now_secs(),
+                errors: 1,
+                note: message,
+                ..Default::default()
+            },
+        )
+    })
 }
 
 fn failed(mut report: ProjectRunReport, text: String) -> ProjectRunReport {
@@ -239,3 +275,7 @@ fn conflicts_of(
     }
     records
 }
+
+#[cfg(test)]
+#[path = "job_project_run_tests.rs"]
+mod tests;

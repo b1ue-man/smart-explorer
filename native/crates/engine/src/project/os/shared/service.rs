@@ -13,6 +13,7 @@ use super::member_reply;
 use super::share_check::{self, ShareCheck};
 use super::tick::{self, SILENT_HUB_MS};
 use crate::project::core::files::{HubAnswer, RequestResult};
+use crate::project::core::policy;
 use crate::project::core::types::{ProjectRecord, Role};
 use crate::project::core::work::{ConflictRecord, MemberSeen, PairFreeze, WorkState};
 
@@ -75,6 +76,9 @@ pub struct ProjectStatus {
     /// contains one (C4 „Grenzen“).
     pub overlapping: Vec<String>,
     pub refused: Vec<String>,
+    /// Hub, [`status_view`] only: the state is `Submitting` and no process
+    /// submits; „Abgeben“ resumes it (Tor 2 R4-B-02).
+    pub submit_interrupted: bool,
     pub warnings: Vec<String>,
 }
 
@@ -129,7 +133,29 @@ pub fn wait(project: &str, question: &str) -> Result<String, String> {
     ))
 }
 
+/// The warning of [`status_view`] for a hub's submit whose process ended.
+pub const SUBMIT_INTERRUPTED: &str = "Abgabe unterbrochen – „Abgabe fortsetzen“ setzt sie fort.";
+
+/// `status` in `env`; on the hub it resumes a submit whose process ended
+/// (C4 „Arbeitszustände“; CLI and MCP).
 pub fn status_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
+    status_with(env, project, true)
+}
+
+/// `status` for the windows' polls (Tor 2 R4-B-02): a hub's interrupted
+/// submit is reported (`submit_interrupted`, [`SUBMIT_INTERRUPTED`]) and
+/// left to the user's „Abgeben“, a cancellable action, instead of running
+/// inside the poll.
+pub fn status_view(project: &str) -> Result<ProjectStatus, String> {
+    status_view_in(&Env::load()?, project)
+}
+
+/// [`status_view`] in `env`.
+pub fn status_view_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
+    status_with(env, project, false)
+}
+
+fn status_with(env: &Env, project: &str, resume: bool) -> Result<ProjectStatus, String> {
     let record = env.find(project)?;
     let mut warnings = Vec::new();
     if !crate::daemon::is_running() {
@@ -138,8 +164,14 @@ pub fn status_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
     if host_gate::stale_gate().unwrap_or(false) {
         warnings.push(super::start::STALE_GATE.to_owned());
     }
+    let mut submit_interrupted = false;
     if record.is_hub() {
-        resume_submit(env, &record, &mut warnings);
+        if resume {
+            resume_submit(env, &record, &mut warnings);
+        } else if interrupted(env, &record) {
+            submit_interrupted = true;
+            warnings.push(SUBMIT_INTERRUPTED.to_owned());
+        }
     } else {
         if let Err(error) = member_reply::poll(env, &record) {
             warnings.push(format!("Antwort des Hauptgeräts: {error}"));
@@ -187,6 +219,11 @@ pub fn status_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
         &work,
         checked.as_ref().ok(),
     );
+    warnings.extend(super::connection::duplicate_contacts(
+        &record,
+        env.own_id(),
+        &env.contacts,
+    ));
     let shares = checked.unwrap_or_else(|error| ShareCheck {
         missing: vec![format!("Freigaben nicht prüfbar: {error}")],
         ..ShareCheck::default()
@@ -228,6 +265,7 @@ pub fn status_in(env: &Env, project: &str) -> Result<ProjectStatus, String> {
         overlapping: overlapping(&record),
         refused: work.refused.clone(),
         state: work.state,
+        submit_interrupted,
         warnings,
     })
 }
@@ -240,18 +278,23 @@ fn hub_label(record: &ProjectRecord) -> String {
         .unwrap_or_else(|| record.hub_device_id.clone())
 }
 
-/// A `Submitting` whose process ended goes on (C4 „Arbeitszustände“).
-fn resume_submit(env: &Env, record: &ProjectRecord, warnings: &mut Vec<String>) {
+/// The hub is `Submitting` and no process holds the project lock: the
+/// process of that submit ended.
+fn interrupted(env: &Env, record: &ProjectRecord) -> bool {
     let Ok(work) = env.store.work_file(&record.id) else {
-        return;
+        return false;
     };
     if !matches!(work.state, WorkState::Submitting { .. }) {
-        return;
+        return false;
     }
-    match super::run_lock::try_lock(&record.id) {
-        Ok(guard) => drop(guard),
-        // Another process submits right now.
-        Err(_) => return,
+    // `Err`: another process submits right now.
+    super::run_lock::try_lock(&record.id).is_ok()
+}
+
+/// A `Submitting` whose process ended goes on (C4 „Arbeitszustände“).
+fn resume_submit(env: &Env, record: &ProjectRecord, warnings: &mut Vec<String>) {
+    if !interrupted(env, record) {
+        return;
     }
     let cancel = std::sync::atomic::AtomicBool::new(false);
     match super::submit::submit_in(env, &record.id, super::submit::MEMBER_WAIT, &cancel) {
@@ -300,15 +343,27 @@ fn overlapping(record: &ProjectRecord) -> Vec<String> {
         .filter(|job| {
             [&job.source, &job.target].iter().any(|side| {
                 let side = super::store::resolve_existing(Path::new(side.as_str()));
-                match super::store::relative_below(&root, &side) {
-                    Some(rel) => folders.iter().any(|folder| {
-                        crate::project::core::policy::within(&rel, folder, fold)
-                            || crate::project::core::policy::within(folder, &rel, fold)
-                    }),
-                    None => super::store::relative_below(&side, &root).is_some(),
-                }
+                side_touches(&root, &side, folders, fold)
             })
         })
         .map(|job| job.name.clone())
         .collect()
 }
+
+/// Whether the local side `side` of a setup lies in a work folder of the
+/// project folder `root` or contains one (both resolved). Work folders are
+/// compared in their normalized form, so `.` is the whole project folder
+/// (R1-B-02), as `policy::path_facts` compares them.
+fn side_touches(root: &Path, side: &Path, folders: &[String], fold: bool) -> bool {
+    match super::store::relative_below(root, side) {
+        Some(rel) => folders.iter().any(|folder| {
+            let folder = policy::normalize(folder).unwrap_or_default();
+            policy::within(&rel, &folder, fold) || policy::within(&folder, &rel, fold)
+        }),
+        None => super::store::relative_below(side, root).is_some(),
+    }
+}
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

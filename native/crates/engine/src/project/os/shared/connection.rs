@@ -13,7 +13,9 @@
 //!   the pair, so the device shows as „nicht verbunden: <Lücke>“.
 //!
 //! Whether this device sees the other device's export is only known by
-//! asking that device; the view and the hub's tick do that.
+//! asking that device; the view and the hub's tick do that. A device with
+//! more than one accepted direct contact is a warning that names them
+//! (`duplicate_contacts`, R1-B-08).
 use super::service::DeviceStatus;
 use super::share_check::ShareCheck;
 use super::share_keys::ContactKey;
@@ -37,19 +39,8 @@ pub fn devices(
     work: &WorkFile,
     shares: Option<&ShareCheck>,
 ) -> Vec<DeviceStatus> {
-    let Some(shared) = &record.shared else {
-        return Vec::new();
-    };
-    let mut ids: Vec<(String, String, bool)> =
-        vec![(shared.hub_device_id.clone(), shared.hub_label.clone(), true)];
-    ids.extend(
-        shared
-            .members
-            .iter()
-            .map(|member| (member.device_id.clone(), member.label.clone(), false)),
-    );
-    ids.into_iter()
-        .filter(|(id, _, _)| id != own_id)
+    others(record, own_id)
+        .into_iter()
         .map(|(device_id, label, hub)| DeviceStatus {
             connection: connection(record, &device_id, contacts, shares),
             seen: work
@@ -66,6 +57,66 @@ pub fn devices(
             hub,
         })
         .collect()
+}
+
+/// Every device of `record` except `own_id`, the hub first: ID, label and
+/// whether it is the hub.
+fn others(record: &ProjectRecord, own_id: &str) -> Vec<(String, String, bool)> {
+    let Some(shared) = &record.shared else {
+        return Vec::new();
+    };
+    let mut ids: Vec<(String, String, bool)> =
+        vec![(shared.hub_device_id.clone(), shared.hub_label.clone(), true)];
+    ids.extend(
+        shared
+            .members
+            .iter()
+            .map(|member| (member.device_id.clone(), member.label.clone(), false)),
+    );
+    ids.retain(|(id, _, _)| id != own_id);
+    ids
+}
+
+/// The warnings of `status` for every other device of `record` with more
+/// than one accepted direct contact of this device (R1-B-08), each naming
+/// the contacts: a device paired again keeps its device ID but gets a new
+/// key; the signature check of its files accepts any of these contacts
+/// (`signed_io::open` through `ShareKeys::public_keys`).
+pub fn duplicate_contacts(
+    record: &ProjectRecord,
+    own_id: &str,
+    contacts: &[ContactKey],
+) -> Vec<String> {
+    let mut warned: Vec<String> = Vec::new();
+    let mut warnings = Vec::new();
+    for (device_id, label, _) in others(record, own_id) {
+        if warned.contains(&device_id) {
+            continue;
+        }
+        let same: Vec<&ContactKey> = contacts
+            .iter()
+            .filter(|contact| contact.device_id == device_id)
+            .collect();
+        if same.len() < 2 {
+            continue;
+        }
+        let names: Vec<String> = same
+            .iter()
+            .map(|contact| format!("„{}“ ({})", contact.display_name, contact.contact_id))
+            .collect();
+        let shown = if label.trim().is_empty() {
+            device_id.clone()
+        } else {
+            format!("„{label}“ ({device_id})")
+        };
+        warnings.push(format!(
+            "Gerät {shown}: {} angenommene Direktkontakte mit derselben Geräte-ID – {}. Ein neu gekoppeltes Gerät behält seine Geräte-ID, bekommt aber einen neuen Schlüssel; den veralteten Kontakt in Share entfernen.",
+            same.len(),
+            names.join(", ")
+        ));
+        warned.push(device_id);
+    }
+    warnings
 }
 
 /// `verbunden` or „nicht verbunden: <Grund>“ for the device `device_id`

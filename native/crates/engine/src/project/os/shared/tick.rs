@@ -117,7 +117,7 @@ fn hub_tick(
     // The hub's own pending pairs: confirmed without waiting (C9).
     let work = env.store.work_file(&record.id)?;
     if let Some(seq) = work.state.order_seq().filter(|_| work.state.is_active()) {
-        if !work.all_confirmed(seq) {
+        if freeze::needs_confirm(&work, seq) {
             super::work::confirm(&env.store, &record.id)?;
         }
     }

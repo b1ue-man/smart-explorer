@@ -166,3 +166,64 @@ fn project_sync_task_hub_write_waits_for_its_pair_confirmation() {
     assert!(crate::bisync::frozen_pair(&error).is_some());
     crate::bisync::freeze_marks::clear(lock_id, super::super::jobs::HUB_REASON).unwrap();
 }
+
+#[test]
+fn project_sync_task_hub_pair_confirms_only_under_its_current_lock_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut record) = project(dir.path(), Role::Hub);
+    record.role = Role::Hub;
+    let inside = Path::new(&record.root).join("src").join("main.rs");
+    let first = crate::project::os::store::new_project_id().unwrap();
+    let second = crate::project::os::store::new_project_id().unwrap();
+    let (old_id, new_id) = (&first[..16], &second[..16]);
+    let hub = super::super::jobs::HUB_REASON;
+    let marked = |id: &str| freeze::has_mark(id, hub).unwrap();
+    // A confirmed pair under the old ID; the current ID (a joining `start`,
+    // a run) is another one now (Tor 2 R2-B-01).
+    let pair = PairFreeze {
+        job_id: "prj-test".into(),
+        lock_id: old_id.into(),
+        device_id: "dev-x".into(),
+        folder: "src".into(),
+        state: FreezeState::Confirmed,
+        seq: 30,
+        previous_lock_id: None,
+    };
+    set_state(&store, &record.id, |work| {
+        work.state = active(30);
+        work.host_quiet_seq = Some(30);
+        work.lock_ids.insert("prj-test".into(), new_id.into());
+        work.pairs = vec![pair];
+    });
+    let info = freeze::info(&record, "PC", "Parser", 30);
+    crate::bisync::freeze_marks::set(old_id, hub, &info).unwrap();
+    // A run under the new ID holds its lock from before: `write_check`
+    // alone (no tick) moves the pair and its mark, and keeps it pending.
+    let run = crate::bisync::PairLock::try_acquire_ignoring_freeze(new_id).unwrap();
+    let held = write_check_local_in(&store, &inside, Change::Entry)
+        .unwrap()
+        .unwrap();
+    assert!(!held.allowed, "{held:?}");
+    let work = store.work_file(&record.id).unwrap();
+    assert_eq!(work.pairs[0].lock_id, new_id);
+    assert_eq!(work.pairs[0].previous_lock_id.as_deref(), Some(old_id));
+    assert!(matches!(work.pairs[0].state, FreezeState::Pending { .. }));
+    assert!(marked(new_id) && marked(old_id), "both marks while pending");
+    // The run ended: confirmed under the new ID, the old mark goes.
+    drop(run);
+    assert!(
+        write_check_local_in(&store, &inside, Change::Entry)
+            .unwrap()
+            .unwrap()
+            .allowed
+    );
+    let work = store.work_file(&record.id).unwrap();
+    assert_eq!(work.pairs[0].state, FreezeState::Confirmed);
+    assert_eq!(work.pairs[0].lock_id, new_id);
+    assert!(work.pairs[0].previous_lock_id.is_none());
+    assert!(marked(new_id) && !marked(old_id));
+    // A writing taker under the new ID gets the freeze.
+    let error = crate::bisync::PairLock::acquire(new_id).unwrap_err();
+    assert!(crate::bisync::frozen_pair(&error).is_some());
+    freeze::clear_reason([old_id, new_id], hub).unwrap();
+}

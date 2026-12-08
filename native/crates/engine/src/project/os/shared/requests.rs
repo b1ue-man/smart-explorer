@@ -19,9 +19,16 @@ use crate::syncjobs::{RunCause, Runner};
 
 /// Wait for the pair lock of a request's runs (C5: 600 s).
 pub const RUN_WAIT: Duration = Duration::from_secs(600);
+/// The text of a pair a cancelled submit did not reach (Tor 2 R2-B-07).
+pub const NOT_REACHED: &str = "abgebrochen – nicht abgeglichen";
+/// The result text of a member's submit the cancel cut short: the request
+/// stays open and runs again (Tor 2 R2-B-07).
+pub const SUBMIT_CUT: &str =
+    "Abgabe abgebrochen – sie läuft erneut, sobald das Hauptgerät wieder abgleicht";
 
 /// Runs every managed setup of `device_id` (or every setup with `None`)
-/// once under `guard`.
+/// once under `guard`. Once `cancel` is set, every setup not reached yet
+/// is reported as [`NOT_REACHED`], so the runs are not `ok`.
 pub fn run_pairs(
     env: &Env,
     record: &ProjectRecord,
@@ -37,7 +44,8 @@ pub fn run_pairs(
         .filter(|setup| device_id.is_none_or(|id| setup.device_id == id))
     {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            break;
+            reports.push(not_reached(setup));
+            continue;
         }
         let started = now_ms() / 1000;
         let context = ProjectRunContext {
@@ -59,6 +67,52 @@ pub fn run_pairs(
         ));
     }
     Ok(reports)
+}
+
+/// The report of a setup a cancelled submit did not reach.
+fn not_reached(setup: &jobs::WantedSetup) -> ProjectRunReport {
+    ProjectRunReport {
+        job_id: setup.job.id.clone(),
+        device_id: setup.device_id.clone(),
+        folder: setup.folder.clone(),
+        kind: RunKind::Skipped,
+        text: NOT_REACHED.to_owned(),
+        to_member: 0,
+        to_hub: 0,
+        deleted: 0,
+        errors: 0,
+        blocked: None,
+        conflicts: Vec::new(),
+        outcome: None,
+        engine_conflicts: Vec::new(),
+        state_key: None,
+        run: Default::default(),
+    }
+}
+
+/// The result of a member's submit request from its runs (C5). A submit
+/// the cancel cut short (`cancelled` and not every pair ran cleanly) is
+/// never `ok` and not done: its result waits, so the request stays open
+/// and runs again (Tor 2 R2-B-07).
+pub fn submit_result(
+    request_id: &str,
+    reports: &[ProjectRunReport],
+    cancelled: bool,
+) -> RequestResult {
+    let (ok, text) = runs_text(reports);
+    let cut = cancelled && !ok;
+    RequestResult {
+        request_id: request_id.to_owned(),
+        kind: "submit".into(),
+        ok,
+        text: if cut {
+            format!("{SUBMIT_CUT}: {text}")
+        } else {
+            text
+        },
+        at_ms: now_ms(),
+        waiting: cut,
+    }
 }
 
 /// The text of a set of runs for a result (C5 `SubmitReport` in short).
@@ -177,15 +231,8 @@ pub fn execute(
         let result = match &request.kind {
             RequestKind::Submit => {
                 let reports = run_pairs(env, record, Some(device_id), runner, guard, cancel)?;
-                let (ok, text) = runs_text(&reports);
-                RequestResult {
-                    request_id: request.id.clone(),
-                    kind: kind.into(),
-                    ok,
-                    text,
-                    at_ms: now_ms(),
-                    waiting: false,
-                }
+                let cancelled = cancel.load(std::sync::atomic::Ordering::Acquire);
+                submit_result(&request.id, &reports, cancelled)
             }
             RequestKind::Resolve { path, keep } => resolve::member_request_result(
                 env,

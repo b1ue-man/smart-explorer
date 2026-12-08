@@ -17,11 +17,13 @@ use crate::daemon::{ProjectRunReport, RunKind};
 use crate::project::core::files::{Request, RequestKind, RequestResult};
 use crate::project::core::types::ProjectRecord;
 use crate::project::core::work::{ConflictRecord, WorkFile, WorkState};
-use crate::syncjobs::Runner;
 
 /// A member waits this long for the hub's result (C5: 10 min, every 2 s).
 pub const MEMBER_WAIT: Duration = Duration::from_secs(600);
 const MEMBER_POLL: Duration = Duration::from_secs(2);
+/// The hub's submit the cancel cut short (Tor 2 R2-B-07).
+pub const HUB_SUBMIT_CUT: &str =
+    "Abgabe abgebrochen – nicht abgeglichene Paare unter `skipped`; `project submit` erneut aufrufen";
 
 /// What `submit` returns (C5).
 #[derive(Clone, Debug, Serialize)]
@@ -43,6 +45,17 @@ pub struct SubmitReport {
 /// `submit` with the default project context.
 pub fn submit(project: &str, cancel: &AtomicBool) -> Result<SubmitReport, String> {
     let env = Env::load()?;
+    submit_in(&env, project, MEMBER_WAIT, cancel)
+}
+
+/// [`submit`] of a window: the hub's pair runs carry `runner` (Tor 2
+/// R4-N-05).
+pub fn submit_as(
+    project: &str,
+    runner: crate::syncjobs::Runner,
+    cancel: &AtomicBool,
+) -> Result<SubmitReport, String> {
+    let env = Env::load()?.with_runner(runner);
     submit_in(&env, project, MEMBER_WAIT, cancel)
 }
 
@@ -91,23 +104,26 @@ fn submit_hub(
         requests::RUN_WAIT,
         cancel,
         |guard| {
-            let runs = requests::run_pairs(env, record, None, Runner::Cli, guard, cancel)?;
+            let runs = requests::run_pairs(env, record, None, env.runner, guard, cancel)?;
             // Members whose submit waited for this order (C5).
             let mut waited = Vec::new();
             for member in &record.members {
                 let open = waiting_requests(&env.store.work_file(&record.id)?, &member.device_id);
                 if !open.is_empty() {
-                    requests::execute(
+                    let done = requests::execute(
                         env,
                         record,
                         &member.device_id,
                         &open,
                         false,
-                        Runner::Cli,
+                        env.runner,
                         guard,
                         cancel,
                     )?;
-                    waited.push(member.label.clone());
+                    // A cancelled one stays open and is not named (Tor 2 R2-B-07).
+                    if done > 0 {
+                        waited.push(member.label.clone());
+                    }
                 }
             }
             Ok::<_, String>((runs, waited))
@@ -123,6 +139,14 @@ fn submit_hub(
         }
     };
     let (ok, text) = requests::runs_text(&runs);
+    // Tor 2 R2-B-07: a submit the cancel cut short is not `ok`; the pairs it
+    // did not reach stand in the result and in `skipped`.
+    let cut = !ok && cancel.load(std::sync::atomic::Ordering::Acquire);
+    let text = if cut {
+        format!("{HUB_SUBMIT_CUT}: {text}")
+    } else {
+        text
+    };
     let work = env.store.update_work(&record.id, |work| {
         work.pairs.clear();
         work.host_quiet_seq = None;
@@ -148,6 +172,9 @@ fn submit_hub(
         Ok(work.clone())
     })?;
     let mut report = report_of(record, runs, &work, notes);
+    if cut {
+        report.notes.push(HUB_SUBMIT_CUT.to_owned());
+    }
     if !waited.is_empty() {
         report.notes.push(format!(
             "Wartende Abgaben ausgeführt: {}",

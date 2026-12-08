@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::cache::{ReadCache, ReadStream};
-use crate::project::core::locator::{is_project_locator, DEVICE_MARK, THIS_DEVICE};
+use crate::project::core::locator::{climbs, is_project_locator, DEVICE_MARK, THIS_DEVICE};
 use crate::project::core::merge::THIS;
 use crate::project::core::policy::{Change, WriteDecision};
 use crate::project::core::types::{ProjectRecord, PROJECT_DIR};
@@ -301,21 +301,20 @@ fn device_names(sources: &[DeviceSource]) -> Vec<String> {
         .collect()
 }
 
-/// A project path without empty and `.` parts; `..` is refused.
+/// A project path without empty and `.` parts; `..` is refused, also
+/// between `\` (`locator::climbs`, R1-B-05). The parts stay split at `/`
+/// only, so a `\` in a Linux file name stays literal.
 fn clean(rel: &str) -> io::Result<String> {
-    let mut parts = Vec::new();
-    for part in rel.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "a project:// path never climbs above the project folder (`..`)",
-                ))
-            }
-            part => parts.push(part),
-        }
+    if climbs(rel) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a project:// path never climbs above the project folder (`..`)",
+        ));
     }
+    let parts: Vec<&str> = rel
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect();
     Ok(parts.join("/"))
 }
 

@@ -5,8 +5,13 @@
 //! folder, both directions, file-level conflicts, versions 30 days, trigger
 //! real time with a poll every 60 s. The project rewrites them on every
 //! change through `syncjobs::save_managed`/`remove_managed`.
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 use sha2::{Digest, Sha256};
 
+use super::env::Env;
+use crate::daemon::StorageRunGuard;
 use crate::project::core::rules::ProjectRules;
 use crate::project::core::types::{ProjectRecord, Role};
 use crate::syncjobs::{SyncJob, Trigger};
@@ -171,10 +176,77 @@ pub fn pair_of<'a>(setups: &'a [WantedSetup], job_id: &str) -> Option<&'a Wanted
     setups.iter().find(|setup| setup.job.id == job_id)
 }
 
+/// The refusal of [`hold_storage`] without shared-storage access.
+pub const STORAGE_MISSING: &str = "Dateizugriff fehlt: Zugriff auf alle Dateien erlauben.";
+
+/// Registers every managed setup of `project` as a shared-storage run with
+/// `cancel` (Android: revoking „Zugriff auf alle Dateien“ cancels the
+/// action), for a submit or resolve that runs pairs outside the service's
+/// supervisor (Tor 2 R4-B-03); a member has none. Keep the guards for the
+/// whole action. [`STORAGE_MISSING`] when the access is missing.
+pub fn hold_storage(
+    env: &Env,
+    project: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<StorageRunGuard>, String> {
+    let guards = storage_guards(&env.find(project)?, cancel)?;
+    if guards.iter().any(StorageRunGuard::access_missing) {
+        return Err(STORAGE_MISSING.into());
+    }
+    Ok(guards)
+}
+
+/// [`hold_storage`] of `record` without the refusal: a registration
+/// without access sets `cancel` itself (the service's request runs wait
+/// until the access is back).
+pub fn storage_guards(
+    record: &ProjectRecord,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<StorageRunGuard>, String> {
+    Ok(wanted(record, crate::masks::host_setting_tails())?
+        .iter()
+        .map(|setup| {
+            crate::daemon::register_storage_run(&setup.job.source, &setup.job.target, cancel)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::core::types::{Member, ProjectShared};
+
+    #[test]
+    fn project_sync_task_storage_guards_cover_every_managed_setup() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut shared =
+            ProjectShared::new(id.into(), "Demo".into(), "dev-hub".into(), "PC".into());
+        shared.work_folders = vec!["src".into(), "docs".into()];
+        let record = ProjectRecord {
+            id: id.into(),
+            name: "Demo".into(),
+            root: "/home/a/demo".into(),
+            role: Role::Hub,
+            hub_device_id: "dev-hub".into(),
+            members: vec![Member {
+                device_id: "dev-x".into(),
+                label: "Laptop".into(),
+                location: "share://direct/c1/proj".into(),
+            }],
+            shared: Some(shared),
+        };
+        // R4-B-03: one registration per managed setup; desktop paths need
+        // no shared-storage access, so none is missing and nothing cancels.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let guards = storage_guards(&record, &cancel).unwrap();
+        assert_eq!(guards.len(), 2);
+        assert!(!guards.iter().any(StorageRunGuard::access_missing));
+        assert!(!cancel.load(std::sync::atomic::Ordering::Acquire));
+        // A member runs no pairs and registers nothing.
+        let mut member = record.clone();
+        member.role = Role::Member;
+        assert!(storage_guards(&member, &cancel).unwrap().is_empty());
+    }
 
     #[test]
     fn project_managed_setups_follow_work_folders_members_and_rules() {

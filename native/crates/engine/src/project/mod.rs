@@ -23,19 +23,22 @@ pub use self::os::backend_read::{DeviceIssue, ViewEntry, ViewListing, QUERY_LIMI
 pub use self::os::env::{now_ms, open_location, own_backend, Env};
 /// The share host gate (plan C4 „Schutz im Share-Host“).
 pub use self::os::host_gate;
-pub use self::os::resolve::{resolve, resolve_in, resolve_on_hub, Requester, ResolveReport};
+pub use self::os::resolve::{
+    resolve, resolve_as, resolve_in, resolve_on_hub, Requester, ResolveReport,
+};
 pub use self::os::resolve_both::BOTH_LIMIT;
 pub use self::os::run_lock::ProjectLockGuard;
 pub use self::os::service::{
-    list, list_in, status, status_in, wait, DeviceStatus, ProjectStatus, ProjectSummary,
+    list, list_in, status, status_in, status_view, status_view_in, wait, DeviceStatus,
+    ProjectStatus, ProjectSummary, SUBMIT_INTERRUPTED,
 };
 pub use self::os::share_check::{check_hub, check_member, export_of, ShareCheck};
 pub use self::os::start::{start, start_in, StartReport, StartWaits};
-pub use self::os::submit::{submit, submit_in, SubmitReport};
+pub use self::os::submit::{submit, submit_as, submit_in, SubmitReport};
 #[cfg(any(test, feature = "test-support"))]
 pub use self::os::view::test_views;
 pub use self::os::view::{
-    device_sources, member_location, merged_listing, open_view, view_at, view_for_local, view_path,
+    device_sources, member_location, merged_listing, open_view, view_at, view_for_local,
     ProjectView, NO_CONTACT,
 };
 pub use self::os::{calls, cleanup, freeze, jobs, members, pair_gate, requests, run_lock, tick};
@@ -45,7 +48,8 @@ pub use self::core::files::{
     RequestKind, RequestResult, EVERYONE,
 };
 pub use self::core::locator::{
-    is_project_locator, parse as parse_locator, ProjectLocator, PROJECT_SCHEME, THIS_DEVICE,
+    is_project_locator, parse as parse_locator, view_path, ProjectLocator, PROJECT_SCHEME,
+    THIS_DEVICE,
 };
 pub use self::core::merge::{merge, same, MergedEntry, THIS};
 pub use self::core::policy::{
@@ -67,6 +71,7 @@ pub use self::os::answers::{
     apply_reply, read_reply, update_reply, update_reply_locked, Applied, HubPlace,
 };
 pub use self::os::cache::{cache_root, sweep_all, ReadCache};
+pub use self::os::jobs::{hold_storage, STORAGE_MISSING};
 pub use self::os::member_state::{
     add_request, adopt_member, own_state, publish_own, publish_own_locked, read_fresh, record_seen,
     write_join_files, Fresh, OwnPlace, READ_LIMIT,
@@ -76,6 +81,8 @@ pub use self::os::shared_files::{
     check, device_file_name, heartbeat_path, join, member_path, publish, read_checked, read_signed,
     read_signed_within, reply_path, shared_path, state_path, write_signed, Checked,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use self::os::signed_io::test_keys;
 pub use self::os::signed_io::{open as open_signed, seal, ProjectKeys, StaticKeys};
 pub use self::os::store::{
     relative_below, resolve_existing, ProjectLoad, ProjectStore, StoreGuard, PROJECTS_DIR,

@@ -85,7 +85,7 @@ impl Course<'_> {
             return Ok(());
         }
         Err(format!(
-            "{}: die Fassung von {} wurde seit der Abgabe geändert – erneut abgeben",
+            "{}: die Fassung von {} wurde seit der Abgabe geändert – der Konflikt ist aufgefrischt: Datei neu lesen, dann erneut `project resolve`",
             self.shown,
             self.side_label(!self.keep_a)
         ))

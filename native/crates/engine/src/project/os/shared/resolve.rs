@@ -80,6 +80,20 @@ pub fn resolve(
     resolve_in(&env, project, path, keep, device, LONG_WAIT, cancel)
 }
 
+/// [`resolve`] of a window: the hub's fresh run carries `runner` (Tor 2
+/// R4-N-05).
+pub fn resolve_as(
+    project: &str,
+    path: &str,
+    keep: Keep,
+    device: Option<&str>,
+    runner: Runner,
+    cancel: &AtomicBool,
+) -> Result<ResolveReport, String> {
+    let env = Env::load()?.with_runner(runner);
+    resolve_in(&env, project, path, keep, device, LONG_WAIT, cancel)
+}
+
 /// [`resolve`] with an explicit project context. `wait` bounds the wait for
 /// the project lock (hub) or for the hub's result (member, asked every 2 s).
 /// A refusal is `Ok` with `ok: false`; `Err` is a failure to read or write
@@ -206,8 +220,8 @@ pub fn member_request_result(
 
 /// Hub, under the held project lock `guard`: one resolution (C5 „Lösen“).
 /// `Ok(text)` = resolved (or no conflict any more); `Err(text)` = refused
-/// or failed. The fresh run takes the requester's runner: `Runner::Cli` for
-/// the hub (MCP or CLI process), `Runner::Daemon` for a member (run thread).
+/// or failed. The fresh run takes the requester's runner: `env.runner` for
+/// the hub (CLI, MCP or a window), `Runner::Daemon` for a member (run thread).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_on_hub(
     env: &Env,
@@ -231,7 +245,7 @@ pub fn resolve_on_hub(
     let stored = find_conflict(&work.conflicts, &path, device, requester)?;
     let job = managed_job(record, &stored)?;
     let runner = match requester {
-        Requester::Hub => Runner::Cli,
+        Requester::Hub => env.runner,
         Requester::Member(_) => Runner::Daemon,
     };
     let context = ProjectRunContext {

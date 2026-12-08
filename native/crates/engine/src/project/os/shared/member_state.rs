@@ -214,13 +214,17 @@ pub fn read_fresh(
 /// Hub, under the store lock: records a valid read of `member_id` when its
 /// sequence number is still greater than the stored one (C4 „Reihenfolge“:
 /// compared again under the lock) and returns the member's last valid
-/// state. A smaller sequence number changes nothing and is noted as
-/// refused; a missing or unreadable file leaves the last valid state.
+/// state. A number not greater changes nothing and is no refusal: the file
+/// was valid when read ([`read_fresh`] refuses one smaller than what was
+/// processed then), so the same or a smaller number under the lock means
+/// another reader (tick or run thread) processed it or a newer one
+/// meanwhile (Tor 2 R2-N-04). A missing or unreadable file leaves the
+/// last valid state.
 pub fn record_seen(work: &mut WorkFile, member_id: &str, fresh: &Fresh, place: &str) -> MemberSeen {
     let kind = FileKind::MemberState.name();
     match fresh {
-        Fresh::Valid { seq, state, .. } => match work.seq_order(member_id, kind, *seq) {
-            Ordering::Greater => {
+        Fresh::Valid { seq, state, .. } => {
+            if work.seq_order(member_id, kind, *seq) == Ordering::Greater {
                 work.mark_processed(member_id, kind, *seq);
                 let seen = work.member_seen_mut(member_id);
                 seen.seq = *seq;
@@ -230,11 +234,7 @@ pub fn record_seen(work: &mut WorkFile, member_id: &str, fresh: &Fresh, place: &
                 seen.left = state.left;
                 seen.ever_valid = true;
             }
-            Ordering::Equal => {}
-            Ordering::Less => work.push_refused(format!(
-                "ungültige Projektdatei {place}: Folgenummer {seq} kleiner als die zuletzt verarbeitete"
-            )),
-        },
+        }
         Fresh::Unreadable(reason) => {
             work.push_refused(format!("ungültige Projektdatei {place}: {reason}"));
         }
