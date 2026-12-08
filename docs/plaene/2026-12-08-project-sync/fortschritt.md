@@ -101,7 +101,10 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   unlesbarem Zustand, verwaistem oder übersprungenem Setup „Sync nicht gestartet: <Text>“ als Fehlermeldung, beim
   Sperrfehler mit dem Text „Projektsperre: <Fehler>“ (Tor 2 R42-B-03; die Engine meldet nur `WouldBlock` als `Busy`,
   Android zeigt denselben Text mit der Fehlerart `sync_failed`), ein eingefrorenes Paar als Hinweis mit dem
-  Text der Marke. Die Paarumgebung für Konfliktlösung und Zusammenführung wird nach dem Lauf neu geöffnet.
+  Text der Marke. Die Paarumgebung für Konfliktlösung und Zusammenführung wird nach dem Lauf neu geöffnet. Im
+  Hintergrunddienst endet derselbe Sperrfehler (nicht `WouldBlock`) als Fehlschlag: der Dienst lässt das Setup danach
+  300 s lang nicht erneut laufen (`job_supervisor.rs` `finish`), ein Nachhollauf meldet den Fehlschlag, der
+  Job-Zustand des Setups trägt keinen Eintrag; die Ursache steht im Protokoll des Dienstes (Tor 2 R43-N-01).
 - **A-21 (M3, Sicht nur zum Lesen):** Nur `se ls`/`stat`/`cat` und MCP `list`/`stat`/`read` öffnen in einem
   Projektordner die Projektsicht (`Access::View`); `grep`, `search`, Kopieren und Schreiben bleiben lokal
   (`Access::Plain`). `storage/src/vfs/core/dispatch.rs` (`VAULT_PREFIXES`) bleibt unverändert.
@@ -134,7 +137,10 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   (`ProjectsUi::open_runs`): „Abbrechen und schließen“ bricht „Auftrag starten“, „Abgeben“ und „Konflikt lösen“ ab;
   die acht übrigen (Arbeitsordner, Regeln und Lesecache speichern, Mitglied hinzufügen und entfernen, Verlassen,
   Anlegen, Beitreten) haben kein Abbruchsignal und werden abgewartet, damit ein Prozessende sie nicht zwischen zwei
-  Schritten beendet (ein gespeichertes Projekt ohne seine Sync-Setups).
+  Schritten beendet (ein gespeichertes Projekt ohne seine Sync-Setups). „Beitreten“ und „Mitglied hinzufügen“ an
+  einem nicht erreichbaren Gerät halten das Schließen, bis der Hintergrund-Worker aufgibt (Versuche bis 45 s, der
+  Aufruf wartet höchstens 75 s); nach 10 s bietet das Tor „Weiter warten“ und „Fenster offen lassen“ (Tor 2
+  R43-N-02). „Abgeben“ ist in `Submitting` nur auf dem Hauptgerät und nur bei `submit_interrupted` freigegeben (A-49).
 - **A-30 (M10, Android):** Ordnerangaben als Textfeld (kein Ordnerwähler); der Status eines Mitglieds wird nur auf
   Abruf gelesen (jede Abfrage ist eine Aufgabe).
 - **A-31 (C2, „Projekt öffnen“, nach M10):** Desktop öffnet die zusammengeführte Sicht in einem neuen Tab
@@ -188,8 +194,11 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   (letztes Ergebnis, Fehlerserie, Wiederholungszeit, gespeicherter Sicherheitsstopp). Ein Zustand ohne gespeichertes
   Ergebnis wird nicht gefunden.
 - **A-44 (Tor 2 R1-N-02 Nr. 2):** Ein unlesbarer Projekteintrag ist für das Host-Tor unbekannt; sein Ordner lässt sich
-  aus der kaputten Datei nicht bestimmen. `status` jedes Projekts und `project cleanup` nennen den Eintrag zuerst, mit
-  ungeschützten Arbeitsordnern und dem Rat, ihn vor `project cleanup` zu reparieren (Tor 2 R12-N-03).
+  aus der kaputten Datei nicht bestimmen. `status` jedes Projekts und `project cleanup` nennen den Eintrag zuerst
+  unter ihren Aufräum-Funden, mit ungeschützten Arbeitsordnern und dem Rat, ihn vor `project cleanup` zu reparieren
+  (Tor 2 R12-N-03); ein Lauf eines seiner Setups endet `Skipped` mit demselben Text statt mit „Setup verwaist
+  (`project cleanup`)“, die Meldung zu einem nicht gefundenen Projektnamen nennt ihn (Tor 2 R13-N-03). `project
+  list` zeigt unlesbare Einträge nicht.
 - **A-45 (Tor 2 R1-N-05):** Ein abschließender `/` einer Projektregel heißt nicht „nur Ordner“; ebenso trifft jeder
   eingebaute Ausschluss eines Ordnernamens auch eine Datei dieses Namens. Begründung: Die Folge ist nur ein
   zusätzlicher Ausschluss – die Datei bleibt auf ihrem Gerät unverändert, nichts wird gelöscht oder überschrieben –,
@@ -204,15 +213,19 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   `project_sync_task_hub_warns_about_members_without_access`).
 - **A-48 (Tor-1-Auflage N7-03 Nr. 8, Tor 2 R2-B-01, R22-B-01):** `status` und die Schreibprüfung bilden die
   Paarkennung nicht selbst aus den Endpunkten neu (jede Schreibprüfung müsste dafür beide Endpunkte jedes Paars
-  auflösen). Neu gebildet wird sie im Takt des Hintergrunddienstes in jedem Durchgang (alle 5 s; die Arbeitsdatei
-  wird nur bei geänderter Kennung geschrieben), in einem beitretenden `start` (`follow_lock_ids`) und außerhalb eines
+  auflösen). Neu gebildet wird sie im Takt des Hintergrunddienstes für jedes Mitglied, dessen Zustand der Durchgang
+  gültig gelesen hat, in jedem Durchgang (alle 5 s), während der eigene Auftrag läuft oder das Mitglied arbeitet,
+  sonst im 60-s-Schritt (Tor 2 R23-B-01: das Auflösen öffnet den Ort des Mitglieds, bei einem nicht erreichbaren
+  Gerät bis 45 s, deshalb nur nach gültigem Lesen; die Arbeitsdatei wird nur bei geänderter Kennung geschrieben),
+  in einem beitretenden `start` (`follow_lock_ids`) und außerhalb eines
   Auftrags in jedem Lauf eines verwalteten Setups (`job_project_run.rs` schreibt `lock_ids` vor dem Mitgliedstor);
   während des eigenen Auftrags endet jeder Lauf vorher (`own_order_text`). `status`, Schreibprüfung und Takt folgen
   einer geänderten Kennung in `lock_ids`: das Paar fällt auf `pending` und wird unter der neuen Kennung bestätigt
   (`freeze::needs_confirm`, `confirm_locked`); die Marke unter der alten Kennung geht danach (`finish_move`), die
   Marke unter einer Zwischenkennung, unter der das Paar nie bestätigt war, sofort (`move_pair`, R22-N-01). Folge:
-  Bis die neue Kennung gebildet ist – mit laufendem Dienst höchstens ein Takt-Durchgang (5 s), ohne laufenden Dienst
-  bis zum nächsten beitretenden `project start` –, hält die Marke unter der alten Kennung Schreiber unter der neuen
+  Bis die neue Kennung gebildet ist – mit laufendem Dienst bis zum nächsten Durchgang, der das Mitglied gültig liest
+  (alle 5 s; ein nicht lesbares Mitglied überspringt der Takt 30 s), ohne laufenden Dienst bis zum nächsten
+  beitretenden `project start` –, hält die Marke unter der alten Kennung Schreiber unter der neuen
   Kennung nicht auf: Konfliktfenster, Versionswiederherstellung, „Datei synchronisieren“ und ein Nutzer-Setup mit
   denselben beiden Wurzeln. Abhilfe für Agenten: nach einem Wechsel des Kontaktwegs eines Mitglieds `project start`
   erneut aufrufen.
@@ -253,6 +266,16 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   (`submit::waiting_requests`); Pfad und Wahl einer Lösungsanfrage stehen nur in der Zustandsdatei des Mitglieds, die
   der Takt über Share liest. Plan C5 „die Lösung läuft, sobald es abgibt“ gilt damit erst, wenn diese Bedingungen
   erfüllt sind.
+- **A-53 (Tor 2 R13-B-01, Folge von R12-N-01):** `submit` des Hauptgeräts speichert `Submitting` erst unter der
+  Projektsperre, auf die es bis 600 s wartet. Hält ein anderer Lauf die Sperre, bleibt der Zustand so lange
+  `Active`, und ein `project start` in dieser Zeit tritt dem Auftrag bei, den die Abgabe danach beendet. Begründung:
+  `Submitting` vor dem Warten zu speichern ließe eine noch laufende Abgabe für jede Statusabfrage wie eine
+  unterbrochene aussehen (R12-N-01); ein eigener Vermerk „Abgabe angefordert“ in der Arbeitsdatei bräuchte einen
+  eigenen Aufräumweg für jedes Prozessende. Wirkung: Die beigetretene Sitzung arbeitet nach dem Ende der Abgabe ohne
+  Auftrag weiter; ihr nächstes Schreiben in einem Arbeitsordner bringt den Hinweis „Kein Arbeitsauftrag aktiv …“
+  (`policy.rs`); bleiben Konflikte, hält der Stop-Hook sie bis `project resolve`. Datenverlust ist nicht zu erwarten
+  (Annahme, nicht durch einen Test belegt: Änderungen auf beiden Seiten enden über den Konfliktmodus `FileLevel` als
+  Konflikt). Die Sitzung der wartenden Abgabe bindet ein solcher Start nicht (R33-N-01, Vermerk −2).
 
 ## Tor-2-Nacharbeit
 
@@ -348,6 +371,32 @@ diese Tabelle einführt.
 | R42-N-02 | behoben: Nr. 2 (Zugriff über `Lease::admit`) und Nr. 3 (Panik über `record_attempt`) mit Tests; Nr. 1 und Nr. 4 Registerzeilen auf das Geprüfte gekürzt (der Zweig in `sync_manual_run.rs` `execute` vor dem Laufkennzeichen bleibt ohne eigenen Test) | `0c6cf452` |
 | R42-N-03 | behoben: `project-sync.md` (A-29-Beleg, Zeilenangaben), `suite-zuordnung.md` (fünf Aussagen), `TODO.md` (A-52) | Doku-Commit Runde 2 |
 | R42-N-04 | behoben: das Ausgangstor wartet jede laufende Projektaktion ab, nur Start, Abgabe und Lösen werden abgebrochen; A-29 ergänzt | `0c6cf452`, Doku-Commit Runde 2 |
+| R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert | – |
+
+## Tor-2-Nacharbeit Runde 3
+
+Protokolle `vier-augen-umsetzung-review-r1-runde3.md` bis `-r4-runde3.md` (Urteile: R1 approved, R2 revisions mit
+R23-B-01 und R23-B-02, R3 approved, R4 revisions mit R43-B-01). „Doku-Commit Runde 3“ ist der Commit, der diese
+Tabelle einführt.
+
+| Befund | Ergebnis | Commit |
+|---|---|---|
+| R23-B-01 (P1) | behoben: der Takt bildet Paarkennungen nur für Mitglieder, die er im selben Durchgang gültig gelesen hat (während des eigenen Auftrags, während das Mitglied arbeitet, im 60-s-Schritt); das Öffnen des Mitgliedsorts wartet höchstens 3 s (`member_open.rs`); A-39, A-48, C9-7, Takt-Zeile berichtigt | `54ba88dc`, Doku-Commit Runde 3 |
+| R23-B-02 (P1) | behoben: der Brückentest stellt die unterbrochene Abgabe ohne Sperrhalter her und prüft getrennt, dass eine wartend abgebrochene Abgabe `Active` lässt | `54ba88dc` |
+| R23-N-01 | behoben: `answer_waiting` beantwortet unter der Store-Sperre nur eine noch offene Anfrage und schreibt nichts bei gleicher Antwort; der Test prüft die unveränderte Arbeitsdatei | `0f5d7e21` |
+| R23-N-02 | behoben: Fehler beim Umzug der Kennungen und beim Entfernen grundloser Marken werden ins Protokoll geschrieben, der Durchgang geht weiter | `54ba88dc` |
+| R43-B-01 (P1) | behoben: der Test des Ausgangstors hält das Fenster nach der abgebrochenen Abgabe offen, bis das Speichern der Einstellung endet | `05cdf149` |
+| R43-N-01 | dokumentiert: A-20 nennt die Wirkung im Hintergrunddienst (Fehlschlag, 300 s, Nachholbericht, kein Job-Zustand) | Doku-Commit Runde 3 |
+| R43-N-02 | dokumentiert: A-29 nennt die Wartezeit von „Beitreten“ und „Mitglied hinzufügen“ und die Bedingung `submit_interrupted` | Doku-Commit Runde 3 |
+| R12-N-07 | behoben: der Link-Test des Vorfilters ist `#[ignore]` für die Suite `project-sync-task` und scheitert ohne Link-Recht | `0f5d7e21` |
+| R13-B-01 (P2) | als A-53 dokumentiert | Doku-Commit Runde 3 |
+| R13-N-01 | behoben: `begin_hub` liefert `Stop`; Fehler beim Lesen, Speichern und Entfernen der Marken enden mit „– Abgabe erneut aufrufen“; ein unter der Sperre gefundenes `Submitting` heißt „unterbrochene Abgabe“ | `54ba88dc` |
+| R13-N-02 | behoben: `src` und die Regellisten der Projekt-Setups vergleichen auf jeder Plattform ohne Groß/Klein wie die Paare; C3-6 ergänzt | `0f5d7e21`, Doku-Commit Runde 3 |
+| R13-N-03 | behoben: ein Lauf eines Setups eines unlesbaren Eintrags und die Meldung zu einem nicht gefundenen Projektnamen nennen den Eintrag (A-44) | `0f5d7e21`, Doku-Commit Runde 3 |
+| R13-N-04 | behoben: (a) „`join`“ in A-22/A-47 gestrichen, (b) „zuerst unter den Aufräum-Funden“, (c) Zeile `cleanup` nennt Job-Zustände, (d) Test prüft den Rat | `0f5d7e21`, Doku-Commit Runde 3 |
+| R33-N-01 | behoben: `submit` in `Idle` vermerkt `SUBMITTING_ORDER` (−2), den nur eine Abgabe bindet; C6-10 und 4.5 Nr. 7 ergänzt | `54ba88dc`, Doku-Commit Runde 3 |
+| R33-N-02 | behoben: eigener Hook-Test unterscheidet Konfliktnummer und offenen Vermerk (`hook_project_marks_tests.rs`) | `54ba88dc` |
+| R33-N-03 | behoben: 4.5 Nr. 7 nennt den Vermerk von `start` mit laufendem Auftrag | Doku-Commit Runde 3 |
 | R4-N-08 | offen: Graph-Auffrischung braucht `graphify`, für diesen Nutzer nicht installiert | – |
 
 ## Offene Punkte aus der Integration

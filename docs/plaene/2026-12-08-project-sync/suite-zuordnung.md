@@ -450,3 +450,24 @@ Arbeitszustand) und `root_path_tests.rs::mcp_root_task_share_mounts_and_namespac
   `sync_exit_gate_task_tests.rs::project_sync_task_close_waits_for_cancelled_project_action`.
 - Keiner dieser Tests ist gelaufen (kein Push möglich, keine Remote-Suite).
 
+## Nachtrag: Tor 2 Runde 3 (2026-12-08)
+
+- Neue Tests der Nacharbeit (Commits `54ba88dc`, `0f5d7e21`):
+  `hook_project_marks_tests.rs::project_sync_task_hook_submit_marks_wait_for_their_submit` (M7, C6: Vermerk von
+  `submit` in `Conflicts` mit Konfliktnummer, in `Idle` −2, kein Binden durch einen Start; R33-N-01, R33-N-02) und
+  `member_open_tests.rs::project_sync_task_member_open_waits_at_most_its_limit_and_once_per_device` (M4, C9:
+  Zeitgrenze des Öffnens eines Mitgliedsorts; R23-B-01).
+- Geänderte Tests: `project_sync_task_bridge_status_reports_an_interrupted_submit` (R23-B-02),
+  `project_sync_task_tick_takes_a_changed_lock_id_in_every_pass` (Kennung nach gültigem Lesen, R23-B-01),
+  `project_sync_task_hub_submit_checks_its_order_under_the_project_lock` (`Stop::Refused`, R13-N-01),
+  `project_sync_task_close_waits_for_cancelled_project_action` (R43-B-01),
+  `project_sync_task_status_names_an_unreadable_project_entry_unprotected` (Lauf und `find`, R13-N-03, R13-N-04),
+  `project_rules_keep_sources_named_like_build_output_inside_src` (Groß/Klein, R13-N-02),
+  `project_sync_task_start_binds_only_open_session_marks` und
+  `project_sync_task_submit_keys_its_conflicts_and_binds_its_sessions` (−2, R33-N-01),
+  `project_sync_task_hub_without_file_access_answers_the_request_waiting` (Arbeitsdatei unverändert, R23-N-01);
+  `project_sync_task_hook_stop_holds_only_taking_part_sessions` gab seinen `submit`-Teil an den neuen Test ab.
+- Ignoriert für die Suite (Schritt `ignored`) sind jetzt 9 Tests: die 8 aus Runde 2 und
+  `fs_guard_gate_task_tests.rs::project_sync_task_host_prefilter_keeps_a_linked_work_folder` (braucht unter Windows
+  das Recht, Links anzulegen; R12-N-07).
+- Keiner dieser Tests ist gelaufen (kein Push möglich, keine Remote-Suite).
