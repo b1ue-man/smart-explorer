@@ -141,8 +141,12 @@ impl ProjectStore {
             .collect();
         match by_prefix.as_slice() {
             [record] => Ok((*record).clone()),
-            [] => Err(format!(
-                "Kein Projekt `{name}` auf diesem Gerät – `project list` zeigt die Projekte."
+            // An unreadable entry may be the project asked for (R13-N-03).
+            [] => Err(load.broken.iter().fold(
+                format!(
+                    "Kein Projekt `{name}` auf diesem Gerät – `project list` zeigt die Projekte."
+                ),
+                |text, (file, reason)| format!("{text} {}", unreadable_entry(file, reason)),
             )),
             _ => Err(format!(
                 "Der ID-Anfang `{name}` passt zu mehr als einem Projekt."
@@ -326,6 +330,11 @@ impl ProjectStore {
         })
     }
 
+    /// Whether the entry file of project `id` is there, readable or not.
+    pub fn has_record_file(&self, id: &str) -> bool {
+        self.record_path(id).exists()
+    }
+
     fn record_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}{RECORD_SUFFIX}"))
     }
@@ -346,6 +355,16 @@ pub fn new_project_id() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(|error| format!("Zufallszahl: {error}"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The note on an unreadable project entry `file` (A-44, Tor 2 R12-N-03,
+/// R13-N-03): its project folder is unknown, so no work folder of it is
+/// guarded; `status`, `project cleanup`, a run of one of its setups and a
+/// project name not found name it.
+pub fn unreadable_entry(file: &str, reason: &str) -> String {
+    format!(
+        "Projekteintrag {file} unlesbar: {reason} – seine Arbeitsordner sind ungeschützt (Schreibanfragen anderer Geräte werden dort nicht geprüft), seine Setups gelten als verwaist, seine Marken bleiben. Soll das Projekt bleiben, den Eintrag vor `project cleanup` reparieren, sonst entfernen."
+    )
 }
 
 fn busy() -> String {

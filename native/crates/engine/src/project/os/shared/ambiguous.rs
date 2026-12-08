@@ -54,10 +54,9 @@ pub fn search(
 ) -> Found {
     let mut found = Found::default();
     let mut read = 0usize;
-    let fold = super::platform::fold_case();
     'folders: for folder in folders {
         // The rules of this work folder's setup (`jobs::wanted`).
-        let Ok(rules) = ProjectRules::compile_in(rule_lines, host_settings, folder, fold) else {
+        let Ok(rules) = ProjectRules::compile_in(rule_lines, host_settings, folder) else {
             continue;
         };
         let base = PathBuf::from(jobs::folder_location(root, folder));
@@ -86,7 +85,9 @@ pub fn search(
                     format!("{relative}/{name}")
                 };
                 let excluded = rules.excludes(&rel, true);
-                if excluded && AMBIGUOUS_BUILD_NAMES.contains(&name.as_str()) {
+                // Without letter case, as the pair excludes them (R13-N-02).
+                let built = AMBIGUOUS_BUILD_NAMES.contains(&name.to_lowercase().as_str());
+                if excluded && built {
                     found.folders.push(format!(
                         "{} – mit `{}` einschließen",
                         in_project(folder, &rel),

@@ -32,7 +32,7 @@ fn project_rules_keep_sources_named_like_build_output_inside_src() {
     // in a work folder inside a folder named `src` nothing is outside `src`.
     let within = |folder: &str, lines: &[&str]| {
         let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
-        ProjectRules::compile_in(&lines, HOST, folder, false).unwrap()
+        ProjectRules::compile_in(&lines, HOST, folder).unwrap()
     };
     let src = within("src", &[]);
     assert!(!src.excludes("bin/tool.rs", false));
@@ -46,14 +46,17 @@ fn project_rules_keep_sources_named_like_build_output_inside_src() {
     // A project rule still beats the built-in re-include.
     assert!(within("src", &["/bin"]).excludes("bin", true));
 
-    // Tor 2 R12-N-02: where the platform compares names without letter
-    // case, a work folder `Src` is that `src`; where it compares them
-    // exactly, it is another folder.
-    let folded = |folder: &str, fold: bool| ProjectRules::compile_in(&[], HOST, folder, fold);
-    assert!(!folded("Src", true).unwrap().excludes("tools/bin", true));
-    assert!(!folded("native/SRC", true).unwrap().excludes("obj", true));
-    assert!(folded("Src", false).unwrap().excludes("tools/bin", true));
-    assert!(folded("src", false).unwrap().excludes("node_modules", true));
+    // Tor 2 R12-N-02, R13-N-02: the pairs compare paths without letter case
+    // on every platform, so a work folder `Src` is that `src`, and the lists
+    // decide `Bin` as `bin` and `SRC/tools/Bin` as `src/tools/bin`.
+    let folded = |folder: &str| ProjectRules::compile_in(&[], HOST, folder).unwrap();
+    assert!(!folded("Src").excludes("tools/bin", true));
+    assert!(!folded("native/SRC").excludes("obj", true));
+    assert!(folded("src").excludes("node_modules", true));
+    let root = folded(".");
+    assert!(root.excludes("Bin", true));
+    assert!(!root.excludes("SRC/tools/Bin", true));
+    assert!(root.excludes("Web/Node_Modules", true));
 }
 
 #[test]

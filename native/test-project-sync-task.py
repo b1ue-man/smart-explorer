@@ -265,10 +265,10 @@ def stage_baseline(results, log_root, env, failed, selection):
 
 def stage_ignored(results, log_root, command, env):
     """The `project_sync_task_` tests ignored in ordinary runs because they need this job's
-    environment (isolated app data, SMART_EXPLORER_COPY_PASTE_TASK=1; their `#[ignore]` names Suite
-    project-sync-task) or set process-wide state (statics, the per-process memory of unreadable
-    members): each runs alone in its own `cargo test` invocation (`--exact` full name, so its own test
-    processes) and must pass."""
+    environment (isolated app data, SMART_EXPLORER_COPY_PASTE_TASK=1, the runner's right to create
+    directory links on Windows; their `#[ignore]` names Suite project-sync-task) or set process-wide
+    state (statics, the per-process memory of unreadable members): each runs alone in its own
+    `cargo test` invocation (`--exact` full name, so its own test processes) and must pass."""
     names = sorted({name for name in speed.list_tests(command, ignored=True, env=env)
                     if TEST_PREFIX in leaf(name)})
     if not names:

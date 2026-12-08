@@ -194,7 +194,9 @@ fn project_sync_task_status_names_an_unreadable_project_entry_unprotected() {
 
     let named = orphans_in(&pair.hub, &scope).unwrap();
     assert!(
-        named[0].starts_with(&entry) && named[0].contains("Arbeitsordner sind ungeschützt"),
+        named[0].starts_with(&entry)
+            && named[0].contains("Arbeitsordner sind ungeschützt")
+            && named[0].contains("den Eintrag vor `project cleanup` reparieren"),
         "{named:?}"
     );
     let setup_of_entry =
@@ -210,6 +212,31 @@ fn project_sync_task_status_names_an_unreadable_project_entry_unprotected() {
     assert!(
         named.iter().any(|text| text.starts_with(&entry)),
         "{named:?}"
+    );
+
+    // Tor 2 R13-N-03: a run of one of its setups and a project name not
+    // found name the entry; neither advises `project cleanup` first.
+    let ran = crate::daemon::job_project::run_project_job_in(
+        &pair.hub,
+        &job,
+        crate::daemon::ProjectRunContext {
+            runner: crate::syncjobs::Runner::Cli,
+            cause: crate::syncjobs::RunCause::Manual,
+            started: 0,
+            heartbeat: crate::daemon::Heartbeat::Own,
+            confirmed: None,
+            lock_wait: std::time::Duration::ZERO,
+        },
+        &std::sync::atomic::AtomicBool::new(false),
+        std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
+        None,
+    );
+    assert_eq!(ran.kind, crate::daemon::RunKind::Skipped, "{ran:?}");
+    assert!(ran.text.starts_with(&entry), "{ran:?}");
+    let unknown = pair.hub.store.find("Unbekannt").unwrap_err();
+    assert!(
+        unknown.starts_with("Kein Projekt `Unbekannt`") && unknown.contains(&entry),
+        "{unknown}"
     );
 
     let report = cleanup_in(&pair.hub, &scope).unwrap();

@@ -82,12 +82,11 @@ pub fn wanted(record: &ProjectRecord, host_settings: &[&str]) -> Result<Vec<Want
         return Err("Projekt ohne gemeinsame Festlegung".into());
     };
     // Each setup decides paths relative to its work folder (R1-B-01), a
-    // folder named `src` compared as the platform compares names (R12-N-02).
-    let fold = super::platform::fold_case();
+    // folder named `src` compared without letter case (R13-N-02).
     let rules = shared
         .work_folders
         .iter()
-        .map(|folder| ProjectRules::compile_in(&shared.rules, host_settings, folder, fold))
+        .map(|folder| ProjectRules::compile_in(&shared.rules, host_settings, folder))
         .collect::<Result<Vec<_>, _>>()?;
     let mut setups = Vec::new();
     for member in &record.members {

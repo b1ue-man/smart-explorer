@@ -152,7 +152,7 @@ impl ProjectRules {
     /// `host_settings`, the tails `crate::masks::host_setting_tails`
     /// returns) and `rules`, for paths relative to the project folder.
     pub fn compile(rules: &[String], host_settings: &[&str]) -> Result<Self, String> {
-        Self::compile_in(rules, host_settings, ".", false)
+        Self::compile_in(rules, host_settings, ".")
     }
 
     /// [`compile`](Self::compile) for paths relative to the work folder
@@ -160,14 +160,14 @@ impl ProjectRules {
     /// folder itself). In a work folder inside a folder named `src` every
     /// path lies in that `src`, so the ambiguous build names are taken back
     /// at every depth (C3: excluded „nur außerhalb eines Ordners namens
-    /// `src`“). `fold` compares that name without letter case, as the
-    /// platform compares names (`platform::fold_case`; Tor 2 R12-N-02: a
-    /// work folder `Src` on Windows is that `src`).
+    /// `src`“). That name compares without letter case on every platform,
+    /// as the managed pairs compare paths (`bisync::KeyPolicy::for_pair`
+    /// folds unless both sides prove case-sensitive lookup, which neither
+    /// the local nor the Share backend does; Tor 2 R12-N-02, R13-N-02).
     pub fn compile_in(
         rules: &[String],
         host_settings: &[&str],
         work_folder: &str,
-        fold: bool,
     ) -> Result<Self, String> {
         if rules.len() > MAX_RULES {
             return Err(format!("Ein Projekt hat höchstens {MAX_RULES} Regeln."));
@@ -180,13 +180,9 @@ impl ProjectRules {
             setup.fixed.extend(anywhere(tail));
         }
         setup.ignore.extend(setup.fixed.iter().cloned());
-        let in_src = work_folder.split(['/', '\\']).any(|part| {
-            if fold {
-                part.to_lowercase() == "src"
-            } else {
-                part == "src"
-            }
-        });
+        let in_src = work_folder
+            .split(['/', '\\'])
+            .any(|part| part.to_lowercase() == "src");
         for name in AMBIGUOUS_BUILD_NAMES {
             if in_src {
                 setup
@@ -226,13 +222,14 @@ impl ProjectRules {
         Self::from_setup(setup)
     }
 
-    /// Compiles the three lists of a sync setup.
+    /// Compiles the three lists of a sync setup, without letter case as
+    /// its pair compiles them (Tor 2 R13-N-02).
     pub fn from_setup(setup: SetupRules) -> Result<Self, String> {
         let compiled = crate::syncjobs::JobIgnore::compile_lists(
             &setup.ignore,
             &setup.keep,
             &setup.fixed,
-            false,
+            true,
         )?;
         let keep = compiled
             .keep

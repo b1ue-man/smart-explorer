@@ -177,14 +177,6 @@ fn orphans_in(env: &Env, scope: &dyn Fn(&str) -> bool) -> Result<Vec<String>, St
     Ok(named)
 }
 
-/// The note on an unreadable project entry (A-44, Tor 2 R12-N-03): its
-/// project folder is unknown, so no work folder of it is guarded.
-fn unreadable_entry(file: &str, reason: &str) -> String {
-    format!(
-        "Projekteintrag {file} unlesbar: {reason} – seine Arbeitsordner sind ungeschützt (Schreibanfragen anderer Geräte werden dort nicht geprüft), seine Setups gelten als verwaist, seine Marken bleiben. Soll das Projekt bleiben, den Eintrag vor `project cleanup` reparieren, sonst entfernen."
-    )
-}
-
 /// One pass of [`cleanup`] (`Mode::Remove`) or of [`orphans`]
 /// (`Mode::Report`, then `removed_*` name what would go).
 fn sweep(env: &Env, scope: &dyn Fn(&str) -> bool, mode: Mode) -> Result<Pass, String> {
@@ -204,7 +196,7 @@ fn sweep(env: &Env, scope: &dyn Fn(&str) -> bool, mode: Mode) -> Result<Pass, St
         if let Some(id) = file.strip_suffix(".conf") {
             broken.insert(id.to_owned());
         }
-        unreadable.push(unreadable_entry(file, reason));
+        unreadable.push(super::store::unreadable_entry(file, reason));
     }
     report.notes.extend(unreadable.iter().cloned());
     let projects = setups::Projects {

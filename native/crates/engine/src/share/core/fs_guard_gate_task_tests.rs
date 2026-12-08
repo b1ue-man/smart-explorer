@@ -396,9 +396,12 @@ fn project_sync_task_host_capabilities_unchanged_while_frozen() {
 /// R1-N-01: the spelling prefilter keeps a project whose work folder is a
 /// link to a folder outside the project folder: while it is frozen, writes
 /// through the link and at its target are refused; writes next to it and
-/// into the idle project stay free. Windows without the right to create
-/// links checks only the last part and says so on stderr (R12-N-07).
+/// into the idle project stay free. Creating the link needs the right to
+/// do so on Windows (ERROR_PRIVILEGE_NOT_HELD, 1314), so the test runs in
+/// the suite, whose runners have it, and fails without it instead of
+/// passing without its point (Tor 2 R12-N-07, R13).
 #[test]
+#[ignore = "needs the right to create directory links (Windows: SeCreateSymbolicLinkPrivilege); Suite project-sync-task"]
 fn project_sync_task_host_prefilter_keeps_a_linked_work_folder() {
     let share = Share::new();
     let outside = share.export.join("aussen");
@@ -406,25 +409,13 @@ fn project_sync_task_host_prefilter_keeps_a_linked_work_folder() {
     std::fs::write(outside.join("a.txt"), b"alt").unwrap();
     let beta = share.export.join("beta");
     std::fs::create_dir_all(&beta).unwrap();
-    let linked = create_directory_link(&outside, &beta.join("src"));
+    if let Err(error) = create_directory_link(&outside, &beta.join("src")) {
+        panic!("Link nicht angelegt (Windows: Recht zum Anlegen von Links nötig): {error}");
+    }
     save(&share.store, LINKED_ID, "Beta", &beta, &["src"]);
     set(&share.store, LINKED_ID, active());
     share.write("frei.txt", b"frei").unwrap();
     share.write("proj/src/a.txt", b"neu").unwrap();
-    // Windows creates directory links only with the right to do so
-    // (ERROR_PRIVILEGE_NOT_HELD, 1314). Without it only the writes next to
-    // the link above are checked; the test says so instead of passing
-    // silently (Tor 2 R12-N-07). Any other failure fails the test.
-    if let Err(error) = &linked {
-        assert!(
-            cfg!(windows) && error.raw_os_error() == Some(1314),
-            "Link nicht angelegt: {error}"
-        );
-        eprintln!(
-            "project_sync_task_host_prefilter_keeps_a_linked_work_folder: ohne Link-Recht ({error}) – Schreiben durch den Link und an seinem Ziel nicht geprüft"
-        );
-        return;
-    }
     frozen(share.write("beta/src/a.txt", b"neu"));
     frozen(share.write("aussen/a.txt", b"neu"));
     assert_eq!(share.content("aussen/a.txt"), "alt");

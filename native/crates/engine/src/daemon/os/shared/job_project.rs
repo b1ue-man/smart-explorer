@@ -326,6 +326,14 @@ pub fn run_project_job_in(
     };
     let record = match env.store.read_record(&project_id) {
         Ok(record) => record,
+        // An entry that is there but unreadable is no orphan: `project
+        // cleanup` would remove the setups of a project that may stay (A-44,
+        // Tor 2 R13-N-03).
+        Err(error) if env.store.has_record_file(&project_id) => {
+            let file = format!("{project_id}.conf");
+            let text = crate::project::unreadable_entry(&file, &error);
+            return ProjectRunReport::new(job, RunKind::Skipped, text);
+        }
         Err(_) => {
             return ProjectRunReport::new(
                 job,

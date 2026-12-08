@@ -1,5 +1,5 @@
 //! The session marks the engine binds and the conflict keys it sets (plan
-//! C6; Tor 2 R3-B-01, R32-N-01, R32-N-02, R32-N-05), through `start_in`,
+//! C6; Tor 2 R3-B-01, R32-N-01, R32-N-02, R32-N-05, R33-N-01), through `start_in`,
 //! `submit_in` and `pair_gate::record_conflicts` on a hub and a member in
 //! temporary folders (`test_pair`). The stop hook reads these marks
 //! (`cli/hook_project_stop.rs`).
@@ -10,6 +10,7 @@ use super::start_in;
 use crate::project::core::types::ProjectRecord;
 use crate::project::core::work::{
     ConflictRecord, SessionMark, WorkFile, WorkState, STARTING_MAX_MS, STARTING_ORDER,
+    SUBMITTING_ORDER,
 };
 use crate::project::os::env::{now_ms, Env};
 use crate::project::os::pair_gate::record_conflicts;
@@ -76,7 +77,8 @@ fn project_sync_task_start_binds_only_open_session_marks() {
     let cancel = AtomicBool::new(false);
     let stale = now_ms() - STARTING_MAX_MS - 60_000;
     // Hub: a session that called `start`, one whose `start` an hour ago
-    // never ran (R32-N-02) and one of an earlier order.
+    // never ran (R32-N-02), one of an earlier order and one whose `submit`
+    // in `Idle` waits for the project lock (R33-N-01).
     add_marks(
         &p.hub,
         &p.hub_record,
@@ -84,6 +86,8 @@ fn project_sync_task_start_binds_only_open_session_marks() {
             mark("s-start", STARTING_ORDER, now_ms()),
             mark("s-stale", STARTING_ORDER, stale),
             mark("s-older", 4, now_ms()),
+            mark("s-waits", SUBMITTING_ORDER, now_ms()),
+            mark("s-gone", SUBMITTING_ORDER, stale),
         ],
     );
     let report = start_in(&p.hub, "Demo", "Ziel", "Grund", waits(), &cancel).unwrap();
@@ -94,6 +98,10 @@ fn project_sync_task_start_binds_only_open_session_marks() {
     assert_eq!(order_of(&work, "s-stale"), None);
     assert_eq!(order_of(&work, "s-older"), Some(4));
     assert!(!holds(&work, "s-older"));
+    // A start binds no submit's mark; an hour-old one goes.
+    assert_eq!(order_of(&work, "s-waits"), Some(SUBMITTING_ORDER));
+    assert!(!holds(&work, "s-waits"));
+    assert_eq!(order_of(&work, "s-gone"), None);
     // A second start joins the order and binds its own session.
     add_marks(
         &p.hub,
@@ -208,14 +216,16 @@ fn project_sync_task_submit_keys_its_conflicts_and_binds_its_sessions() {
     assert!(!work.sessions.iter().any(|mark| work.holds(mark)));
 
     // R32-N-01 on the member: its submit from `Idle` binds the open mark of
-    // its session to the order it takes; an hour-old one goes (R32-N-02).
+    // its session (R33-N-01: the submit's own kind) and of a waiting start
+    // to the order it takes; an hour-old one goes (R32-N-02).
     let stale = now_ms() - STARTING_MAX_MS - 60_000;
     add_marks(
         &p.member,
         &p.member_record,
         vec![
-            mark("m-submit", STARTING_ORDER, now_ms()),
-            mark("m-stale", STARTING_ORDER, stale),
+            mark("m-submit", SUBMITTING_ORDER, now_ms()),
+            mark("m-start", STARTING_ORDER, now_ms()),
+            mark("m-stale", SUBMITTING_ORDER, stale),
         ],
     );
     let sent = submit_in(&p.member, "Demo", MEMBER_WAIT, &cancel).unwrap();
@@ -224,6 +234,7 @@ fn project_sync_task_submit_keys_its_conflicts_and_binds_its_sessions() {
     };
     let work = work_of(&p.member, &p.member_record);
     assert_eq!(order_of(&work, "m-submit"), Some(*seq));
+    assert_eq!(order_of(&work, "m-start"), Some(*seq));
     assert_eq!(order_of(&work, "m-stale"), None);
     cleanup(&p);
 }

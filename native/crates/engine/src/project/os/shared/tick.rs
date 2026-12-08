@@ -263,8 +263,9 @@ fn confirm_member(
 /// Hub, run thread: the first open request of `queued` cannot run now
 /// because of `reason` (Android: [`jobs::STORAGE_MISSING`]). Like a paused
 /// service (`requests::execute`) the member gets the result `waiting` with
-/// the reason, and the request stays open (Tor 2 R22-N-04); the same
-/// answer already given is not written again.
+/// the reason, and the request stays open (Tor 2 R22-N-04). Under the store
+/// lock it answers only a request still open and writes nothing when the
+/// same answer stands already (R23-N-01).
 pub fn answer_waiting(
     env: &Env,
     record: &ProjectRecord,
@@ -292,27 +293,34 @@ pub fn answer_waiting(
         root: &record.root,
         project_id: &record.id,
     };
-    answers::update_reply(
+    let _guard = env.store.lock()?;
+    let work = env.store.work_file(&record.id)?;
+    let reply = work.replies.get(&queued.device_id);
+    let last = reply
+        .map(|reply| reply.last_request_id.as_str())
+        .unwrap_or("");
+    let open = work::open_requests(&queued.requests, last).first();
+    let already = reply
+        .and_then(|reply| reply.result.as_ref())
+        .is_some_and(|r| r.request_id == id && r.waiting && r.text == text);
+    if open.is_none_or(|request| request.id != id) || already {
+        return Ok(());
+    }
+    answers::update_reply_locked(
         &env.store,
         &place,
         &*env.keys,
         &queued.device_id,
         now_ms(),
         |reply| {
-            let already = reply
-                .result
-                .as_ref()
-                .is_some_and(|r| r.request_id == id && r.waiting && r.text == text);
-            if !already {
-                reply.result = Some(RequestResult {
-                    request_id: id,
-                    kind: kind.into(),
-                    ok: false,
-                    text,
-                    at_ms: now_ms(),
-                    waiting: true,
-                });
-            }
+            reply.result = Some(RequestResult {
+                request_id: id,
+                kind: kind.into(),
+                ok: false,
+                text,
+                at_ms: now_ms(),
+                waiting: true,
+            });
         },
     )?;
     Ok(())

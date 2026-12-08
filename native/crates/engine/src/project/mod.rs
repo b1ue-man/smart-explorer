@@ -85,7 +85,8 @@ pub use self::os::shared_files::{
 pub use self::os::signed_io::test_keys;
 pub use self::os::signed_io::{open as open_signed, seal, ProjectKeys, StaticKeys};
 pub use self::os::store::{
-    relative_below, resolve_existing, ProjectLoad, ProjectStore, StoreGuard, PROJECTS_DIR,
+    relative_below, resolve_existing, unreadable_entry, ProjectLoad, ProjectStore, StoreGuard,
+    PROJECTS_DIR,
 };
 pub use self::os::work::{
     write_check_in, write_check_local, write_check_local_in, write_check_with,

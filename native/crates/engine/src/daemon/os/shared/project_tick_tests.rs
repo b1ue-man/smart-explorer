@@ -151,11 +151,15 @@ fn project_sync_task_hub_without_file_access_answers_the_request_waiting() {
             crate::project::jobs::STORAGE_MISSING
         )
     );
-    // The next pass of the run thread leaves the same answer as it is.
+    // The next pass of the run thread leaves the same answer as it is and
+    // writes neither the work file nor the reply (R23-N-01: a new reply
+    // would first save the work file with a new sequence number).
+    let before = pair.hub.store.work_file(&pair.record.id).unwrap();
     assert_eq!(
         execute_checked(&pair.hub, &item, false, &cancel, missing),
         Ok(())
     );
+    assert_eq!(pair.hub.store.work_file(&pair.record.id).unwrap(), before);
     let again = reply().result.expect("the request's result");
     assert_eq!((again.at_ms, again.text), (result.at_ms, result.text));
     // Once the access is back, the same open request runs and is acknowledged.
