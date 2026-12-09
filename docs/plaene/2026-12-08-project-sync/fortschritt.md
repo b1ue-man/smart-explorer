@@ -540,6 +540,15 @@ Lauf 48203551718 der Suite `project-sync-task` mit Stand `77ff995d` (Code gleich
   169 in der Liste, 7 auf Linux beschränkt.
 - `android`: grün.
 
+## Release (M12)
+
+Release-Lauf 48209294563 von `.github/workflows/release.yml` mit `source_sha` `3bc381ee` und `dry_run=false`: alle
+13 Jobs grün; Release-Commit `0f353ddb` auf `main` mit Tag `v0.5.221`, `native/Cargo.toml` 0.5.221. Die GitHub-Release
+„Smart Explorer v0.5.221“ (veröffentlicht 2026-12-09 02:40 UTC, kein Entwurf) trägt 28 Assets, darunter
+`Smart.Explorer.Setup.0.5.221.exe`, `smart-explorer-android.apk`, `release-manifest` und `release-manifest.sig`;
+`releases/latest/download/version.txt` antwortet 0.5.221 (geprüft 2026-12-09). Ein Praxistest auf Geräten mit echter
+Share-Verbindung fand nicht statt (AGENTS.md: kein Release-Hindernis).
+
 ## Offene Punkte aus der Integration
 
 - Die Tests aus M1–M5 liefen zuerst im Suite-Lauf 48181885213 (siehe „Nachbesserung nach Suite-Lauf 1“). Die Tests von Projekt,
