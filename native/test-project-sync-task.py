@@ -9,8 +9,10 @@ outcome parser, rustfmt on changed lines) and re-points their constants to this 
 (`BASELINE_TAG`, `PREFIXES`, `MOVED`, `AFFECTED`), as native/test-sync-abgleich-task.py does.
 
 Jobs (--job):
-  gate        (Linux, Windows) clippy on the library, binary and test targets of the workspace:
-              compile errors fail, findings fail only on lines changed since v0.5.220.
+  gate        (Linux, Windows) clippy on the library, binary and test targets of the workspace with the
+              lints capped at warnings (`--cap-lints warn`, so a denied finding in an unchanged file does not stop
+              the crates above it): compile errors and any exit code but 0 fail, findings fail only on lines
+              changed since v0.5.220.
               Linux only, in addition: the test register is complete (native/test-register.py),
               rustfmt (stdin mode) on the changed lines, and the size rule of AGENTS.md for every
               changed Rust source (a new file under 500 lines and 50 KiB; a file that had at most
@@ -51,10 +53,15 @@ AFFECTED = ("project::", "bisync::", "syncjobs::", "daemon::", "share::", "masks
 OVERSIZE_GROWTH = 4
 NEW_FILE_LINES = 500
 NEW_FILE_BYTES = 50 * 1024
+# `--cap-lints warn`: a finding Clippy denies by default in an unchanged file (`never_loop` in
+# masks/core/views.rs, `not_unsafe_ptr_arg_deref` in core's Windows access fixtures) would stop that crate and
+# leave every crate above it unlinted (suite run 48181885213, Tor 2 RS1-B-02); capped, it is a warning like any
+# other, and only a finding on a changed line fails.
 CLIPPY_RUNS = (
     ["clippy", "--locked", "--workspace", "--exclude", "smart_explorer_android", "--exclude", "smart_explorer",
-     "--lib", "--tests", "--message-format", "short"],
-    ["clippy", "--locked", "-p", "smart_explorer", "--lib", "--bins", "--tests", "--message-format", "short"],
+     "--lib", "--tests", "--message-format", "short", "--", "--cap-lints", "warn"],
+    ["clippy", "--locked", "-p", "smart_explorer", "--lib", "--bins", "--tests", "--message-format", "short",
+     "--", "--cap-lints", "warn"],
 )
 
 
@@ -151,9 +158,10 @@ def stage_clippy(results, log_root):
         ran = run(["cargo", *arguments], cwd=NATIVE, timeout=4 * 3600, log=log_root / "clippy.log")
         statuses.append(ran.code)
         output.extend(ran.output.replace("\\", "/").splitlines())
-    errors = [line for line in output if re.search(r"(^|: )error\[E\d+\]", line)]
+    errors = [line for line in output if re.match(r"(\S+:\d+:\d+: )?error(\[E\d+\])?:", line)]
+    # With the lints capped, any exit code but 0 is a compile error (RS1-B-02).
     results.record("clippy", "the workspace compiles under clippy (library, binaries, tests)",
-                   not errors and all(code is not None for code in statuses),
+                   not errors and all(code == 0 for code in statuses),
                    "\n".join(errors[:60]) or f"exit codes {statuses}")
     findings = set()
     for line in output:

@@ -305,9 +305,8 @@ fn start_sweeper() {
 /// Reads a whole stream (tests).
 #[cfg(test)]
 fn read_all(mut stream: ReadStream) -> io::Result<Vec<u8>> {
-    use std::io::Read;
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes)?;
+    std::io::Read::read_to_end(&mut stream, &mut bytes)?;
     Ok(bytes)
 }
 

@@ -413,3 +413,7 @@ pub fn setup_of(
 #[cfg(test)]
 #[path = "pair_gate_reader_tests.rs"]
 mod reader_tests;
+
+#[cfg(test)]
+#[path = "pair_gate_signature_tests.rs"]
+mod signature_tests;
