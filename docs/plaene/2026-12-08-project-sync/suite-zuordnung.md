@@ -38,8 +38,9 @@ workflow“ Schritt 7 verlangt, dass die eine Suite jeden geplanten Meilenstein 
 
 - Job `gate` (Linux und Windows): Schritt `clippy` mit zwei Läufen (Crates des Workspace ohne
   `smart_explorer_android` und `smart_explorer` mit `--lib --tests`; Wurzelpaket `smart_explorer` mit `--lib --bins
-  --tests`); ein Übersetzungsfehler scheitert, ein clippy-Befund scheitert nur auf einer seit `v0.5.220` geänderten
-  Zeile. Nur unter Linux zusätzlich: `register` (`native/test-register.py`: jeder Rust- und Kotlin-Test hat genau
+  --tests`), beide mit `-- --cap-lints warn` (seit Tor 2 RS1-B-02: ein standardmäßig verweigerter Befund in einer
+  ungeänderten Datei stoppt die Crates darüber nicht mehr); ein Übersetzungsfehler oder ein Ausgang ungleich 0
+  scheitert, ein clippy-Befund scheitert nur auf einer seit `v0.5.220` geänderten Zeile. Nur unter Linux zusätzlich: `register` (`native/test-register.py`: jeder Rust- und Kotlin-Test hat genau
   eine Registerzeile), `size` (Größenregel aus `AGENTS.md` für jede seit `v0.5.220` geänderte Rust-Datei), `fmt`
   (rustfmt auf den geänderten Zeilen). `size` und `fmt` prüfen keinen Abnahmefall von M1 bis M11; die Größenregel
   gehört zur Abnahme von M12 (Tor 2 mit `wc -l`).
@@ -498,5 +499,10 @@ Arbeitszustand) und `root_path_tests.rs::mcp_root_task_share_mounts_and_namespac
   (setzt den Inhaltsvergleich des Setups, A-54; M4-83 damit nur mit Inhaltsvergleich geprüft),
   `resolve_tests.rs::project_sync_task_resolve_this_other_and_both_settle_conflicts` (hält fest, dass die
   zusammengeführte Fassung die Größe der Gegenseite hat; prüft damit die Signaturregel bei einseitigem Hash, A-55).
-- Ohne eigenen Test: die Signaturregel mit zwei gebildeten, verschiedenen Hashes bei gleicher Größe und
-  Änderungszeit (`pair_gate::signature_unchanged`, Ablehnung) und der Folgelauf des Wächters ohne Inhalts-Hash (A-54).
+- Neuer Test (Tor 2 RS1-N-03): `pair_gate_signature_tests.rs::project_sync_task_signature_rule_ignores_only_a_one_sided_hash`
+  (Signaturregel: einseitiger Hash unverändert; zwei verschiedene Hashes, andere Größe oder Zeit, fehlende Datei
+  jetzt oder damals und fehlerhafter Text geändert; Zeit vor 1970).
+- Ohne eigenen Test: der Folgelauf des Wächters ohne Inhalts-Hash (A-54).
+- Im Lauf 48181885213 hat Clippy `cli`, `gui`, `mobile` und das Wurzelpaket nicht geprüft, unter Windows auch kein
+  Testziel (Tor 2 RS1-B-02); der Abnahmefall „`cargo check` beider Ziele“ war damit für diese Crates in diesem Lauf
+  nicht belegt.

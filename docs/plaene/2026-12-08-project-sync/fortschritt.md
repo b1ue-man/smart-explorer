@@ -296,10 +296,14 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   `hash_mode`; lokaler Ordner und Share-Peer liefern keine). Nach einem Lauf, der auf dem Hauptgerät Dateien
   geschrieben hat, startet der Wächter daher einen Folgelauf (Annahme aus dem Code, durch keinen Lauf belegt: er
   schreibt nichts, also folgt kein weiterer). Das gilt für jedes Setup mit diesem Vergleich gleich und bleibt
-  unverändert; M4-83 gilt nur mit Inhaltsvergleich. Begründung: eine Erkennung ohne Hash (nur Größe und Zeit) würde
+  unverändert. Verwaltete Setups haben immer „Größe und Zeit“ (`jobs.rs` `wanted` über `SyncJob::new`, C3-2; eine
+  andere Einstellung lehnt `syncjobs/os/shared/persistence.rs` beim Speichern ab, `jobs::apply` setzt die Vorgabe
+  wieder); M4-83 gilt damit für kein Projekt-Setup. Begründung: eine Erkennung ohne Hash (nur Größe und Zeit) würde
   die bestehende Regel von `own_writes.rs` für alle Setups lockern. Der Test
-  `project_sync_task_background_run_takes_the_supervisor_start_and_marks_own_writes` setzt deshalb den
-  Inhaltsvergleich; im Suite-Lauf 48181885213 scheiterte er ohne ihn.
+  `project_sync_task_background_run_takes_the_supervisor_start_and_marks_own_writes` prüft nur den Mechanismus
+  (Übergabe von `started`, Generation) mit einem im Test gesetzten Inhaltsvergleich; im Suite-Lauf 48181885213
+  scheiterte er ohne ihn. Nicht geprüft: ob Schreibvorgänge des Laufs auf der Seite des Mitglieds beim Wächter des
+  Hauptgeräts ankommen und dort ebenfalls einen Folgelauf auslösen (`remote_watch.rs` nicht gelesen; Tor 2 RS1-N-01).
 - **A-55 (Suite-Lauf 48181885213, C5-11):** Die Engine bildet den Inhalts-Hash nur auf Verlangen von Vergleichsart
   oder Gegenseite oder bei gleicher Größe beider Seiten (`compare.rs` `worth_hashing`). Dieselbe unveränderte
   verlierende Datei stand daher im Konfliktlauf ohne Hash und im frischen Lauf von `resolve` mit Hash, und `resolve`
@@ -475,7 +479,10 @@ ihre Urteile aus Runde 4 (`approved`) gelten. Damit sind alle vier Bereiche `app
 
 Lauf 48181885213 der Suite `project-sync-task` mit Stand `e9dec013`: `android` grün; `gate` rot auf Linux (Größenregel,
 rustfmt, Clippy) und Windows (Clippy); `functional` rot auf Linux und Windows mit je zwei Tests (Linux 164 von 166,
-Windows 157 von 159 der `project_sync_task_`-Tests grün). Alle weiteren Prüfungen der Jobs waren grün.
+Windows 157 von 159 der `project_sync_task_`-Tests grün). Die übrigen Prüfungen meldeten grün; der Schritt `clippy`
+meldete „compiles under clippy“ aber zu Unrecht als grün: Clippy brach an Befunden ab, die es standardmäßig
+verweigert (`never_loop` in `masks/core/views.rs`, unter Windows `not_unsafe_ptr_arg_deref` in den
+Zugriffs-Fixtures von `core`), und prüfte `cli`, `gui`, `mobile` und das Wurzelpaket nicht (Tor 2 RS1-B-02).
 
 | Befund | Ergebnis | Commit |
 |---|---|---|
@@ -484,6 +491,20 @@ Windows 157 von 159 der `project_sync_task_`-Tests grün). Alle weiteren Prüfun
 | Clippy auf geänderten Zeilen: `project_tick.rs` (2× `is_multiple_of`), `work.rs` (Rück-Export `STARTING_MAX_MS` nur für Tests), `answers_tests.rs` (Feldzuweisung nach `Default`), `backend_read.rs` (`is_multiple_of`), `cache.rs` (`Read` nur in Tests), `cleanup_setups.rs` (Deref), `requests.rs` (8 Argumente, `allow` wie an 29 Stellen in 22 Dateien der Engine bei `e9dec013`), `share_check.rs` (`Option::map`), `store.rs` (`sort_by_key`), `transfer/src/bisync/core/keep.rs` (`contains`) | behoben, ohne Verhaltensänderung | `ff914885` |
 | Test `project_sync_task_background_run_takes_the_supervisor_start_and_marks_own_writes`: „the run's own write would start a follow-up run“ | Testfehler: ohne Inhalts-Hash erkennt der Wächter keinen eigenen Schreibvorgang (A-54); der Test setzt den Inhaltsvergleich | `c334bfd4` |
 | Test `project_sync_task_resolve_this_other_and_both_settle_conflicts`: `this` abgelehnt, „die Fassung von Laptop wurde seit der Abgabe geändert“ | Produktfehler der Signaturregel bei einseitigem Hash (A-55), behoben; der Test hält die gleiche Größe als Absicht fest | `c334bfd4` |
+
+### Tor 2 der Nachbesserung
+
+Protokoll `vier-augen-umsetzung-review-suite1.md` (Kandidat `b8e0abf1`): `revisions` mit RS1-B-01 und RS1-B-02 (P1).
+„Doku-Commit Suite 1“ ist der Commit, der diese Tabelle anlegt.
+
+| Befund | Ergebnis | Commit |
+|---|---|---|
+| RS1-B-01 (P1) | behoben: `cache.rs` wieder 499 Zeilen (`std::io::Read::read_to_end` voll benannt statt eigener `use`-Zeile) | `32ac0521` |
+| RS1-B-02 (P1) | behoben: die Suite ruft Clippy mit `-- --cap-lints warn` auf, sodass ein verweigerter Befund in einer ungeänderten Datei die Crates darüber nicht mehr stoppt, und wertet jeden Ausgang ungleich 0 sowie jede Zeile `error:` als Fehler (`native/test-project-sync-task.py` `CLIPPY_RUNS`, `stage_clippy`). Damit prüft der nächste Lauf erstmals `cli`, `gui`, `mobile` und das Wurzelpaket, unter Windows auch die Testziele; Befunde dort auf geänderten Zeilen sind möglich | `32ac0521` |
+| RS1-N-01 | behoben: A-54 nennt, dass verwaltete Setups immer „Größe und Zeit“ haben, M4-83 für kein Projekt-Setup gilt und die Mitgliedsseite ungeprüft ist | Doku-Commit Suite 1 |
+| RS1-N-02 | behoben: `work.rs:81` (`is_frozen`), `:118` (`holds_sessions`) | Doku-Commit Suite 1 |
+| RS1-N-03 | behoben: Test `pair_gate_signature_tests.rs::project_sync_task_signature_rule_ignores_only_a_one_sided_hash` mit Registerzeile | `32ac0521` |
+| RS1-N-04 | behoben: C5-11 nennt „die Datei fehlt jetzt und war damals da oder umgekehrt“ | Doku-Commit Suite 1 |
 
 ## Offene Punkte aus der Integration
 
