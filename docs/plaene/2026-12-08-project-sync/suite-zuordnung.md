@@ -506,3 +506,10 @@ Arbeitszustand) und `root_path_tests.rs::mcp_root_task_share_mounts_and_namespac
 - Im Lauf 48181885213 hat Clippy `cli`, `gui`, `mobile` und das Wurzelpaket nicht geprüft, unter Windows auch kein
   Testziel (Tor 2 RS1-B-02); der Abnahmefall „`cargo check` beider Ziele“ war damit für diese Crates in diesem Lauf
   nicht belegt.
+
+## Nachtrag: Suite-Lauf 2 (2026-12-09)
+
+- Lauf 48203551718 mit Stand `77ff995d`: `gate`, `functional` (Linux und Windows) und `android` grün. Clippy lief
+  mit `--cap-lints warn` auf beiden Systemen mit Ausgang 0 und prüfte alle Crates einschließlich `cli`, `gui`,
+  `mobile` und des Wurzelpakets; damit ist der Abnahmefall „`cargo check` beider Ziele“ für alle Crates belegt.
+- Der Folgelauf des Wächters ohne Inhalts-Hash (A-54) bleibt ohne eigenen Test.

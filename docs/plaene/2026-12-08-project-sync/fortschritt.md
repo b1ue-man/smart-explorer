@@ -527,6 +527,19 @@ RS2-N-02 behoben; offen nur P2.
 | RS3-N-01 | offen (P2, empfohlen): ein Fall, der eine unlesbare Größe als 0 läse, fehlt im Test der Signaturregel (wirkt nur bei einer leeren Datei) | – |
 | RS3-N-02 | behoben: Zeile PROJECT-SYNC in `docs/TODO.md` nennt RS2-B-01 einen beim Lesen erwarteten Befund und weitere mögliche Befunde in `cli`, `gui`, `mobile` | Doku-Commit Suite 1 Runde 3 |
 
+## Suite-Lauf 2
+
+Lauf 48203551718 der Suite `project-sync-task` mit Stand `77ff995d` (Code gleich `dd3d1c21`): alle fünf Jobs grün.
+- `gate` Linux: Register (7359 Tests), Größe und rustfmt auf 235 geänderten Rust-Dateien, Clippy mit
+  `--cap-lints warn` (beide Läufe Ausgang 0; geprüft auch `cli`, `gui`, `mobile` und das Wurzelpaket), kein
+  Clippy-Befund auf einer geänderten Zeile.
+- `gate` Windows: Clippy wie unter Linux, beide Läufe Ausgang 0, kein Befund auf einer geänderten Zeile. Die vorher
+  verweigerten Befunde (`masks/core/views.rs:292`, `access_fixtures.rs:69`) stehen jetzt als Warnung im Protokoll;
+  die Annahme zu `--cap-lints warn` ist damit belegt.
+- `functional` Linux: 23 Prüfungen grün, 176 `project_sync_task_`-Tests in der Liste; Windows: 21 Prüfungen grün,
+  169 in der Liste, 7 auf Linux beschränkt.
+- `android`: grün.
+
 ## Offene Punkte aus der Integration
 
 - Die Tests aus M1–M5 liefen zuerst im Suite-Lauf 48181885213 (siehe „Nachbesserung nach Suite-Lauf 1“). Die Tests von Projekt,
