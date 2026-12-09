@@ -39,7 +39,16 @@ fn project_sync_task_signature_rule_ignores_only_a_one_sided_hash() {
         Some(&sig(3, -5_000, 7)),
         &recorded(sig(3, -5_000, 0))
     ));
-    for text in ["", "21", "21:1", "21:x:0", "21:1:zz"] {
+    for text in [
+        "",
+        "21",
+        "21:1",
+        "21:x:0",
+        "21:1:zz",
+        // Size and time as `plain`: only the unreadable part differs.
+        "21:1700000000123:zz",
+        "x:1700000000123:0",
+    ] {
         assert!(!signature_unchanged(Some(&plain), text), "{text}");
     }
 }

@@ -278,7 +278,7 @@ where
 /// rules and cache time are those of the record they opened with; the next
 /// access reopens them.
 fn notify(rt: &Runtime) {
-    rt.drop_backends(&|key| crate::project::is_project_locator(key));
+    rt.drop_backends(&crate::project::is_project_locator);
     rt.emit(json!({ "type": "projects" }));
     super::sync_jobs::notify_jobs(rt);
 }
