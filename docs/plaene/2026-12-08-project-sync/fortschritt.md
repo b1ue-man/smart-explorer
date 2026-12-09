@@ -500,11 +500,22 @@ Protokoll `vier-augen-umsetzung-review-suite1.md` (Kandidat `b8e0abf1`): `revisi
 | Befund | Ergebnis | Commit |
 |---|---|---|
 | RS1-B-01 (P1) | behoben: `cache.rs` wieder 499 Zeilen (`std::io::Read::read_to_end` voll benannt statt eigener `use`-Zeile) | `32ac0521` |
-| RS1-B-02 (P1) | behoben: die Suite ruft Clippy mit `-- --cap-lints warn` auf, sodass ein verweigerter Befund in einer ungeänderten Datei die Crates darüber nicht mehr stoppt, und wertet jeden Ausgang ungleich 0 sowie jede Zeile `error:` als Fehler (`native/test-project-sync-task.py` `CLIPPY_RUNS`, `stage_clippy`). Damit prüft der nächste Lauf erstmals `cli`, `gui`, `mobile` und das Wurzelpaket, unter Windows auch die Testziele; Befunde dort auf geänderten Zeilen sind möglich | `32ac0521` |
+| RS1-B-02 (P1) | Punkte 1, 2 und 4 behoben, Punkt 3 (Befunde in `cli`, `gui`, `mobile`) mit RS2-B-01 (Runde 2): die Suite ruft Clippy mit `-- --cap-lints warn` auf, sodass ein verweigerter Befund in einer ungeänderten Datei die Crates darüber nicht mehr stoppt, und wertet jeden Ausgang ungleich 0 sowie jede Zeile `error:` als Fehler (`native/test-project-sync-task.py` `CLIPPY_RUNS`, `stage_clippy`). Damit prüft der nächste Lauf erstmals `cli`, `gui`, `mobile` und das Wurzelpaket, unter Windows auch die Testziele; Befunde dort auf geänderten Zeilen sind möglich | `32ac0521` |
 | RS1-N-01 | behoben: A-54 nennt, dass verwaltete Setups immer „Größe und Zeit“ haben, M4-83 für kein Projekt-Setup gilt und die Mitgliedsseite ungeprüft ist | Doku-Commit Suite 1 |
 | RS1-N-02 | behoben: `work.rs:81` (`is_frozen`), `:118` (`holds_sessions`) | Doku-Commit Suite 1 |
 | RS1-N-03 | behoben: Test `pair_gate_signature_tests.rs::project_sync_task_signature_rule_ignores_only_a_one_sided_hash` mit Registerzeile | `32ac0521` |
 | RS1-N-04 | behoben: C5-11 nennt „die Datei fehlt jetzt und war damals da oder umgekehrt“ | Doku-Commit Suite 1 |
+
+### Tor 2 der Nachbesserung, Runde 2
+
+Protokoll `vier-augen-umsetzung-review-suite1-runde2.md` (Kandidat `45a123c5`): `revisions` mit RS2-B-01 (P1); alle
+RS1-Befunde außer Punkt 3 von RS1-B-02 behoben. „Doku-Commit Suite 1 Runde 2“ ist der Commit, der diese Tabelle anlegt.
+
+| Befund | Ergebnis | Commit |
+|---|---|---|
+| RS2-B-01 (P1) | behoben: `mobile/src/mobile/os/shared/domains/project.rs` `notify` übergibt `&crate::project::is_project_locator` statt einer Hülle (`clippy::redundant_closure`) | `dd3d1c21` |
+| RS2-N-01 | behoben: Zeile RS1-B-02 oben und Zeile PROJECT-SYNC in `docs/TODO.md` nennen Punkt 3 getrennt | Doku-Commit Suite 1 Runde 2 |
+| RS2-N-02 | behoben: Fälle `21:1700000000123:zz` und `x:1700000000123:0` mit Größe und Zeit von `plain` | `dd3d1c21` |
 
 ## Offene Punkte aus der Integration
 
