@@ -330,6 +330,36 @@ pub fn signature_text(sig: Option<&crate::vfs::Sig>) -> String {
     }
 }
 
+/// Signature rule (C5) between a fresh signature and the text
+/// [`signature_text`] recorded with the conflict: the same text, or the same
+/// size and modification time where one of the two runs formed no content
+/// hash (`0`, unknown). The engine hashes a file only when the compare mode
+/// or the other side asks for it (`snapshot_hash::hash_mode`) or when both
+/// sides have the same size (`compare::worth_hashing`), so one unchanged
+/// file is recorded once with and once without a hash (suite run of
+/// 2026-12-08, A-55).
+pub fn signature_unchanged(now: Option<&crate::vfs::Sig>, recorded: &str) -> bool {
+    if signature_text(now) == recorded {
+        return true;
+    }
+    let Some(now) = now else {
+        return false;
+    };
+    let mut parts = recorded.splitn(3, ':');
+    let (Some(size), Some(mtime_ms), Some(hash)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(size), Ok(mtime_ms), Ok(hash)) = (
+        size.parse::<u64>(),
+        mtime_ms.parse::<i64>(),
+        u64::from_str_radix(hash, 16),
+    ) else {
+        return false;
+    };
+    now.size == size && now.mtime_ms == mtime_ms && (now.hash == 0 || hash == 0)
+}
+
 /// The hub's view of one conflict of the pair with `device_id` in `folder`
 /// (side A = the hub's folder, side B = the member's).
 pub fn conflict_record(

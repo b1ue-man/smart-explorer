@@ -195,8 +195,13 @@ fn project_sync_task_resolve_this_other_and_both_settle_conflicts() {
     conflicts(&fx, &["a.txt", "b.txt", "c.txt"]);
 
     // `this` after a merged version was written on the hub: the member's
-    // version (the loser) is unchanged, the merged one wins.
-    write(&fx.hub, "a.txt", b"a.txt merged by hand\n");
+    // version (the loser) is unchanged, the merged one wins. The merged
+    // version has the member's size, so the fresh run hashes both sides
+    // while the run of the conflict formed no hash: the signature rule
+    // takes the unchanged loser as unchanged (A-55).
+    let merged = b"a.txt merged by hand\n";
+    assert_eq!(merged.len(), member_text("a.txt").len());
+    write(&fx.hub, "a.txt", merged);
     let report = resolve_at(&fx, "src/a.txt", Keep::This);
     assert!(report.ok, "{}", report.text);
     assert_eq!(read(&fx.member, "a.txt"), b"a.txt merged by hand\n");

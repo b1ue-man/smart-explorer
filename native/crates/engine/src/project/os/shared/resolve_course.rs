@@ -74,14 +74,15 @@ impl Course<'_> {
 
     /// Signature rule (C5): only the losing side is checked; its fresh
     /// signature must equal the recorded one (`own_signature` = side A,
-    /// `other_signature` = side B in the hub's view).
+    /// `other_signature` = side B in the hub's view), a hash only one of the
+    /// two runs formed aside ([`pair_gate::signature_unchanged`]).
     fn check_loser(&self, fresh: &Conflict) -> Result<(), String> {
         let (now, then) = if self.keep_a {
             (fresh.b.as_ref(), &self.stored.other_signature)
         } else {
             (fresh.a.as_ref(), &self.stored.own_signature)
         };
-        if pair_gate::signature_text(now) == *then {
+        if pair_gate::signature_unchanged(now, then) {
             return Ok(());
         }
         Err(format!(

@@ -174,7 +174,14 @@ fn background_run(
 #[test]
 fn project_sync_task_background_run_takes_the_supervisor_start_and_marks_own_writes() {
     let dir = tempfile::tempdir().unwrap();
-    let pair = hub_pair(dir.path());
+    let mut pair = hub_pair(dir.path());
+    // The watcher knows a write as the run's own only by the content hash of
+    // the written file (`own_writes::matches`). With „Größe und Zeit“ the
+    // engine forms none between two local folders or between a local folder
+    // and a Share peer (`bisync::snapshot_hash::hash_mode`), for every setup
+    // alike; the watcher then starts one follow-up run (A-54). With content
+    // comparison the run forms the hash.
+    pair.job.compare = crate::bisync::CompareMode::Checksum;
     let _cleanup = Cleanup(pair.job.id.clone());
     let hub_file = pair.hub_root.join("src").join("neu.txt");
     std::fs::write(
