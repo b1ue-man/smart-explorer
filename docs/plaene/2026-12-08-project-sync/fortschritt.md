@@ -517,6 +517,16 @@ RS1-Befunde außer Punkt 3 von RS1-B-02 behoben. „Doku-Commit Suite 1 Runde 2�
 | RS2-N-01 | behoben: Zeile RS1-B-02 oben und Zeile PROJECT-SYNC in `docs/TODO.md` nennen Punkt 3 getrennt | Doku-Commit Suite 1 Runde 2 |
 | RS2-N-02 | behoben: Fälle `21:1700000000123:zz` und `x:1700000000123:0` mit Größe und Zeit von `plain` | `dd3d1c21` |
 
+### Tor 2 der Nachbesserung, Runde 3
+
+Protokoll `vier-augen-umsetzung-review-suite1-runde3.md` (Kandidat `5854c167`): `approved`, RS2-B-01, RS2-N-01 und
+RS2-N-02 behoben; offen nur P2.
+
+| Befund | Ergebnis | Commit |
+|---|---|---|
+| RS3-N-01 | offen (P2, empfohlen): ein Fall, der eine unlesbare Größe als 0 läse, fehlt im Test der Signaturregel (wirkt nur bei einer leeren Datei) | – |
+| RS3-N-02 | behoben: Zeile PROJECT-SYNC in `docs/TODO.md` nennt RS2-B-01 einen beim Lesen erwarteten Befund und weitere mögliche Befunde in `cli`, `gui`, `mobile` | Doku-Commit Suite 1 Runde 3 |
+
 ## Offene Punkte aus der Integration
 
 - Die Tests aus M1–M5 liefen zuerst im Suite-Lauf 48181885213 (siehe „Nachbesserung nach Suite-Lauf 1“). Die Tests von Projekt,
