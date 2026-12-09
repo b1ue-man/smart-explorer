@@ -26,7 +26,9 @@ struct CallNote {
 pub fn valid_call_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID_LEN
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn note_path(store: &ProjectStore, tool_use_id: &str) -> io::Result<PathBuf> {
@@ -36,7 +38,10 @@ fn note_path(store: &ProjectStore, tool_use_id: &str) -> io::Result<PathBuf> {
             "ungültige Werkzeugaufruf-Kennung",
         ));
     }
-    Ok(store.dir().join(CALLS_DIR).join(format!("{tool_use_id}.json")))
+    Ok(store
+        .dir()
+        .join(CALLS_DIR)
+        .join(format!("{tool_use_id}.json")))
 }
 
 /// Notes that the tool call `tool_use_id` wrote into a work folder of

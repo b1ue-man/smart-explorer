@@ -153,6 +153,7 @@ pub fn runs_text(reports: &[ProjectRunReport]) -> (bool, String) {
 /// Hub, under `guard`: executes the open requests of `device_id` from its
 /// state file. While the hub's own order runs, or with the service paused,
 /// it answers `waiting` and leaves them open.
+#[allow(clippy::too_many_arguments)]
 pub fn execute(
     env: &Env,
     record: &ProjectRecord,

@@ -13,7 +13,7 @@
 //! by a sweeper that runs every minute in every process that read through a
 //! project, and by the first project access of a process (leftovers of a
 //! process that ended). Entries are private files of the user.
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
@@ -305,6 +305,7 @@ fn start_sweeper() {
 /// Reads a whole stream (tests).
 #[cfg(test)]
 fn read_all(mut stream: ReadStream) -> io::Result<Vec<u8>> {
+    use std::io::Read;
     let mut bytes = Vec::new();
     stream.read_to_end(&mut bytes)?;
     Ok(bytes)

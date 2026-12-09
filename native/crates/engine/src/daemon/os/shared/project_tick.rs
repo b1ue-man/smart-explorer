@@ -136,8 +136,11 @@ fn tick_loop(stop: &AtomicBool, queue: &Mutex<Vec<QueuedRequests>>) {
             match Env::load() {
                 Ok(env) => {
                     let paused = super::state::paused().unwrap_or(false);
-                    let outcome =
-                        crate::project::tick::background_tick(&env, pass % SLOW_EVERY == 0, paused);
+                    let outcome = crate::project::tick::background_tick(
+                        &env,
+                        pass.is_multiple_of(SLOW_EVERY),
+                        paused,
+                    );
                     if outcome.notes != last_notes {
                         for note in &outcome.notes {
                             log(&format!("project: {note}"));
@@ -153,7 +156,9 @@ fn tick_loop(stop: &AtomicBool, queue: &Mutex<Vec<QueuedRequests>>) {
                         waiting.push(item);
                     }
                 }
-                Err(error) if pass % SLOW_EVERY == 0 => log(&format!("project tick: {error}")),
+                Err(error) if pass.is_multiple_of(SLOW_EVERY) => {
+                    log(&format!("project tick: {error}"))
+                }
                 Err(_) => {}
             }
         }

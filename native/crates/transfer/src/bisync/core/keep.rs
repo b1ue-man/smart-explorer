@@ -308,7 +308,7 @@ impl IncludeReach {
         }
         let named = names.iter().any(|name| {
             let folded = fold(name, self.fold_case);
-            self.names.iter().any(|include| *include == folded)
+            self.names.contains(&folded)
                 || (name.contains(WILDCARDS)
                     && matcher(name, self.fold_case)
                         .is_none_or(|glob| self.names.iter().any(|include| glob.is_match(include))))

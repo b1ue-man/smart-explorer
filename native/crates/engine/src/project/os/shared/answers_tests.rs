@@ -55,17 +55,19 @@ fn project_two_writers_of_the_reply_file_keep_both_parts() {
     }
 
     // The member reads the published file: both parts are in it.
-    let mut work = WorkFile::default();
-    work.requests = vec![
-        Request {
-            id: "r1".into(),
-            kind: RequestKind::Submit,
-        },
-        Request {
-            id: "r2".into(),
-            kind: RequestKind::Submit,
-        },
-    ];
+    let mut work = WorkFile {
+        requests: vec![
+            Request {
+                id: "r1".into(),
+                kind: RequestKind::Submit,
+            },
+            Request {
+                id: "r2".into(),
+                kind: RequestKind::Submit,
+            },
+        ],
+        ..WorkFile::default()
+    };
     let read = read_reply(backend.as_ref(), &root, &member, PROJECT, "dev-hub", &work);
     let Checked::New { seq, value } = read else {
         panic!("{read:?}");

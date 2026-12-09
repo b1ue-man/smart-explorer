@@ -109,7 +109,7 @@ impl ProjectStore {
             }
         }
         load.projects
-            .sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            .sort_by_key(|record| record.name.to_lowercase());
         Ok(load)
     }
 

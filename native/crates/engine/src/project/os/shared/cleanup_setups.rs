@@ -160,7 +160,7 @@ fn owner_in_scope(
 ) -> Option<String> {
     let registered = projects.registered.iter().find(|(id, _)| owns(id, head));
     if let Some((id, record)) = registered {
-        return scope(*id).then(|| format!("Projekt {}", record.name));
+        return scope(id).then(|| format!("Projekt {}", record.name));
     }
     if let Some(id) = projects.broken.iter().find(|id| owns(id, head)) {
         return scope(id.as_str()).then(|| format!("Projekt {id}, Projekteintrag unlesbar"));

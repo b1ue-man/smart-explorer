@@ -73,6 +73,7 @@ mod tree_spool;
 mod update;
 mod update_copy;
 mod vault;
+mod view_cmds;
 
 /// Registers the CLI's panels in the explorer window (crate `smart_explorer_gui`
 /// cannot name this crate): the saved terminal/MCP commands of the recovery
@@ -440,24 +441,9 @@ fn run_inner(cli: Cli) -> Result<i32, String> {
         Command::Mcp(args) => mcp::run(args),
         Command::Plugin(args) => plugin::run(args),
         Command::Licenses(args) => Ok(licenses::run(args.json)),
-        Command::Ls(args) => {
-            let t = target::resolve_view(&args.target, OperationOrigin::User)?;
-            if args.recursive {
-                return ls_recursive::list(&t, args.json);
-            }
-            ops::list(&t)?;
-            Ok(0)
-        }
-        Command::Stat(args) => {
-            let t = target::resolve_view(&args.target, OperationOrigin::User)?;
-            ops::stat(&t)?;
-            Ok(0)
-        }
-        Command::Cat(args) => {
-            let t = target::resolve_view(&args.target, OperationOrigin::User)?;
-            ops::cat(&t)?;
-            Ok(0)
-        }
+        Command::Ls(args) => view_cmds::ls(args),
+        Command::Stat(args) => view_cmds::stat(args),
+        Command::Cat(args) => view_cmds::cat(args),
         Command::Get(args) | Command::Put(args) | Command::Cp(args) => {
             let src = target::resolve(&args.src, OperationOrigin::Job)?;
             let dst = target::resolve(&args.dst, OperationOrigin::Job)?;

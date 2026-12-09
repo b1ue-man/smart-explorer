@@ -101,12 +101,7 @@ pub fn changed_note(
         return None;
     }
     if lines.is_empty() {
-        if before.is_none() {
-            return None;
-        }
-        return Some(format!(
-            "Projekt {project_name}: Freigaben wieder vollständig."
-        ));
+        return before.map(|_| format!("Projekt {project_name}: Freigaben wieder vollständig."));
     }
     Some(format!(
         "Projekt {project_name}: Freigaben – {}",

@@ -31,9 +31,9 @@ pub mod gdrive;
 mod http_resume;
 pub mod keep_awake;
 pub mod login;
-pub mod masks;
 #[cfg(not(target_os = "android"))]
 pub mod login_entry;
+pub mod masks;
 #[cfg(not(target_os = "android"))]
 pub use login_entry::run_login_service_if_requested;
 pub mod mcp_launcher;
@@ -43,10 +43,10 @@ pub mod rdp;
 pub mod remote_window;
 pub mod screen;
 pub use screen::os::host_worker_main::run_screen_host_worker_if_requested;
+pub mod project;
 pub mod share;
 pub mod textview;
 pub mod updater;
-pub mod project;
 pub mod vault;
 pub mod webdav;
 

@@ -354,7 +354,7 @@ fn down(device: &str, reason: &str) -> io::Error {
 }
 
 fn late_text(limit: Duration) -> String {
-    if limit.as_millis() % 1000 == 0 {
+    if limit.as_millis().is_multiple_of(1000) {
         format!("antwortet nicht innerhalb von {} s", limit.as_secs())
     } else {
         format!("antwortet nicht innerhalb von {} ms", limit.as_millis())
