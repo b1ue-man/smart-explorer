@@ -489,3 +489,14 @@ Arbeitszustand) und `root_path_tests.rs::mcp_root_task_share_mounts_and_namespac
 - Ohne eigenen Test: R24-N-01 (Marken `member-<X>` folgen einer geänderten Kennung im selben Durchgang, `a3f89ba8`)
   und die Zweige `Stop::Failed` von `begin_hub`.
 - Keiner dieser Tests ist gelaufen (kein Push möglich, keine Remote-Suite).
+
+## Nachtrag: Suite-Lauf 1 (2026-12-08)
+
+- Lauf 48181885213 mit Stand `e9dec013` war der erste Lauf der Tests aus M1–M11 und den Tor-2-Runden; die Sätze
+  „Keiner der Tests ist gelaufen“ oben beschreiben den Stand davor.
+- Geänderte Tests: `job_project_tests.rs::project_sync_task_background_run_takes_the_supervisor_start_and_marks_own_writes`
+  (setzt den Inhaltsvergleich des Setups, A-54; M4-83 damit nur mit Inhaltsvergleich geprüft),
+  `resolve_tests.rs::project_sync_task_resolve_this_other_and_both_settle_conflicts` (hält fest, dass die
+  zusammengeführte Fassung die Größe der Gegenseite hat; prüft damit die Signaturregel bei einseitigem Hash, A-55).
+- Ohne eigenen Test: die Signaturregel mit zwei gebildeten, verschiedenen Hashes bei gleicher Größe und
+  Änderungszeit (`pair_gate::signature_unchanged`, Ablehnung) und der Folgelauf des Wächters ohne Inhalts-Hash (A-54).

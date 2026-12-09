@@ -290,6 +290,25 @@ Stand: 2026-12-08. Plan: `plan.md` (Fassung 8). Tor 1: Runde 7 `approved` (0 P0/
   Änderungen auf beiden Seiten enden über den Konfliktmodus `FileLevel` als Konflikt). Die wartende Abgabe vermerkt
   ihre Sitzung in diesem Fall mit der laufenden Nummer (Zustand `Active`); den Vermerk −2 (R33-N-01) setzt nur eine
   Abgabe aus `Idle`.
+- **A-54 (Suite-Lauf 48181885213, M4-83):** Der Echtzeit-Wächter erkennt eine vom Lauf geschriebene Datei nur an
+  ihrem Inhalts-Hash als eigenen Schreibvorgang (`own_writes.rs` `matches`, `candidate`). Mit „Größe und Zeit“
+  bildet die Engine nach dem Code keinen Hash, wenn keine Seite Inhalts-Hashes liefert (`snapshot_hash.rs`
+  `hash_mode`; lokaler Ordner und Share-Peer liefern keine). Nach einem Lauf, der auf dem Hauptgerät Dateien
+  geschrieben hat, startet der Wächter daher einen Folgelauf (Annahme aus dem Code, durch keinen Lauf belegt: er
+  schreibt nichts, also folgt kein weiterer). Das gilt für jedes Setup mit diesem Vergleich gleich und bleibt
+  unverändert; M4-83 gilt nur mit Inhaltsvergleich. Begründung: eine Erkennung ohne Hash (nur Größe und Zeit) würde
+  die bestehende Regel von `own_writes.rs` für alle Setups lockern. Der Test
+  `project_sync_task_background_run_takes_the_supervisor_start_and_marks_own_writes` setzt deshalb den
+  Inhaltsvergleich; im Suite-Lauf 48181885213 scheiterte er ohne ihn.
+- **A-55 (Suite-Lauf 48181885213, C5-11):** Die Engine bildet den Inhalts-Hash nur auf Verlangen von Vergleichsart
+  oder Gegenseite oder bei gleicher Größe beider Seiten (`compare.rs` `worth_hashing`). Dieselbe unveränderte
+  verlierende Datei stand daher im Konfliktlauf ohne Hash und im frischen Lauf von `resolve` mit Hash, und `resolve`
+  lehnte mit „wurde seit der Abgabe geändert“ ab (Suite-Lauf 48181885213, `resolve_tests.rs`
+  `project_sync_task_resolve_this_other_and_both_settle_conflicts`). Jetzt gilt sie als unverändert bei gleicher
+  Größe und Änderungszeit, wenn einer der beiden Läufe keinen Hash gebildet hat; haben beide einen, müssen sie
+  gleich sein (`pair_gate.rs` `signature_unchanged`). Eine Änderung bei gleicher Größe und Änderungszeit erkennt die
+  Regel nur mit zwei Hashes, dieselbe Grenze wie „Größe und Zeit“ des Setups. Der Plansatz „auf dieselbe Weise
+  gemessen“ (C5) traf für den Hash nicht zu.
 
 ## Tor-2-Nacharbeit
 
@@ -452,9 +471,23 @@ ihre Urteile aus Runde 4 (`approved`) gelten. Damit sind alle vier Bereiche `app
 | R25-N-04 | offen: `relocate_member` setzt Marken `member-<X>` aus der früher im Durchgang gelesenen Fassung; eine überzählige Marke bleibt bis zum nächsten gültigen Lesen, `project cleanup` entfernt sie | – |
 | R24-N-02 | offen (teilweise): Takt-Test mit einem nicht zu öffnenden Mitglied neben einem lesbaren fehlt | – |
 
+## Nachbesserung nach Suite-Lauf 1
+
+Lauf 48181885213 der Suite `project-sync-task` mit Stand `e9dec013`: `android` grün; `gate` rot auf Linux (Größenregel,
+rustfmt, Clippy) und Windows (Clippy); `functional` rot auf Linux und Windows mit je zwei Tests (Linux 164 von 166,
+Windows 157 von 159 der `project_sync_task_`-Tests grün). Alle weiteren Prüfungen der Jobs waren grün.
+
+| Befund | Ergebnis | Commit |
+|---|---|---|
+| Größe: `cli/src/cli/mod.rs` (549 → 553 Zeilen) bekam 6 Zeilen über die Modulverdrahtung hinaus (erlaubt 4) | `se ls`, `se stat`, `se cat` nach `cli/src/cli/view_cmds.rs` ausgelagert; `mod.rs` hat 539 Zeilen, weniger als vor dem Stapel | `ff914885` |
+| rustfmt: `engine/src/lib.rs` Zeile 49, `project/os/shared/calls.rs` Zeilen 29 und 39 | mit rustfmt formatiert | `ff914885` |
+| Clippy auf geänderten Zeilen: `project_tick.rs` (2× `is_multiple_of`), `work.rs` (Rück-Export `STARTING_MAX_MS` nur für Tests), `answers_tests.rs` (Feldzuweisung nach `Default`), `backend_read.rs` (`is_multiple_of`), `cache.rs` (`Read` nur in Tests), `cleanup_setups.rs` (Deref), `requests.rs` (8 Argumente, `allow` wie an 29 Stellen in 22 Dateien der Engine bei `e9dec013`), `share_check.rs` (`Option::map`), `store.rs` (`sort_by_key`), `transfer/src/bisync/core/keep.rs` (`contains`) | behoben, ohne Verhaltensänderung | `ff914885` |
+| Test `project_sync_task_background_run_takes_the_supervisor_start_and_marks_own_writes`: „the run's own write would start a follow-up run“ | Testfehler: ohne Inhalts-Hash erkennt der Wächter keinen eigenen Schreibvorgang (A-54); der Test setzt den Inhaltsvergleich | `c334bfd4` |
+| Test `project_sync_task_resolve_this_other_and_both_settle_conflicts`: `this` abgelehnt, „die Fassung von Laptop wurde seit der Abgabe geändert“ | Produktfehler der Signaturregel bei einseitigem Hash (A-55), behoben; der Test hält die gleiche Größe als Absicht fest | `c334bfd4` |
+
 ## Offene Punkte aus der Integration
 
-- Keiner der Tests aus M1–M5 lief bisher; sie laufen in der Aufgabensuite (M11/M12). Die Tests von Projekt,
+- Die Tests aus M1–M5 liefen zuerst im Suite-Lauf 48181885213 (siehe „Nachbesserung nach Suite-Lauf 1“). Die Tests von Projekt,
   Setups und Marken schreiben Setups und Marken in den echten App-Datenordner (`sync/jobs/`, `project-frozen/`)
   und räumen sie am Testende ab.
 - `bisync::Outcome.frozen` erscheint jetzt im Job-Protokoll (`run_log_lines::outcome_lines`) und im Desktop
