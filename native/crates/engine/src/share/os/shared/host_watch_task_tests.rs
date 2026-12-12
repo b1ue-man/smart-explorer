@@ -20,7 +20,7 @@ fn access(folder: &Path) -> FsAccess {
 
 fn start(path: &str, access: &FsAccess) -> io::Result<Session> {
     setup(
-        FsWatch { path: path.into() },
+        path,
         access.clone(),
         Progress::default(),
         crate::share::analysis_resources::Reservation::metadata(4096)?,

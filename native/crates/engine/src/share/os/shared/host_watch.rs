@@ -27,6 +27,43 @@ use std::{
     time::Duration,
 };
 
+#[path = "host_watch_poll.rs"]
+mod poll;
+
+struct End {
+    reason: String,
+    kind: EndKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EndKind {
+    Unsupported,
+    Remote,
+    Other,
+}
+
+impl From<io::Error> for End {
+    fn from(error: io::Error) -> Self {
+        Self {
+            kind: if error.kind() == io::ErrorKind::Unsupported {
+                EndKind::Unsupported
+            } else {
+                EndKind::Other
+            },
+            reason: error.to_string(),
+        }
+    }
+}
+
+impl End {
+    fn event(self) -> FsWatchEvent {
+        FsWatchEvent::Unavailable {
+            reason: self.reason,
+            unsupported: self.kind == EndKind::Unsupported,
+        }
+    }
+}
+
 struct Session {
     _roots: storage_roots::Roots,
     _hold: crate::share::analysis_resources::Reservation,
@@ -48,7 +85,7 @@ pub(in crate::share) async fn serve(
     principal: PeerPrincipal,
 ) -> io::Result<()> {
     // Admission, setup and the first `Ready` are work.
-    let mut awake = Some(hold());
+    let awake = Some(hold());
     let p = Progress::default();
     access.register_cancel(&p.cancel)?;
     let authority = access.clone();
@@ -59,7 +96,7 @@ pub(in crate::share) async fn serve(
     )?;
     let stopped = send.stopped();
     tokio::pin!(stopped);
-    let ticket = crate::share::analysis_admission::watch_setup().enqueue(principal);
+    let ticket = crate::share::analysis_admission::watch_setup().enqueue(principal.clone());
     let acquire = ticket.acquire();
     tokio::pin!(acquire);
     let mut alive =
@@ -73,26 +110,58 @@ pub(in crate::share) async fn serve(
     };
     let (result, mut receive) = tokio::sync::oneshot::channel();
     let worker_progress = p.clone();
+    let path = request.path.clone();
     std::thread::Builder::new()
         .name("share-watch-setup".into())
         .spawn(move || {
             let _permit = permit;
-            let prepared = setup(request, access, worker_progress, reservation);
+            let prepared = setup(&path, access, worker_progress, reservation);
             let _ = result.send(prepared);
         })?;
     let session = loop {
         tokio::select! {
             _ = &mut stopped => return Ok(()),
-            result = &mut receive => match result.map_err(io::Error::other)? {
-                Ok(session) => break session,
-                Err(error) => {
-                    let unsupported = error.kind() == io::ErrorKind::Unsupported;
-                    return unavailable(&mut send,&authority,error.to_string(),unsupported).await;
-                }
-            },
+            result = &mut receive => break result.map_err(io::Error::other)?,
             _ = alive.tick() => { notify(&mut send,&authority,FsWatchEvent::Alive).await?; },
         }
     };
+    let mut generation = 0;
+    let end = match session {
+        Ok(session) => match serve_native(
+            &mut send,
+            &authority,
+            &p,
+            session,
+            &mut generation,
+            awake,
+        )
+        .await?
+        {
+            Some(end) => end,
+            None => return Ok(()),
+        },
+        Err(error) => {
+            drop(awake);
+            End::from(error)
+        }
+    };
+    if let Some(interval) = poll::fallback_interval(request.poll_secs, &end) {
+        return poll::serve(
+            send, request.path, authority, p, principal, interval, generation,
+        )
+        .await;
+    }
+    unavailable(&mut send, &authority, end).await
+}
+
+async fn serve_native(
+    send: &mut SendStream,
+    authority: &FsAccess,
+    p: &Progress,
+    session: Session,
+    generation: &mut u64,
+    mut awake: Option<crate::keep_awake::KeepAwake>,
+) -> io::Result<Option<End>> {
     let Session {
         _roots,
         _hold,
@@ -103,8 +172,11 @@ pub(in crate::share) async fn serve(
         remote_rx,
         rx,
     } = session;
+    let stopped = send.stopped();
+    tokio::pin!(stopped);
+    let mut alive =
+        tokio::time::interval(Duration::from_secs(crate::share::fs_response::ALIVE_SECS));
     let mut tick = tokio::time::interval(Duration::from_millis(100));
-    let mut generation = 0u64;
     let mut ready = HashSet::new();
     let mut remote_ready = HashSet::new();
     let mut complete = true;
@@ -112,10 +184,10 @@ pub(in crate::share) async fn serve(
     // Empty synthetic exports are live too; policy revocation closes the session.
     if local.is_empty() && remote.is_empty() {
         notify(
-            &mut send,
-            &authority,
+            send,
+            authority,
             FsWatchEvent::Ready {
-                generation,
+                generation: *generation,
                 complete: true,
             },
         )
@@ -124,8 +196,8 @@ pub(in crate::share) async fn serve(
     }
     loop {
         tokio::select! {
-            _ = &mut stopped => return Ok(()),
-            _ = alive.tick() => { notify(&mut send,&authority,FsWatchEvent::Alive).await?; },
+            _ = &mut stopped => return Ok(None),
+            _ = alive.tick() => { notify(send,authority,FsWatchEvent::Alive).await?; },
             _ = tick.tick() => {
                 authority.check_read()?;
                 p.check_cancel()?;
@@ -141,8 +213,12 @@ pub(in crate::share) async fn serve(
                         watch::WatchEvent::Change(change) => changed.push(relative(prefix,&change.rel)),
                         watch::WatchEvent::Overflow => overflow = true,
                         watch::WatchEvent::Unavailable(reason) => {
-                            let unsupported = reason == watch::UnavailableReason::Unsupported;
-                            return unavailable(&mut send,&authority,format!("{reason:?}"),unsupported).await;
+                            let kind = if reason == watch::UnavailableReason::Unsupported {
+                                EndKind::Unsupported
+                            } else {
+                                EndKind::Other
+                            };
+                            return Ok(Some(End { reason: format!("{reason:?}"), kind }));
                         }
                     }
                 }
@@ -156,7 +232,7 @@ pub(in crate::share) async fn serve(
                                 if paths.is_empty() { overflow=true; } else { changed.extend(paths.iter().map(|p| relative(prefix,p))); }
                             }
                             crate::vfs::ChangeNotice::Overflow => overflow=true,
-                            crate::vfs::ChangeNotice::Ended(reason) => return unavailable(&mut send,&authority,reason,false).await,
+                            crate::vfs::ChangeNotice::Ended(reason) => return Ok(Some(End { reason, kind: EndKind::Remote })),
                         }
                     }
                 }
@@ -164,16 +240,17 @@ pub(in crate::share) async fn serve(
                 // nothing more to read or send.
                 if working { let _ = awake.get_or_insert_with(hold); } else { awake = None; }
                 if !announced && ready.len()==local.len() && remote_ready.len()==remote.len() {
-                    notify(&mut send,&authority,FsWatchEvent::Ready { generation,complete }).await?; announced=true;
+                    notify(send,authority,FsWatchEvent::Ready { generation: *generation,complete }).await?; announced=true;
                 }
                 if overflow || !changed.is_empty() {
-                    generation = generation.checked_add(1).ok_or_else(|| io::Error::other("Watch-Generation erschöpft"))?;
+                    *generation = next_generation(*generation)?;
+                    let generation = *generation;
                     let event = if overflow { FsWatchEvent::Overflow { generation } } else {
                         changed.sort(); changed.dedup();
                         if changed.len()>crate::share::fs_response::MAX_NOTICE_PATHS { changed.clear(); }
                         FsWatchEvent::Changed { generation,paths:changed }
                     };
-                    notify(&mut send,&authority,event).await?;
+                    notify(send,authority,event).await?;
                 }
             }
         }
@@ -184,23 +261,19 @@ fn hold() -> crate::keep_awake::KeepAwake {
     crate::keep_awake::hold(crate::keep_awake::Reason::PeerService)
 }
 
+fn next_generation(generation: u64) -> io::Result<u64> {
+    generation
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("Watch-Generation erschöpft"))
+}
+
 fn setup(
-    request: FsWatch,
+    path: &str,
     access: FsAccess,
     p: Progress,
     mut hold: crate::share::analysis_resources::Reservation,
 ) -> io::Result<Session> {
-    let roots = storage_roots::resolve(&request.path, &access, &p)?;
-    let mut failures = Vec::new();
-    roots.plan.failures(&mut failures);
-    if let Some(failure) = failures.first() {
-        // A refused root stays a refusal on the wire (E11: a vault drive).
-        let kind = roots
-            .plan
-            .first_failure_kind()
-            .unwrap_or(io::ErrorKind::Other);
-        return Err(io::Error::new(kind, failure.clone()));
-    }
+    let roots = resolve_roots(path, &access, &p)?;
     hold.add(roots.roots.len() as u64 * 4096)?;
     let (tx, rx) = crossbeam_channel::bounded(64);
     let mut local = Vec::new();
@@ -208,10 +281,7 @@ fn setup(
     let mut remote = Vec::new();
     let mut remote_rx = Vec::new();
     let mut pins = Vec::new();
-    let root = format!(
-        "/{}",
-        crate::share::fs::split_clean(&request.path)?.join("/")
-    );
+    let root = format!("/{}", crate::share::fs::split_clean(path)?.join("/"));
     for target in &roots.roots {
         p.check_cancel()?;
         let prefix = target
@@ -247,7 +317,13 @@ fn setup(
             match crate::vfs::change_signal(
                 &*target.target.backend,
                 &target.target.path,
-                Duration::from_secs(30),
+                // Re-exported Share subscriptions keep their original native
+                // behavior. Only this watch can opt in to its poll fallback.
+                if target.target.backend.scheme() == crate::vfs::Scheme::Peer {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(30)
+                },
                 sender,
             ) {
                 Ok(Some(subscription)) => {
@@ -275,6 +351,20 @@ fn setup(
         remote_rx,
         rx,
     })
+}
+
+fn resolve_roots(path: &str, access: &FsAccess, p: &Progress) -> io::Result<storage_roots::Roots> {
+    let roots = storage_roots::resolve(path, access, p)?;
+    if let Some(kind) = roots.plan.first_failure_kind() {
+        // A refused root stays a refusal on the wire (E11: a vault drive).
+        let mut failures = Vec::new();
+        roots.plan.failures(&mut failures);
+        return Err(io::Error::new(
+            kind,
+            failures.into_iter().next().unwrap_or_default(),
+        ));
+    }
+    Ok(roots)
 }
 /// The normalized spellings of host places no peer may see.
 fn private_forms(places: &[std::path::PathBuf]) -> Vec<String> {
@@ -310,21 +400,9 @@ fn relative(prefix: &str, rel: &str) -> String {
 }
 /// `unsupported`: this path can never report changes here (M14); the
 /// subscriber then polls instead of subscribing again.
-async fn unavailable(
-    send: &mut SendStream,
-    access: &FsAccess,
-    reason: String,
-    unsupported: bool,
-) -> io::Result<()> {
-    notify(
-        send,
-        access,
-        FsWatchEvent::Unavailable {
-            reason,
-            unsupported,
-        },
-    )
-    .await?;
+async fn unavailable(send: &mut SendStream, access: &FsAccess, end: End) -> io::Result<()> {
+    let _awake = hold();
+    notify(send, access, end.event()).await?;
     send.finish().map_err(io::Error::other)
 }
 async fn notify(send: &mut SendStream, access: &FsAccess, event: FsWatchEvent) -> io::Result<()> {

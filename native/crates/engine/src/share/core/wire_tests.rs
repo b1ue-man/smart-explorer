@@ -192,7 +192,7 @@ fn one_of_each() -> Vec<FsRequest> {
             durability: FsStageDurability::Now,
         }),
         FsRequest::SyncFilesystem(FsSyncFilesystem { path: path() }),
-        FsRequest::WatchExport(FsWatch { path: path() }),
+        FsRequest::WatchExport(FsWatch { path: path(), poll_secs: None }),
     ]
 }
 

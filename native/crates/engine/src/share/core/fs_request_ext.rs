@@ -153,4 +153,7 @@ pub struct FsSyncFilesystem {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsWatch {
     pub path: String,
+    /// Ask the host to poll only if it cannot watch the export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_secs: Option<u64>,
 }

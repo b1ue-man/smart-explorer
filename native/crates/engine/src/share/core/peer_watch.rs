@@ -4,9 +4,9 @@ use super::{
     framing,
     fs_response::{FsWatchEvent, SILENT_SECS},
     io_deadline, peer_stream,
-    wire::{Ctrl, FsRequest, FsResponse, FsWatch},
+    wire::{Ctrl, FsHostFeatures, FsRequest, FsResponse, FsWatch},
 };
-use crate::vfs::{ChangeNotice, ChangeSubscription};
+use crate::vfs::{ChangeNotice, ChangeSignalMode, ChangeSubscription};
 use std::{
     io,
     sync::{
@@ -22,12 +22,17 @@ impl Drop for Guard {
     }
 }
 
+pub(super) fn signal_mode(features: FsHostFeatures) -> Option<ChangeSignalMode> {
+    features.watch_v1.then_some(ChangeSignalMode::Push)
+}
+
 pub(super) fn subscribe(
     backend: &PeerBackend,
     root: &str,
+    poll_interval: Duration,
     tx: crossbeam_channel::Sender<ChangeNotice>,
 ) -> io::Result<Option<ChangeSubscription>> {
-    if !peer_stream::features(backend, root)?.watch_v1 {
+    if signal_mode(peer_stream::features(backend, root)?).is_none() {
         return Ok(None);
     }
     let cancel = Arc::new(AtomicBool::new(false));
@@ -49,7 +54,7 @@ pub(super) fn subscribe(
                         framing::send_ctrl(
                             &mut opened.send,
                             &Ctrl::Fs {
-                                req: FsRequest::WatchExport(FsWatch { path: root }),
+                                req: FsRequest::WatchExport(watch_request(root, poll_interval)),
                                 lease,
                             },
                         ),
@@ -157,6 +162,14 @@ pub(super) fn subscribe(
         })?;
     Ok(Some(ChangeSubscription::new(Guard(cancel))))
 }
+
+fn watch_request(path: String, poll_interval: Duration) -> FsWatch {
+    let seconds = poll_interval.as_secs();
+    FsWatch {
+        path,
+        poll_secs: (seconds != 0).then_some(seconds),
+    }
+}
 fn flush(
     tx: &crossbeam_channel::Sender<ChangeNotice>,
     ready: &mut Option<ChangeNotice>,
@@ -185,6 +198,10 @@ fn flush(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "watch_poll_tests.rs"]
+mod watch_poll_tests;
 
 #[cfg(test)]
 mod tests {

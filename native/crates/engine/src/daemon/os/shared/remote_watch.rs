@@ -21,6 +21,14 @@ pub(super) struct Message {
     pub(super) event: ChangeNotice,
 }
 
+fn subscribe_interval(endpoint: &str, interval: u64) -> Duration {
+    if interval == 0 && !endpoint.starts_with("share://") {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(interval)
+    }
+}
+
 pub(super) fn start(
     endpoint: String,
     side: PairSide,
@@ -31,8 +39,10 @@ pub(super) fn start(
 ) {
     let error_sink = sink.clone();
     if let Err(error) = std::thread::Builder::new().name("sync-remote-watch".into()).spawn(move || {
-        let poll = Duration::from_secs(if interval == 0 { 300 } else { interval });
-        let mut retry = poll;
+        let poll = subscribe_interval(&endpoint, interval);
+        // Disabling polling must not turn a failed watch into a busy retry loop.
+        let retry_interval = if interval == 0 { Duration::from_secs(300) } else { poll };
+        let mut retry = retry_interval;
         while !stop.load(Ordering::Acquire) {
             let (backend, root) = match crate::connect::resolve_endpoint(&endpoint) {
                 Ok(value) => value,
@@ -67,7 +77,7 @@ pub(super) fn start(
                     continue;
                 }
             };
-            retry = poll;
+            retry = retry_interval;
             while !stop.load(Ordering::Acquire) {
                 match receiver.recv_timeout(Duration::from_secs(1)) {
                     Ok(event) => {
@@ -124,5 +134,22 @@ mod windows_watch_task_tests {
             assert!(!polls_only(&ChangeNotice::Ended(reason.into())));
         }
         assert!(!polls_only(&ChangeNotice::Overflow));
+    }
+}
+
+#[cfg(test)]
+mod partner_task_tests {
+    use super::*;
+
+    #[test]
+    fn partner_task_host_poll_respects_zero_poll_secs() {
+        for endpoint in ["share://direct/contact/Docs", "share://room/room/Docs"] {
+            assert_eq!(subscribe_interval(endpoint, 0), Duration::ZERO);
+            assert_eq!(subscribe_interval(endpoint, 45), Duration::from_secs(45));
+        }
+        for endpoint in ["sftp://host/Docs", "agent://host/Docs", "@Other:/Docs"] {
+            assert_eq!(subscribe_interval(endpoint, 0), Duration::from_secs(300));
+            assert_eq!(subscribe_interval(endpoint, 45), Duration::from_secs(45));
+        }
     }
 }

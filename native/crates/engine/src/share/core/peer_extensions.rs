@@ -222,17 +222,15 @@ impl BackendExtensions for PeerBackend {
         remove_tree::remove(self, path, cancel, progress)
     }
     fn change_signal_mode(&self, root: &str) -> io::Result<Option<ChangeSignalMode>> {
-        Ok(peer_stream::features(self, root)?
-            .watch_v1
-            .then_some(ChangeSignalMode::Push))
+        Ok(super::peer_watch::signal_mode(peer_stream::features(self, root)?))
     }
     fn change_signal(
         &self,
         root: &str,
-        _: Duration,
+        poll_interval: Duration,
         tx: crossbeam_channel::Sender<ChangeNotice>,
     ) -> io::Result<Option<ChangeSubscription>> {
-        super::peer_watch::subscribe(self, root, tx)
+        super::peer_watch::subscribe(self, root, poll_interval, tx)
     }
     fn host_batch_limits(&self) -> Option<crate::vfs::BatchLimits> {
         self.host_batch_limits_any()
