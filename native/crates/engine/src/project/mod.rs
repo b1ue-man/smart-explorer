@@ -32,6 +32,7 @@ pub use self::os::service::{
     list, list_in, status, status_in, status_view, status_view_in, wait, DeviceStatus,
     ProjectStatus, ProjectSummary, SUBMIT_INTERRUPTED,
 };
+pub(crate) use self::os::share_check::ProjectFolder;
 pub use self::os::share_check::{check_hub, check_member, export_of, ShareCheck};
 pub use self::os::start::{start, start_in, StartReport, StartWaits};
 pub use self::os::submit::{submit, submit_as, submit_in, SubmitReport};

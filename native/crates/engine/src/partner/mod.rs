@@ -30,10 +30,14 @@ pub use self::core::types::{
     DeviceRef, KeyChange, OtherSide, PartnerAction, PartnerAnnouncement, PartnerCommand,
     PartnerRecord, PartnerResult, PartnerStatus, Relation, Rights, RunCauseWire, Side,
 };
+pub use self::os::commands::{can_forget, forget_local, send_action};
+pub(crate) use self::os::coordinator::Coordinator;
+pub use self::os::link_store::{held_reason, own_notes, record_hold};
 pub use self::os::outbox::{
     enqueue, pending, pending_values, results, settle, valid_request_id, MAX_PENDING, MAX_RESULTS,
 };
 pub use self::os::places::{local_digest, normal_form};
+pub use self::os::rights::is_current_peer;
 /// Run and cancel requests (C7): `run_requests::write`, `take_all`, ….
 pub use self::os::run_requests;
 pub use self::os::run_requests::{
@@ -43,3 +47,4 @@ pub use self::os::store::{
     coordinator_key, valid_epoch, valid_job_id, Applied, Limits, PartnerLoad, PartnerStore,
     Refusal, Update, PARTNER_DIR, STALE_AFTER_MS,
 };
+pub use crate::daemon::request_local;

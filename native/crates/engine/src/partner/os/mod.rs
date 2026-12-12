@@ -16,5 +16,15 @@ pub mod store;
 #[path = "shared/store_tests.rs"]
 mod store_tests;
 
+#[path = "shared/commands.rs"]
+pub(crate) mod commands;
+#[path = "shared/coordinator.rs"]
+pub(crate) mod coordinator;
+#[path = "shared/link_store.rs"]
+pub(crate) mod link_store;
+#[path = "shared/rights.rs"]
+pub(crate) mod rights;
+#[path = "shared/transport.rs"]
+mod transport;
 #[cfg(all(test, unix))]
 mod unix_tests;

@@ -25,6 +25,10 @@ pub(super) fn run_locked(
         report.text = "nur das Hauptgerät gleicht ab".into();
         return report;
     }
+    if let Some(reason) = crate::partner::held_reason(job) {
+        report.text = reason;
+        return report;
+    }
     let work = match env.store.work_file(&record.id) {
         Ok(work) => work,
         Err(error) => return failed(report, error),

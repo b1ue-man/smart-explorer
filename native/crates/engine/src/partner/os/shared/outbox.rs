@@ -50,6 +50,7 @@ pub fn enqueue(
         ));
     }
     let command = PartnerCommand {
+        basis: (record.epoch, record.seq),
         request_id: new_request_id().map_err(|error| error.to_string())?,
         action,
         issued_ms: now_ms,

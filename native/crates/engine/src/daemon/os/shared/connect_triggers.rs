@@ -16,16 +16,7 @@ impl Connections {
             owed: HashMap::new(),
         }
     }
-    pub(super) fn poll(&mut self, jobs: &[SyncJob], now: i64) {
-        let Some(snapshot) = super::platform::drive_snapshot() else {
-            return;
-        };
-        let drives: HashSet<String> = snapshot
-            .into_iter()
-            .filter_map(|drive| {
-                serde_json::to_string(&(drive.letter, drive.label, drive.serial)).ok()
-            })
-            .collect();
+    pub(super) fn poll(&mut self, jobs: &[SyncJob], now: i64, drives: &HashSet<String>) {
         let session = super::platform::session_marker();
         for descriptor in drives.difference(&self.seen) {
             for job in jobs
@@ -88,31 +79,48 @@ impl Connections {
                 }
             }
         });
-        self.seen = drives;
+        self.seen.clone_from(drives);
         self.first = false;
     }
 }
+pub(super) fn snapshot() -> Option<HashSet<String>> {
+    super::platform::drive_snapshot().map(|snapshot| {
+        snapshot
+            .into_iter()
+            .filter_map(|drive| {
+                serde_json::to_string(&(drive.letter, drive.label, drive.serial)).ok()
+            })
+            .collect()
+    })
+}
+
 pub(super) fn matches(job: &SyncJob, descriptor: &str) -> bool {
     if !super::schedule::drive_matches(&job.connect_match, descriptor) {
         return false;
     }
-    let Some(root) = super::schedule::drive_root(descriptor) else {
+    [&job.source, &job.target].iter().any(|endpoint| {
+        crate::connect::local_endpoint_path(endpoint)
+            .ok()
+            .flatten()
+            .is_some_and(|path| contains_local_path(&path, descriptor))
+    })
+}
+
+/// A physical path already resolved on this host. In particular it must not
+/// be parsed as a Share locator or reconstructed from the announced display.
+pub(super) fn contains_local_path(path: &str, descriptor: &str) -> bool {
+    let Some(root) = super::schedule::drive_root(descriptor).filter(|root| !root.is_empty()) else {
         return false;
     };
     let root = super::platform::normalize_local_backend_path(&root);
-    [&job.source, &job.target].iter().any(|endpoint| {
-        let Ok(Some(path)) = crate::connect::local_endpoint_path(endpoint) else {
-            return false;
-        };
-        let path = super::platform::normalize_local_backend_path(&path);
-        if super::platform::watch_case_fold() {
-            let root = root.to_lowercase();
-            let path = path.to_lowercase();
-            path == root || path.starts_with(&format!("{}/", root.trim_end_matches('/')))
-        } else {
-            std::path::Path::new(path.as_ref()).starts_with(root.as_ref())
-        }
-    })
+    let path = super::platform::normalize_local_backend_path(path);
+    if super::platform::watch_case_fold() {
+        let root = root.to_lowercase();
+        let path = path.to_lowercase();
+        path == root || path.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    } else {
+        std::path::Path::new(path.as_ref()).starts_with(root.as_ref())
+    }
 }
 pub(super) fn still_present(job: &SyncJob, volume: &str) -> bool {
     super::schedule::current_drives().contains(volume) && matches(job, volume)

@@ -30,6 +30,10 @@ pub(super) fn run_for(
     progress: Arc<AtomicI64>,
     started: i64,
 ) -> AttemptOutcome {
+    if let Some(reason) = crate::partner::held_reason(job) {
+        log(&format!("job '{}': {reason}", job.id));
+        return AttemptOutcome::Cancelled;
+    }
     if job.project.is_some() {
         // Project setups run under their project lock (plan C5, B4-04).
         return super::job_project::run_from_daemon(job, started, cause, cancel, progress);

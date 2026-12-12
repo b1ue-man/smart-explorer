@@ -405,12 +405,12 @@ fn depth(inner: &str) -> usize {
 /// The project folder as the platform compares paths: links and `..`
 /// resolved (`resolve_existing`), names compared without letter case where
 /// the platform ignores it (`platform::fold_case`).
-struct ProjectFolder {
+pub(crate) struct ProjectFolder {
     resolved: PathBuf,
 }
 
 impl ProjectFolder {
-    fn new(folder: &str) -> Self {
+    pub(crate) fn new(folder: &str) -> Self {
         Self {
             resolved: resolve_existing(Path::new(folder)),
         }
@@ -423,7 +423,7 @@ impl ProjectFolder {
     }
 
     /// The exports among `roots` that contain the folder.
-    fn containing<'a>(&self, roots: &'a [SharedRoot]) -> Vec<&'a SharedRoot> {
+    pub(crate) fn containing<'a>(&self, roots: &'a [SharedRoot]) -> Vec<&'a SharedRoot> {
         roots
             .iter()
             .filter(|root| self.below(root).is_some())

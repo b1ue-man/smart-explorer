@@ -260,6 +260,12 @@ fn partner_task_outbox_cross_process_atomic() {
     assert_eq!(taken[2].as_ref().unwrap().action, RunAction::Cancel);
     assert!(take_all(&requests).is_empty());
     assert!(requests.join(".se-private-aa.tmp").exists());
+    for from in ["local", "remote-a", "remote-b"] {
+        let mut same_id = request("00000000000000a1", 10, RunAction::Run);
+        same_id.from = from.into();
+        write(&requests, &same_id).unwrap();
+    }
+    assert_eq!(take_all(&requests).into_iter().collect::<Result<Vec<_>, _>>().unwrap().len(), 3);
     let outcome = RequestOutcome {
         job_id: "job1".into(),
         from: "dev-b".into(),

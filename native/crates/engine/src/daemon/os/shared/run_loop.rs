@@ -2,7 +2,7 @@
 //! the desktop `--sync-daemon` process (`run_daemon` reads a pending handoff
 //! from its environment) and the embedded worker thread (no handoff).
 
-use crate::syncjobs::{PendingKind, RunCause, SyncJob};
+use crate::syncjobs::{RunCause, SyncJob};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use super::handoff::{
     stop_requested_checked_for, wait_for_handoff_activation,
 };
 use super::ipc::{start_listener, ShareHost};
-use super::job_supervisor::{EnqueueStatus, JobSupervisor};
+use super::job_supervisor::JobSupervisor;
 use super::live;
 use super::schedule::new_generation;
 use super::state::{
@@ -113,6 +113,7 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
     share_host.mark_initialized();
     // In-process callers treat a published generation like a ready Ping.
     let _serving = live::serve(&share_host);
+    let _partner = super::partner_link::start(share_host.clone());
     super::run_start_reason::restore_drives(&share_host);
     // The embedded worker beats once per tick; the desktop process keeps its
     // 2 s beat for the GUI status line.
@@ -123,6 +124,7 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
 
     let mut realtime = super::realtime::Realtime::new();
     let mut connections = super::connect_triggers::Connections::new();
+    let mut local_triggers = super::local_triggers::LocalTriggers::default();
     let mut broken = HashMap::new();
     let mut timer_since = None;
 
@@ -146,15 +148,12 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
             }
         }
         super::project_tick::set_permitted(sync_enabled && controls.permit_mutation);
-        if sync_enabled && controls.permit_mutation {
-            poll_jobs(&mut job_supervisor);
-        } else if sync_enabled {
+        if sync_enabled && !controls.permit_mutation {
             for error in job_supervisor.cancel_and_join() {
                 log(&error);
             }
         }
         super::run_start_reason::tick(&share_host);
-        super::auto_update::tick(&job_supervisor, &share_host);
         if stop_requested(share_host.generation()) {
             stop::stop_daemon(&mut job_supervisor, &share_host, &listener);
             return;
@@ -172,61 +171,44 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
             .map(str::to_string)
             .collect();
         job_supervisor.cancel_jobs(&stale);
-        realtime.refresh(&configured_jobs, sync_enabled);
-        if sync_enabled {
-            boot_marker::register_startup(&configured_jobs);
-            connections.poll(&configured_jobs, now);
+        let (runnable, held) =
+            super::partner_schedule::runnable_jobs(&configured_jobs, crate::partner::held_reason);
+        job_supervisor.cancel_jobs(&held);
+        if sync_enabled && controls.permit_mutation {
+            poll_jobs(&mut job_supervisor);
         }
-        let events = realtime.ready(&configured_jobs);
-
-        // A host that defers scheduling (Android while its own periodic
-        // worker owns background runs) holds these enqueues only; running
-        // jobs and catch-up runs continue.
+        super::auto_update::tick(&job_supervisor, &share_host);
+        if stop_requested(share_host.generation()) {
+            stop::stop_daemon(&mut job_supervisor, &share_host, &listener);
+            return;
+        }
+        realtime.refresh(&runnable, sync_enabled);
+        if sync_enabled {
+            boot_marker::register_startup(&runnable);
+            let drives = super::connect_triggers::snapshot();
+            if let Some(drives) = &drives {
+                connections.poll(&runnable, now, drives);
+            }
+            local_triggers.poll(drives, chrono::Utc::now().timestamp_millis());
+        }
+        super::partner_requests::poll(
+            &mut job_supervisor,
+            &configured_jobs,
+            sync_enabled,
+            controls,
+            now,
+            || !stop_requested(share_host.generation()),
+        );
+        let events = realtime.ready(&runnable);
         if controls.may_schedule(sync_enabled) {
-            let mut states = crate::syncjobs::load_job_states(&configured_jobs);
-            let active: HashSet<String> = job_supervisor
-                .active_ids()
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            if super::job_recheck::refresh(&configured_jobs, &states, now, &active) {
-                states = crate::syncjobs::load_job_states(&configured_jobs);
-            }
-            for job in &configured_jobs {
-                let Some(state) = states
-                    .get(&job.id)
-                    .filter(|state| state.load_error.is_none())
-                else {
-                    continue;
-                };
-                let mut cause = super::due::due_now(job, state, now, timer_since);
-                if cause.is_none()
-                    && state.blocked.is_none()
-                    && state.consecutive_failures == 0
-                    && job.enabled
-                    && job.active_now(now)
-                {
-                    cause = events.get(&job.id).copied();
-                }
-                if cause.is_none()
-                    && state.blocked.is_none()
-                    && state.consecutive_failures == 0
-                    && job.enabled
-                    && job.active_now(now)
-                    && job.trigger == crate::syncjobs::Trigger::RealTime
-                    && job.verify_interval_secs > 0
-                    && state.last_verify.map_or(true, |at| {
-                        now.saturating_sub(at)
-                            >= i64::try_from(job.verify_interval_secs).unwrap_or(i64::MAX)
-                    })
-                {
-                    super::job_triggers::persist(&job.id, PendingKind::Verify, now, None);
-                    cause = Some(RunCause::Verify);
-                }
-                if let Some(cause) = cause {
-                    enqueue_job(&mut job_supervisor, job, cause, share_host.generation());
-                }
-            }
+            super::partner_schedule::schedule(
+                &mut job_supervisor,
+                &runnable,
+                &events,
+                now,
+                timer_since,
+                share_host.generation(),
+            );
             timer_since = Some(now);
         }
         service_catch_up(&mut job_supervisor, sync_enabled, controls.permit_mutation);
@@ -312,7 +294,7 @@ fn blocked_message() -> String {
     }
 }
 
-fn stop_requested(generation: &str) -> bool {
+pub(super) fn stop_requested(generation: &str) -> bool {
     match stop_requested_checked_for(generation) {
         Ok(requested) => requested,
         Err(error) => {
@@ -461,22 +443,6 @@ fn legacy_io_load_failure(message: &str) -> bool {
             .strip_suffix(')')
             .and_then(|code| code.parse::<i32>().ok())
             .is_some_and(|code| code > 0)
-}
-
-fn enqueue_job(supervisor: &mut JobSupervisor, job: &SyncJob, cause: RunCause, generation: &str) {
-    if stop_requested(generation) {
-        return;
-    }
-    if matches!(cause, RunCause::Interval | RunCause::Calendar) {
-        super::job_triggers::persist(&job.id, PendingKind::Other, now_secs(), None);
-    }
-    match supervisor.enqueue_cause(job, cause) {
-        Ok(EnqueueStatus::Started | EnqueueStatus::Queued) => {
-            log(&format!("job queued '{}'", job.name));
-        }
-        Ok(EnqueueStatus::AlreadyScheduled | EnqueueStatus::RecentlyAttempted) => {}
-        Err(error) => log(&error),
-    }
 }
 
 fn poll_jobs(supervisor: &mut JobSupervisor) {

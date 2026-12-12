@@ -73,6 +73,7 @@ pub use job_state_store::{
 };
 #[allow(unused_imports)]
 pub use persistence::{
+    remove_counterpart_setup,
     jobs_dir, jobs_path, load, load_report, remove, remove_managed, save_managed, upsert,
     BrokenJob, JobLoadReport,
 };

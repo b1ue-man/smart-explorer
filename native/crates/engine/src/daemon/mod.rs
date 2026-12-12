@@ -137,6 +137,8 @@ mod job_project_run;
 mod job_supervisor;
 #[path = "os/shared/project_tick.rs"]
 pub mod project_tick;
+#[path = "os/shared/partner_link.rs"]
+mod partner_link;
 pub use job_project::{
     run_project_job, Heartbeat, ProjectConfirmation, ProjectRunContext, ProjectRunReport,
     RunHandle, RunKind,
@@ -231,6 +233,12 @@ mod rooted_backend_gate;
 mod rooted_backend_io;
 #[path = "os/shared/rooted_backend_paths.rs"]
 mod rooted_backend_paths;
+#[path = "os/shared/local_triggers.rs"]
+mod local_triggers;
+#[path = "os/shared/partner_requests.rs"]
+mod partner_requests;
+#[path = "os/shared/partner_schedule.rs"]
+mod partner_schedule;
 #[path = "os/shared/run_loop.rs"]
 mod run_loop;
 #[cfg(any(test, feature = "test-support"))]
@@ -317,6 +325,7 @@ pub use drive_modules::devices_ipc::{
 };
 pub use drive_modules::{is_drive_restore_invocation, note_daemon_start_args};
 pub use embedded::ensure_embedded_daemon;
+pub use partner_requests::request_local;
 pub use exec_ipc::{
     connect as connect_exec, ExecIpcEvent, ExecIpcFailure, ExecIpcInput, ExecIpcSession,
 };

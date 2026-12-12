@@ -314,6 +314,24 @@ pub fn remove(id: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// A peer may remove only the general setup it is still a side of.
+/// Unlike a local removal this never discards recovery state, the baseline
+/// or versions, and never tries a vault of the same name.
+pub fn remove_counterpart_setup(expected: &SyncJob) -> io::Result<()> {
+    let dir = ensure_jobs_dir()?;
+    if expected.id.is_empty() || expected.id != san_id(&expected.id)
+        || expected.project.is_some() || expected.id.starts_with("prj-")
+    {
+        return Err(invalid_data("Kein frei verwaltetes Setup"));
+    }
+    let path = job_file(&dir, &expected.id);
+    let stored = load_general_job_file(&path)?;
+    if serialize_kv(&stored) != serialize_kv(expected) {
+        return Err(invalid_data("Setup inzwischen geändert"));
+    }
+    std::fs::remove_file(path)
+}
+
 /// `remove` for the project that manages the setup: no managed check.
 pub fn remove_managed(id: &str) -> io::Result<()> {
     if id != san_id(id) {

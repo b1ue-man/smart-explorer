@@ -207,6 +207,10 @@ pub enum PartnerAction {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PartnerCommand {
+    /// The announced epoch and sequence this command was issued against.
+    /// Field edits still compare individual values within this endpoint pair.
+    #[serde(default)]
+    pub basis: (String, u64),
     pub request_id: String,
     pub action: PartnerAction,
     #[serde(default)]

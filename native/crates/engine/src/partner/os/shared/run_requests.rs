@@ -1,5 +1,5 @@
 //! Run and cancel requests to the background service (plan C7): one file
-//! per request, `<sync-data>/run-requests/<job-id>.<request_id>.req`,
+//! per request, `<sync-data>/run-requests/<job-id>.[<sender>.]<request_id>.req`,
 //! written atomically by the CLI (`se sync run`, `se sync cancel`) and by
 //! the coordinator link for a counterpart's command. The service takes them
 //! in every tick, oldest first, removes each file and acts on it; the
@@ -64,11 +64,30 @@ fn checked(request: &RunRequest) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes one request; a request with the same IDs is replaced.
+// A peer may choose its request IDs; it must not replace another sender's file.
+fn file_name(job: &str, from: &str, id: &str) -> String {
+    if from == LOCAL {
+        format!("{job}.{id}{REQUEST_SUFFIX}")
+    } else {
+        format!(
+            "{job}.{}.{id}{REQUEST_SUFFIX}",
+            super::store::coordinator_key(from)
+        )
+    }
+}
+
+pub(super) fn queued(job: &str, from: &str, id: &str) -> bool {
+    default_dir()
+        .join(file_name(job, from, id))
+        .try_exists()
+        .unwrap_or(true)
+}
+
+/// Writes one request; a request with the same IDs and sender is replaced.
 pub fn write(dir: &Path, request: &RunRequest) -> io::Result<()> {
     checked(request)?;
     let bytes = serde_json::to_vec(request).map_err(io::Error::other)?;
-    let name = format!("{}.{}{REQUEST_SUFFIX}", request.job_id, request.request_id);
+    let name = file_name(&request.job_id, &request.from, &request.request_id);
     crate::support_dirs::write_private_atomic(&dir.join(name), &bytes)
 }
 
@@ -116,7 +135,7 @@ fn read_request(path: &Path, name: &str) -> Result<RunRequest, String> {
     let request: RunRequest =
         serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
     checked(&request).map_err(|error| format!("{name}: {error}"))?;
-    if name != format!("{}.{}{REQUEST_SUFFIX}", request.job_id, request.request_id) {
+    if name != file_name(&request.job_id, &request.from, &request.request_id) {
         return Err(format!("{name}: Inhalt passt nicht zum Dateinamen"));
     }
     Ok(request)
