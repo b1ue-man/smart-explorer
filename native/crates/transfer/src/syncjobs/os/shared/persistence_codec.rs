@@ -145,6 +145,18 @@ fn push_endpoint(output: &mut String, key: &str, value: &str) {
 /// Parse one `key=value` block. Unknown and missing keys remain
 /// forward-compatible, but a malformed known key invalidates the whole job.
 pub fn parse_kv_checked(body: &str) -> Result<SyncJob, String> {
+    let job = parse_kv_fields(body)?;
+    job.validate()
+        .map_err(|error| format!("invalid sync job: {error}"))?;
+    Ok(job)
+}
+
+/// Parse one `key=value` block like `parse_kv_checked`, without the setup
+/// checks of `SyncJob::validate`. Only for a view whose sides are displays
+/// (the counterpart of a setup another device coordinates, plan
+/// `docs/plaene/2026-12-12-zweiseitige-syncs` C3); never for a setup that
+/// is stored or runs.
+pub fn parse_kv_fields(body: &str) -> Result<SyncJob, String> {
     let mut job = SyncJob::new(String::new(), String::new(), String::new());
     job.id.clear();
     job.ignore.clear();
@@ -247,8 +259,6 @@ pub fn parse_kv_checked(body: &str) -> Result<SyncJob, String> {
     if !saw_trigger && job.interval_min > 0 {
         job.trigger = Trigger::Interval;
     }
-    job.validate()
-        .map_err(|error| format!("invalid sync job: {error}"))?;
     Ok(job)
 }
 

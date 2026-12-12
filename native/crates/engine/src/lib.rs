@@ -39,6 +39,7 @@ pub use login_entry::run_login_service_if_requested;
 pub mod mcp_launcher;
 pub mod mount;
 pub mod net;
+pub mod partner;
 pub mod rdp;
 pub mod remote_window;
 pub mod screen;
