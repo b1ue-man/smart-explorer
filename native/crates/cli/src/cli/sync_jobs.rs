@@ -1,9 +1,5 @@
-//! `se sync`: the saved sync setups of the desktop window "Sync-Setups" and
-//! of the Android sync page — list, show, add, edit (every field of the
-//! desktop editor), remove, enable/disable, the live log and its detail
-//! level, and `compare` (the button "Vergleichen"). Drafts go through the
-//! shared `JobEditor`, so defaults, validation and messages are the GUI's;
-//! the files are the GUI's job files.
+//! `se sync`: own saved setups and counterparts coordinated by other devices.
+//! Own drafts use the shared `JobEditor` and job files of the GUI.
 #[path = "sync_jobs/compare.rs"]
 mod compare;
 #[path = "sync_jobs/options.rs"]
@@ -11,11 +7,21 @@ mod options;
 #[path = "sync_jobs/output.rs"]
 mod output;
 
+#[path = "sync_partners.rs"]
+mod partners;
+#[path = "sync_requests.rs"]
+mod requests;
+#[cfg(test)]
+#[path = "sync_partner_tests.rs"]
+mod partner_tests;
+
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;
 
+use crate::partner::RunAction;
 use crate::syncjobs::editor::JobEditor;
 use crate::syncjobs::SyncJob;
+use partners::Selected;
 
 const SYNC_HELP: &str = "\
 Manage the saved sync setups of the GUI (desktop \"Sync-Setups\", Android
@@ -24,7 +30,10 @@ the desktop editor is an option of `add` and `edit`; option names are the keys
 of `se sync show --json`. Values are checked exactly like in the GUI.
 
 A job is selected by its id, its exact name, or an id prefix of at least four
-characters (`se sync list` shows them).
+characters (`se sync list` shows them). Counterparts are listed separately
+with `se sync partners` and use @<device>/<exact-job-id>. Use `run` and
+`cancel` to request work, `confirm` to confirm the displayed safety stop,
+and `remove @<device>/<id> --local` to forget an eligible counterpart here.
 
 Examples:
   se sync list
@@ -52,6 +61,11 @@ enum Command {
         #[arg(long, help = "Print machine-readable JSON")]
         json: bool,
     },
+    #[command(about = "List counterparts of setups coordinated by other devices")]
+    Partners {
+        #[arg(long, help = "Print machine-readable JSON")]
+        json: bool,
+    },
     #[command(about = "Show every setting and the state of one setup")]
     Show(JobOutputArgs),
     #[command(about = "Save a new sync setup (defaults as in the GUI)")]
@@ -59,10 +73,21 @@ enum Command {
     #[command(about = "Change settings of a sync setup; options not given stay")]
     Edit(EditArgs),
     #[command(about = "Remove a sync setup (its synchronization state and versions stay)")]
-    Remove(JobArgs),
+    Remove {
+        #[command(flatten)]
+        job: JobArgs,
+        #[arg(long, help = "Forget only the eligible counterpart on this device")]
+        local: bool,
+    },
+    #[command(about = "Request a sync run from its coordinator's background worker")]
+    Run(JobArgs),
+    #[command(about = "Request cancellation of the background worker's run")]
+    Cancel(JobArgs),
+    #[command(about = "Confirm the current safety stop for the next run")]
+    Confirm(JobArgs),
     #[command(about = "Activate the schedule of a setup")]
     Enable(JobArgs),
-    #[command(about = "Deactivate the schedule of a setup (manual runs stay possible)")]
+    #[command(about = "Pause the setup in the background worker")]
     Disable(JobArgs),
     #[command(about = "Print the live log of a setup and set its detail level")]
     Log(LogArgs),
@@ -76,7 +101,7 @@ enum Command {
 struct JobArgs {
     #[arg(
         value_name = "JOB",
-        help = "Id, exact name or id prefix from `se sync list`",
+        help = "Own id, exact name or id prefix, or @<device>/<exact-job-id> for a counterpart",
         add = ArgValueCandidates::new(job_candidates)
     )]
     job: String,
@@ -104,7 +129,7 @@ struct EditArgs {
     job: JobArgs,
     #[command(flatten)]
     options: options::JobOptions,
-    #[arg(long, help = "Print the saved setup as JSON")]
+    #[arg(long, help = "Print the saved setup or queued counterpart request as JSON")]
     json: bool,
 }
 
@@ -130,10 +155,11 @@ struct LogArgs {
 pub(super) fn run(args: SyncArgs) -> Result<i32, String> {
     match args.command.unwrap_or(Command::List { json: false }) {
         Command::List { json } => list(json),
-        Command::Show(args) => {
-            let job = find_job(&args.job.job)?;
-            print_job(&job, args.json)
-        }
+        Command::Partners { json } => partners::list(json),
+        Command::Show(args) => match partners::find(&args.job.job)? {
+            Selected::Own(job) => print_job(&job, args.json),
+            Selected::Partner(record) => partners::show(&record, args.json),
+        },
         Command::Add(args) => {
             let (source, target) = match args.options.sides() {
                 (Some(source), Some(target)) => (source.to_string(), target.to_string()),
@@ -146,7 +172,10 @@ pub(super) fn run(args: SyncArgs) -> Result<i32, String> {
             print_saved("Saved sync setup", &job, args.json)
         }
         Command::Edit(args) => {
-            let existing = find_job(&args.job.job)?;
+            let existing = match partners::find(&args.job.job)? {
+                Selected::Own(job) => job,
+                Selected::Partner(record) => return requests::edit(&record, args.options, args.json),
+            };
             refuse_while_running(&existing)?;
             let mut editor = JobEditor::from_job(&existing);
             args.options.apply(&mut editor)?;
@@ -156,19 +185,15 @@ pub(super) fn run(args: SyncArgs) -> Result<i32, String> {
             save(&job)?;
             print_saved("Saved sync setup", &job, args.json)
         }
-        Command::Remove(args) => {
-            let job = find_job(&args.job)?;
-            refuse_while_running(&job)?;
-            crate::syncjobs::remove(&job.id)
-                .map_err(|error| format!("remove sync setup {}: {error}", job.id))?;
-            println!("Removed sync setup {}\t{}", job.id, job.name);
-            Ok(0)
-        }
+        Command::Remove { job, local } => requests::remove(partners::find(&job.job)?, local),
+        Command::Run(args) => requests::run(partners::find(&args.job)?, RunAction::Run),
+        Command::Cancel(args) => requests::run(partners::find(&args.job)?, RunAction::Cancel),
+        Command::Confirm(args) => requests::confirm(partners::find(&args.job)?),
         Command::Enable(args) => set_enabled(&args.job, true),
         Command::Disable(args) => set_enabled(&args.job, false),
         Command::Log(args) => log(args),
         Command::Compare(args) => {
-            let job = find_job(&args.job.job)?;
+            let job = partners::find(&args.job.job)?.own_for("Vergleichen")?;
             compare::compare(&job, now_secs(), args.json)
         }
     }
@@ -180,17 +205,14 @@ fn list(json: bool) -> Result<i32, String> {
     let states = crate::syncjobs::load_job_states(&report.jobs);
     let now = now_secs();
     if json {
-        let mut rows: Vec<serde_json::Value> = report
-            .jobs
-            .iter()
-            .map(|job| output::job_value(job, states.get(&job.id), now))
-            .collect();
-        rows.extend(report.broken.iter().map(output::broken_value));
-        println!("{}", pretty(&serde_json::Value::Array(rows))?);
+        println!("{}", output::list_json(&report, &states, now)?);
         return Ok(0);
     }
     for job in &report.jobs {
         println!("{}", output::list_line(job, states.get(&job.id), now));
+        if let Some(reason) = crate::partner::held_reason(job) {
+            println!("{}\t{}", job.id, partners::one_line(&reason));
+        }
     }
     for broken in &report.broken {
         println!(
@@ -207,6 +229,7 @@ fn list(json: bool) -> Result<i32, String> {
     if report.jobs.is_empty() && report.broken.is_empty() {
         println!("sync setups\t0");
     }
+    partners::hint();
     Ok(0)
 }
 
@@ -219,6 +242,9 @@ fn print_job(job: &SyncJob, json: bool) -> Result<i32, String> {
     } else {
         for line in output::show_lines(&value) {
             println!("{line}");
+        }
+        for note in crate::partner::own_notes(job) {
+            println!("{}", partners::one_line(&note));
         }
     }
     Ok(0)
@@ -242,7 +268,10 @@ fn save(job: &SyncJob) -> Result<(), String> {
 }
 
 fn set_enabled(selector: &str, enabled: bool) -> Result<i32, String> {
-    let mut job = find_job(selector)?;
+    let mut job = match partners::find(selector)? {
+        Selected::Own(job) => job,
+        Selected::Partner(record) => return requests::set_enabled(&record, enabled),
+    };
     job.enabled = enabled;
     save(&job)?;
     println!(
@@ -255,7 +284,7 @@ fn set_enabled(selector: &str, enabled: bool) -> Result<i32, String> {
 }
 
 fn log(args: LogArgs) -> Result<i32, String> {
-    let job = find_job(&args.job.job)?;
+    let job = partners::find(&args.job.job)?.own_for("Protokoll")?;
     if let Some(verbose) = args.verbose {
         crate::bisync::set_job_log_verbose(&job.id, verbose)
             .map_err(|error| format!("save the log detail level: {error}"))?;
@@ -313,46 +342,6 @@ fn fixed_field_error(existing: &SyncJob, error: String) -> String {
     }
 }
 
-fn find_job(selector: &str) -> Result<SyncJob, String> {
-    let jobs = crate::syncjobs::load_report()
-        .map_err(|error| format!("load sync setups: {error}"))?
-        .jobs;
-    select_job(jobs, selector)
-}
-
-/// Exact id, then exact name, then an id prefix of at least four characters;
-/// several matches are refused with their ids.
-fn select_job(jobs: Vec<SyncJob>, selector: &str) -> Result<SyncJob, String> {
-    let selector = selector.trim();
-    if selector.is_empty() {
-        return Err("the sync setup selector must not be empty".into());
-    }
-    let rules: [&dyn Fn(&SyncJob) -> bool; 3] = [
-        &|job: &SyncJob| job.id == selector,
-        &|job: &SyncJob| job.name == selector,
-        &|job: &SyncJob| selector.len() >= 4 && job.id.starts_with(selector),
-    ];
-    for rule in rules {
-        let found: Vec<&SyncJob> = jobs.iter().filter(|job| rule(*job)).collect();
-        match found.as_slice() {
-            [] => continue,
-            [job] => return Ok((*job).clone()),
-            many => {
-                return Err(format!(
-                    "sync setup selector {selector:?} is ambiguous: {}",
-                    many.iter()
-                        .map(|job| job.id.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-            }
-        }
-    }
-    Err(format!(
-        "sync setup not found: {selector}; `se sync list` shows the saved setups"
-    ))
-}
-
 fn job_candidates() -> Vec<clap_complete::CompletionCandidate> {
     crate::syncjobs::load_report()
         .map(|report| report.jobs)
@@ -383,10 +372,10 @@ mod tests {
     use clap::Parser;
 
     use super::super::{Cli, Command as RootCommand};
-    use super::{select_job, Command};
+    use super::{partners::select_job, Command};
     use crate::syncjobs::SyncJob;
 
-    fn parse(arguments: &[&str]) -> Result<Command, clap::Error> {
+    pub(super) fn parse(arguments: &[&str]) -> Result<Command, clap::Error> {
         let mut all = vec!["se", "sync"];
         all.extend_from_slice(arguments);
         Cli::try_parse_from(all).map(|cli| match cli.command {
@@ -458,13 +447,13 @@ mod tests {
         let mut second = SyncJob::new("Photos".into(), "/c".into(), "/d".into());
         second.id = "18a2f9d".into();
         let jobs = vec![first, second];
-        assert_eq!(select_job(jobs.clone(), "Photos").unwrap().id, "18a2f9d");
-        assert_eq!(select_job(jobs.clone(), "18a2f0c").unwrap().name, "Docs");
-        assert_eq!(select_job(jobs.clone(), "18a2f9").unwrap().name, "Photos");
-        assert!(select_job(jobs.clone(), "18a2")
+        assert_eq!(select_job(&jobs, "Photos").unwrap().unwrap().id, "18a2f9d");
+        assert_eq!(select_job(&jobs, "18a2f0c").unwrap().unwrap().name, "Docs");
+        assert_eq!(select_job(&jobs, "18a2f9").unwrap().unwrap().name, "Photos");
+        assert!(select_job(&jobs, "18a2")
             .unwrap_err()
             .contains("ambiguous"));
-        assert!(select_job(jobs.clone(), "18a").is_err());
-        assert!(select_job(jobs, "").is_err());
+        assert!(select_job(&jobs, "18a").unwrap().is_none());
+        assert!(select_job(&jobs, "").is_err());
     }
 }

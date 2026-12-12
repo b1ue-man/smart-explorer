@@ -264,6 +264,29 @@ impl JobOptions {
         (self.source.as_deref(), self.target.as_deref())
     }
 
+    /// Do not resolve endpoints or accept coordinator-only options even
+    /// when a supplied value would happen to equal the advertised setting.
+    pub(super) fn check_partner_fields(&self, coordinator: &str) -> Result<(), String> {
+        for (field, present) in [
+            ("source", self.source.is_some()),
+            ("target", self.target.is_some()),
+            ("run_before", self.run_before.is_some()),
+            ("run_after", self.run_after.is_some()),
+            ("run_cleanup", self.run_cleanup.is_some()),
+            ("versions_location", self.versions_location.is_some()),
+            ("cross_mounts", self.cross_mounts.is_some()),
+            ("connect_match", self.connect_match.is_some()),
+        ] {
+            if present {
+                return Err(format!("{field}: nur auf {coordinator} änderbar"));
+            }
+        }
+        if self.enabled.is_some() {
+            return Err("enabled: use `se sync enable` or `se sync disable`".into());
+        }
+        Ok(())
+    }
+
     /// Lays every given option over `editor`; options not given keep the
     /// draft's value (the stored job's, or the defaults of a new one).
     pub(super) fn apply(self, editor: &mut JobEditor) -> Result<(), String> {

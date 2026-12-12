@@ -1,14 +1,37 @@
 //! Text and JSON of `se sync list/show`. JSON keys are the keys of the saved
 //! job file, so `se sync show --json` and `se sync edit --<key>` name every
 //! setting the same way; `state` is the runtime state the job lists show.
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value};
 
 use crate::syncjobs::editor::min_to_hm;
-use crate::syncjobs::{JobState, SyncJob, Trigger};
+use crate::syncjobs::{JobLoadReport, JobState, SyncJob, Trigger};
 
 use super::options::WEEKDAYS;
 
 pub(super) fn job_value(job: &SyncJob, state: Option<&JobState>, now: i64) -> Value {
+    job_value_impl(job, state, now, Some(crate::bisync::job_log_verbose(&job.id)))
+}
+
+pub(super) fn partner_settings(job: &SyncJob) -> Value {
+    // An id on a different device must never be used to look up this
+    // device's logs or local runtime state.
+    let mut value = job_value_impl(job, None, 0, None);
+    if let Value::Object(map) = &mut value {
+        for key in ["log_verbose", "status", "state"] {
+            map.remove(key);
+        }
+    }
+    value
+}
+
+fn job_value_impl(
+    job: &SyncJob,
+    state: Option<&JobState>,
+    now: i64,
+    log_verbose: Option<bool>,
+) -> Value {
     // Two halves: one `json!` with every key exceeds the macro recursion limit.
     let mut value = json!({
         "id": job.id,
@@ -64,7 +87,7 @@ pub(super) fn job_value(job: &SyncJob, state: Option<&JobState>, now: i64) -> Va
         "run_before": job.run_before,
         "run_after": job.run_after,
         "run_cleanup": job.run_cleanup,
-        "log_verbose": crate::bisync::job_log_verbose(&job.id),
+        "log_verbose": log_verbose,
         "last_run": job.last_run,
         "config_version": job.config_version,
         "state": state.and_then(|state| serde_json::to_value(state).ok()),
@@ -98,6 +121,21 @@ pub(super) fn broken_value(broken: &crate::syncjobs::BrokenJob) -> Value {
     } else {
         json!({ "id": broken.id, "broken_config": broken.error })
     }
+}
+
+/// The original own-job array, independent of the counterpart store.
+pub(super) fn list_json(
+    report: &JobLoadReport,
+    states: &BTreeMap<String, JobState>,
+    now: i64,
+) -> Result<String, String> {
+    let mut rows: Vec<Value> = report
+        .jobs
+        .iter()
+        .map(|job| job_value(job, states.get(&job.id), now))
+        .collect();
+    rows.extend(report.broken.iter().map(broken_value));
+    super::pretty(&Value::Array(rows))
 }
 
 /// One line of `se sync list`.
