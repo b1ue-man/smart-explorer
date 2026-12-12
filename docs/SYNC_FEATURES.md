@@ -16,6 +16,13 @@ Today: 2026-06-17.
 
 ---
 
+## Share counterparts (source, 2026-12-12)
+
+A saved Direct/Room setup has a coordinator and a non-running view on the
+other device. Change detection and supported hash walks run at the Share host.
+Remote actions use the existing authenticated relation. See [counterpart controls,
+project restrictions and duplicate handling](oberflaechen/sync-gegenstuecke.md).
+
 ## What we already have (the foundation)
 
 - **Baseline 3-way engine** (`bisync.rs`): records each side's last-sync state so

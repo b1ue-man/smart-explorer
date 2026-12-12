@@ -235,6 +235,12 @@ durch die gemeinsame Remote-Suite oder einen terminalen Release bestätigt.
 - `android/` Gradle-Projekt (Modul `:app`): `core/` Brücke/DTOs, `ui/{files,sync,share,more,…}`, `service/`, `work/`, `system/`.
 
 ## Datenwege
+
+### Zweiseitige Sync-Setups (Quellstand 2026-12-12)
+
+- Der Dienst des Erstellers bleibt der einzige Planer. `engine/src/daemon/os/shared/partner_link.rs` übergibt eine Momentaufnahme der Share-Profile an `engine/src/partner/os/shared/coordinator.rs`. Die Verbindungen laufen außerhalb der Dienstsperre. `partner-links` hält je eigenem Setup Zielbindung, Folgenummer, Bestätigungen und ausstehende Ergebnisse.
+- `PartnerUpdate` trägt den bereinigten Stand oder die Entfernung über eine authentifizierte Share-Sitzung. Der Host prüft den Freigabeort und speichert das Gegenstück unter `partner-setups`, nicht als laufenden Job. Nur der Eigentümer bestimmt den physischen Ort und dessen Digest. Der Rückweg für Bedienbefehle ist ein `PartnerWatch` je Verbindung oder die Update-Antwort; das Gegengerät braucht keine Gegenfreigabe für den Kanal.
+- Ein Bedienbefehl trägt Anforderungs-ID, Epoche und Stand. Der Koordinator prüft Zuordnung, Rechte und Änderungen; Laufwünsche gehen einzeln über `run-requests` an den Dienst. Die lokale Dateibeobachtung bleibt auf `watch_v1`, Listen und Hashes auf dem Host-Walk. [Bedienung und Grenzen](oberflaechen/sync-gegenstuecke.md).
 - Android-Aufruf: Compose-Bildschirm → `Core.call(method, args)` (IO-Thread) → JNI `NativeBridge.call` →
   `mobile::call` → Dispatcher → Kernmodul (z. B. `vfs::Backend::list_dir`) → JSON-Antwort.
   Lange Vorgänge: Task-ID, Fortschritt über `pollEvents` (Ereignispumpe) → `Core.tasks`.

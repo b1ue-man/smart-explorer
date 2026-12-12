@@ -68,6 +68,14 @@ Verbindungen, Share-Geräte und offene Ordner-Tabs an. Gleiche Ordnernamen auf
 verschiedenen Geräten bleiben getrennt; Setups aus Tabs behalten ihre Remote-Adresse.
 Bestehende Schreibrechte und schreibgeschützte Quellen gelten weiterhin.
 
+**Syncs auf beiden Geräten:** Ein gespeichertes Setup mit einer Direct- oder
+Raumfreigabe erscheint beim verbundenen Gerät unter „Von anderen Geräten
+geführt“ und in `se sync partners`. Der eigene Ordner steht dort zuerst. Der
+Ersteller koordiniert die Läufe; das Gegengerät meldet Änderungen vor Ort.
+Bei identischen Ordnerpaaren auf verschiedenen Geräten kann nach dem Austausch
+der Ortskennungen eines der Setups ruhen. Es wird nicht automatisch gelöscht.
+[Bedienung, Projekt-Setups und Grenzen](docs/oberflaechen/sync-gegenstuecke.md).
+
 **Versteckte Dateien auf SSH-Agent-Seiten:** Auf einer direkten SSH-Agent-Verbindung ohne
 Hintergrunddienst gelten Namen mit führendem Punkt als versteckt, wie bei SFTP. Ein Sync-Setup
 mit `include_hidden = false` lässt solche Dateien und Ordner auf der Agent-Seite aus; bisher

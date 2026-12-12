@@ -139,6 +139,8 @@ Ausgeliefert in v0.5.182 am 2026-10-16 (Nachweis: Suite `luecken-task.yml`, Lauf
 
 ### Sync-Setups
 
+Die Tabelle beschreibt eigene Setups. Für Setups eines anderen Geräts gelten die [Bedienung und Feldrechte der Sync-Gegenstücke](sync-gegenstuecke.md).
+
 | Feldgruppe | CLI | Desktop | Android | Ergebnis |
 |---|---|---|---|---|
 | Alle Felder des `JobEditor` | `se sync add/edit` mit einer Option je Feld, Namen = Schlüssel der Jobdatei, Auswahlwerte = gespeicherte Werte (`N/cli/src/cli/sync_jobs/options.rs:34-259`, Übernahme `:269-360`); `@label:/pfad` wird zum Endpunkt, lokale Seiten müssen absolut sein (`:397-417`) | Editor auf fünf Seiten statt einer langen Liste (`N/gui/src/app/core/job_editor_pages.rs:9-87`, Seiten `:95-455`, Fenster `N/gui/src/app/core/job_editor_ui.rs:34-89`, Sprung zur Seite eines Fehlers `:59-71`) | „Erweitert“ plus neue Abschnitte „Filter“ und „Übertragung“ (`A/ui/sync/JobEditorScreen.kt:241-251`, `:328`, `:338-371`), Entwurf `A/ui/sync/JobDraft.kt:61-72` | geschlossen |
