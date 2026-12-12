@@ -3,6 +3,7 @@
 | Datum | Schritt | Stand |
 |---|---|---|
 | 2026-12-12 | Auftrag aufgenommen (`auftrag.md`), Bestand gelesen, Plan Fassung 1 (`plan.md`) | Tor 1 Runde 1 ausstehend |
+| 2026-12-12 | Tor 1 Runde 1 (`vier-augen-plan-review.md`): `revisions`, 2 × P0, 10 × P1, 4 × P2, 11 Umsetzungsauflagen; Plan Fassung 2 schließt alle Befunde (Abschnitt E) | Tor 1 Runde 2 (Schließprüfung) ausstehend |
 
 ## Abweichungen
 
