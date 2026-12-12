@@ -59,6 +59,8 @@ impl App {
             .map(|job| job.id.clone())
             .collect();
         let states = super::sync_job_state_ui::states(ctx, &jobs);
+        let partners = super::sync_jobs::partner_snapshot(ctx, &jobs);
+        let mut partner_intent = None;
         super::dialog_geometry::window(ctx, "menus_sync_jobs.1", "Sync-Setups")
             .id(egui::Id::new("Sync-Setups"))
             .open(&mut open)
@@ -79,20 +81,14 @@ impl App {
                     );
                 });
                 ui.separator();
-                if jobs.is_empty() {
-                    ui.add_space(8.0);
-                    ui.colored_label(
-                        theme::muted(ui),
-                        "Noch keine Setups. „＋ Neues Setup“ anlegen oder im Split-View zwei Ordner per Rechtsklick verbinden.",
-                    );
-                    for text in super::vault_modules::vault_sync_editor_ui::broken_lines() {
-                        ui.colored_label(theme::warning(ui), text);
-                    }
-                    return;
-                }
                 egui::ScrollArea::vertical().min_scrolled_height(0.0).auto_shrink([false, false]).max_height(super::dialog_geometry::remaining_height(ui, 1.0))
                     .show(ui, |ui| {
+                    if jobs.is_empty() {
+                        ui.colored_label(theme::muted(ui), "Noch keine eigenen Setups. „＋ Neues Setup“ anlegen oder im Split-View zwei Ordner per Rechtsklick verbinden.");
+                    }
                     for j in &jobs {
+                        let partner = partners.own.get(&j.id);
+                        let held = partner.and_then(|row| row.hold.as_deref());
                         // Vault jobs (U29-9): „(Tresor)“, their own runner and comparison.
                         let vault_row = super::vault_modules::vault_models_sync::job_row(j);
                         ui.group(|ui| {
@@ -125,13 +121,13 @@ impl App {
                                         super::vault_modules::vault_models_sync::RunKind::Vault => "Diesen Tresor-Sync jetzt ausführen (Konflikte bleiben offen, der Vergleich löst sie)",
                                         super::vault_modules::vault_models_sync::RunKind::General => "Diesen Sync jetzt ausführen",
                                     };
-                                    if !self.bisync_running
+                                    if held.is_none() && !self.bisync_running
                                         && states.get(&j.id).is_some_and(|state| state.blocked.is_none() && state.load_error.is_none() && state.running_now(now_secs_i64()).is_none())
                                         && ui.button("▶ Jetzt").on_hover_text(run_hint).clicked()
                                     {
                                         run_id = Some(j.id.clone());
                                     }
-                                    if !self.preview_running
+                                    if held.is_none() && !self.preview_running
                                         && ui.small_button("Vergleichen").on_hover_text("Beide Seiten vergleichen, ohne etwas zu ändern (zeigt, was synchronisiert würde)").clicked()
                                     {
                                         compare_id = Some(j.id.clone());
@@ -178,10 +174,18 @@ impl App {
                                 }
                             };
                             ui.label(RichText::new(format!("{} · {} · {}", j.direction.label(), j.conflict.label(), sched)).small().color(theme::muted(ui)));
+                            if let Some(partner) = partner {
+                                for note in &partner.notes {
+                                    ui.label(note);
+                                }
+                                if let Some(reason) = held.filter(|_| !partner.notes.iter().any(|note| note.starts_with("Ruht:"))) {
+                                    ui.colored_label(theme::warning(ui), reason);
+                                }
+                            }
                             let state = states.get(&j.id);
                             super::sync_job_state_ui::render(ui, state);
                             if let Some(block) = state.and_then(|state| state.blocked.as_ref()) {
-                                if ui.add_enabled(!self.bisync_running && block.kind != crate::syncjobs::BlockKind::Other,
+                                if ui.add_enabled(held.is_none() && !self.bisync_running && block.kind != crate::syncjobs::BlockKind::Other,
                                     egui::Button::new("Sicherheitsstopp prüfen…")).clicked() {
                                     confirmation = Some(super::sync_job_state_ui::BlockReview { id:j.id.clone(), kind:block.kind.clone(), detail:block.detail.clone(), source:j.source.clone(), target:j.target.clone() });
                                 }
@@ -193,10 +197,11 @@ impl App {
                     for text in super::vault_modules::vault_sync_editor_ui::broken_lines() {
                         ui.colored_label(theme::warning(ui), text);
                     }
+                    super::sync_partners_ui::render(ui, &partners, &mut partner_intent);
                 });
             });
         if let Some(review) = super::sync_job_state_ui::confirmation(ctx, confirmation) {
-            self.start_saved_desktop_run(
+            self.start_unheld_desktop_run(
                 &review.id,
                 Some(super::sync_run_state::JobConfirmation {
                     kind: review.kind,
@@ -210,6 +215,7 @@ impl App {
         }
         self.ui_sync_versions(ctx);
         self.show_sync_jobs = open || self.sync_versions.is_some();
+        super::sync_partners_ui::finish(self, ctx, partner_intent, open);
         if new_blank {
             self.job_editor = Some(JobEditor::blank(String::new(), String::new()));
         }
@@ -249,6 +255,10 @@ impl App {
         }
         if let Some(id) = compare_id {
             if let Some(j) = self.sync_jobs.iter().find(|j| j.id == id).cloned() {
+                if let Some(reason) = crate::partner::held_reason(&j) {
+                    self.error_msg = Some(reason);
+                    return;
+                }
                 match super::vault_modules::vault_models_sync::job_row(&j).compare {
                     super::vault_modules::vault_models_sync::CompareKind::VaultCompare => {
                         super::vault_modules::vault_compare_ui::open(ctx, &j.id, &j.name);

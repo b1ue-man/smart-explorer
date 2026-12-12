@@ -376,6 +376,15 @@ mod sync_paths_task_fixture;
 mod sync_paths_task_tests;
 #[path = "core/sync_preview_types.rs"]
 mod sync_preview_types;
+#[path = "core/sync_partner_editor.rs"]
+mod sync_partner_editor;
+#[cfg(test)]
+#[path = "core/sync_partner_tests.rs"]
+mod sync_partner_tests;
+#[path = "core/sync_partners_model.rs"]
+mod sync_partners_model;
+#[path = "core/sync_partners_ui.rs"]
+mod sync_partners_ui;
 #[path = "core/sync_run_state.rs"]
 mod sync_run_state;
 #[path = "os/shared/sync_versions_task.rs"]
