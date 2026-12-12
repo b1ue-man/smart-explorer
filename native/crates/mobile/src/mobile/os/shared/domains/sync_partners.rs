@@ -138,7 +138,11 @@ fn record_for(args: &Value) -> Result<PartnerRecord, ApiError> {
 
 pub(super) fn command(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let action = parse_action(args)?;
-    let record = record_for(args)?;
+    let mut record = record_for(args)?;
+    if let Some(seq) = args.get("seq") {
+        record.seq = seq.as_u64().filter(|n| *n <= record.seq)
+            .ok_or_else(|| invalid("Ungültiger Stand. Bitte neu laden."))?;
+    }
     if let PartnerAction::Edit { base_seq, changes } = &action {
         if *base_seq > record.seq {
             return Err(ApiError::new("conflict", "Ungültiger Bearbeitungsstand. Bitte neu laden."));

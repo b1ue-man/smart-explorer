@@ -124,6 +124,7 @@ pub(super) fn request_local_at(
             action,
             cause: RunCauseWire::Manual,
             from: RUN_LOCAL.into(),
+            binding: String::new(),
             request_id: format!("{:016x}", u64::from_be_bytes(id)),
             at_ms: chrono::Utc::now().timestamp_millis(),
         },
@@ -149,7 +150,9 @@ pub(super) fn poll(
             .iter()
             .find(|job| job.id == request.job_id)
             .ok_or_else(|| "Setup nicht mehr vorhanden".to_string())?;
-        if request.from != RUN_LOCAL && !crate::partner::is_current_peer(job, &request.from) {
+        if request.from != RUN_LOCAL
+            && !crate::partner::is_current_peer(job, &request.from, &request.binding)
+        {
             return Err("Das anfragende Gerät ist kein aktuelles Gegengerät dieses Setups".into());
         }
         let gates = Gates {
@@ -180,7 +183,10 @@ fn dispatch(
                 Err("kein Lauf des Hintergrunddiensts aktiv".into())
             }
         }
-        Operation::EnqueueManual => match supervisor.enqueue_cause(job, RunCause::Manual)? {
+        Operation::EnqueueManual => match supervisor
+            .enqueue_cause(job, RunCause::Manual)
+            .map_err(|_| "Lauf konnte nicht eingeplant werden")?
+        {
             EnqueueStatus::Started | EnqueueStatus::Queued => Ok("Lauf angefordert".into()),
             EnqueueStatus::AlreadyScheduled => Err("Lauf bereits eingeplant oder aktiv".into()),
             EnqueueStatus::RecentlyAttempted => Err("Lauf wurde gerade erst versucht".into()),

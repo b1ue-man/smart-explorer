@@ -105,6 +105,9 @@ fn describe(
             rights: rights(profiles, partner, other),
         },
     );
+    // A saved endpoint may name our local room alias. Only the shared
+    // room id is meaningful to the authenticated session on the host.
+    record.relation = partner.relation.clone();
     if let Some(project) = &job.project {
         if let Ok(found) = ProjectStore::open_default().find(project) {
             if found.id == *project {

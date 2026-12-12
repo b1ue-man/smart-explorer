@@ -167,6 +167,9 @@ fn partner_task_outbox_delivers_at_least_once_and_coordinator_dedups() {
     assert!(enqueue(&store, "dev-a", "job1", PartnerAction::Cancel, 1).is_err(), "no counterpart, no command");
     store.apply(update(&a, "job1", EPOCH_1, 1, Some(announced(5)))).unwrap();
     let run = enqueue(&store, "dev-a", "job1", PartnerAction::Run { cause: RunCauseWire::Manual }, 10).unwrap();
+    assert_eq!(run.basis, (EPOCH_1.into(), 1));
+    let stale = super::outbox::enqueue_at(&store, "dev-a", "job1", PartnerAction::Delete, 11, Some(("old", 1)));
+    assert!(stale.is_err());
     // The command stays until its result comes back.
     for _ in 0..2 {
         let values = pending_values(&store, "dev-a", "job1").unwrap();
@@ -245,6 +248,7 @@ fn partner_task_outbox_cross_process_atomic() {
         action,
         cause: RunCauseWire::Manual,
         from: "local".into(),
+        binding: String::new(),
         request_id: id.into(),
         at_ms,
     };

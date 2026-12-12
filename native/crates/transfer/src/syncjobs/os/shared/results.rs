@@ -126,6 +126,7 @@ fn invalid_result(index: usize, detail: &str) -> io::Error {
 /// Mark a job as just-run (updates the configuration's `last_run`, which only
 /// older displays read; schedules count from `JobState::last_success`).
 pub fn mark_run(id: &str) -> std::io::Result<()> {
+    let _guard = super::persistence::setup_guard()?;
     let dir = jobs_dir();
     let path = job_file(&dir, id);
     let mut job = load_job_file(&path)?;

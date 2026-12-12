@@ -31,6 +31,7 @@ fn write_remote(dir: &Path, job: &SyncJob, cause: RunCauseWire) {
             action: RunAction::Run,
             cause,
             from: "peer".into(),
+            binding: "test".into(),
             request_id: "8a078cfbc7c3b179".into(),
             at_ms: 10,
         },

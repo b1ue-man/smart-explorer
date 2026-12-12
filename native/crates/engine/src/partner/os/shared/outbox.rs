@@ -38,10 +38,27 @@ pub fn enqueue(
     action: PartnerAction,
     now_ms: i64,
 ) -> Result<PartnerCommand, String> {
+    enqueue_at(store, device_id, job_id, action, now_ms, None)
+}
+
+/// Never rebase an open form or a local trigger onto an unseen folder pair.
+/// The coordinator checks the original sequence against its route window.
+pub(crate) fn enqueue_at(
+    store: &PartnerStore,
+    device_id: &str,
+    job_id: &str,
+    action: PartnerAction,
+    now_ms: i64,
+    basis: Option<(&str, u64)>,
+) -> Result<PartnerCommand, String> {
     let _guard = store.lock().map_err(|error| error.to_string())?;
     let Some(record) = store.get(device_id, job_id)? else {
         return Err(format!("Kein Gegenstück {job_id} gefunden"));
     };
+    let (epoch, seq) = basis.unwrap_or((&record.epoch, record.seq));
+    if epoch != record.epoch || seq > record.seq {
+        return Err("Gegenstück inzwischen geändert – bitte neu öffnen".into());
+    }
     let open = pending(store, device_id, job_id).map_err(|error| error.to_string())?;
     if open.len() >= MAX_PENDING {
         return Err(format!(
@@ -50,7 +67,7 @@ pub fn enqueue(
         ));
     }
     let command = PartnerCommand {
-        basis: (record.epoch, record.seq),
+        basis: (epoch.to_owned(), seq),
         request_id: new_request_id().map_err(|error| error.to_string())?,
         action,
         issued_ms: now_ms,

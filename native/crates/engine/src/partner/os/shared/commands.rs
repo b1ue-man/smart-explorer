@@ -2,7 +2,7 @@
 //! Never apply a command to a job just because a peer knows its id.
 use super::rights::{peer, related, rights, Peer};
 use crate::partner::{
-    apply_edit, counterpart_sides, display_other, enqueue, locator, may_confirm, parse_view,
+    apply_edit, counterpart_sides, display_other, enqueue_at, locator, may_confirm, parse_view,
     run_requests, DisplayNames, EditContext, PartnerAction, PartnerCommand, PartnerRecord,
     PartnerStore, RunAction, RunRequest, ShareSide, Side, STALE_AFTER_MS,
 };
@@ -89,7 +89,18 @@ pub fn send_action(
         PartnerAction::Unknown => return Err("Befehl nicht unterstützt".into()),
         _ => {}
     }
-    enqueue(&store, id, &cur.job_id, action, now_ms())
+    let seq = match &action {
+        PartnerAction::Edit { base_seq, .. } => (*base_seq).min(record.seq),
+        _ => record.seq,
+    };
+    enqueue_at(
+        &store,
+        id,
+        &cur.job_id,
+        action,
+        now_ms(),
+        Some((&record.epoch, seq)),
+    )
 }
 
 pub(super) enum Effect {
@@ -106,6 +117,9 @@ fn decide(cur: &SyncJob, action: &PartnerAction, ctx: &EditContext<'_>) -> Resul
         PartnerAction::Run { cause } => Effect::Request(RunAction::Run, *cause),
         PartnerAction::Cancel => Effect::Request(RunAction::Cancel, RunCauseWire::Manual),
         PartnerAction::Edit { changes, .. } => {
+            if changes.is_empty() || changes.len() > 64 {
+                return Err("Keine oder zu viele Änderungen".into());
+            }
             // Check before looking up values: a guessed command, path or secret
             // must not be testable through the stale-value response.
             for change in changes {
@@ -208,12 +222,8 @@ pub(super) fn apply(
     let effect = decide(&cur, &command.action, &ctx)?;
     let message = match effect {
         Effect::Save(next) => {
-            if cur.project.is_some() {
-                syncjobs::save_managed(&next)
-            } else {
-                syncjobs::upsert(&next)
-            }
-            .map_err(|_| "Setup konnte nicht gespeichert werden")?;
+            syncjobs::save_counterpart_setup(&cur, &next)
+                .map_err(|_| "Setup inzwischen geändert oder nicht speicherbar")?;
             "Setup gespeichert"
         }
         Effect::Remove => {
@@ -225,6 +235,7 @@ pub(super) fn apply(
             run_requests::write(
                 &run_requests::default_dir(),
                 &RunRequest {
+                    binding: super::rights::binding(&cur, &current),
                     job_id: cur.id,
                     action,
                     cause,

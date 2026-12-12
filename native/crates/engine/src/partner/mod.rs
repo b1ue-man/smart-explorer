@@ -33,6 +33,7 @@ pub use self::core::types::{
 pub use self::os::commands::{can_forget, forget_local, send_action};
 pub(crate) use self::os::coordinator::Coordinator;
 pub use self::os::link_store::{held_reason, own_notes, record_hold};
+pub(crate) use self::os::outbox::enqueue_at;
 pub use self::os::outbox::{
     enqueue, pending, pending_values, results, settle, valid_request_id, MAX_PENDING, MAX_RESULTS,
 };

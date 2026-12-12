@@ -326,7 +326,7 @@ object SyncApi {
     ) {
         Core.call("sync.partnerCommand", buildJsonObject {
             put("deviceId", partner.deviceId); put("id", partner.id); put("epoch", partner.epoch)
-            put("action", action.value)
+            put("action", action.value); put("seq", partner.seq)
             if (action == SyncPartnerAction.Confirm) partner.block?.let { put("kind", it) }
             if (action == SyncPartnerAction.Edit) {
                 put("baseSeq", partner.seq)

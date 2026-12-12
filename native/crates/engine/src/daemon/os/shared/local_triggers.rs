@@ -194,12 +194,13 @@ fn on_volume(record: &PartnerRecord, filter: &str, descriptor: &str) -> bool {
 }
 
 fn send(store: &PartnerStore, record: &PartnerRecord, cause: RunCauseWire, now_ms: i64) -> bool {
-    match partner::enqueue(
+    match partner::enqueue_at(
         store,
         &record.coordinator.device_id,
         &record.job_id,
         PartnerAction::Run { cause },
         now_ms,
+        Some((&record.epoch, record.seq)),
     ) {
         Ok(_) => true,
         Err(error) => {

@@ -39,6 +39,8 @@ pub struct RunRequest {
     pub from: String,
     pub request_id: String,
     pub at_ms: i64,
+    #[serde(default)]
+    pub binding: String,
 }
 
 /// The result of a counterpart's request, for the link (C4).

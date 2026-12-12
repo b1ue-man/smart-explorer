@@ -61,10 +61,22 @@ pub(crate) fn peer(profiles: &ShareProfiles, target: &PeerOpenTarget) -> Option<
     })
 }
 
-pub fn is_current_peer(job: &SyncJob, device_id: &str) -> bool {
+/// Bind the interval between accepting a remote run and dispatching it
+/// to the same pinned identity, relation and endpoint pair.
+pub(super) fn binding(job: &SyncJob, p: &Peer) -> String {
+    let room = match &p.relation {
+        Relation::Direct => "",
+        Relation::Room { room_id } => room_id,
+    };
+    let pair = super::link_store::endpoints(job);
+    super::link_store::fingerprint(format!("{pair}\0{}\0{room}", p.key).as_bytes())
+}
+
+pub fn is_current_peer(job: &SyncJob, device_id: &str, expected: &str) -> bool {
     ShareProfiles::load_checked(None).is_ok_and(|profiles| {
         counterpart_sides(job).iter().any(|side| {
-            peer(&profiles, &side.target).is_some_and(|p| p.device.device_id == device_id)
+            peer(&profiles, &side.target)
+                .is_some_and(|p| p.device.device_id == device_id && binding(job, &p) == expected)
         })
     })
 }
@@ -89,7 +101,11 @@ pub(crate) fn related(profiles: &ShareProfiles, id: &str, relation: &Relation) -
 /// unresolved parent escape as a folder exported by this device.
 pub(crate) fn local_place(locator: &str) -> Option<PathBuf> {
     let path = crate::connect::local_endpoint_path(locator).ok()??;
-    if crate::net::is_unc(&path) || !Path::new(&path).is_absolute() {
+    let drive = path.strip_prefix(r"\\?\").is_some_and(|name| {
+        let bytes = name.as_bytes();
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":\\"
+    });
+    if (crate::net::is_unc(&path) && !drive) || !Path::new(&path).is_absolute() {
         return None;
     }
     let path = crate::project::resolve_existing(Path::new(&path));
