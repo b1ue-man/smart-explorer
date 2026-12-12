@@ -104,6 +104,8 @@ mod sync_jobs;
 mod sync_log;
 #[path = "sync_merge.rs"]
 mod sync_merge;
+#[path = "sync_partners.rs"]
+mod sync_partners;
 #[path = "sync_run.rs"]
 mod sync_run;
 #[path = "sync_state_json.rs"]
@@ -197,8 +199,17 @@ pub(crate) fn set_foreground(foreground: bool) {
 
 fn sync_method(rt: &Runtime, method: &str, args: &Value) -> Option<Result<Value, ApiError>> {
     Some(match method {
+        "sync.options" if args.get("partner").and_then(Value::as_bool) == Some(true) => {
+            sync_jobs::options_for(true)
+        }
         "sync.options" => sync_jobs::options(),
         "sync.jobs" => sync_jobs::jobs(),
+        "sync.partners" => sync_partners::list(args),
+        "sync.partnerCommand" => sync_partners::command(rt, args),
+        "sync.partnerForget" => sync_partners::forget(rt, args),
+        "sync.validate" if args.get("partner").and_then(Value::as_bool) == Some(true) => {
+            sync_partners::preview(args)
+        }
         "sync.validate" => sync_jobs::validate(args),
         "sync.save" => sync_jobs::save(rt, args),
         "sync.delete" => sync_jobs::delete(rt, args),

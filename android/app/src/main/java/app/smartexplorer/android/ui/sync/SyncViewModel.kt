@@ -14,18 +14,26 @@ import app.smartexplorer.android.api.SyncApi.resultAs
 import app.smartexplorer.android.api.SyncConflict
 import app.smartexplorer.android.api.SyncJob
 import app.smartexplorer.android.api.SyncOptions
+import app.smartexplorer.android.api.SyncPartner
+import app.smartexplorer.android.api.SyncPartnerAction
+import app.smartexplorer.android.api.SyncPartnerEditRules
+import app.smartexplorer.android.api.SyncPartners
 import app.smartexplorer.android.api.SyncRunResult
 import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.CoreEvent
 import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.ui.common.Snackbars
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** Sub-pages of the Sync tab. */
 internal sealed interface SyncPage {
     data object Jobs : SyncPage
 
-    data class Editor(val draft: JobDraft) : SyncPage
+    data class Editor(val draft: JobDraft, val partner: PartnerEditorState? = null) : SyncPage
 
     data class Conflicts(val session: ConflictSession) : SyncPage
 
@@ -46,6 +54,15 @@ internal sealed interface SyncPage {
 internal class SyncViewModel : ViewModel() {
     var jobs by mutableStateOf<List<SyncJob>>(emptyList())
         private set
+    var partners by mutableStateOf<List<PartnerRow>>(emptyList())
+        private set
+    var partnerError by mutableStateOf<String?>(null)
+        private set
+    var partnerBrokenCount by mutableStateOf(0)
+        private set
+    private val partnerRefresh = Mutex()
+    val partnerBusy = mutableStateMapOf<String, Boolean>()
+
     var loaded by mutableStateOf(false)
         private set
     var loading by mutableStateOf(false)
@@ -87,7 +104,7 @@ internal class SyncViewModel : ViewModel() {
 
     /** Reloads `sync.jobs` (whenever the job list is shown). */
     fun reloadJobs() {
-        viewModelScope.launch { loadJobs() }
+        viewModelScope.launch { loadJobs(); loadPartners() }
     }
 
     /** `bg.status` for the header card; failures only leave the old status. */
@@ -102,6 +119,63 @@ internal class SyncViewModel : ViewModel() {
     suspend fun refreshState() {
         loadStatus()
         loadJobs(showLoading = false)
+        loadPartners()
+    }
+
+    private suspend fun loadPartners() = partnerRefresh.withLock {
+        try {
+            val reply = SyncApi.partners()
+            partners = mapPartners(reply)
+            partnerBrokenCount = reply.brokenCount
+            partnerError = null
+        } catch (e: CoreException) {
+            partnerError = e.displayText()
+        }
+    }
+
+    fun openPartner(row: PartnerRow) {
+        val partner = row.partner
+        if (partner.projectLock != null || partner.job == null) return
+        viewModelScope.launch {
+            try {
+                val fresh = SyncApi.partnerForEdit(partner) ?: return@launch
+                val job = fresh.job
+                val reason = fresh.projectLock ?: fresh.viewError
+                if (reason != null || job == null) {
+                    Snackbars.show(reason ?: "Gegenstück nicht lesbar.")
+                    return@launch
+                }
+                val draft = JobDraft(job, SyncApi.partnerOptions())
+                val state = PartnerEditorState(row.copy(partner = fresh), draft.build().first)
+                leaveThen { page = SyncPage.Editor(draft, state) }
+            } catch (e: CoreException) {
+                Snackbars.show("Editor nicht verfügbar: ${e.displayText()}")
+            }
+        }
+    }
+
+    fun partnerCommand(row: PartnerRow, action: SyncPartnerAction) =
+        partnerOperation(row) {
+            SyncApi.partnerCommand(row.partner, action)
+            "Befehl für ${row.partner.coordinator} vorgemerkt."
+        }
+
+    fun forgetPartner(row: PartnerRow) = partnerOperation(row) { SyncApi.partnerForget(row.partner) }
+
+    private fun partnerOperation(row: PartnerRow, operation: suspend () -> String) {
+        val key = row.partner.key
+        if (partnerBusy[key] == true) return
+        partnerBusy[key] = true
+        viewModelScope.launch {
+            try {
+                Snackbars.show(operation())
+            } catch (e: CoreException) {
+                Snackbars.show(e.displayText())
+            } finally {
+                partnerBusy.remove(key)
+            }
+            loadPartners()
+        }
     }
 
     private suspend fun loadJobs(showLoading: Boolean = true) {
@@ -164,6 +238,7 @@ internal class SyncViewModel : ViewModel() {
     // ── Jobs ────────────────────────────────────────────────────────────────
 
     fun runNow(job: SyncJob) {
+        job.partnerHold?.let { reason -> Snackbars.show(reason); return }
         if (job.id in startedRuns) return
         // Marked before the call returns, so a quick second tap cannot start a second run.
         startedRuns[job.id] = ""
@@ -304,6 +379,11 @@ internal class SyncViewModel : ViewModel() {
     /** Local checks, then the desktop validation (`sync.validate`), then `sync.save`. */
     fun save(draft: JobDraft) {
         if (draft.saving) return
+        val partner = (page as? SyncPage.Editor)?.takeIf { it.draft === draft }?.partner
+        if (partner != null) {
+            savePartner(draft, partner)
+            return
+        }
         val (job, problems) = draft.build()
         draft.errors = problems
         draft.revealErrors()
@@ -323,6 +403,38 @@ internal class SyncViewModel : ViewModel() {
                 Snackbars.show("„${saved.name}“ gespeichert")
             } catch (e: CoreException) {
                 draft.errors = mapOf("save" to "Nicht gespeichert: ${e.displayText()}")
+            } finally {
+                draft.saving = false
+            }
+        }
+    }
+
+    private fun savePartner(draft: JobDraft, state: PartnerEditorState) {
+        if (!draft.dirty) {
+            page = SyncPage.Jobs
+            return
+        }
+        val (job, problems) = draft.build()
+        draft.errors = problems
+        draft.revealErrors()
+        if (problems.isNotEmpty()) return
+        draft.saving = true
+        viewModelScope.launch {
+            try {
+                val partner = state.row.partner
+                val result = SyncApi.previewPartnerEdit(partner, state.baseline, job)
+                if (result.errors.isNotEmpty()) {
+                    draft.errors = result.errors
+                    return@launch
+                }
+                if (result.changes.isNotEmpty()) {
+                    SyncApi.partnerCommand(partner, SyncPartnerAction.Edit, result.changes)
+                    Snackbars.show("Änderung für ${partner.coordinator} vorgemerkt.")
+                }
+                if ((page as? SyncPage.Editor)?.draft === draft) page = SyncPage.Jobs
+                loadPartners()
+            } catch (e: CoreException) {
+                draft.errors = mapOf("save" to e.displayText())
             } finally {
                 draft.saving = false
             }
@@ -372,4 +484,43 @@ internal class SyncViewModel : ViewModel() {
         page = SyncPage.Merge(merge)
         merge.load()
     }
+}
+
+
+/** Pure mapping consumed by Compose and by the JVM mapping check. No local job registration. */
+internal fun mapPartners(reply: SyncPartners): List<PartnerRow> =
+    reply.items.map { partner ->
+        val direction = when (partner.direction ?: partner.job?.direction) {
+            SyncJob.DIRECTION_BOTH -> "Hier ↔ andere Seite"
+            SyncJob.DIRECTION_A_TO_B -> "Hier → andere Seite"
+            SyncJob.DIRECTION_B_TO_A -> "Andere Seite → hier"
+            else -> "Richtung unbekannt"
+        }
+        val pending = partner.pending.map { command ->
+            val kind = (command.action["kind"] as? JsonPrimitive)?.contentOrNull
+            val label = when (kind) {
+                "run" -> "Ausführen"
+                "cancel" -> "Abbrechen"
+                "confirm_block" -> "Sicherheitsstopp bestätigen"
+                "set_enabled" -> if (command.action["enabled"] == JsonPrimitive(true)) "Fortsetzen" else "Pausieren"
+                "edit" -> "Bearbeiten"
+                "delete" -> "Löschen"
+                else -> "Unbekannter Befehl"
+            }
+            "$label · ${command.request_id}"
+        }
+        val results = partner.results.map { result ->
+            val verdict = if (result.ok) "Angenommen" else "Abgelehnt"
+            "$verdict · ${result.request_id}${if (result.message.isBlank()) "" else ": ${result.message}"}"
+        }
+        PartnerRow(partner, direction, pending, results)
+    }
+
+internal data class PartnerRow(
+    val partner: SyncPartner,
+    val direction: String,
+    val pending: List<String>,
+    val results: List<String>,
+) {
+    fun rules(direction: String): SyncPartnerEditRules = partner.editRules[direction] ?: SyncPartnerEditRules()
 }

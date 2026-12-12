@@ -82,7 +82,7 @@ fun SyncScreen() {
 
     when (val page = vm.page) {
         SyncPage.Jobs -> JobsPage(vm)
-        is SyncPage.Editor -> JobEditorScreen(page.draft, onSave = { vm.save(page.draft) }, onClose = vm::back)
+        is SyncPage.Editor -> JobEditorScreen(page.draft, onSave = { vm.save(page.draft) }, onClose = vm::back, partner = page.partner)
         is SyncPage.Conflicts -> ConflictsScreen(
             session = page.session,
             onBack = vm::back,
@@ -177,6 +177,20 @@ private fun JobsPage(vm: SyncViewModel) {
                             onLog = { vm.openLog(job) },
                         ),
                     )
+                }
+                if (vm.partners.isNotEmpty() || vm.partnerError != null || vm.partnerBrokenCount > 0) {
+                    item(key = "partners-header") { SectionTitle("Von anderen Geräten geführt") }
+                }
+                vm.partnerError?.let { error ->
+                    item(key = "partners-error") {
+                        ErrorCard(error, title = "Gegenstücke nicht geladen", actionLabel = "Erneut laden", onAction = vm::refresh)
+                    }
+                }
+                if (vm.partnerBrokenCount > 0) {
+                    item(key = "partners-broken") { ErrorText("${vm.partnerBrokenCount} Gegenstücke nicht lesbar.") }
+                }
+                items(vm.partners, key = { it.partner.key }) { row ->
+                    PartnerCard(row, vm)
                 }
             }
         }

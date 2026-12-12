@@ -132,6 +132,9 @@ where
                     "Die Sync-Orte haben sich geändert. Bitte neu laden.",
                 ));
             }
+            if actual_attempt {
+                reject_held(&current)?;
+            }
             let _lease = match attempt::Lease::acquire(&job, ctx, actual_attempt) {
                 Ok(lease) => lease,
                 Err(error) => {
@@ -319,8 +322,13 @@ fn run_vault(
     Ok(out)
 }
 
+fn reject_held(job: &SyncJob) -> Result<(), ApiError> {
+    crate::partner::held_reason(job).map_or(Ok(()), |reason| Err(ApiError::new("blocked", reason)))
+}
+
 pub(super) fn run(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let job = find_job(str_arg(args, "id")?)?;
+    reject_held(&job)?;
     reject_app_internal(&job.source)?;
     reject_app_internal(&job.target)?;
     let state = crate::syncjobs::load_job_state(&job.id)

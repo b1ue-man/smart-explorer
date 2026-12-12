@@ -114,6 +114,8 @@ data class SyncJob(
     val runningTask: String? = null,
     val state: SyncState? = null,
     val brokenConfig: String? = null,
+    val partnerNotes: List<String> = emptyList(),
+    val partnerHold: String? = null,
 ) {
     companion object {
         const val DIRECTION_BOTH = "both"
@@ -295,6 +297,49 @@ object SyncApi {
     suspend fun options(): SyncOptions = Core.request<SyncOptions>("sync.options")
 
     suspend fun jobs(): List<SyncJob> = Core.request<List<SyncJob>>("sync.jobs")
+
+    internal suspend fun partners(): SyncPartners = Core.request<SyncPartners>("sync.partners")
+
+    internal suspend fun partnerForEdit(partner: SyncPartner): SyncPartner? =
+        Core.request<SyncPartners>("sync.partners", buildJsonObject {
+            put("deviceId", partner.deviceId); put("id", partner.id); put("epoch", partner.epoch); put("editor", true)
+        }).items.singleOrNull()
+
+    internal suspend fun partnerOptions(): SyncOptions =
+        Core.request<SyncOptions>("sync.options", buildJsonObject { put("partner", true) })
+
+    internal suspend fun previewPartnerEdit(
+        partner: SyncPartner, originalDraft: SyncJob, edited: SyncJob,
+    ): SyncPartnerPreview {
+        val before = Core.json.encodeToJsonElement(originalDraft) as JsonObject
+        val after = Core.json.encodeToJsonElement(edited) as JsonObject
+        val patch = JsonObject(after.filter { (key, value) -> before[key] != value })
+        return Core.request<SyncPartnerPreview>("sync.validate", buildJsonObject {
+            put("deviceId", partner.deviceId); put("id", partner.id); put("epoch", partner.epoch)
+            put("partner", true); put("baseSeq", partner.seq); put("job", patch)
+            partner.editBasis?.let { put("editBasis", it) }
+        })
+    }
+
+    internal suspend fun partnerCommand(
+        partner: SyncPartner, action: SyncPartnerAction, changes: List<SyncPartnerChange> = emptyList(),
+    ) {
+        Core.call("sync.partnerCommand", buildJsonObject {
+            put("deviceId", partner.deviceId); put("id", partner.id); put("epoch", partner.epoch)
+            put("action", action.value)
+            if (action == SyncPartnerAction.Confirm) partner.block?.let { put("kind", it) }
+            if (action == SyncPartnerAction.Edit) {
+                put("baseSeq", partner.seq)
+                put("changes", Core.json.encodeToJsonElement(changes))
+            }
+        })
+    }
+
+    internal suspend fun partnerForget(partner: SyncPartner): String = Core.request<SyncPartnerForgotten>(
+        "sync.partnerForget",
+        buildJsonObject { put("deviceId", partner.deviceId); put("id", partner.id); put("epoch", partner.epoch) },
+    ).message
+
 
     /** Forgets this device's file digests of the sync compare, in the app and in its background worker. */
     suspend fun clearHashCache(): HashCacheClear =

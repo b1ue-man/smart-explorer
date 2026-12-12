@@ -32,13 +32,23 @@ pub(super) fn notify_jobs(rt: &Runtime) {
 
 fn one_job(job: &SyncJob) -> Value {
     let states = crate::syncjobs::load_job_states(std::slice::from_ref(job));
-    let value = job_json(job, None, sync_run::running_task(&job.id).as_deref());
-    states.get(&job.id).map_or(value.clone(), |state| {
+    one_job_with_state(job, states.get(&job.id))
+}
+
+fn one_job_with_state(job: &SyncJob, state: Option<&crate::syncjobs::JobState>) -> Value {
+    let mut value = job_json(job, None, sync_run::running_task(&job.id).as_deref());
+    value["partnerNotes"] = json!(crate::partner::own_notes(job));
+    value["partnerHold"] = json!(crate::partner::held_reason(job));
+    state.map_or(value.clone(), |state| {
         super::sync_state_json::attach(value, state, super::args::now_secs())
     })
 }
 
 pub(super) fn options() -> Result<Value, ApiError> {
+    options_for(false)
+}
+
+pub(super) fn options_for(partner: bool) -> Result<Value, ApiError> {
     fn entry(value: &str, label: &str) -> Value {
         json!({ "value": value, "label": label })
     }
@@ -56,7 +66,7 @@ pub(super) fn options() -> Result<Value, ApiError> {
     // Device-arrival triggers never fire on Android (no removable-drive events).
     let triggers = Trigger::ALL
         .iter()
-        .filter(|trigger| **trigger != Trigger::OnConnect);
+        .filter(|trigger| **trigger != Trigger::OnConnect || partner);
     let mut defaults = SyncJob::new(String::new(), String::new(), String::new());
     defaults.id = String::new();
     Ok(json!({
@@ -84,10 +94,7 @@ pub(super) fn jobs() -> Result<Value, ApiError> {
         .jobs
         .iter()
         .map(|job| {
-            let value = job_json(job, None, sync_run::running_task(&job.id).as_deref());
-            states.get(&job.id).map_or(value.clone(), |state| {
-                super::sync_state_json::attach(value, state, super::args::now_secs())
-            })
+            one_job_with_state(job, states.get(&job.id))
         })
         .collect();
     list.extend(report.broken.into_iter().map(|broken| {

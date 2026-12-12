@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,7 +38,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.smartexplorer.android.R
-import app.smartexplorer.android.api.SyncChoice
 import app.smartexplorer.android.api.SyncJob
 import app.smartexplorer.android.ui.common.ConfirmDialog
 import app.smartexplorer.android.ui.common.ErrorCard
@@ -52,7 +52,12 @@ private val WEEKDAYS = listOf("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
  * locally, then through the desktop validation, and errors appear at their field.
  */
 @Composable
-internal fun JobEditorScreen(draft: JobDraft, onSave: () -> Unit, onClose: () -> Unit) {
+internal fun JobEditorScreen(
+    draft: JobDraft,
+    onSave: () -> Unit,
+    onClose: () -> Unit,
+    partner: PartnerEditorState? = null,
+) {
     var confirmDiscard by remember { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf<String?>(null) }
     val requestClose: () -> Unit = {
@@ -67,7 +72,9 @@ internal fun JobEditorScreen(draft: JobDraft, onSave: () -> Unit, onClose: () ->
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (draft.isNew) "Neuer Sync-Job" else "Job bearbeiten") },
+                title = {
+                    Text(if (partner != null) "Gegenstück bearbeiten" else if (draft.isNew) "Neuer Sync-Job" else "Job bearbeiten")
+                },
                 navigationIcon = {
                     IconButton(onClick = requestClose) { SeIcon(R.drawable.ic_close, contentDescription = "Schließen") }
                 },
@@ -89,18 +96,9 @@ internal fun JobEditorScreen(draft: JobDraft, onSave: () -> Unit, onClose: () ->
             draft.generalErrors.forEach { message ->
                 ErrorCard(message, Modifier.padding(vertical = 8.dp), title = "Nicht gespeichert")
             }
-            FormTextField("Name", draft.name, { draft.name = it }, error = draft.errorFor("name"))
-            MainFields(draft, onPick = { picking = it })
-            TriggerFields(draft)
-            SwitchRow(
-                "Aktiv",
-                draft.enabled,
-                { draft.enabled = it },
-                hint = "Inaktive Jobs laufen nicht automatisch.",
-            )
-            HorizontalDivider(Modifier.padding(top = 8.dp))
-            AdvancedHeader(draft.showAdvanced) { draft.showAdvanced = !draft.showAdvanced }
-            if (draft.showAdvanced) AdvancedFields(draft)
+            CompositionLocalProvider(LocalPartnerEditor provides partner) {
+                EditorFields(draft, partner, onPick = { picking = it })
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -137,24 +135,55 @@ internal fun JobEditorScreen(draft: JobDraft, onSave: () -> Unit, onClose: () ->
     }
 }
 
+@Composable
+private fun EditorFields(draft: JobDraft, partner: PartnerEditorState?, onPick: (String) -> Unit) {
+    if (partner != null) HintText("Geführt von ${partner.row.partner.coordinator}")
+    FormTextField("Name", draft.name, { draft.name = it }, error = draft.errorFor("name"))
+    MainFields(draft, onPick)
+    TriggerFields(draft)
+    PartnerSwitch(draft, "enabled", "Aktiv", draft.enabled, { draft.enabled = it },
+        hint = "Inaktive Jobs laufen nicht automatisch.")
+    HorizontalDivider(Modifier.padding(top = 8.dp))
+    AdvancedHeader(draft.showAdvanced) { draft.showAdvanced = !draft.showAdvanced }
+    if (draft.showAdvanced) AdvancedFields(draft)
+}
+
 private const val SIDE_A = "a"
 private const val SIDE_B = "b"
 
 @Composable
 private fun MainFields(draft: JobDraft, onPick: (String) -> Unit) {
-    val volumes = rememberVolumes()
-    LocationField("Seite A", draft.source, volumes, onChoose = { onPick(SIDE_A) }, error = draft.errorFor("source"))
-    LocationField("Seite B", draft.target, volumes, onChoose = { onPick(SIDE_B) }, error = draft.errorFor("target"))
-    SectionTitle("Richtung")
-    RadioGroup(draft.options.directions, draft.direction, { draft.direction = it })
-    draft.errorFor("direction")?.let { ErrorText(it) }
+    val partner = LocalPartnerEditor.current
+    if (partner == null) {
+        val volumes = rememberVolumes()
+        LocationField("Seite A", draft.source, volumes, onChoose = { onPick(SIDE_A) }, error = draft.errorFor("source"))
+        LocationField("Seite B", draft.target, volumes, onChoose = { onPick(SIDE_B) }, error = draft.errorFor("target"))
+        SectionTitle("Richtung")
+        RadioGroup(draft.options.directions, draft.direction, { draft.direction = it })
+        draft.errorFor("direction")?.let { ErrorText(it) }
+    } else {
+        val reason = "Nur auf ${partner.row.partner.coordinator} änderbar."
+        PartnerReadOnly("Eigener Ordner (A)", draft.source, reason)
+        PartnerReadOnly("Andere Seite (B)", draft.target, reason)
+        val choices = draft.options.directions.map { option ->
+            option.copy(label = when (option.value) {
+                SyncJob.DIRECTION_A_TO_B -> "Hier → andere Seite"
+                SyncJob.DIRECTION_B_TO_A -> "Andere Seite → hier"
+                else -> "Hier ↔ andere Seite"
+            })
+        }
+        PartnerChoice(draft, "direction", "Richtung", choices, draft.direction, draft.errorFor("direction")) {
+            draft.direction = it
+        }
+    }
 }
 
 @Composable
 private fun TriggerFields(draft: JobDraft) {
     SectionTitle("Auslöser")
+    val partner = LocalPartnerEditor.current
     // "Bei Geräte-/USB-Anschluss" never fires on Android (as on Linux): hidden unless already set.
-    val triggers = draft.options.triggers.filter { it.value != SyncJob.TRIGGER_CONNECT || it.value == draft.trigger }
+    val triggers = draft.options.triggers.filter { partner != null || it.value != SyncJob.TRIGGER_CONNECT || it.value == draft.trigger }
     RadioGroup(triggers, draft.trigger, { draft.trigger = it })
     draft.errorFor("trigger")?.let { ErrorText(it) }
     Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -164,7 +193,7 @@ private fun TriggerFields(draft: JobDraft) {
                 draft.intervalMin,
                 { draft.intervalMin = it },
                 error = draft.errorFor("intervalMin"),
-                hint = "Android plant zusätzlich den nächsten fälligen Job; Systemgrenzen und Bedingungen können den Start verzögern.",
+                hint = if (partner == null) "Android plant zusätzlich den nächsten fälligen Job; Systemgrenzen und Bedingungen können den Start verzögern." else null,
                 number = true,
             )
             SyncJob.TRIGGER_CALENDAR -> CalendarFields(draft)
@@ -176,15 +205,21 @@ private fun TriggerFields(draft: JobDraft) {
                     error = draft.errorFor("rtDebounceSecs"),
                     number = true,
                 )
-                HintText(
+                if (partner == null) HintText(
                     "Echtzeit läuft im Dauerbetrieb oder bei geöffneter App; im Modus „Periodisch“ " +
                         "einmal je Hintergrundlauf.",
                 )
             }
-            SyncJob.TRIGGER_STARTUP -> HintText("Läuft einmal je Gerätestart beim ersten Hintergrundlauf.")
-            SyncJob.TRIGGER_CONNECT -> ErrorText(
-                "„Bei Anschluss“ wird auf Android nicht unterstützt – bitte einen anderen Auslöser wählen.",
+            SyncJob.TRIGGER_STARTUP -> HintText(
+                if (partner == null) "Läuft einmal je Gerätestart beim ersten Hintergrundlauf."
+                else "Der Koordinator entscheidet, wann der ausstehende Startlauf ausgeführt wird.",
             )
+            SyncJob.TRIGGER_CONNECT -> if (partner == null) ErrorText(
+                "„Bei Anschluss“ wird auf Android nicht unterstützt – bitte einen anderen Auslöser wählen.",
+            ) else {
+                val reason = "Nur auf ${partner.row.partner.coordinator} änderbar."
+                PartnerReadOnly("Anschlussmuster", partner.row.partner.job?.connectMatch.orEmpty(), reason)
+            }
             else -> Unit
         }
     }
@@ -214,7 +249,7 @@ private fun CalendarFields(draft: JobDraft) {
     if (JobDraft.isMonthly(draft.calendarKind)) {
         FormTextField("Tag im Monat (1–31)", draft.monthday, { draft.monthday = it }, number = true)
     }
-    HintText("Ein Jobalarm weckt Android zum nächsten Termin. Ohne das Recht für genaue Alarme oder bei Systemgrenzen kann der Start später erfolgen.")
+    if (LocalPartnerEditor.current == null) HintText("Ein Jobalarm weckt Android zum nächsten Termin. Ohne das Recht für genaue Alarme oder bei Systemgrenzen kann der Start später erfolgen.")
 }
 
 @Composable
@@ -235,12 +270,11 @@ private fun AdvancedHeader(expanded: Boolean, onToggle: () -> Unit) {
 private fun AdvancedFields(draft: JobDraft) {
     val options = draft.options
     val twoWay = draft.direction == SyncJob.DIRECTION_BOTH
-    if (twoWay) ChoiceField("Konfliktregel", options.conflicts, draft.conflict, draft.errorFor("conflict")) { draft.conflict = it }
-    ChoiceField("Löschregel", options.deletePolicies, draft.deletePolicy, draft.errorFor("deletePolicy")) { draft.deletePolicy = it }
-    ChoiceField("Vergleich", options.compares, draft.compare, draft.errorFor("compare")) { draft.compare = it }
+    if (twoWay) PartnerChoice(draft, "conflict", "Konfliktregel", options.conflicts, draft.conflict, draft.errorFor("conflict")) { draft.conflict = it }
+    PartnerChoice(draft, "deletePolicy", "Löschregel", options.deletePolicies, draft.deletePolicy, draft.errorFor("deletePolicy")) { draft.deletePolicy = it }
+    PartnerChoice(draft, "compare", "Vergleich", options.compares, draft.compare, draft.errorFor("compare")) { draft.compare = it }
     if (draft.compare == JobDraft.COMPARE_MTIME_SIZE) {
-        FormTextField(
-            "Zeit-Toleranz (Sekunden)",
+        PartnerTextField(draft, "modifyWindowSec", "Zeit-Toleranz (Sekunden)",
             draft.modifyWindowSec,
             { draft.modifyWindowSec = it },
             error = draft.errorFor("modifyWindowSec"),
@@ -248,19 +282,18 @@ private fun AdvancedFields(draft: JobDraft) {
             number = true,
         )
     }
-    ChoiceField("Versionen", options.versionings, draft.versioning, draft.errorFor("versioning")) { draft.versioning = it }
-    FormTextField(
-        "Versionen behalten (Tage)",
+    PartnerChoice(draft, "versioning", "Versionen", options.versionings, draft.versioning, draft.errorFor("versioning")) { draft.versioning = it }
+    PartnerTextField(draft, "retainDays", "Versionen behalten (Tage)",
         draft.retainDays,
         { draft.retainDays = it },
         error = draft.errorFor("retainDays"),
         number = true,
     )
-    FormTextField("Versionen je Datei behalten (0 = unbegrenzt)", draft.retainCount,
+    PartnerTextField(draft, "retainCount", "Versionen je Datei behalten (0 = unbegrenzt)", draft.retainCount,
         { draft.retainCount = it }, error = draft.errorFor("retainCount"), number = true)
-    ChoiceField("Sicherungsort", options.versionsLocations, draft.versionsLocation, draft.errorFor("versionsLocation")) { draft.versionsLocation = it }
-    SwitchRow("Versteckte Dateien einschließen", draft.includeHidden, { draft.includeHidden = it })
-    SwitchRow("Eingehängte Dateisysteme einbeziehen", draft.crossMounts, { draft.crossMounts = it },
+    PartnerChoice(draft, "versionsLocation", "Sicherungsort", options.versionsLocations, draft.versionsLocation, draft.errorFor("versionsLocation")) { draft.versionsLocation = it }
+    PartnerSwitch(draft, "includeHidden", "Versteckte Dateien einschließen", draft.includeHidden, { draft.includeHidden = it })
+    PartnerSwitch(draft, "crossMounts", "Eingehängte Dateisysteme einbeziehen", draft.crossMounts, { draft.crossMounts = it },
         hint = "Links und Junctions werden weiterhin geschützt ausgelassen.")
     SectionTitle("Änderungsabdeckung")
     FormTextField("Maximale Wartezeit bei laufenden Änderungen (Sekunden)", draft.rtMaxLatencySecs,
@@ -271,9 +304,12 @@ private fun AdvancedFields(draft: JobDraft) {
         { draft.verifyIntervalSecs = it }, error = draft.errorFor("verifyIntervalSecs"), number = true)
     FormTextField("Vollkontrolle des reinen Ziels (Sekunden)", draft.verifyTargetSecs,
         { draft.verifyTargetSecs = it }, error = draft.errorFor("verifyTargetSecs"), number = true)
-    HintText("0 schaltet die jeweilige Einstellung aus. Bei eingeschränkten Änderungshinweisen bleiben notwendige Sicherheitsabfragen aktiv; MediaStore erfasst nicht alle Dateien.")
-    FormTextField(
-        "Ignoriermuster",
+    HintText(
+        if (LocalPartnerEditor.current == null)
+            "0 schaltet die jeweilige Einstellung aus. Bei eingeschränkten Änderungshinweisen bleiben notwendige Sicherheitsabfragen aktiv; MediaStore erfasst nicht alle Dateien."
+        else "0 schaltet die jeweilige Einstellung aus. Der Koordinator führt die Kontrollen aus.",
+    )
+    PartnerTextField(draft, "ignore", "Ignoriermuster",
         draft.ignore,
         { draft.ignore = it },
         error = draft.errorFor("ignore"),
@@ -289,9 +325,8 @@ private fun AdvancedFields(draft: JobDraft) {
     val windowError = draft.errorFor("activeFromMin") ?: draft.errorFor("activeToMin")
     if (windowError != null) ErrorText(windowError) else HintText("Beide leer = immer aktiv.")
     SwitchRow("Verpasste Termine nachholen", draft.catchUp, { draft.catchUp = it })
-    if (!twoWay) {
-        SwitchRow(
-            "Dateien verschieben",
+    if (!twoWay || (LocalPartnerEditor.current != null && draft.moveFiles)) {
+        PartnerSwitch(draft, "moveFiles", "Dateien verschieben",
             draft.moveFiles,
             { draft.moveFiles = it },
             hint = "Übertragene Dateien werden in der Quelle entfernt.",
@@ -299,16 +334,14 @@ private fun AdvancedFields(draft: JobDraft) {
     }
     SectionTitle("Löschschutz")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FormTextField(
-            "Höchstens (Anzahl)",
+        PartnerTextField(draft, "maxDelete", "Höchstens (Anzahl)",
             draft.maxDelete,
             { draft.maxDelete = it },
             Modifier.weight(1f),
             error = draft.errorFor("maxDelete"),
             number = true,
         )
-        FormTextField(
-            "Höchstens (%)",
+        PartnerTextField(draft, "maxDeletePct", "Höchstens (%)",
             draft.maxDeletePct,
             { draft.maxDeletePct = it },
             Modifier.weight(1f),
@@ -317,10 +350,9 @@ private fun AdvancedFields(draft: JobDraft) {
         )
     }
     HintText("Bricht einen Lauf ab, der mehr löschen würde; 0 = keine Grenze.")
-    FormTextField("Mindestzahl für den prozentualen Löschschutz", draft.maxDeleteMin,
+    PartnerTextField(draft, "maxDeleteMin", "Mindestzahl für den prozentualen Löschschutz", draft.maxDeleteMin,
         { draft.maxDeleteMin = it }, error = draft.errorFor("maxDeleteMin"), number = true)
-    SwitchRow(
-        "Papierkorb für lokale Löschungen",
+    PartnerSwitch(draft, "useRecycleBin", "Papierkorb für lokale Löschungen",
         draft.useRecycleBin,
         { draft.useRecycleBin = it },
         hint = "Lokal gelöschte Dateien landen im Papierkorb statt endgültig gelöscht zu werden.",
@@ -328,9 +360,12 @@ private fun AdvancedFields(draft: JobDraft) {
     TransferFields(draft)
     SectionTitle("Befehle")
     val commandHint = "Bei echten Jobläufen; läuft auf Android mit /system/bin/sh in der App-Sandbox."
-    FormTextField("Befehl vorher", draft.runBefore, { draft.runBefore = it }, error = draft.errorFor("runBefore"), hint = commandHint)
-    FormTextField("Befehl nachher", draft.runAfter, { draft.runAfter = it }, error = draft.errorFor("runAfter"), hint = commandHint)
-    FormTextField("Befehl bei Abbruch/Startfehler", draft.runCleanup, { draft.runCleanup = it }, error = draft.errorFor("runCleanup"), hint = commandHint)
+    if (LocalPartnerEditor.current?.row?.partner?.hasCommands == true) {
+        HintText("Befehle sind auf dem Koordinator eingerichtet; ihr Inhalt wird nicht übertragen.")
+    }
+    PartnerTextField(draft, "runBefore", "Befehl vorher", draft.runBefore, { draft.runBefore = it }, error = draft.errorFor("runBefore"), hint = commandHint)
+    PartnerTextField(draft, "runAfter", "Befehl nachher", draft.runAfter, { draft.runAfter = it }, error = draft.errorFor("runAfter"), hint = commandHint)
+    PartnerTextField(draft, "runCleanup", "Befehl bei Abbruch/Startfehler", draft.runCleanup, { draft.runCleanup = it }, error = draft.errorFor("runCleanup"), hint = commandHint)
 }
 
 /** Size and age filters, bandwidth and retries: the desktop pages "Filter" and "Übertragung". */
@@ -338,15 +373,15 @@ private fun AdvancedFields(draft: JobDraft) {
 private fun TransferFields(draft: JobDraft) {
     SectionTitle("Filter")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FormTextField("Mindestgröße (KB)", draft.filterMinSizeKb, { draft.filterMinSizeKb = it }, Modifier.weight(1f),
+        PartnerTextField(draft, "filterMinSizeKb", "Mindestgröße (KB)", draft.filterMinSizeKb, { draft.filterMinSizeKb = it }, Modifier.weight(1f),
             error = draft.errorFor("filterMinSizeKb"), number = true)
-        FormTextField("Höchstgröße (KB)", draft.filterMaxSizeKb, { draft.filterMaxSizeKb = it }, Modifier.weight(1f),
+        PartnerTextField(draft, "filterMaxSizeKb", "Höchstgröße (KB)", draft.filterMaxSizeKb, { draft.filterMaxSizeKb = it }, Modifier.weight(1f),
             error = draft.errorFor("filterMaxSizeKb"), number = true)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FormTextField("Jünger als (Tage)", draft.filterMaxAgeDays, { draft.filterMaxAgeDays = it }, Modifier.weight(1f),
+        PartnerTextField(draft, "filterMaxAgeDays", "Jünger als (Tage)", draft.filterMaxAgeDays, { draft.filterMaxAgeDays = it }, Modifier.weight(1f),
             error = draft.errorFor("filterMaxAgeDays"), number = true)
-        FormTextField("Älter als (Tage)", draft.filterMinAgeDays, { draft.filterMinAgeDays = it }, Modifier.weight(1f),
+        PartnerTextField(draft, "filterMinAgeDays", "Älter als (Tage)", draft.filterMinAgeDays, { draft.filterMinAgeDays = it }, Modifier.weight(1f),
             error = draft.errorFor("filterMinAgeDays"), number = true)
     }
     HintText("Nur Dateien in diesem Bereich werden synchronisiert; 0 = keine Grenze.")
@@ -358,9 +393,9 @@ private fun TransferFields(draft: JobDraft) {
             error = draft.errorFor("maxTransfers"), number = true)
     }
     HintText("0 = unbegrenzt bzw. automatisch.")
-    SwitchRow("Sichere Kopien", draft.atomicCopy, { draft.atomicCopy = it },
+    PartnerSwitch(draft, "atomicCopy", "Sichere Kopien", draft.atomicCopy, { draft.atomicCopy = it },
         hint = "Erst in eine temporäre Datei schreiben, dann umbenennen.")
-    SwitchRow("Nach dem Kopieren überprüfen", draft.verifyCopies, { draft.verifyCopies = it },
+    PartnerSwitch(draft, "verifyCopies", "Nach dem Kopieren überprüfen", draft.verifyCopies, { draft.verifyCopies = it },
         hint = "Prüft die Größe nach jeder Übertragung.")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FormTextField("Wiederholungen", draft.retries, { draft.retries = it }, Modifier.weight(1f),
@@ -368,9 +403,4 @@ private fun TransferFields(draft: JobDraft) {
         FormTextField("Pause (Sekunden)", draft.retryDelaySecs, { draft.retryDelaySecs = it }, Modifier.weight(1f),
             error = draft.errorFor("retryDelaySecs"), number = true)
     }
-}
-
-@Composable
-private fun ChoiceField(label: String, choices: List<SyncChoice>, selected: String, error: String?, onSelect: (String) -> Unit) {
-    ChoiceRow(label, choices, selected, onSelect, error = error)
 }

@@ -121,13 +121,15 @@ internal fun JobCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = actions.onRun, enabled = !running && !daemonRuns && job.state?.running == null && job.state?.blocked == null && job.brokenConfig == null) {
+                IconButton(onClick = actions.onRun, enabled = !running && !daemonRuns && job.state?.running == null && job.state?.blocked == null && job.brokenConfig == null && job.partnerHold == null) {
                     SeIcon(R.drawable.ic_play, contentDescription = "Jetzt ausführen")
                 }
                 JobMenu(job, actions)
             }
             Endpoint(null, job.source, volumes)
             Endpoint(SyncLocations.arrow(job.direction), job.target, volumes)
+            job.partnerNotes.forEach { HintText(it) }
+            job.partnerHold?.takeUnless { it in job.partnerNotes }?.let { HintText(it) }
             if (isVaultJob(job)) {
                 // VLT-M11 (U31-12): the comparison of a vault sync job.
                 OutlinedButton(onClick = { compareVaultJob(job) }, modifier = Modifier.testTag("vault-compare-${job.id}")) { Text("Vergleichen") }
