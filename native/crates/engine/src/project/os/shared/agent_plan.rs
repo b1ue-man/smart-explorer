@@ -121,7 +121,7 @@ impl View {
             });
         }
         let record = self.project();
-        let _lock = run_lock::try_lock(&record.id)?;
+        let _lock = run_lock::lock_wait(&record.id, super::PROJECT_WAIT, cancel)?;
         check_record(record)?;
         let root = Path::new(&record.root);
         let inputs = Inputs {
@@ -164,6 +164,11 @@ impl View {
             let m = mine.files.get(path);
             if b == m {
                 continue;
+            }
+            // An empty directory, a filtered replacement or another type of
+            // object at a former file name is not an instruction to unlink it.
+            if m.is_none() {
+                tree::require_absent(&inputs.mine, path)?;
             }
             if base
                 .omitted

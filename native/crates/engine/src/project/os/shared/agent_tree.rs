@@ -83,6 +83,16 @@ pub(super) fn open(root: &Dir, path: &str) -> io::Result<File> {
     dir.open_file(name, false, false, false, false)
 }
 
+pub(super) fn require_absent(root: &Dir, path: &str) -> io::Result<()> {
+    match parent(root, path, false).and_then(|(dir, name)| dir.entry(name)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other(format!(
+            "{path}: anderer Eintrag statt Datei, keine Löschung"
+        ))),
+    }
+}
+
 pub(super) fn current(root: &Dir, path: &str) -> io::Result<Option<Stamp>> {
     match open(root, path) {
         Ok(file) => Stamp::read(file).map(Some),
@@ -236,12 +246,14 @@ impl Scan<'_> {
                     let mut out = work.open_file(&item.name, true, true, false, true)?;
                     io::copy(&mut file, &mut out)?;
                     platform::set_mode(&out, &out.metadata()?, platform::executable(&meta))?;
+                    out.sync_all()?;
                     drop(out);
                     let read = || work.open_file(&item.name, false, false, false, false);
                     let stamp = Stamp::read(read()?)?;
                     if stamp.size <= TEXT_LIMIT {
                         let mut saved = base.open_file(&item.name, true, true, false, true)?;
                         io::copy(&mut read()?, &mut saved)?;
+                        saved.sync_all()?;
                     }
                     stamp
                 } else {
@@ -249,6 +261,12 @@ impl Scan<'_> {
                 };
                 self.tree.files.insert(path, stamp);
             }
+        }
+        // Make the copied children durable before the resumable index.
+        // Lost entries could otherwise look like edits after a hard crash.
+        if let Some((work, base)) = copy {
+            platform::flush_parent(work)?;
+            platform::flush_parent(base)?;
         }
         Ok(())
     }

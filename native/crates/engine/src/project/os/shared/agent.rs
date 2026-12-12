@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod tree;
 
 const INDEX_LIMIT: u64 = 128 * 1024 * 1024;
+// Concurrent agents may be starting or handing off together. Serialize
+// snapshots and handoffs, not the intervening work in their private trees.
+const PROJECT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
 struct Index {
@@ -120,7 +123,7 @@ impl View {
     }
 
     pub fn create(record: ProjectRecord, cancel: &AtomicBool) -> io::Result<Self> {
-        let _lock = run_lock::try_lock(&record.id)?;
+        let _lock = run_lock::lock_wait(&record.id, PROJECT_WAIT, cancel)?;
         check_record(&record)?;
         let (data, work) = homes()?;
         separate(&record, &work)?;
