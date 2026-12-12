@@ -48,6 +48,8 @@ pub(super) fn request_label(request: &FsRequest) -> &'static str {
         FsRequest::FinishStage(_) => "finish_stage",
         FsRequest::SyncFilesystem(_) => "sync_filesystem",
         FsRequest::WatchExport(_) => "watch_export",
+        FsRequest::PartnerUpdate(_) => "partner_update",
+        FsRequest::PartnerWatch(_) => "partner_watch",
         FsRequest::LoginTarget => "login_target",
     }
 }
@@ -167,6 +169,12 @@ pub(super) fn response_summary(response: &FsResponse) -> String {
         FsResponse::HashWalk { .. } => "pruefsummen".into(),
         FsResponse::ContentSearch { .. } => "inhaltssuche".into(),
         FsResponse::Watch { .. } => "beobachtung".into(),
+        FsResponse::PartnerUpdate(reply) => format!(
+            "Gegenstück: Befehle={}, abgelehnt={}",
+            reply.commands.len(),
+            reply.refused.is_some()
+        ),
+        FsResponse::Partner { .. } => "Gegenstück-Rückkanal".into(),
         FsResponse::RemoveTree { message } => format!("ordnerloeschen {message:?}"),
         // Only the kind: the log names no target or account.
         FsResponse::LoginTarget { message } => match message {

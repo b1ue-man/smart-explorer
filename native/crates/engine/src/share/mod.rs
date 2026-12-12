@@ -21,16 +21,6 @@ pub mod address_services;
 mod auth_penalty;
 #[path = "core/authorization_policy.rs"]
 mod authorization_policy;
-#[path = "core/backend.rs"]
-mod backend;
-#[path = "core/backend_capabilities.rs"]
-mod backend_capabilities;
-#[path = "core/blocking.rs"]
-mod blocking;
-#[path = "core/capacity.rs"]
-mod capacity;
-#[path = "core/commit_wait.rs"]
-mod commit_wait;
 #[path = "core/configuration_runtime.rs"]
 mod configuration_runtime;
 #[path = "core/connection_events.rs"]
@@ -178,8 +168,6 @@ mod exec_policy;
 pub mod node_access;
 #[path = "core/node_routes.rs"]
 mod node_routes;
-#[path = "core/reply_linger.rs"]
-pub mod reply_linger;
 #[path = "os/shared/route_adapter.rs"]
 mod route_adapter;
 #[path = "core/route_cancellation.rs"]
@@ -206,14 +194,6 @@ pub mod route_protocol;
 #[path = "core/route_state.rs"]
 pub mod route_state;
 // Pure `/proc` logic of the Android exec host; the Linux host tests cover it.
-#[path = "core/analysis_admission.rs"]
-mod analysis_admission;
-#[path = "core/analysis_request_id.rs"]
-mod analysis_request_id;
-#[path = "os/shared/analysis_spool.rs"]
-mod analysis_spool;
-#[path = "os/shared/analysis_tasks.rs"]
-mod analysis_tasks;
 #[cfg(any(
     target_os = "android",
     all(target_os = "linux", any(test, feature = "test-support"))
@@ -242,36 +222,14 @@ mod exec_targets;
 mod exec_terminal;
 #[path = "core/exec_types.rs"]
 mod exec_types;
-#[path = "core/export_config.rs"]
-mod export_config;
-#[path = "core/framing.rs"]
-mod framing;
-#[path = "core/fs.rs"]
-mod fs;
-#[path = "core/fs_access.rs"]
-mod fs_access;
-#[path = "core/fs_capabilities.rs"]
-mod fs_capabilities;
-#[path = "core/fs_copy.rs"]
-mod fs_copy;
-#[path = "core/fs_error.rs"]
-mod fs_error;
-#[path = "core/fs_paths.rs"]
-mod fs_paths;
-#[path = "core/fs_response.rs"]
-mod fs_response;
 #[path = "core/handshake_limits.rs"]
 mod handshake_limits;
-#[path = "core/host_evidence.rs"]
-mod host_evidence;
 #[cfg(target_os = "android")]
 #[path = "os/android/host_job_share.rs"]
 mod host_job_share;
 #[cfg(not(target_os = "android"))]
 #[path = "os/shared/host_job_share.rs"]
 mod host_job_share;
-#[path = "core/host_requests.rs"]
-mod host_requests;
 #[path = "core/identity.rs"]
 mod identity;
 #[path = "core/identity_debug.rs"]
@@ -353,12 +311,6 @@ pub mod lifecycle_view;
 mod line;
 #[path = "core/login_transport.rs"]
 pub mod login_transport;
-#[path = "core/mount_lease.rs"]
-mod mount_lease;
-#[path = "core/mount_lease_cleanup.rs"]
-mod mount_lease_cleanup;
-#[path = "core/mount_lease_client.rs"]
-mod mount_lease_client;
 #[path = "core/node.rs"]
 mod node;
 // The PQ-hybrid TLS provider, also for the direct TCP screen link.
@@ -373,26 +325,6 @@ mod node_sessions;
 pub mod node_tcp;
 #[path = "core/node_tcp_link.rs"]
 mod node_tcp_link;
-#[path = "core/peer_endpoint_source.rs"]
-mod peer_endpoint_source;
-#[path = "core/peer_fs_logging.rs"]
-mod peer_fs_logging;
-#[path = "core/peer_lease_release.rs"]
-mod peer_lease_release;
-#[path = "core/peer_read.rs"]
-mod peer_read;
-#[path = "core/peer_request.rs"]
-mod peer_request;
-#[path = "core/peer_storage_analysis.rs"]
-mod peer_storage_analysis;
-#[path = "core/peer_storage_snapshot.rs"]
-mod peer_storage_snapshot;
-#[path = "core/peer_telemetry.rs"]
-mod peer_telemetry;
-#[path = "core/peer_walk.rs"]
-mod peer_walk;
-#[path = "core/peer_writer.rs"]
-mod peer_writer;
 #[cfg(target_os = "android")]
 #[path = "os/android/exec.rs"]
 mod platform_exec;
@@ -431,22 +363,12 @@ mod remote_drive_task_mount_lease_tests;
 pub mod removal;
 #[path = "core/removed_direct_peers.rs"]
 mod removed_direct_peers;
-#[path = "core/reply_drain.rs"]
-mod reply_drain;
 #[path = "core/room_relation.rs"]
 mod room_relation;
-#[path = "core/server.rs"]
-mod server;
 #[path = "core/signal_connection_config.rs"]
 pub mod server_address;
-#[path = "core/server_capabilities.rs"]
-mod server_capabilities;
 #[path = "core/server_qad.rs"]
 mod server_qad;
-#[path = "core/server_transfer.rs"]
-mod server_transfer;
-#[path = "core/service.rs"]
-mod service;
 #[path = "core/session.rs"]
 mod session;
 #[cfg(test)]
@@ -476,12 +398,6 @@ mod signal_presence;
 mod signal_subscriptions;
 #[path = "core/signal_worker.rs"]
 mod signal_worker;
-#[path = "os/shared/storage_analysis_host.rs"]
-mod storage_analysis_host;
-#[path = "core/storage_analysis_server.rs"]
-mod storage_analysis_server;
-#[path = "core/storage_snapshot.rs"]
-mod storage_snapshot;
 #[cfg(windows)]
 #[path = "os/windows/system.rs"]
 mod system;
@@ -515,12 +431,11 @@ mod tracked_signal_verify;
 mod transport_options;
 #[path = "core/types.rs"]
 mod types;
-#[path = "core/walk.rs"]
-mod walk;
-#[path = "core/walk_assembly.rs"]
-mod walk_assembly;
-#[path = "core/wire.rs"]
-mod wire;
+
+// Keep the filesystem modules in this namespace (including their test paths).
+include!("core/mod.rs");
+include!("os/mod.rs");
+pub use wire::{partner_commands, FsPartnerUpdate, PartnerEvent, PartnerReply};
 
 mod fs_request {
     pub(in crate::share) use super::wire::FsReversibleReplace;
@@ -529,77 +444,20 @@ mod fs_request {
 // Preserve facade items and test registrations in the Share namespace.
 include!("api_exports.rs");
 
-#[path = "core/analysis_resources.rs"]
-mod analysis_resources;
 #[path = "core/apps_wire.rs"]
 pub mod apps_wire;
-#[path = "core/fair_admission.rs"]
-mod fair_admission;
-#[path = "core/fs_delete.rs"]
-mod fs_delete;
-#[path = "core/fs_guard_backend.rs"]
-mod fs_guard_backend;
-#[cfg(test)]
-#[path = "core/fs_guard_gate_task_tests.rs"]
-mod fs_guard_gate_task_tests;
-#[cfg(test)]
-#[path = "core/fs_guard_gate_wire_tests.rs"]
-mod fs_guard_gate_wire_tests;
-#[path = "core/fs_guard_hold.rs"]
-pub(crate) mod fs_guard_hold;
-#[path = "os/shared/fs_host_destructive.rs"]
-mod fs_host_destructive;
-#[path = "os/shared/fs_host_policy.rs"]
-mod fs_host_policy;
-#[cfg(test)]
-#[path = "os/shared/fs_host_policy_task_tests.rs"]
-mod fs_host_policy_task_tests;
-#[path = "os/shared/fs_local_paths.rs"]
-mod fs_local_paths;
 #[cfg(windows)]
 #[path = "os/windows/fs_path_adapter.rs"]
 mod fs_path_adapter;
 #[cfg(not(windows))]
 #[path = "os/linux_os/fs_path_adapter.rs"]
 mod fs_path_adapter;
-#[path = "core/fs_policy.rs"]
-mod fs_policy;
-#[path = "os/shared/host_duplicate_verify.rs"]
-mod host_duplicate_verify;
-#[path = "os/shared/host_hash_file.rs"]
-mod host_hash_file;
-#[path = "os/shared/host_hash_walk.rs"]
-mod host_hash_walk;
-#[path = "os/shared/host_list.rs"]
-mod host_list;
-#[path = "os/shared/host_mutations.rs"]
-mod host_mutations;
-#[path = "os/shared/host_remove_tree.rs"]
-mod host_remove_tree;
-#[path = "os/shared/host_stream.rs"]
-mod host_stream;
-#[path = "os/shared/host_watch.rs"]
-mod host_watch;
 #[path = "core/node_apps.rs"]
 mod node_apps;
 #[path = "core/node_apps_link.rs"]
 mod node_apps_link;
 #[path = "core/node_policy.rs"]
 mod node_policy;
-#[path = "core/peer_content_digest.rs"]
-mod peer_content_digest;
-#[path = "core/peer_duplicates.rs"]
-mod peer_duplicates;
-#[path = "core/peer_extensions.rs"]
-mod peer_extensions;
-#[path = "core/peer_hash_walk.rs"]
-mod peer_hash_walk;
-#[path = "core/peer_list_batch.rs"]
-mod peer_list_batch;
-#[path = "core/peer_stream.rs"]
-mod peer_stream;
-#[path = "core/peer_watch.rs"]
-mod peer_watch;
 #[path = "core/quic_stats.rs"]
 mod quic_stats;
 #[path = "core/quic_stats_hub.rs"]
@@ -609,12 +467,6 @@ mod quic_stats_proc;
 #[cfg(test)]
 #[path = "core/quic_stats_tests.rs"]
 mod quic_stats_tests;
-#[path = "core/service_routes.rs"]
-mod service_routes;
-#[path = "os/shared/storage_duplicate_host.rs"]
-mod storage_duplicate_host;
-#[path = "os/shared/storage_roots.rs"]
-mod storage_roots;
 #[path = "core/transfer_meter.rs"]
 mod transfer_meter;
 pub use service_routes::{

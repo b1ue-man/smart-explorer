@@ -168,6 +168,25 @@ pub fn valid_epoch(epoch: &str) -> bool {
 }
 
 impl PartnerStore {
+    /// Determine the winner here, never disclose another peer's identity
+    /// or setup to a coordinator. Unknown places cannot be compared.
+    pub(crate) fn winning_counterpart(&self, record: &PartnerRecord) -> Option<PartnerRecord> {
+        let pair = |r: &PartnerRecord| {
+            crate::partner::known_pair(r.own_digest.as_deref(), r.announced.other.digest.as_deref())
+        };
+        let want = pair(record)?;
+        self.load()
+            .records
+            .into_iter()
+            .filter(|r| {
+                r.coordinator.device_id < record.coordinator.device_id
+                    && pair(r).as_ref() == Some(&want)
+            })
+            .min_by(|a, b| {
+                (&a.coordinator.device_id, &a.job_id).cmp(&(&b.coordinator.device_id, &b.job_id))
+            })
+    }
+
     /// `<sync-data>/partner-setups`.
     pub fn open_default() -> Self {
         Self::at(crate::support_dirs::sync_data_dir().join(PARTNER_DIR))

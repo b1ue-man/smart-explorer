@@ -240,6 +240,9 @@ pub enum FsRequest {
     SyncFilesystem(FsSyncFilesystem),
     /// RV1, `watch_v1`.
     WatchExport(FsWatch),
+    /// `partner_setup_v1`: counterpart state and one return stream per relation.
+    PartnerUpdate(super::PartnerPayload),
+    PartnerWatch(super::FsPartnerWatch),
     /// `login_target_v1` (E43): the public target of the host's machine
     /// login gateway, answered `FsResponse::LoginTarget`. Reads no file.
     LoginTarget,
@@ -265,6 +268,8 @@ impl FsRequest {
             | Self::HashWalk(_)
             | Self::ContentSearch(_)
             | Self::WatchExport(_)
+            | Self::PartnerUpdate(_)
+            | Self::PartnerWatch(_)
             | Self::Read { .. }
             | Self::ReadAt { .. }
             | Self::GetBatch { .. }

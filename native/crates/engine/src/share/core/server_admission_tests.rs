@@ -1,5 +1,22 @@
 use super::*;
 
+#[test]
+fn partner_task_watch_holds_no_keep_awake() {
+    use crate::share::node_routes::test_fixture::{make_identity, start_client_node};
+    use crate::share::wire::FsPartnerWatch;
+
+    let identity = make_identity("partner-watch").unwrap();
+    let node = start_client_node(&identity).unwrap();
+    let activity = Arc::new(IncomingActivity::default());
+    let request = FsRequest::PartnerWatch(FsPartnerWatch {});
+    assert!(activity.fair_yield_ready());
+    let (power, counted) = stream_holds(&node.0, &activity, &request);
+    assert!(power.is_none());
+    assert!(!activity.fair_yield_ready(), "idle sweep must see a watch");
+    drop(counted);
+    assert!(activity.fair_yield_ready());
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()

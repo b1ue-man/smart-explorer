@@ -198,6 +198,10 @@ pub enum FsResponse {
     Watch {
         event: FsWatchEvent,
     },
+    PartnerUpdate(super::wire::PartnerReply),
+    Partner {
+        event: super::wire::PartnerEvent,
+    },
     /// `remove_tree_v1` `RemoveTree`.
     RemoveTree {
         message: FsRemoveTreeMessage,

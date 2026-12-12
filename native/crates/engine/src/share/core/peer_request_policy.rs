@@ -84,6 +84,8 @@ pub(super) fn response_matches(request: &FsRequest, response: &FsResponse) -> bo
         FsRequest::FinishStage(_) => matches!(response, FsResponse::StageFinished { .. }),
         FsRequest::SyncFilesystem(_) => matches!(response, FsResponse::Synced { .. }),
         FsRequest::LoginTarget => matches!(response, FsResponse::LoginTarget { .. }),
+        // State and acknowledgements have their own replay rules, not a read retry.
+        FsRequest::PartnerUpdate(_) => matches!(response, FsResponse::PartnerUpdate(_)),
         FsRequest::Read { .. }
         | FsRequest::ReadAt { .. }
         | FsRequest::Write { .. }
@@ -98,6 +100,7 @@ pub(super) fn response_matches(request: &FsRequest, response: &FsResponse) -> bo
         | FsRequest::ContentSearch(_)
         | FsRequest::ListDirBatch(_)
         | FsRequest::WatchExport(_)
+        | FsRequest::PartnerWatch(_)
         | FsRequest::RemoveTree { .. }
         | FsRequest::PutBatch { .. }
         | FsRequest::GetBatch { .. } => false,

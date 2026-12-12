@@ -3,17 +3,125 @@
 use super::{
     fs::ResolvedTarget,
     fs_access::FsAccess,
+    host_partner::{self, PartnerSession},
     session::PeerPrincipal,
+    types::ShareAuthState,
     wire::{
         FsContentSearch, FsDuplicateSearch, FsHashWalk, FsListBatch, FsRecycle, FsRequest,
-        FsResponse, FsStageFinish, FsSyncFilesystem, FsWatch,
+        FsResponse, FsStageFinish, FsSyncFilesystem, FsWatch, PartnerEvent, PartnerPayload,
+        MAX_UPDATE_BYTES, PARTNER_FRAME_LIMIT,
     },
 };
-use iroh::endpoint::SendStream;
+use iroh::endpoint::{RecvStream, SendStream};
 use std::{
     io,
-    sync::{atomic::AtomicBool, Arc},
+    sync::{atomic::AtomicBool, Arc, Mutex},
 };
+
+/// Share state comes from this stream, never from an identity in the request.
+pub(in crate::share) async fn serve_partner(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    request: FsRequest,
+    access: FsAccess,
+    principal: PeerPrincipal,
+    auth: Arc<Mutex<ShareAuthState>>,
+) -> io::Result<()> {
+    access.check_read()?;
+    let session = PartnerSession::authorized(&principal, &auth)?;
+    let payload = match request {
+        FsRequest::PartnerWatch(_) => return host_partner::watch(send, access, session).await,
+        FsRequest::PartnerUpdate(payload) => payload,
+        _ => return Err(super::core::eio("Gegenstück-Anfrage fehlt")),
+    };
+    let _reservation;
+    let update = match payload {
+        PartnerPayload::Inline(update) => *update,
+        PartnerPayload::Framed { update_bytes } => {
+            if !(1..=MAX_UPDATE_BYTES).contains(&update_bytes) {
+                return Err(super::core::eio("Ungültige Gegenstückgröße"));
+            }
+            _reservation = super::analysis_resources::Reservation::metadata(update_bytes as u64)?;
+            let (tag, body) = super::io_deadline::run(
+                "Share partner update",
+                super::framing::recv_tagged_limited(&mut recv, update_bytes + 1),
+            )
+            .await?;
+            if tag != super::framing::TAG_DATA || body.len() != update_bytes {
+                return Err(super::core::eio("Unvollständiges Gegenstück"));
+            }
+            serde_json::from_slice(&body).map_err(super::core::eio)?
+        }
+    };
+    let job_id = update.job_id.clone();
+    let authority = access.clone();
+    let result = super::blocking::run_for(
+        principal,
+        super::blocking::Class::Background,
+        "Share partner update",
+        move || host_partner::apply_default(&access, &session, update),
+    )
+    .await;
+    authority.check_read()?;
+    match result {
+        Ok(mut answer) => {
+            // Normally a single reply. A queue of large edits may not fit
+            // even in one control frame; put whole batches before the reply.
+            let mut batches = partner_batches(std::mem::take(&mut answer.commands))?;
+            answer.commands = batches.pop().unwrap_or_default();
+            for commands in batches {
+                let event = PartnerEvent::Commands { job_id: job_id.clone(), commands };
+                partner_notice(&mut send, &authority, event).await?;
+            }
+            authority.check_read()?;
+            super::framing::reply(&mut send, FsResponse::PartnerUpdate(answer)).await
+        }
+        Err(error) => {
+            // Store and provider errors can name physical paths.
+            let reason = io::Error::new(error.kind(), "Gegenstück konnte nicht übernommen werden");
+            super::framing::reply_err(&mut send, reason).await
+        }
+    }
+}
+
+pub(super) fn partner_batches(
+    commands: Vec<serde_json::Value>,
+) -> io::Result<Vec<Vec<serde_json::Value>>> {
+    // Reserve room for the envelope, job id, digest and separators.
+    let budget = PARTNER_FRAME_LIMIT - 4096;
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut used = 0;
+    for command in commands {
+        let size = serde_json::to_vec(&command).map_err(super::core::eio)?.len() + 1;
+        if size > budget {
+            return Err(super::core::eio("Gegenstück-Befehl zu groß"));
+        }
+        if used + size > budget {
+            batches.push(std::mem::take(&mut batch));
+            used = 0;
+        }
+        used += size;
+        batch.push(command);
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    Ok(batches)
+}
+
+pub(super) async fn partner_notice(
+    send: &mut SendStream,
+    access: &FsAccess,
+    event: PartnerEvent,
+) -> io::Result<()> {
+    access.check_read()?;
+    super::io_deadline::run(
+        "Share partner notice",
+        super::framing::reply(send, FsResponse::Partner { event }),
+    )
+    .await
+}
 
 /// The long RV1 host streams (`DuplicateSearch`, `HashWalk`, `ListDirBatch`,
 /// `WatchExport`, `ContentSearch`): each on its fair workers.

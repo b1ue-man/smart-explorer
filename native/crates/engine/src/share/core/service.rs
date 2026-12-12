@@ -177,9 +177,9 @@ impl ShareService {
     }
 
     /// A backend that follows `target`'s current endpoint (job origin).
-    fn live_backend(&self, endpoint: PeerEndpoint, target: &PeerOpenTarget) -> PeerBackend {
+    pub(super) fn live_backend(&self, peer: PeerEndpoint, target: &PeerOpenTarget) -> PeerBackend {
         PeerBackend::new_live(
-            endpoint,
+            peer,
             target.clone(),
             self.auth.clone(),
             self.identity.clone(),

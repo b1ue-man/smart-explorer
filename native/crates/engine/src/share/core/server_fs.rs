@@ -9,6 +9,7 @@ use iroh::endpoint::{RecvStream, SendStream};
 use crate::share::core::eio;
 use crate::share::framing::{reply, reply_err};
 use crate::share::fs_access::FsAccess;
+use crate::share::host_requests::serve_partner;
 use crate::share::mount_lease::{run_authorized, MountLeaseAuthorization};
 use crate::share::node::ShareIrohNode;
 use crate::share::server_transfer::{ReadSource, WriteMode};
@@ -433,6 +434,9 @@ pub(super) async fn serve(stream: FsStream, req: FsRequest) -> io::Result<()> {
                 }
                 _ => Err(eio("Paketanfrage falsch zugeordnet")),
             }
+        }
+        request @ (FsRequest::PartnerUpdate(_) | FsRequest::PartnerWatch(_)) => {
+            serve_partner(send, recv, request, access, principal, context.auth).await
         }
         request @ (FsRequest::DuplicateSearch(_)
         | FsRequest::HashWalk(_)

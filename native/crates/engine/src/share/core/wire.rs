@@ -13,6 +13,8 @@ mod batch_wire;
 mod evidence_wire;
 #[path = "fs_request.rs"]
 mod fs_request;
+#[path = "fs_request_partner.rs"]
+mod fs_request_partner;
 #[path = "stage_ranges_wire.rs"]
 mod stage_ranges_wire;
 #[path = "wire_capabilities.rs"]
@@ -31,6 +33,10 @@ pub use self::fs_request::{
     FsStageFinish, FsStorageAnalysis, FsSyncFilesystem, FsWatch,
 };
 pub use self::fs_request::{FsHashAlgo, FsStageDurability};
+pub use self::fs_request_partner::{
+    partner_commands, FsPartnerUpdate, FsPartnerWatch, PartnerEvent, PartnerPayload, PartnerReply,
+};
+pub(in crate::share) use self::fs_request_partner::{MAX_UPDATE_BYTES, PARTNER_FRAME_LIMIT};
 pub use self::stage_ranges_wire::{FsSegmentedFinish, FsSegmentedOpen, FsStageWrite};
 pub use self::wire_capabilities::{FsHostFeatures, FsTargetLimits};
 

@@ -181,15 +181,15 @@ async fn wait_for_memory() -> MemoryReservation {
 mod tests;
 
 /// What one incoming request holds while it runs: the CPU and the stream
-/// count of its connection. A folder watch (A12 of plan 2026-11-06) waits
-/// for changes as long as its subscriber keeps it: it is counted for the
+/// count of its connection. Folder and counterpart watches wait for changes
+/// as long as a subscriber keeps them: each is counted for the
 /// idle sweep but holds no CPU; `host_watch` holds it while it works.
 pub(super) fn stream_holds(
     node: &ShareIrohNode,
     activity: &Arc<IncomingActivity>,
     req: &FsRequest,
 ) -> (Option<crate::keep_awake::KeepAwake>, Box<dyn Send>) {
-    if matches!(req, FsRequest::WatchExport(_)) {
+    if matches!(req, FsRequest::WatchExport(_) | FsRequest::PartnerWatch(_)) {
         return (None, Box::new(node.incoming_watch_started(activity)));
     }
     (

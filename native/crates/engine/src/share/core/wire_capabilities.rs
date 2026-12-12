@@ -70,6 +70,9 @@ pub struct FsHostFeatures {
     /// `WatchExport`: change generations of an export.
     #[serde(default, skip_serializing_if = "is_false")]
     pub watch_v1: bool,
+    /// Counterparts and their command channel over this same session.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partner_setup_v1: bool,
     /// The host enforces `FsWriteCapabilities::access` and the peer's write
     /// right.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -131,6 +134,7 @@ impl FsHostFeatures {
             analysis_allocated_v1: true,
             analysis_reattach_v1: true,
             watch_v1: true,
+            partner_setup_v1: true,
             export_access_v1: true,
             literal_children_v1: true,
             reversible_replace_v1: true,
@@ -166,6 +170,7 @@ impl FsHostFeatures {
             (self.analysis_allocated_v1, "analysis_allocated_v1"),
             (self.analysis_reattach_v1, "analysis_reattach_v1"),
             (self.watch_v1, "watch_v1"),
+            (self.partner_setup_v1, "partner_setup_v1"),
             (self.export_access_v1, "export_access_v1"),
             (self.literal_children_v1, "literal_children_v1"),
             (self.reversible_replace_v1, "reversible_replace_v1"),
