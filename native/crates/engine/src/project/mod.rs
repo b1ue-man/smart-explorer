@@ -84,6 +84,9 @@ pub use self::os::shared_files::{
 #[cfg(any(test, feature = "test-support"))]
 pub use self::os::signed_io::test_keys;
 pub use self::os::signed_io::{open as open_signed, seal, ProjectKeys, StaticKeys};
+/// Whether this platform compares folder names without letter case (also
+/// the place digest of two-sided sync setups, plan 2026-12-12 C6).
+pub use self::os::platform::fold_case;
 pub use self::os::store::{
     relative_below, resolve_existing, unreadable_entry, ProjectLoad, ProjectStore, StoreGuard,
     PROJECTS_DIR,

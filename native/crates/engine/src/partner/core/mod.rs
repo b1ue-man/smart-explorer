@@ -2,14 +2,15 @@
 //! the view from the other device and the announced status (`invert`), the
 //! field rule and edits by key (`edit_rule`, `edit_apply`), displays without
 //! credentials or paths (`display`), the announcement (`announce`), the
-//! folder-pair rule (`pair`) and the sides that get a counterpart
-//! (`sides`). No I/O and no platform code.
+//! folder-pair rule (`pair`), the request IDs already run (`recent`) and
+//! the sides that get a counterpart (`sides`). No I/O and no platform code.
 pub mod announce;
 pub mod display;
 pub mod edit_apply;
 pub mod edit_rule;
 pub mod invert;
 pub mod pair;
+pub mod recent;
 pub mod sides;
 pub mod types;
 

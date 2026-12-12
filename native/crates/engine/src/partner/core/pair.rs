@@ -30,3 +30,27 @@ pub fn winner<'a>(x: (&'a str, &'a str), y: (&'a str, &'a str)) -> (&'a str, &'a
         y
     }
 }
+
+/// The pair key of a setup whose two place digests are known; `None` when
+/// one is missing (no hold then, C6 „Kein Digest“).
+pub fn known_pair(a: Option<&str>, b: Option<&str>) -> Option<(String, String)> {
+    Some(pair_key(a?, b?))
+}
+
+/// The setup that holds the setup `own` (coordinator device ID, job ID)
+/// with pair `own_pair` at rest: among `others` with the same pair the
+/// winner, when it is not `own` (C6). Every device that knows both setups
+/// computes the same answer (P-06).
+pub fn holder<'a>(
+    own: (&'a str, &'a str),
+    own_pair: Option<&(String, String)>,
+    others: impl IntoIterator<Item = ((&'a str, &'a str), Option<&'a (String, String)>)>,
+) -> Option<(&'a str, &'a str)> {
+    let own_pair = own_pair?;
+    let best = others
+        .into_iter()
+        .filter(|(key, pair)| *key != own && *pair == Some(own_pair))
+        .map(|(key, _)| key)
+        .fold(own, winner);
+    (best != own).then_some(best)
+}
