@@ -220,6 +220,16 @@ pub(super) fn apply(
         },
     };
     let effect = decide(&cur, &command.action, &ctx)?;
+    // Apply the same active-run restriction as local CLI edits/removals.
+    // Pausing and cancelling must remain possible during an active run.
+    if matches!(command.action, PartnerAction::Edit { .. } | PartnerAction::Delete)
+        && syncjobs::load_job_state(&cur.id)
+            .map_err(|_| "Laufstatus nicht lesbar")?
+            .running_now(now_ms() / 1000)
+            .is_some()
+    {
+        return Err("Setup läuft gerade – zuerst abwarten oder abbrechen".into());
+    }
     let message = match effect {
         Effect::Save(next) => {
             syncjobs::save_counterpart_setup(&cur, &next)
