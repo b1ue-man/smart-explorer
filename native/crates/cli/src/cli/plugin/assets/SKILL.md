@@ -39,3 +39,17 @@ Ein Projekt von Project Sync ist ein Ordner auf mehreren Geräten. `project://<P
 Eine Sitzung, die an einem laufenden Auftrag schreibt, endet erst nach `submit` oder `wait`. Schreiben ohne Auftrag in einen Arbeitsordner wird ausgeführt, die Antwort trägt aber einen Unterbrechungshinweis (Feld `project_hint`): ohne Auftrag nur zum Lösen von Konflikten schreiben. Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht.
 
 Läuft auf einem Gerät ein Auftrag, sind seine Arbeitsordner nur gegen Schreiben anderer Geräte über Share eingefroren. Nicht eingefroren sind `exec` und `shell` auf diesem Gerät (sie ändern seine Arbeitsordner auch während seines Auftrags), Bildschirmfernsteuerung und Zugänge außerhalb von Smart Explorer (SMB-Freigabe, SSH/SFTP- oder WebDAV-Server, Cloud-Sync-Programme, Netzlaufwerk als Projektordner). Ändere über diese Wege nichts in den Arbeitsordnern eines Geräts, dessen Auftrag läuft.
+
+### Parallel im selben Projekt arbeiten
+
+Je Agent eine eigene MCP-Sitzung. Nach dem gemeinsamen `start` im Werkzeug
+`project` mit `project` (Name oder ID) die Aktion `view_open` aufrufen. `view_id`
+aufheben. Nur relativ oder mit `work_path` arbeiten, auch in `shell` (einzelne
+Befehle, keine erhöhte oder gemeinsam genutzte Sitzung) und externen Editoren.
+Keine Sandbox: nie außerhalb der Sicht schreiben. Keine Git- oder Projektmetadaten.
+Jobs beenden, externe Schreiber stoppen, `view_status` lesen, pro Agent `view_merge`
+mit `view_id`. Bei Konflikten mit `view_status` und `path` die Fassungen zeigen.
+Nur nach manueller Wahl `resolutions` mit path, aktuellem token und take
+(`agent` oder `project`) an `view_merge` geben. Nach Bearbeitung neuen token holen.
+`view_close` mit `view_id` trennt ohne Löschen, `view_list` und `view_resume`
+mit der ID helfen nach Abbruch. Erst nach allen Übergaben einmal `submit`.

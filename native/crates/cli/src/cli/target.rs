@@ -125,7 +125,6 @@ impl Target {
         target
     }
 
-    #[cfg(test)]
     pub(crate) fn with_backend_keys(
         backend: BackendHandle,
         path: String,

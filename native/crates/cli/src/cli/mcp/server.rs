@@ -212,7 +212,7 @@ async fn dispatch(
     };
     let args = Args::new(request.arguments.as_ref());
     let owned = request.arguments.clone();
-    let session_for_work = session.clone();
+    let session_for_work = super::agent_route::admit(session, &request.name, &args)?;
     if matches!(request.name.as_ref(), "shell" | "exec") {
         let shell = request.name == "shell";
         // Claude Code's id of this call: its `PostToolUse` hook waits for the
@@ -326,7 +326,14 @@ async fn dispatch(
                 cancelled.cancelled().await;
                 flag.store(true, Ordering::SeqCst);
             });
-            let work = move || project_tool::project(&Args::new(owned.as_ref()), &cancel);
+            let work = move || {
+                let args = Args::new(owned.as_ref());
+                if super::agent_route::view_call(&args) {
+                    super::agent_tool::run(&session_for_work, &args, &guard, &cancel)
+                } else {
+                    project_tool::project(&args, &cancel)
+                }
+            };
             let answer = blocking(work).await;
             watch.abort();
             answer

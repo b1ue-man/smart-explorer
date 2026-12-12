@@ -286,3 +286,22 @@ impl View {
         Ok(report)
     }
 }
+
+impl Report {
+    pub fn page(&self, detail: Option<&str>, offset: u64) -> serde_json::Value {
+        let offset = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(self.changes.len());
+        let end = (offset + 24).min(self.changes.len());
+        let changes = match detail {
+            Some(path) => self
+                .changes
+                .iter()
+                .filter(|c| c.path == path)
+                .collect::<Vec<_>>(),
+            None => self.changes[offset..end].iter().collect(),
+        };
+        serde_json::json!({"merged":self.merged,"conflicts":self.conflicts,"changes":changes,
+             "total":self.changes.len(),"next_offset":(detail.is_none() && end<self.changes.len()).then_some(end)})
+    }
+}

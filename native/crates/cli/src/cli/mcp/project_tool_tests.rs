@@ -30,7 +30,7 @@ fn project_sync_task_tools_list_offers_project_with_the_guide() {
     let schema = &tool.input_schema;
     assert_eq!(schema["required"], json!(["action"]));
     assert_eq!(schema["properties"]["action"]["enum"], json!(ACTIONS));
-    assert_eq!(ACTIONS.len(), 15);
+    assert_eq!(ACTIONS.len(), 22);
     assert_eq!(
         schema["properties"]["keep"]["enum"],
         json!(["this", "other", "both"])

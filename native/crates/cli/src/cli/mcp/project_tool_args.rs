@@ -24,6 +24,13 @@ pub(super) const ACTIONS: &[&str] = &[
     "submit",
     "resolve",
     "wait",
+    "view_open",
+    "view_list",
+    "view_resume",
+    "view_status",
+    "view_merge",
+    "view_close",
+    "view_discard",
 ];
 
 /// The actions that need no `project`.
@@ -112,6 +119,12 @@ pub(super) fn properties() -> Value {
         "reason": text("start: Grund des Arbeitsauftrags."),
         "path": text("resolve: Pfad der Datei im Konflikt, relativ zum Projektordner."),
         "keep": {"type": "string", "enum": ["this", "other", "both"], "description": "resolve: this = Fassung dieses Geräts, other = Fassung des anderen Geräts, both = beide behalten."},
+        "view_id": text("Kennung aus view_open, Pflicht für view_resume, view_merge, view_close und view_discard."),
+        "offset": {"type":"integer","minimum":0,"description":"view_status: nächste Seite ab next_offset; path zeigt die Fassungen einer Datei."},
+        "confirm_discard": {"type":"boolean","description":"view_discard: getrennte Arbeitskopie auch mit nicht übernommenen Änderungen löschen."},
+        "resolutions": {"type":"array","description":"view_merge: je Konflikt nach manueller Wahl path, aktueller token aus view_status und take: agent (auch nach manueller Bearbeitung) oder project (Projekt behalten).",
+            "items":{"type":"object","required":["path","token","take"],"additionalProperties":false,
+            "properties":{"path":{"type":"string"},"token":{"type":"string"},"take":{"type":"string","enum":["agent","project"]}}}},
         "question": text("wait: die Frage an den Nutzer.")
     })
 }

@@ -226,3 +226,67 @@ mod apply;
 #[path = "agent_plan.rs"]
 mod plan;
 pub use plan::{Decision, Report, Take};
+
+/// Only report handles that the same OS account can resume for this project.
+pub fn list(record: &ProjectRecord) -> io::Result<Vec<String>> {
+    let (data, _) = homes()?;
+    let mut ids = Vec::new();
+    for row in std::fs::read_dir(data)? {
+        let row = row?;
+        let id = row.file_name().to_string_lossy().into_owned();
+        if !is_project_id(&id) || !row.file_type()?.is_dir() {
+            continue;
+        }
+        let path = row.path().join("index.json");
+        if !path.try_exists()? {
+            continue;
+        }
+        let index: Index = serde_json::from_str(&private::read_private_text(&path, INDEX_LIMIT)?)?;
+        if index.project.id == record.id && index.project.root == record.root {
+            ids.push(id);
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+// No recursive path-based deletion of a tree the shell has modified.
+// Never descend through links, special files or a different mount.
+fn clear(dir: &Dir, depth: usize) -> io::Result<()> {
+    if depth > 128 {
+        return Err(io::Error::other("Arbeitsbaum zu tief"));
+    }
+    for item in dir.list()? {
+        let name = item?.name;
+        let entry = dir.entry(&name)?;
+        let class = crate::local_access::classify_open_file(&entry)?;
+        let folder = entry.metadata()?.is_dir() && !class.link_like && !class.special;
+        drop(entry);
+        if folder {
+            clear(&dir.child(&name)?, depth + 1)?;
+        }
+        dir.remove(&name, folder)?;
+    }
+    Ok(())
+}
+
+impl View {
+    /// Explicit disposal only. Keep backups, reverse mappings and receipts.
+    /// Invalidate the index BEFORE touching a working file: even an
+    /// interrupted cleanup must never turn missing files into deletions.
+    pub fn discard(self) -> io::Result<()> {
+        self.verify_work()?;
+        let index = self.home.join("index.json");
+        std::fs::rename(index, self.home.join("discarded.json"))?;
+        private::sync_private_dir(&self.home)?;
+        clear(&checked(&self.work, &self.index.working)?, 0)?;
+        std::fs::remove_dir(&self.work)?;
+        let base = self.home.join("base");
+        clear(
+            &Dir::open_root(&self.home)?.child(std::ffi::OsStr::new("base"))?,
+            0,
+        )?;
+        std::fs::remove_dir(base)?;
+        std::fs::remove_file(self.home.join("discarded.json"))
+    }
+}

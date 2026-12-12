@@ -26,6 +26,7 @@ pub(super) struct Targets {
     /// the paths below them reuse.
     tabs: Slots<Arc<Target>>,
     root: Mutex<Option<Arc<WorkRoot>>>,
+    pub(super) view: super::agent_route::Slot,
 }
 
 /// Where the connection of a resolved target is kept.
@@ -94,6 +95,16 @@ impl Targets {
         origin: OperationOrigin,
         access: Access,
     ) -> Result<Resolved, String> {
+        if let Some(binding) = self.view.get() {
+            let path = binding.map(spec)?;
+            let key = format!("agent-view:{}", binding.view.id());
+            return Ok(Resolved {
+                protected: path == binding.root.path,
+                spec: path.clone(),
+                target: Target::with_backend_keys(binding.backend.clone(), path, key.clone(), key),
+                kept: Kept::Fresh,
+            });
+        }
         match root_path::place(spec, self.root())? {
             Place::Under(root, rel) => self.resolve_under(&root, &rel, origin, access),
             Place::Absolute(spec) => {
@@ -105,6 +116,9 @@ impl Targets {
 
     /// The working root, if one is set.
     pub(super) fn root(&self) -> Option<Arc<WorkRoot>> {
+        if let Some(binding) = self.view.get() {
+            return Some(binding.root.clone());
+        }
         self.root.lock().ok().and_then(|root| root.clone())
     }
 

@@ -34,15 +34,15 @@ mod project_tool_args;
 mod tests;
 
 pub(super) const DESCRIPTION: &str = "\
-Project Sync: ein Projekt ist ein Ordner auf mehreren Geräten. `project://<Projekt>/<Pfad>` zeigt \
-die Dateien aller Geräte zusammen (auch als `root`); `list`, `stat` und `read` zeigen in einem \
-Projektordner ebenso die Dateien aller Geräte. Geschrieben wird nur im Ordner dieses Geräts. \
+Project Sync: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal. \
+Agenten: je MCP-Sitzung `view_open` mit project für eigene lokale Dateien und Shell (relativ, \
+keine Sandbox), `view_status`, dann `view_merge` (Konflikte: resolutions), `view_close` trennt, \
+`view_list`, `view_resume`, `view_discard` löscht nur die Kopie. Kein Ersatz für start/submit. \
 Aktionen (`action`): `list`, `status`, `create` (`name`, `folder`, `work_folders`), `join` \
 (`hub`, `hub_folder`, `folder`), `add_member` (`contact`, `member_folder`), `remove_member` \
 (`device`), `leave`, `folders` (`work_folders`), `rules` (`rules`), `cache` (`minutes`), \
 `cleanup`, `start` (`goal`, `reason`), `submit`, `resolve` (`path`, `keep`, `device`), `wait` \
-(`question`). Außer `list`, `create`, `join` und `cleanup` braucht jede Aktion `project` (Name \
-oder ID). Anleitung: 1. Vor Änderungen im Projekt `start` mit Ziel (`goal`) und Grund \
+(`question`). `project` (Name/ID) außer bei list, create, join und cleanup. 1. Vor Änderungen im Projekt `start` mit Ziel (`goal`) und Grund \
 (`reason`). 2. Während des Auftrags nur in den Arbeitsordnern schreiben; Schreiben anderswo im \
 Projekt lehnen die se-Werkzeuge ab. 3. Am Ende `submit`. 4. Offene Konflikte mit `resolve` \
 lösen: `keep` ist `this` (Fassung dieses Geräts), `other` (die des anderen Geräts) oder `both`. \

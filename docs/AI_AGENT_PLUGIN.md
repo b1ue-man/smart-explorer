@@ -195,6 +195,60 @@ verworfen und der nächste Aufruf öffnet sie genau einmal neu. Absolute Ziele b
 Windows-Freigaben, UNC-Pfaden, Google Drive und Tresoren außerhalb des Arbeitsziels werden wie
 bisher je Aufruf geöffnet.
 
+## Agentensichten im Projektordner
+
+Das Werkzeug `project` kann je MCP-Sitzung eine eigene Sicht auf den lokalen
+Ordner eines registrierten Projekts öffnen. Jede Sitzung braucht einen eigenen
+MCP-Serverprozess (bei der HTTP-Bridge getrennte Sessions). Das ist unabhängig
+von einem Git-Repository. Es werden weder Branches noch Worktrees angelegt.
+
+1. Für einen geräteübergreifenden Auftrag einmal `start` koordinieren. Dann je
+   Agent z. B. `{"action":"view_open","project":"Demo"}`. Antwort: `view_id`,
+   `work_path` und ausgelassene Links/Sonderdateien. Ein späterer Start sieht
+   schon abgegebene, aber keine privaten Änderungen anderer Agenten.
+2. `root show` nennt den Arbeitsordner. Die MCP-Dateiwerkzeuge verwenden ihn
+   auch für absolute Ziele unter dem ursprünglichen Projektpfad und für
+   `project://Demo/…` auf diesem Gerät. Keine entfernten Ziele, kein Wechsel
+   mit `root set`, kein `exec` und kein `se` in der Sicht. `shell` startet
+   Einzelbefehle darin, auch mit Unterordner als `cwd`. Kinder erben den Ordner.
+   Für externe Read-/Write-Werkzeuge `work_path` als Arbeitsordner einstellen.
+   **Keine Sandbox**: keine fremden oder absoluten Originalpfade in Befehlen,
+   keine abgekoppelten Schreiber. Ein externer Zugriff aufs Original bleibt
+   ein Zugriff aufs Original. Das Betriebssystem trennt hier keine Benutzer.
+3. Vor Übergabe Jobs beenden und externe Schreiber anhalten, auch am Original.
+   `{"action":"view_status","project":"Demo"}` zeigt Differenzen, ggf. mit
+   `offset` ab `next_offset` weiterblättern. Mit `path` relativ zum Projekt
+   erscheinen die Textfassungen (Basis, Agent, Projekt, ggf. Kombination).
+   `{"action":"view_merge","project":"Demo","view_id":"…"}` übernimmt alle
+   Änderungen, wenn es keine ungeklärten Konflikte gibt. Nicht auf andere
+   Agenten warten: ihr Stand bleibt bis zu ihrer eigenen Abgabe unverändert.
+4. Überlappungen, widersprüchliche Neuanlagen, geänderte Binärdateien gegen
+   weitere Änderungen und Löschung gegen Änderung: erst manuell entscheiden.
+   Eigene Fassung ggf. bearbeiten, dann Status erneut lesen. Zu `view_merge`
+   z. B. `"resolutions":[{"path":"src/a","token":"…","take":"agent"}]`
+   hinzufügen (`project` behält stattdessen den aktuellen Projektstand). Ein
+   veralteter Token gilt nicht. Keine Konfliktmarken im Original.
+5. Bei `merged:true` ist die Sicht für weitere Änderungen gesperrt. `view_close`
+   mit Projekt und ID trennt sie und stellt das frühere Arbeitsziel wieder her.
+   Nach allen Übergaben den Auftrag einmal mit `submit` abschließen. Nach
+   Verbindungsabbruch `view_list` und `view_resume` mit Projekt und ID nutzen.
+   Nur eine Sitzung kann dieselbe Sicht halten. `view_discard` mit Projekt,
+   ID und `confirm_discard:true` löscht die getrennte Arbeitskopie **auch mit
+   nicht übernommenen Änderungen**. Sicherungen bleiben erhalten.
+
+Die Kopie belegt Platz neben den App-Daten (`smart_explorer-views/<ID>`).
+Projektregeln gelten, Git- und Projektmetadaten sowie geschützte Hosteinstellungen
+bleiben draußen. Nur reguläre Dateien zählen, nicht leere Verzeichnisse. Eine
+Umbenennung zählt als Anlegen und Löschen. Keine rekursive Löschung im Projekt.
+Bis zu 250 000 Einträge, 128 Verzeichnisebenen; automatischer Textvergleich
+für UTF-8 ohne NUL bis 2 MiB und 100 000 Zeilen je Fassung. Kein atomarer
+Snapshot gegenüber unkoordinierten Schreibern. Die Projekt-Sperre koordiniert
+Smart Explorer, nicht fremde Programme. Vor Ersetzen/Löschen gibt es geprüfte
+Sicherungskopien und Pfadzuordnungen unter den App-Daten in
+`agent-views/<ID>/backups`. Ein Fehler während der Übernahme kann einzelne
+Dateien bereits veröffentlicht haben. `view_status` prüfen und dieselbe Übergabe
+erneut versuchen; bei unklarem Stand Sicherung und Projekt manuell vergleichen.
+
 ## Lange Vorgänge, Ausgaben, Antwortgrößen
 
 - `shell` und `exec` laufen im Hintergrund wie Shell-Aufrufe des Hosts (Plan

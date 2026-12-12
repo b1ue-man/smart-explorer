@@ -83,7 +83,15 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     let attachable = exec_tool::attachable_of(args)?;
     let explicit_cwd = cwd.is_some();
     let set = session.masks.set()?;
-    let place = place(session.targets.root().as_deref(), cwd)?;
+    let place = if let Some(binding) = session.targets.view.get() {
+        if elevated || session_name.is_some() {
+            return Err("Agentensicht: nur einzelne, nicht erhöhte Shell-Aufrufe".into());
+        }
+        let cwd = binding.cwd(cwd.as_deref().unwrap_or("."))?;
+        Place::Local { cwd: Some(cwd) }
+    } else {
+        place(session.targets.root().as_deref(), cwd)?
+    };
     let local_cwd = match &place {
         Place::Local { cwd } => cwd.clone(),
         Place::Remote(_) => None,

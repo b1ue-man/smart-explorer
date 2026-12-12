@@ -6,6 +6,10 @@
 //! (also in persistent shell sessions that terminals can join), and every
 //! other `se` command. Agent hosts start it over stdio; `se plugin`
 //! installs it. Design and host contracts: docs/AI_AGENT_PLUGIN.md.
+#[path = "mcp/agent_route.rs"]
+mod agent_route;
+#[path = "mcp/agent_tool.rs"]
+mod agent_tool;
 #[path = "mcp/apps_tool.rs"]
 mod apps_tool;
 #[path = "mcp/args.rs"]

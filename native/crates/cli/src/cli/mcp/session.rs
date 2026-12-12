@@ -23,6 +23,7 @@ static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(super) struct Session {
     pub(super) directory: PathBuf,
     pub(super) jobs: JobRegistry,
+    pub(super) view_gate: Arc<tokio::sync::RwLock<()>>,
     pub(super) targets: Arc<Targets>,
     /// Shell sessions this server opened or joined (`exec` with `session`).
     pub(super) shells: Arc<ShellRegistry>,
@@ -59,6 +60,7 @@ impl Session {
             .map_err(|e| format!("cannot record the MCP runtime identity: {e}"))?;
         let masks = Arc::new(MaskLayer::open());
         Ok(Self {
+            view_gate: Arc::default(),
             jobs: JobRegistry::with_masks(&directory, masks.clone()),
             masks,
             targets: Arc::default(),
