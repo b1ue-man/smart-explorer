@@ -95,3 +95,6 @@ pub use self::os::store::{
 pub use self::os::work::{
     write_check_in, write_check_local, write_check_local_in, write_check_with,
 };
+
+/// Local snapshots for cooperating agents; independent of the multi-device view.
+pub use self::os::agent;

@@ -10,6 +10,8 @@ pub mod platform;
 #[path = "linux_os.rs"]
 pub mod platform;
 
+#[path = "shared/agent.rs"]
+pub mod agent;
 #[path = "shared/ambiguous.rs"]
 pub mod ambiguous;
 #[path = "shared/answers.rs"]
