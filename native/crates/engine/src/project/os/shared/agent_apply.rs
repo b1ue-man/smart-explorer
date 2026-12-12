@@ -1,0 +1,159 @@
+//! One durable intent per changed file. A partially completed handoff can
+//! be retried without replaying a previous merge over later project edits.
+use super::{
+    cancelled, new_project_id,
+    plan::Write,
+    platform, private,
+    tree::{self, Stamp},
+    Dir, View,
+};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    path: String,
+    mine: Option<Stamp>,
+    before: Option<Stamp>,
+    after: Option<Stamp>,
+    backup: Option<String>,
+    done: bool,
+}
+
+fn journal(view: &View, path: &str) -> PathBuf {
+    view.home
+        .join("journal")
+        .join(Stamp::bytes(path.as_bytes(), 0).hash)
+}
+
+pub(super) fn completed(
+    view: &View,
+    path: &str,
+    mine: Option<&Stamp>,
+    current: Option<&Stamp>,
+) -> io::Result<bool> {
+    let saved = match private::read_private_text(&journal(view, path), 1024 * 1024) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let receipt: Receipt = serde_json::from_str(&saved)?;
+    if receipt.path != path || receipt.mine.as_ref() != mine {
+        return Err(io::Error::other(format!(
+            "{path}: nach Teilübergabe verändert; in neue Sicht übernehmen"
+        )));
+    }
+    if receipt.done || receipt.after.as_ref() == current {
+        return Ok(true);
+    }
+    if receipt.before.as_ref() != current {
+        return Err(io::Error::other(format!(
+            "{path}: unklare Teilübergabe – Sicherung und Projekt prüfen"
+        )));
+    }
+    Ok(false)
+}
+
+fn backup(view: &View, live: &Dir, w: &Write) -> io::Result<Option<String>> {
+    let Some(before) = &w.before else {
+        return Ok(None);
+    };
+    let mut source = tree::open(live, &w.path)?;
+    if source.metadata()?.permissions().readonly() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Schreibgeschützte Projektdatei",
+        ));
+    }
+    let folder = view.home.join("backups");
+    let id = new_project_id().map_err(io::Error::other)?;
+    let path = folder.join(&id);
+    let mut out = private::create_private_file(&path)?;
+    io::copy(&mut source, &mut out)?;
+    out.sync_all()?;
+    drop(out);
+    private::sync_private_dir(&folder)?;
+    let actual = Stamp::read(private::open_private_file(&path)?)?;
+    if actual.hash != before.hash || actual.size != before.size {
+        return Err(io::Error::other(
+            "Sicherung stimmt nicht mit Projektdatei überein",
+        ));
+    }
+    // Preserve the reverse mapping even when a pending receipt is replaced.
+    private::write_private_atomic(
+        &folder.join(format!("{id}.json")),
+        &serde_json::to_vec(&(&w.path, before))?,
+    )?;
+    Ok(Some(id))
+}
+
+fn unchanged(root: &Dir, path: &str, expected: &Option<Stamp>) -> io::Result<()> {
+    if tree::current(root, path)? != *expected {
+        return Err(io::Error::other("Datei inzwischen geändert"));
+    }
+    Ok(())
+}
+
+pub(super) fn publish(
+    view: &View,
+    mine: &Dir,
+    live: &Dir,
+    w: &Write,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    unchanged(live, &w.path, &w.before)?;
+    let mut note = Receipt {
+        path: w.path.clone(),
+        mine: w.mine.clone(),
+        before: w.before.clone(),
+        after: w.after.clone(),
+        backup: backup(view, live, w)?,
+        done: false,
+    };
+    let journal = journal(view, &w.path);
+    private::write_private_atomic(&journal, &serde_json::to_vec(&note)?)?;
+    let (parent, name) = tree::parent(live, &w.path, w.after.is_some())?;
+    if let Some(after) = &w.after {
+        let temp = format!(".se-stage-{}", new_project_id().map_err(io::Error::other)?);
+        let stage = OsStr::new(&temp);
+        let mut out = parent.open_file(stage, true, true, false, true)?;
+        let result = (|| {
+            if let Some(data) = &w.combined {
+                out.write_all(data.as_bytes())?;
+            } else {
+                io::copy(&mut tree::open(mine, &w.path)?, &mut out)?;
+            }
+            let meta = if w.before.is_some() {
+                tree::open(live, &w.path)?.metadata()?
+            } else {
+                out.metadata()?
+            };
+            platform::set_mode(&out, &meta, after.exec)?;
+            out.sync_all()?;
+            drop(out);
+            if Stamp::read(parent.open_file(stage, false, false, false, false)?)? != *after {
+                return Err(io::Error::other("Stufe nach Schreiben verändert"));
+            }
+            unchanged(mine, &w.path, &w.mine)?;
+            unchanged(live, &w.path, &w.before)?;
+            cancelled(cancel)?;
+            parent.rename(stage, &parent, name, w.before.is_some())
+        })();
+        if result.is_err() {
+            let _ = parent.remove(stage, false);
+        }
+        result?;
+    } else {
+        unchanged(mine, &w.path, &w.mine)?;
+        unchanged(live, &w.path, &w.before)?;
+        cancelled(cancel)?;
+        parent.remove(name, false)?;
+    }
+    platform::flush_parent(&parent)?;
+    unchanged(live, &w.path, &w.after)?;
+    note.done = true;
+    private::write_private_atomic(&journal, &serde_json::to_vec(&note)?)
+}

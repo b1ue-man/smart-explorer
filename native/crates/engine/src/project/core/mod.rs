@@ -4,6 +4,7 @@
 //! (`policy`), the merged listing (`merge`), the locator (`locator`) and the
 //! sync rules with the built-in excludes (`rules`). No I/O of their own and
 //! no platform code.
+pub(crate) mod agent_merge;
 pub mod files;
 pub mod locator;
 pub mod merge;
