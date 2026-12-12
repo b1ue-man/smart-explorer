@@ -72,6 +72,7 @@ fn status(id: &str, cache_minutes: u32) -> ProjectStatus {
         blocked: Vec::new(),
         shares: ShareCheck::default(),
         ambiguous: Vec::new(),
+        hub_setups: Vec::new(),
         overlapping: Vec::new(),
         refused: Vec::new(),
         submit_interrupted: false,

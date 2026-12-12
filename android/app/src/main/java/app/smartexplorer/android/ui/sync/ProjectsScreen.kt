@@ -204,6 +204,9 @@ private fun ProjectDetailPage(vm: ProjectsViewModel) {
                     items(status.openConflicts, key = { "conflict:${it.deviceId}:${it.projectPath}" }) { conflict ->
                         ProjectConflictCard(conflict, enabled = actions.resolve, onKeep = { keep -> vm.resolve(conflict, keep) })
                     }
+                    if (status.hubSetups.isNotEmpty()) item(key = "hub-setups") {
+                        Section("Setups des Hauptgeräts", status.hubSetups)
+                    }
                     val notices = notices(status)
                     if (notices.isNotEmpty()) item(key = "notices") { Section("Hinweise", notices) }
                     item(key = "folders") {

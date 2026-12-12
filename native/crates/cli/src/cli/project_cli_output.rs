@@ -93,6 +93,7 @@ pub(super) fn status_lines(status: &ProjectStatus) -> Vec<String> {
     lines.extend(status.hub_answer.as_ref().map(answer_text));
     lines.extend(status.results.iter().map(result_text));
     lines.extend(status.conflicts.iter().map(conflict_text));
+    lines.extend(prefixed("Setups des Hauptgeräts", &status.hub_setups));
     lines.extend(prefixed(BLOCKED, &status.blocked));
     lines.extend(share_lines(&status.shares));
     lines.extend(prefixed("Mehrdeutiger Ausschluss", &status.ambiguous));

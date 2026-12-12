@@ -142,6 +142,7 @@ data class ProjectStatus(
     val shares: ProjectShares = ProjectShares(),
     val ambiguous: List<String> = emptyList(),
     val overlapping: List<String> = emptyList(),
+    @SerialName("hub_setups") val hubSetups: List<String> = emptyList(),
     val refused: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
     /** A hub in `submitting` whose submit no process runs any more: „Abgeben“ resumes it (R4-B-02). */

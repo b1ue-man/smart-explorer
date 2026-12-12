@@ -286,6 +286,15 @@ fn add_member(ui: &mut egui::Ui, input: &DetailInput, drafts: &mut Drafts, ask: 
 }
 
 fn hints(ui: &mut egui::Ui, status: &ProjectStatus, ask: &mut Ask) {
+    if !status.hub_setups.is_empty() {
+        theme::section(ui, "SETUPS DES HAUPTGERÄTS");
+        for line in &status.hub_setups {
+            ui.label(line);
+        }
+        if ui.button("Gegenstücke verwalten").clicked() {
+            *ask = Some(UiAsk::SyncSetups);
+        }
+    }
     if !status.blocked.is_empty() {
         theme::section(ui, "SICHERHEITSSTOPPS");
         for line in &status.blocked {

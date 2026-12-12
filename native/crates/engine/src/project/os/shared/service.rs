@@ -67,6 +67,9 @@ pub struct ProjectStatus {
     pub conflicts: Vec<ConflictRecord>,
     /// Safety stops of the project's setups: only the user confirms them.
     pub blocked: Vec<String>,
+    /// Received setups of this project's hub; never runnable local jobs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hub_setups: Vec<String>,
     pub shares: ShareCheck,
     /// Excluded folders with an ambiguous name (`build`, `bin`, …) per work
     /// folder, each „<Pfad> – mit `!<Regel>` einschließen“ (C3; a search
@@ -261,6 +264,7 @@ fn status_with(env: &Env, project: &str, resume: bool) -> Result<ProjectStatus, 
         results: work.results.clone(),
         conflicts: work.conflicts.clone(),
         blocked: blocked(&record),
+        hub_setups: hub_setups(&record),
         shares,
         ambiguous: ambiguous.folders,
         overlapping: overlapping(&record),
@@ -269,6 +273,37 @@ fn status_with(env: &Env, project: &str, resume: bool) -> Result<ProjectStatus, 
         submit_interrupted,
         warnings,
     })
+}
+
+fn hub_setups(record: &ProjectRecord) -> Vec<String> {
+    if record.is_hub() {
+        return Vec::new();
+    }
+    let mut setups: Vec<_> = crate::partner::PartnerStore::open_default()
+        .load_for(&record.hub_device_id)
+        .records
+        .into_iter()
+        .filter_map(|r| {
+            let a = r.announced;
+            let job = crate::partner::parse_view(&a.settings, a.own_side).ok()?;
+            if job.project.as_deref() != Some(record.id.as_str()) {
+                return None;
+            }
+            let state = if !job.enabled {
+                "pausiert"
+            } else if a.status.running {
+                "läuft"
+            } else {
+                "aktiv"
+            };
+            Some(format!(
+                "{} · {} · {} · @{}/{}",
+                job.name, a.own_place, state, record.hub_device_id, r.job_id
+            ))
+        })
+        .collect();
+    setups.sort();
+    setups
 }
 
 fn hub_label(record: &ProjectRecord) -> String {
