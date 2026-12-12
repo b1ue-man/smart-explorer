@@ -1,8 +1,8 @@
 use super::entry_kind::EntryKind;
-use super::ops::parent_of;
 use super::tree_guard::{
-    inspect_destination, join, metadata_text_bytes, reject_link, validate_destination_state,
-    validate_listed_names, validate_listing, validate_same_source, DestinationState,
+    inspect_destination, join, metadata_text_bytes, parent_in, reject_link,
+    validate_destination_state, validate_listed_names, validate_listing, validate_same_source,
+    DestinationState,
 };
 use super::tree_observer::TreeObserver;
 use crate::vfs::{Backend, OmissionReason, VfsMeta, VfsOmission};
@@ -461,7 +461,7 @@ fn collect_destination_ancestors(
     budget: &mut PlanBudget,
 ) -> Result<Vec<DestinationAncestor>, String> {
     let mut ancestors = Vec::new();
-    let mut current = parent_of(destination_path);
+    let mut current = parent_in(backend, destination_path);
     while let Some(path) = current {
         if ancestors.len() >= MAX_TREE_DEPTH {
             return Err(format!(
@@ -471,7 +471,7 @@ fn collect_destination_ancestors(
         budget.reserve_auxiliary_path(&path)?;
         let state = inspect_destination(backend, &path, true, false)?;
         budget.reserve_auxiliary_text(destination_state_text(&state))?;
-        current = parent_of(&path).filter(|parent| parent != &path);
+        current = parent_in(backend, &path).filter(|parent| parent != &path);
         ancestors.push(DestinationAncestor { path, state });
     }
     ancestors.reverse();

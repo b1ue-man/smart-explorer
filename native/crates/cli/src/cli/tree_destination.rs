@@ -178,7 +178,8 @@ fn validate_destination_listing(
 
 fn inspectable_parent(backend: &dyn Backend, path: &str) -> Option<String> {
     let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty()
+    if super::tree_guard::retained_root(backend, path)
+        || trimmed.is_empty()
         || trimmed == "."
         || (trimmed.len() == 2 && trimmed.as_bytes()[1] == b':')
         || super::ops::is_verbatim_root(trimmed)

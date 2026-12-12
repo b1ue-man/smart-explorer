@@ -2,6 +2,22 @@ use crate::vfs::{Backend, Scheme, VfsListing, VfsMeta};
 use std::collections::HashSet;
 use std::io;
 
+/// A local working directory is normally just a starting point. Only a
+/// backend that enforces this exact directory makes it a namespace root.
+pub(super) fn retained_root(backend: &dyn Backend, path: &str) -> bool {
+    backend.is_local()
+        && backend.scheme() == Scheme::Local
+        && backend.root_confinement(path).is_enforced()
+}
+
+/// Include the retained root itself in preflight, never inspect its parent.
+pub(super) fn parent_in(backend: &dyn Backend, path: &str) -> Option<String> {
+    if retained_root(backend, path) {
+        return None;
+    }
+    super::ops::parent_of(path)
+}
+
 #[derive(Clone)]
 pub(super) enum DestinationState {
     Missing,

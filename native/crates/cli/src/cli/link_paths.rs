@@ -10,9 +10,9 @@
 //!   the way `se cat` reads it; a link to a folder and a destination path
 //!   through a link are refused with the reason.
 //! - A move never follows a source link: it renames the link itself.
-use super::ops::parent_of;
 use super::private_file::PrivateFile;
 use super::target::Target;
+use super::tree_guard::{parent_in, retained_root};
 use super::tree_observer::{TreeObserver, TreePhase};
 use super::tree_ops::{TreeOutcome, TreeRequest};
 use crate::vfs::VfsMeta;
@@ -35,6 +35,12 @@ pub(super) fn source_root(src: &Target, meta: &VfsMeta) -> Result<SourceRoot, St
     if !src.backend.is_local() {
         return Ok(SourceRoot::RemoteLink);
     }
+    if retained_root(&*src.backend, &src.backend.root_display()) {
+        return Err(format!(
+            "cannot follow a link in a confined source: {}",
+            src.path
+        ));
+    }
     let resolved = crate::transfer::canonical_folder(&super::os::local_path(&src.path))
         .map_err(|error| dangling(&src.path, &error))?;
     Ok(SourceRoot::Resolved {
@@ -54,14 +60,21 @@ pub(super) fn resolve_destination(dst: &Target) -> Result<Option<Target>, String
         Err(_) => false,
     };
     let mut through_link = leaf_is_link;
-    let mut probe = parent_of(&dst.path);
+    let mut probe = parent_in(&*dst.backend, &dst.path);
     while !through_link {
         let Some(path) = probe else { break };
         through_link = dst.backend.stat(&path).is_ok_and(|meta| meta.is_symlink);
-        probe = parent_of(&path).filter(|parent| parent != &path);
+        probe = parent_in(&*dst.backend, &path).filter(|parent| parent != &path);
     }
     if !through_link {
         return Ok(None);
+    }
+    // Resolving with host path APIs would leave the retained authority.
+    if retained_root(&*dst.backend, &dst.backend.root_display()) {
+        return Err(format!(
+            "cannot follow a link in a confined destination: {}",
+            dst.path
+        ));
     }
     let native = super::os::local_path(&dst.path);
     if leaf_is_link {

@@ -80,6 +80,19 @@ def scenario(binary, temp, stack):
         assert "link" in aa["omitted"] and not (wa / "link").exists()
     view(b, "resume", aa, fail=True)
     call(a, "write", target=str(file), content="ONE\r\nmid\r\nthree", overwrite=True)
+    # Preflight ends at the retained view root, even for new ancestors.
+    call(a, "write", target="top", content="local")
+    call(a, "write", target="nested/new/item", content="initial")
+    call(a, "edit", target="nested/new/item", edits=[{"old_text": "initial", "new_text": "edited"}])
+    assert (wa / "top").read_bytes() == b"local"
+    assert (wa / "nested/new/item").read_bytes() == b"edited"
+    assert not (root / "nested").exists() and not (root / "top").exists()
+    if os.name != "nt":
+        redirect = wa / "redirect"
+        redirect.symlink_to(temp, target_is_directory=True)
+        call(a, "write", target="redirect/outside", content="bad", overwrite=True, fail=True)
+        assert outside.read_bytes() == b"safe"
+        redirect.unlink()
     bb = view(b, "open")
     wb = Path(bb["work_path"])
     assert wa != wb and file.read_bytes() == original
@@ -111,6 +124,9 @@ def scenario(binary, temp, stack):
     assert stopped["status"] == "cancelled", stopped
     assert view(a, "merge", aa)["merged"]
     assert file.read_bytes() == b"ONE\r\nmid\r\nthree"
+    assert (root / "top").read_bytes() == b"local"
+    assert (root / "nested/new/item").read_bytes() == b"edited"
+    assert not (wb / "top").exists() and not (wb / "nested").exists()
     call(a, "write", target="late", content="no", fail=True)
     assert call(b, "read", target=str(file))["content"].startswith("one")
     assert view(b, "status", path="src/demo.txt")["changes"][0]["action"] == "combine"
