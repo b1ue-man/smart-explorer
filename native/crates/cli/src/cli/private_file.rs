@@ -3,7 +3,8 @@
 //! private local file and then published through the `se put` pipeline:
 //! staged next to the destination, verified, published without exposing
 //! partial content.
-use super::tree_ops::{copy_entry_with, TransferReceipt, TreeRequest};
+use super::tree_guard::retained_root;
+use super::tree_ops::{copy_with_permissions, Permissions, TransferReceipt, TreeRequest};
 use std::fs::File;
 
 pub(super) struct PrivateFile {
@@ -39,12 +40,20 @@ impl PrivateFile {
         destination_path: &str,
         request: &TreeRequest<'_>,
     ) -> Result<TransferReceipt, String> {
-        copy_entry_with(
+        // A temporary content file has no execution bits of its own.
+        // An edit in a retained view must not turn a script into data.
+        let permissions = if retained_root(destination, &destination.root_display()) {
+            Permissions::KeepDestination
+        } else {
+            Permissions::Copy
+        };
+        copy_with_permissions(
             &crate::vfs::LocalBackend::new("/"),
             &self.path,
             destination,
             destination_path,
             request,
+            permissions,
         )
     }
 }

@@ -133,6 +133,30 @@ pub(super) fn copy_entry_with(
     destination_path: &str,
     request: &TreeRequest<'_>,
 ) -> Result<TransferReceipt, String> {
+    copy_with_permissions(
+        source,
+        source_path,
+        destination,
+        destination_path,
+        request,
+        Permissions::Copy,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Permissions {
+    Copy,
+    KeepDestination,
+}
+
+pub(super) fn copy_with_permissions(
+    source: &dyn Backend,
+    source_path: &str,
+    destination: &dyn Backend,
+    destination_path: &str,
+    request: &TreeRequest<'_>,
+    permissions: Permissions,
+) -> Result<TransferReceipt, String> {
     let observer = request.observer;
     observer.set_phase(TreePhase::Planning);
     let plan = TransferPlan::build(
@@ -163,7 +187,7 @@ pub(super) fn copy_entry_with(
     observer.set_phase(TreePhase::Reading);
     let spool = SourceSpool::collect(source, &plan, observer)?;
     observer.set_phase(TreePhase::Writing);
-    let plan = apply_transfer(source, destination, plan, &spool, observer)?;
+    let plan = apply_transfer(source, destination, plan, &spool, observer, permissions)?;
     Ok(TransferReceipt {
         plan,
         spool,

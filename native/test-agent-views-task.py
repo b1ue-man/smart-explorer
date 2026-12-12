@@ -70,6 +70,7 @@ def scenario(binary, temp, stack):
     outside.write_bytes(b"safe")
     if os.name != "nt":
         (root / "link").symlink_to(outside)
+        file.chmod(0o750)
     call(a, "project", action="create", name="Demo", folder=str(root), work_folders=["."])
     call(a, "root", action="set", target=str(temp))
     aa = view(a, "open")
@@ -80,6 +81,8 @@ def scenario(binary, temp, stack):
         assert "link" in aa["omitted"] and not (wa / "link").exists()
     view(b, "resume", aa, fail=True)
     call(a, "write", target=str(file), content="ONE\r\nmid\r\nthree", overwrite=True)
+    if os.name != "nt":
+        assert (wa / "src/demo.txt").stat().st_mode & 0o111 == 0o110
     # Preflight ends at the retained view root, even for new ancestors.
     call(a, "write", target="top", content="local")
     call(a, "write", target="nested/new/item", content="initial")
@@ -136,6 +139,8 @@ def scenario(binary, temp, stack):
     view(c, "resume", bb)
     assert view(c, "merge", bb)["merged"]
     assert file.read_bytes() == b"ONE\r\nmid\r\nTHREE"
+    if os.name != "nt":
+        assert file.stat().st_mode & 0o777 == 0o750
     assert (root / "external").read_bytes() == b"only B"
     assert call(a, "read", target="src/demo.txt")["content"].endswith("three")
     view(a, "close", aa)

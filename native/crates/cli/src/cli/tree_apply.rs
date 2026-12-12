@@ -1,5 +1,6 @@
 use super::tree_guard::{validate_destination_state, DestinationState};
 use super::tree_observer::{Counter, TreeObserver};
+use super::tree_ops::Permissions;
 use super::tree_plan::TransferPlan;
 use super::tree_spool::SourceSpool;
 use crate::vfs::Backend;
@@ -11,6 +12,7 @@ pub(super) fn apply_transfer(
     mut plan: TransferPlan,
     spool: &SourceSpool,
     observer: &TreeObserver,
+    permissions: Permissions,
 ) -> Result<TransferPlan, String> {
     // These are the final complete read-only checks. No destination path or
     // adjacent staging object has been created before both succeed.
@@ -51,7 +53,15 @@ pub(super) fn apply_transfer(
                 false,
             )?;
         } else {
-            publish_file(source, destination, &plan, spool, index, observer)?;
+            publish_file(
+                source,
+                destination,
+                &plan,
+                spool,
+                index,
+                observer,
+                permissions,
+            )?;
         }
         let path = plan.entries[index].destination_path.clone();
         let confirmed = destination
@@ -144,6 +154,7 @@ fn publish_file(
     spool: &SourceSpool,
     index: usize,
     observer: &TreeObserver,
+    permissions: Permissions,
 ) -> Result<(), String> {
     let entry = &plan.entries[index];
     plan.validate_source_entry(source, index)?;
@@ -166,12 +177,28 @@ fn publish_file(
             .flush()
             .map_err(|error| format!("cannot flush staged destination {staged}: {error}"))?;
         drop(writer);
-        crate::vfs::finish_stage(
-            destination,
-            &staged,
-            stage_finish(source, destination, entry),
-        )
-        .map_err(|error| format!("cannot finish staged destination {staged}: {error}"))?;
+        let mut finish = stage_finish(source, destination, entry);
+        let preserve = matches!(permissions, Permissions::KeepDestination)
+            && matches!(entry.destination, DestinationState::File(_));
+        if preserve {
+            finish.mode = crate::vfs::unix_mode(destination, &entry.destination_path)
+                .map_err(|error| error.to_string())?
+                .map(|mode| mode & 0o777);
+        }
+        let expected = finish.mode;
+        crate::vfs::finish_stage(destination, &staged, finish)
+            .map_err(|error| format!("cannot finish staged destination {staged}: {error}"))?;
+        // finish_stage may skip unsupported metadata. Never silently hand
+        // back changed permissions to the agent or publish them on merge.
+        if preserve
+            && expected.is_some()
+            && crate::vfs::unix_mode(destination, &staged).map_err(|e| e.to_string())? != expected
+        {
+            return Err(format!(
+                "cannot preserve permissions for {}",
+                entry.destination_path
+            ));
+        }
         let staged_metadata = destination
             .stat(&staged)
             .map_err(|error| format!("cannot verify staged destination {staged}: {error}"))?;
