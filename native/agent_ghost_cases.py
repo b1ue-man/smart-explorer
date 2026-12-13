@@ -461,21 +461,33 @@ def relay_contract(binary, launcher, temp, client, connect, view, call, root):
     pid = victim(bound)
     os.kill(pid, signal.SIGSTOP)
     try:
-        bound.send({"jsonrpc": "2.0", "id": 9001, "method": "tools/call",
-                    "params": {"name": "write", "arguments": {
-                        "target": str(sentinel), "content": "not replayed", "overwrite": True}}})
-        # The request must have left the host pipe before terminating the child.
+        # The host pipe can already be empty while the relay is still
+        # parsing a line. Observe the stopped runtime's input instead.
         import fcntl
         import termios
         import array
-        size = array.array("i", [0])
+        proc = Path("/proc") / str(pid)
         deadline = time.monotonic() + 10
-        while True:
-            fcntl.ioctl(bound.process.stdin, termios.FIONREAD, size)
-            if not size[0]:
-                break
-            assert time.monotonic() < deadline
+        while not any(line.split()[1] == "T" for line in (proc / "status").read_text().splitlines()
+                      if line.startswith("State:")):
+            assert time.monotonic() < deadline, "runtime did not stop"
             time.sleep(.02)
+        fd = os.open(proc / "fd/0", os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            size = array.array("i", [0])
+            fcntl.ioctl(fd, termios.FIONREAD, size, True)
+            assert size[0] == 0, "unexpected pending input before the sentinel"
+            bound.send({"jsonrpc": "2.0", "id": 9001, "method": "tools/call",
+                        "params": {"name": "write", "arguments": {
+                            "target": str(sentinel), "content": "not replayed", "overwrite": True}}})
+            while True:
+                fcntl.ioctl(fd, termios.FIONREAD, size, True)
+                if size[0] > 0:
+                    break
+                assert time.monotonic() < deadline, "relay did not forward the sentinel"
+                time.sleep(.02)
+        finally:
+            os.close(fd)
     finally:
         os.kill(pid, signal.SIGKILL)
     events = []
@@ -486,7 +498,7 @@ def relay_contract(binary, launcher, temp, client, connect, view, call, root):
     assert any(e.get("id") == 9001 and e["error"]["code"] == -32001 for e in events), events
     assert not any(e.get("method") == "notifications/tools/list_changed" for e in events)
     assert sentinel.read_bytes() == before and not (root / "survivor").exists()
-    after = connect("after-crash")
+    after = connect("after-crash", registered)
     view(after, "ghost", handle)
     assert call(after, "read", target="survivor")["content"] == "retained"
     view(after, "close", handle)
