@@ -162,8 +162,9 @@ Erstfassung nicht freigegeben. Diese Korrekturen haben Vorrang.
   Versprechen gegen Aufräumen nicht mehr vorhandener Git-Objekte, dann Fehler.
   Reine Lese-/Öffnungsvorgänge, identisches Überschreiben, Modusänderung
   sowie veränderte und zurückgesetzte Daten getrennt messen. Kein dauerhafter
-  zweiter Basistext je Agent. Bei Rename beide Enden gleicher Klasse prüfen,
-  sonst ablehnen. Ausgelassene Links sind keine Löschaufträge.
+  zweiter Basistext je Agent. Bei Rename beide Enden gleicher Klasse prüfen.
+  Einzige Ausnahme: die unten beschriebene Initialisierung eines privaten
+  Cargo-Caches ohne Quellinhalt. Ausgelassene Links sind keine Löschaufträge.
 * M5: Der absolute Originalpfad ist nur in der gestarteten Ghost-Shell
   zugelassen. Privates Home und Temp, schreibgeschützte Werkzeugpfade,
   keine Host-Wurzel, keine App-Daten. Start aus derselben aktiven MCP-Lease
@@ -186,7 +187,8 @@ Erstfassung nicht freigegeben. Diese Korrekturen haben Vorrang.
 
 | Grenze | Schutz und erwartetes Ergebnis in derselben Suite |
 | --- | --- |
-| M1/M2 Git-Ausschluss | Ausgeblendete Originale bleiben auch bei gleicher Neuanlage unsichtbar. Gemeinsame Regeln inkl. geschachtelter Ausnahme und info/exclude; ignorierte Ausgabe privat, aufgenommene Quelle weiterhin sichtbar. Kein Übergang per Rename. Bei neuer Ausschlussregel im Projekt keine Übergabe des betroffenen neuen Pfades. |
+| M1/M2 Git-Ausschluss | Ausgeblendete Originale bleiben auch bei gleicher Neuanlage unsichtbar. Gemeinsame Regeln inkl. geschachtelter Ausnahme und info/exclude; ignorierte Ausgabe privat, aufgenommene Quelle weiterhin sichtbar. Keine Quelle per Rename ausblenden. Bei neuer Ausschlussregel im Projekt keine Übergabe des betroffenen neuen Pfades. |
+| M2/M5 Cargo | [Cargo im Runner 1.100.1](https://github.com/rust-lang/cargo/blob/3acc79c0c841844675bc53a605922dbfc441e750/crates/cargo-util/src/paths.rs#L749-L815) legt einen Nachbarordner mit Cache-Markierung an und benennt ihn atomar um (geprüft 13.12.2026). Nur `target…` mit einzigem gültigem `CACHEDIR.TAG` in fehlendes privates `target` übernehmen. Beide Namen direkt in dieser Öffnung angelegt, ohne Basis- oder Verschiebebezug. Keine generelle Präfixregel. Gleiche Suite: echtes Offline-`cargo check`, fertiger Cache überlebt Wiederaufnahme ohne Quelländerung. Ungültige Markierung, weitere Datei, umbenannte Neuanlagen, Übergang nach Neuöffnung, verdeckte Quellverschiebung und Rückrichtung verweigern. |
 | M2/M4 Umbenennung | Zielpflicht unabhängig von Speicherblöcken über Editor-Rename und Wiederaufnahme behalten. Verschwundenes bytegleiches Ziel (auch leer) erzeugt Konflikt, nicht bloß Quelllöschung. Ziel vor dem Löschen erneut vergleichen. |
 | M4 Folgeentscheidung | Bei abgelehntem Ziel nur zugehörige Löschung bestätigen. Ghost-Status mit bereits getroffenen Entscheidungen paginieren, Token auch auf Folgeseite erreichbar, Vorschau schreibt nichts. |
 | M4 Rechte | Zusätzlich zur Verzeichnisprüfung wirksames Schreibrecht am gehaltenen Original prüfen. Auch Modus 0460 verweigert dem Eigentümer die Änderung; kein früherer Schreibpfad ausgeführt. |

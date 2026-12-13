@@ -42,6 +42,10 @@ struct Node {
     // Independent of the backing bytes: identical replacements and
     // compaction must not erase the publication dependency of a rename.
     moved_from: BTreeSet<String>,
+    // Evidence only for atomic cache initialization. A recovered or
+    // renamed inode cannot prove direct creation under its current name.
+    #[serde(skip)]
+    fresh_name: bool,
     private: bool,
     detached: bool,
 }

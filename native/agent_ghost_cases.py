@@ -1,6 +1,7 @@
 """Linux cases of test-agent-views-task.py. No separate test entry point."""
 from contextlib import closing
 import ctypes
+import errno
 import hashlib
 import json
 import mmap
@@ -16,6 +17,7 @@ import tomllib
 ORIGINAL = "first\nmiddle\nlast\n"
 GOOD = "export const answer = 42;\n"
 BAD = "export const answer = 'wrong';\n"
+CACHE_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
 
 
 def fixture(root):
@@ -180,6 +182,55 @@ def stop_fixture_reader(session, root):
         finally:
             os.close(fd)
     return False
+
+
+def cache_boundaries(work):
+    pending = work / "target-pending"
+    pending.mkdir()
+    marker = pending / "CACHEDIR.TAG"
+    target = work / "target"
+
+    def rejected(pending):
+        marker = pending / "CACHEDIR.TAG"
+        before = marker.read_bytes()
+        try:
+            pending.rename(target)
+        except OSError as error:
+            assert error.errno == errno.EXDEV, error
+        else:
+            raise AssertionError("cache rename hid a source")
+        assert not target.exists() and marker.read_bytes() == before
+
+    marker.write_bytes(b"not a cache")
+    rejected(pending)
+    marker.write_bytes(CACHE_SIGNATURE + b"\n")
+    source = pending / "main.rs"
+    source.write_text("still source")
+    rejected(pending)
+    assert source.read_text() == "still source"
+    source.unlink()
+    with marker.open("r+b"):
+        rejected(pending)
+    # Even a new source without a basis inode is not a cache initializer.
+    note = work / "notes"
+    note.write_bytes(CACHE_SIGNATURE + b"\n")
+    note.replace(marker)
+    rejected(pending)
+    marker.unlink()
+    renamed = pending.rename(work / "target-renamed")
+    (renamed / "CACHEDIR.TAG").write_bytes(CACHE_SIGNATURE + b"\n")
+    rejected(renamed)
+    pending.mkdir()
+    # An editor replacement inherits the old name's publication obligation
+    # even if the new marker itself has never needed bytes from the basis.
+    (work / "change").replace(marker)
+    saved = pending / "save"
+    saved.write_bytes(CACHE_SIGNATURE + b"\n")
+    saved.replace(marker)
+    rejected(pending)
+    staged = work / "target-session"
+    staged.mkdir()
+    (staged / "CACHEDIR.TAG").write_bytes(CACHE_SIGNATURE + b"\n")
 
 
 def exercise(binary, launcher, temp, stack, mcp, call, view):
@@ -359,8 +410,15 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
              "fixture", home, root / ".git"])
     assert (root / "node_modules/check").read_bytes() == b"shared"
     call(a, "write", target=str(root / "frontend/index.ts"), content=GOOD, overwrite=True)
+    assert not (wa / "target").exists()
     tool(a, ["cargo", "check", "--locked", "--offline"])
+    view(a, "close", aa)
+    wa = Path(view(a, "ghost", aa)["work_path"])
     assert (wa / "target/debug").exists() and not (root / "target").exists()
+    marker = wa / "target/CACHEDIR.TAG"
+    assert marker.read_bytes().startswith(CACHE_SIGNATURE)
+    refused(lambda: marker.replace(wa / "exported"))
+    assert marker.exists() and not (wa / "exported").exists()
     assert not view(a, "status")["changes"]
     print("Ghost workspace: CLI, child, absolute paths, cwd, exit, TS workspaces and local Cargo", flush=True)
 
@@ -436,6 +494,7 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     view(a, "close", cc)
     dd = view(a, "ghost")
     wd = Path(dd["work_path"])
+    cache_boundaries(wd)
     assert (wd / "node_modules/check").read_bytes() == b"shared"
     (root / "node_modules/check").write_bytes(b"mutated")
     refused(lambda: (wd / "node_modules/check").read_bytes())
@@ -445,6 +504,10 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
         view(a, "close", dd)
         resumed = Path(view(a, "ghost", dd)["work_path"])
         assert resumed != wd
+        # A detached lease loses the proof of direct creation.
+        refused(lambda: (resumed / "target-session").rename(resumed / "target"))
+        assert (resumed / "target-session/CACHEDIR.TAG").read_bytes() == CACHE_SIGNATURE + b"\n"
+        assert not (resumed / "target").exists()
         refused(lambda: os.open("no", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fd))
         assert not (resumed / "no").exists()
     finally:
@@ -452,6 +515,9 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     view(a, "close", dd)
     for old in (bb, cc, dd):
         view(a, "discard", old, confirm_discard=True)
+    for path in ("target", "target-pending", "target-renamed", "target-session", "notes"):
+        assert not (root / path).exists()
+    assert (root / "change").read_text() == "FIRST\nmiddle\nLAST\n"
     assert not shared.exists() and not mounts(temp)
     print("Ghost handoff: stale choice, package replacement, stale mount descriptor, disposal", flush=True)
     rename_contract(a, root, view)

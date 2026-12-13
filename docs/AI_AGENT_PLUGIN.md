@@ -247,6 +247,11 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   Arbeit nicht neu installieren. Workspace-Links sind für die Shell gedacht;
   die MCP-Dateiwerkzeuge folgen keinen Links. Private Ausgaben wie ignorierte
   Buildordner und TypeScript-Inkrementalstände zählen nicht als Quelländerungen.
+  Cargo kann einen neuen privaten `target`-Ordner durch Umbenennen eines
+  benachbarten temporären Ordners anlegen. Dieser darf nur die gültige
+  Cache-Markierung `CACHEDIR.TAG` enthalten, keine Quelldateien. Ordner und
+  Markierung müssen seit dem Öffnen direkt unter ihren Namen neu entstanden
+  sein. Der Präfix `target` allein macht einen Ordner nicht privat.
   Neu erzeugte, beim Öffnen Git-ignorierte Namen bleiben privat. Eine bereits
   erfasste, versionierte Quelle bleibt dagegen eine Quelle. Regeln während
   der Arbeit nicht wechseln. Ändert die Sicht selbst eine `.gitignore`,

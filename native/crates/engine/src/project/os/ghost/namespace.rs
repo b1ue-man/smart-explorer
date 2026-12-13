@@ -90,6 +90,7 @@ impl State {
                 prefix: if a.kind == Kind::File { a.size } else { 0 },
                 origin: None,
                 moved_from: BTreeSet::new(),
+                fresh_name: false,
                 private: false,
                 detached: false,
             };
@@ -207,6 +208,7 @@ impl State {
             modified: SystemTime::now(),
             origin,
             moved_from: BTreeSet::new(),
+            fresh_name: true,
             prefix: 0,
             private: false,
             detached: false,
@@ -235,6 +237,55 @@ impl State {
         self.commit_names(Vec::new(), Some(node.clone()))
     }
 
+    // Cargo tags a temporary sibling before renaming it to target. Do not
+    // classify target* as scratch: real sources may have the same prefix.
+    // The only thing allowed to cross this boundary is a new cache marker.
+    fn install_cargo_cache(&mut self, mut dir: Node, path: String) -> R<()> {
+        const MARKER: &str = "CACHEDIR.TAG";
+        const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+        let tag_id = self
+            .children
+            .get(&dir.ino)
+            .filter(|names| names.len() == 1)
+            .and_then(|names| names.get(MARKER))
+            .ok_or_else(|| err(libc::EXDEV))?;
+        let mut tag = self.node(*tag_id)?.clone();
+        let dest = child_path(&path, MARKER)?;
+        let base = self.basis.entries();
+        if dir.ino < FIRST_PRIVATE
+            || tag.ino < FIRST_PRIVATE
+            || !dir.fresh_name
+            || !tag.fresh_name
+            || tag.kind != Kind::File
+            || tag.source().is_some()
+            || tag.prefix != 0
+            || !tag.moved_from.is_empty()
+            || tag.size > 4096
+            || self.handles.get(&tag.ino).is_some_and(|h| h.writers != 0)
+            || base.contains_key(&dir.path)
+            || base.contains_key(&tag.path)
+            || base.contains_key(&path)
+            || base.contains_key(&dest)
+            || self.destination(&path, &dest, false)? != Class::Scratch
+        {
+            return Err(err(libc::EXDEV));
+        }
+        let bytes = self.read(tag.ino, 0, tag.size as u32)?;
+        let mut lines = std::str::from_utf8(&bytes)
+            .map_err(|_| err(libc::EXDEV))?
+            .lines();
+        if lines.next() != Some(SIGNATURE)
+            || lines.any(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            return Err(err(libc::EXDEV));
+        }
+        // Same parent, same inodes, no replacement or tombstones. Both
+        // names move in the usual single transaction under the state lock.
+        dir.path = path;
+        tag.path = dest;
+        self.commit_names(vec![dir, tag], None)
+    }
+
     pub(in super::super) fn rename(
         &mut self,
         parent: u64,
@@ -249,7 +300,18 @@ impl State {
         let folder = &self.directory(to)?.path;
         let path = child_path(folder, new_name)?;
         let class = self.destination(folder, &path, dir)?;
-        if class != self.policy.classify(&n.path, dir) || matches!(n.kind, Kind::Link(_)) {
+        let old_class = self.policy.classify(&n.path, dir);
+        if dir
+            && old_class == Class::Source
+            && class == Class::Scratch
+            && parent == to
+            && new_name == "target"
+            && name.starts_with(new_name)
+            && self.child(to, new_name).is_none()
+        {
+            return self.install_cargo_cache(n, path);
+        }
+        if class != old_class || matches!(n.kind, Kind::Link(_)) {
             return Err(err(libc::EXDEV));
         }
         let mut replaced = None;
@@ -375,7 +437,12 @@ impl State {
                 self.nodes.insert(n.ino, n);
             }
         }
-        for n in moved {
+        for mut n in moved {
+            // Includes editor replacement and all descendants of a rename,
+            // even for private files with no original or moved_from entry.
+            if self.nodes.contains_key(&n.ino) {
+                n.fresh_name = false;
+            }
             self.unindex(n.ino);
             self.gone.remove(&n.path);
             self.children
