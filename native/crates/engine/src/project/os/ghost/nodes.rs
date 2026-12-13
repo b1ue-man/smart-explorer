@@ -112,6 +112,9 @@ impl State {
             return Ok(Vec::new());
         }
         let end = n.size.min(offset.saturating_add(u64::from(size)));
+        if let Some(data) = self.basis.package_range(ino, &n.path, offset, end)? {
+            return Ok(data);
+        }
         let base = if offset < n.prefix {
             self.original(&n)?
         } else {

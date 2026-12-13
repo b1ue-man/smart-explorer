@@ -132,7 +132,18 @@ impl Pipe {
 
 fn run(root: &Dir, args: &[&str], cancel: &AtomicBool) -> R<String> {
     cancelled(cancel)?;
-    let mut pipe = Pipe::spawn(command(root).args(args))?;
+    let pipe = Pipe::spawn(command(root).args(args))?;
+    let (data, status) = output(pipe, cancel)?;
+    if status != Some(0) {
+        return Err(io::Error::other(format!(
+            "Ghost benötigt ein vollständiges lokales Git-Projekt mit gültigem HEAD (git {})",
+            args[0]
+        )));
+    }
+    Ok(data)
+}
+
+fn output(mut pipe: Pipe, cancel: &AtomicBool) -> R<(String, Option<i32>)> {
     let mut data = Vec::new();
     loop {
         let buf = pipe.ready(cancel)?;
@@ -146,13 +157,9 @@ fn run(root: &Dir, args: &[&str], cancel: &AtomicBool) -> R<String> {
         data.extend_from_slice(buf);
         pipe.out.consume(n);
     }
-    if !pipe.child.wait()?.success() {
-        return Err(io::Error::other(format!(
-            "Ghost benötigt ein vollständiges lokales Git-Projekt mit gültigem HEAD (git {})",
-            args[0]
-        )));
-    }
-    String::from_utf8(data).map_err(|_| invalid("Git-Dateiliste ist kein UTF-8"))
+    let status = pipe.child.wait()?.code();
+    let text = String::from_utf8(data).map_err(|_| invalid("Git-Dateiliste ist kein UTF-8"))?;
+    Ok((text, status))
 }
 
 fn absent(dir: &Dir, name: &str) -> R<bool> {
@@ -264,9 +271,27 @@ impl Repo {
         Ok(())
     }
 
-    fn run(&self, args: &[&str], cancel: &AtomicBool) -> R<String> {
+    pub(super) fn run(&self, args: &[&str], cancel: &AtomicBool) -> R<String> {
         self.check()?;
         run(&self.root, args, cancel)
+    }
+
+    pub(super) fn check_ignore(&self, input: &[u8], new: bool, cancel: &AtomicBool) -> R<String> {
+        self.check()?;
+        cancelled(cancel)?;
+        let mut cmd = command(&self.root);
+        cmd.args(["check-ignore", "-z", "--stdin", "-v", "--non-matching"]);
+        if new {
+            cmd.arg("--no-index");
+        }
+        let mut pipe = Pipe::spawn(cmd.stdin(Stdio::piped()))?;
+        pipe.child.stdin.take().ok_or_else(stale)?.write_all(input)?;
+        let (data, status) = output(pipe, cancel)?;
+        self.check()?;
+        match status {
+            Some(0 | 1) => Ok(data),
+            _ => Err(invalid("Git-Ausschlussprüfung fehlgeschlagen")),
+        }
     }
 
     pub fn batch(&self) -> R<Batch> {
@@ -349,7 +374,7 @@ impl Repo {
     }
 }
 
-const EXCLUDES: &[&str] = &[
+pub(super) const EXCLUDES: &[&str] = &[
     "--exclude=node_modules/",
     "--exclude=.se-project/",
     "--exclude=.worktrees/",
@@ -373,7 +398,7 @@ const EXCLUDES: &[&str] = &[
     "--exclude=*.tsbuildinfo",
 ];
 
-fn records(lines: &str) -> R<impl Iterator<Item = &str>> {
+pub(super) fn records(lines: &str) -> R<impl Iterator<Item = &str>> {
     if !lines.is_empty() && !lines.ends_with('\0') {
         return Err(invalid("Unvollständige Git-Dateiliste"));
     }

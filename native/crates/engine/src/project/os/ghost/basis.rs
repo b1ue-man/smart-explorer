@@ -2,6 +2,8 @@
 //! bytes that differ. A late source read never opens the current working tree.
 #[path = "catalog.rs"]
 mod catalog;
+#[path = "exclusions.rs"]
+mod exclusions;
 #[path = "git.rs"]
 mod git;
 #[path = "packages.rs"]
@@ -10,6 +12,8 @@ mod packages;
 use super::{Attr, Class, Kind, Policy};
 use crate::local_access::ConfinedDirectory as Dir;
 use catalog::{Catalog, Entry, Fingerprint, Tree};
+pub(super) use exclusions::Exclusions;
+use exclusions::Snapshot;
 use git::{Hint, Names, Repo};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{File, Metadata};
@@ -224,14 +228,19 @@ fn sources(
 
 #[derive(Default)]
 struct Cache {
+    // Git batch output is a sequential stream. Do not decompress and
+    // verify a large object afresh for every FUSE page. Keep at most one
+    // such verified source, never an oversized dependency.
+    large: Option<(u64, Arc<Vec<u8>>)>,
     data: VecDeque<(u64, Arc<Vec<u8>>)>,
     bytes: usize,
 }
 
 impl Cache {
     fn get(&self, ino: u64) -> Option<Arc<Vec<u8>>> {
-        self.data
+        self.large
             .iter()
+            .chain(self.data.iter())
             .find(|(i, _)| *i == ino)
             .map(|(_, v)| v.clone())
     }
@@ -247,6 +256,8 @@ impl Cache {
             }
             self.bytes += data.capacity();
             self.data.push_back((ino, data.clone()));
+        } else {
+            self.large = Some((ino, data.clone()));
         }
         data
     }
@@ -257,7 +268,8 @@ pub(super) struct Basis {
     shared: PathBuf,
     repo: Repo,
     batch: Option<git::Batch>,
-    entries: BTreeMap<String, Attr>,
+    entries: Arc<BTreeMap<String, Attr>>,
+    pub(super) exclusions: Arc<Exclusions>,
     origins: Vec<Entry>,
     omitted: BTreeSet<String>,
     cache: Cache,
@@ -273,6 +285,7 @@ impl Basis {
         cancelled(cancel)?;
         let dir = open(root)?;
         let repo = Repo::open(&dir, cancel)?;
+        let exclusions = Snapshot::capture(&dir, &repo, policy, cancel)?;
         let names = repo.scan(policy, cancel)?;
         // Preflight names and the entire untracked budget before storing any
         // bytes. Repeat the inventory under the caller's project lock to catch
@@ -282,13 +295,18 @@ impl Basis {
         let packages = packages::capture(&dir, policy, &sources, cancel)?;
         if repo.scan(policy, cancel)? != names
             || inspect(&dir, policy, &names, cancel)? != work
+            || Snapshot::capture(&dir, &repo, policy, cancel)? != exclusions
             || repo.head(cancel)? != names.commit
             || open(root)?.identity()? != dir.identity()?
         {
             return Err(stale());
         }
         cancelled(cancel)?;
-        let catalog = Catalog { sources, packages };
+        let catalog = Catalog {
+            sources,
+            packages,
+            exclusions,
+        };
         let (key, catalog) =
             catalog.persist(shared, dir.identity()?, repo.identity.clone(), names.commit)?;
         cancelled(cancel)?;
@@ -354,12 +372,15 @@ impl Basis {
         {
             return Err(stale());
         }
+        let entries = Arc::new(entries);
+        let exclusions = Exclusions::new(catalog.exclusions, Arc::clone(&entries))?;
         Ok(Self {
             root,
             shared: shared.to_owned(),
             repo,
             batch: None,
             entries,
+            exclusions: Arc::new(exclusions),
             origins,
             omitted,
             cache: Cache::default(),
@@ -374,6 +395,10 @@ impl Basis {
         &self.omitted
     }
 
+    pub(super) fn check_changes(&self, paths: &[String], cancel: &AtomicBool) -> R<()> {
+        self.exclusions.check(&self.root, &self.repo, paths, cancel)
+    }
+
     // The kernel may serve even a complete mmap from cache. Check the
     // package installation on open as well as on every backing read.
     pub(super) fn check_package(&self, ino: u64, path: &str) -> R<()> {
@@ -381,6 +406,27 @@ impl Basis {
             packages::checked(&self.root, path, identity).map_err(|_| stale())?;
         }
         Ok(())
+    }
+
+    // Dependencies are already local, immutable inputs. Read just the
+    // requested range and verify the open descriptor and name on both sides.
+    pub(super) fn package_range(
+        &self,
+        ino: u64,
+        path: &str,
+        start: u64,
+        end: u64,
+    ) -> R<Option<Vec<u8>>> {
+        use std::os::unix::fs::FileExt;
+        let Some(Entry::Package { identity, .. }) = self.origins.get((ino - 1) as usize) else {
+            return Ok(None);
+        };
+        let file = packages::checked(&self.root, path, identity).map_err(|_| stale())?;
+        let mut data = vec![0; (end - start) as usize];
+        file.read_exact_at(&mut data, start)?;
+        identity.check(&file.metadata()?)?;
+        packages::checked(&self.root, path, identity).map_err(|_| stale())?;
+        Ok(Some(data))
     }
 
     pub(super) fn bytes(&mut self, path: &str) -> R<Arc<Vec<u8>>> {
@@ -391,15 +437,7 @@ impl Basis {
         let ino = attr.ino;
         let node = self.origins.get((ino - 1) as usize).ok_or_else(stale)?;
         let bytes = match node {
-            Entry::Package { identity, .. } => {
-                let file = packages::checked(&self.root, path, identity).map_err(|_| stale())?;
-                if let Some(data) = self.cache.get(ino) {
-                    return Ok(data);
-                }
-                let data = read_checked(file, identity, &NO_CANCEL)?;
-                packages::checked(&self.root, path, identity).map_err(|_| stale())?;
-                data
-            }
+            Entry::Package { .. } => return Err(stale()),
             Entry::Source {
                 hash, blob, size, ..
             } => {

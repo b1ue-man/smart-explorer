@@ -47,12 +47,16 @@ pub(super) enum Class {
     Deny,
 }
 
-pub(super) struct Policy(tree::Filter);
+pub(super) struct Policy {
+    filter: tree::Filter,
+    exclusions: Option<Arc<basis::Exclusions>>,
+}
 impl Policy {
     fn new(record: &ProjectRecord) -> io::Result<Self> {
-        tree::Filter::new(record)
-            .map(Self)
-            .map_err(io::Error::other)
+        Ok(Self {
+            filter: tree::Filter::new(record).map_err(io::Error::other)?,
+            exclusions: None,
+        })
     }
 
     fn classify(&self, path: &str, dir: bool) -> Class {
@@ -92,7 +96,10 @@ impl Policy {
         if name.ends_with(".tsbuildinfo") {
             return Class::Scratch;
         }
-        if self.0.keep(path, dir) {
+        if self.filter.keep(path, dir) {
+            if self.exclusions.as_ref().is_some_and(|e| e.scratch(path, dir)) {
+                return Class::Scratch;
+            }
             return Class::Source;
         }
         // Do not exclude src/**/build etc. from merge just by name.
@@ -160,11 +167,12 @@ impl Runtime {
         epoch::recover(&receipt, carrier)?;
         let shared = private::app_data_dir().join("ghost-bases").join(&record.id);
         private::ensure_private_dir(&shared)?;
-        let policy = Policy::new(record)?;
+        let mut policy = Policy::new(record)?;
         let (key, basis) = match generation {
             None => Basis::capture(root, &shared, &policy, cancel)?,
             Some(key) => (key.to_owned(), Basis::resume(root, &shared, key, &policy)?),
         };
+        policy.exclusions = Some(basis.exclusions.clone());
         let mut state = State::open(home, basis, policy, generation.is_none())?;
         if home.join("merged").try_exists()? {
             state.freeze()?;
@@ -245,13 +253,16 @@ impl Runtime {
         record: &ProjectRecord,
         cancel: &AtomicBool,
     ) -> Result<(Tree, Tree)> {
-        let policy = Policy::new(record)?;
+        let mut policy = Policy::new(record)?;
         let mut base = Tree::default();
         let mut mine = Tree::default();
-        let paths = self.with(|s| Ok(s.changes()))?;
-        for path in paths {
+        let paths = self.with(|s| {
+            policy.exclusions = Some(s.basis().exclusions.clone());
+            Ok(s.changes())
+        })?;
+        for path in &paths {
             super::agent::cancelled(cancel)?;
-            if policy.classify(&path, false) != Class::Source {
+            if policy.classify(path, false) != Class::Source {
                 return Err(io::Error::other(format!(
                     "Ghost: nicht freigegebener Pfad {path}"
                 )));
@@ -268,16 +279,16 @@ impl Runtime {
                         "{path}: bei Aufnahme ausgelassen"
                     )));
                 }
-                let old = match b.entries().get(&path).cloned() {
+                let old = match b.entries().get(path).cloned() {
                     Some(a) if a.kind == Kind::File => {
-                        Some(Stamp::bytes(&b.bytes(&path)?, a.perm & 0o111))
+                        Some(Stamp::bytes(&b.bytes(path)?, a.perm & 0o111))
                     }
                     Some(_) => return Err(io::Error::other(format!("{path}: Typwechsel"))),
                     None => None,
                 };
-                Ok((old, s.deleted(&path)))
+                Ok((old, s.deleted(path)))
             })?;
-            let current = tree::current(mount, &path)?;
+            let current = tree::current(mount, path)?;
             if current.is_none() && old.is_some() && !deleted {
                 return Err(io::Error::other(format!("Ghost: Löschmarke fehlt: {path}")));
             }
@@ -285,9 +296,12 @@ impl Runtime {
                 base.files.insert(path.clone(), before);
             }
             if let Some(after) = current {
-                mine.files.insert(path, after);
+                mine.files.insert(path.clone(), after);
             }
         }
+        // The caller must not see even a partial set of names until it is
+        // safe to read the corresponding originals for status and merge.
+        self.with(|s| s.basis().check_changes(&paths, cancel))?;
         Ok((base, mine))
     }
 

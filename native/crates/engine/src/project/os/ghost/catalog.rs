@@ -1,6 +1,6 @@
 //! Immutable, project-shared storage. A view persists just the manifest key.
 //! Keep the (potentially large) package inventory shared across source changes.
-use super::{git, invalid, stale, Attr, Kind, MAX_FILE, R};
+use super::{exclusions::Snapshot, git, invalid, stale, Attr, Kind, MAX_FILE, R};
 use crate::support_dirs as private;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 const MAX_CATALOG: u64 = 128 * 1024 * 1024;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Fingerprint {
@@ -126,6 +126,7 @@ struct Manifest {
     commit: String,
     packages: String,
     sources: Tree,
+    exclusions: Snapshot,
 }
 
 pub(super) fn hash(data: &[u8]) -> String {
@@ -203,6 +204,7 @@ fn store_metadata(folder: &Path, value: &impl Serialize) -> R<String> {
 pub(super) struct Catalog {
     pub sources: Tree,
     pub packages: Tree,
+    pub exclusions: Snapshot,
 }
 
 impl Catalog {
@@ -221,6 +223,7 @@ impl Catalog {
             commit,
             packages,
             sources: self.sources,
+            exclusions: self.exclusions,
         };
         let id = store_metadata(&shared.join("manifests"), &manifest)?;
         private::sync_private_dir(shared)?;
@@ -229,6 +232,7 @@ impl Catalog {
             Self {
                 sources: manifest.sources,
                 packages: self.packages,
+                exclusions: manifest.exclusions,
             },
         ))
     }
@@ -251,6 +255,7 @@ impl Catalog {
         Ok(Self {
             sources: manifest.sources,
             packages,
+            exclusions: manifest.exclusions,
         })
     }
 }
