@@ -1,5 +1,6 @@
 //! A ghost request must never silently open a copy on an unsupported host.
 use super::agent::tree::{Stamp, Tree};
+#[cfg(not(target_os = "android"))]
 use crate::elevate::ElevatedSpec;
 use crate::local_access::ConfinedDirectory as Dir;
 use crate::project::ProjectRecord;
@@ -55,6 +56,7 @@ impl Runtime {
     pub(super) fn stop(&mut self) -> Result<()> {
         unsupported()
     }
+    #[cfg(not(target_os = "android"))]
     pub(super) fn command(&self, _: &Path, _: ElevatedSpec) -> Result<ElevatedSpec> {
         unsupported()
     }

@@ -127,6 +127,8 @@ impl View {
             .map_or(&self.index.working, |g| g.identity())
     }
 
+    // The CLI and MCP shell use the desktop-only elevate module.
+    #[cfg(not(target_os = "android"))]
     pub fn command(
         &self,
         spec: crate::elevate::ElevatedSpec,
