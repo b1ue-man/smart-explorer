@@ -28,7 +28,8 @@ def development_cli():
     return tools[0]
 
 
-def call(session, tool, fail=False, **args):
+# Keep transport arguments positional: shell's own "session" belongs in args.
+def call(session, tool, /, fail=False, **args):
     # ProjectGuard may put a work-order hint before the JSON text.
     r = session.request("tools/call", {"name": tool, "arguments": args}, timeout=90)
     assert bool(r.get("isError")) == fail, (tool, args, r)
