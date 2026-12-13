@@ -6,6 +6,7 @@ use super::session::Session;
 use crate::project::{self, agent::View};
 use crate::vfs::{BackendHandle, ConfinedLocalBackend};
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(super) struct Binding {
@@ -93,19 +94,45 @@ impl Binding {
     }
 }
 
+/// Capture at call entry, without pinning a mount or waiting for a close.
+/// A view ID (or None) alone cannot detect close/resume or open/close.
+#[derive(PartialEq, Eq)]
+pub(super) struct Generation(u64);
+
 #[derive(Default)]
-pub(super) struct Slot(Mutex<Option<Arc<Binding>>>, std::sync::atomic::AtomicBool);
+pub(super) struct Slot {
+    binding: Mutex<Option<Arc<Binding>>>,
+    generation: AtomicU64,
+    interrupted: AtomicBool,
+}
+
 impl Slot {
+    pub(super) fn generation(&self) -> Generation {
+        Generation(self.generation.load(Ordering::Acquire))
+    }
+
+    // Publish only after the transition, still under the exclusive permit.
+    fn changed(&self) {
+        if self.generation.fetch_add(1, Ordering::Release) == u64::MAX {
+            // Never admit a ticket from a previous cycle.
+            self.interrupted.store(true, Ordering::Release);
+        }
+    }
+
     pub fn get(&self) -> Option<Arc<Binding>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.binding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     // The exclusive call permit already excludes running jobs and file
     // calls. A direct writer on the FUSE path must be checked separately.
     pub fn disconnect(&self) -> Result<(), String> {
-        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.binding.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(b) = slot.as_ref() {
             if !b.view.is_ghost() {
                 slot.take();
+                self.changed();
                 return Ok(());
             }
             if Arc::strong_count(b) != 1 {
@@ -126,14 +153,18 @@ impl Slot {
             root: _,
         } = binding;
         drop(backend);
-        view.close().map_err(|e| {
-            self.1.store(true, std::sync::atomic::Ordering::Release);
+        let result = view.close().map_err(|e| {
+            self.interrupted.store(true, Ordering::Release);
             format!("{e}; MCP neu verbinden und Sicht wiederaufnehmen")
-        })
+        });
+        self.changed();
+        result
     }
 
     pub fn set(&self, binding: Option<Binding>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = binding.map(Arc::new);
+        let mut slot = self.binding.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = binding.map(Arc::new);
+        self.changed();
     }
 }
 
@@ -156,61 +187,100 @@ impl Deref for Call {
     }
 }
 
-pub(super) fn admit(session: &Arc<Session>, name: &str, args: &Args<'_>) -> Result<Call, String> {
-    let gate = session.view_gate.clone();
-    let busy = "Sichtwechsel: laufende Aufrufe und Jobs zuerst beenden";
-    let permit: Box<dyn Send + Sync> = if name == "project" && view_call(args) {
-        let permit = gate.try_write_owned().map_err(|_| busy)?;
-        if session.jobs.list().iter().any(|job| job.end().is_none()) {
-            return Err(busy.into());
-        }
-        Box::new(permit)
+const BUSY: &str = "Sichtwechsel: laufende Aufrufe und Jobs zuerst beenden";
+
+fn permit(
+    gate: Arc<tokio::sync::RwLock<()>>,
+    slot: &Slot,
+    entered: Generation,
+    exclusive: bool,
+) -> Result<Box<dyn Send + Sync>, String> {
+    let permit: Box<dyn Send + Sync> = if exclusive {
+        Box::new(gate.try_write_owned().map_err(|_| BUSY)?)
     } else {
-        let permit = gate.try_read_owned().map_err(|_| busy)?;
-        if let Some(binding) = session.targets.view.get() {
-            if name == "shell" && !binding.view.is_ghost() {
-                // Refuse the common mistake of pasting the absolute original
-                // path into a command. Not an interpreter or a sandbox.
-                let key = |s: &str| s.replace('\\', "/").to_lowercase();
-                let original = key(&binding.view.project().root);
-                for field in ["command", "argv", "env", "stdin"] {
-                    if args.value(field).is_some_and(|v| {
-                        key(&v.to_string().replace("\\\\", "/"))
-                            .contains(original.trim_end_matches('/'))
-                    }) {
-                        return Err(
-                            "Shell nennt den Originalpfad; relativ zu work_path arbeiten".into(),
-                        );
-                    }
+        Box::new(gate.try_read_owned().map_err(|_| BUSY)?)
+    };
+    // Masks and runtime negotiation ran without the permit. Check under it
+    // before consulting the binding, and retain it through the worker handoff.
+    if slot.interrupted.load(Ordering::Acquire) || slot.binding.is_poisoned() {
+        return Err("Ghost-Sicht unterbrochen; MCP neu verbinden".into());
+    }
+    if entered != slot.generation() {
+        return Err("Sichtwechsel während des Aufrufs; aktive Agentensicht prüfen".into());
+    }
+    Ok(permit)
+}
+
+pub(super) fn admit(
+    session: &Arc<Session>,
+    entered: Generation,
+    name: &str,
+    args: &Args<'_>,
+) -> Result<Call, String> {
+    let slot = &session.targets.view;
+    let exclusive = name == "project" && view_call(args);
+    let permit = permit(session.view_gate.clone(), slot, entered, exclusive)?;
+    if exclusive {
+        if session.jobs.list().iter().any(|job| job.end().is_none()) {
+            return Err(BUSY.into());
+        }
+    } else if let Some(binding) = slot.get() {
+        if name == "shell" && !binding.view.is_ghost() {
+            // Refuse the common mistake of pasting the absolute original
+            // path into a command. Not an interpreter or a sandbox.
+            let key = |s: &str| s.replace('\\', "/").to_lowercase();
+            let original = key(&binding.view.project().root);
+            for field in ["command", "argv", "env", "stdin"] {
+                if args.value(field).is_some_and(|v| {
+                    key(&v.to_string().replace("\\\\", "/"))
+                        .contains(original.trim_end_matches('/'))
+                }) {
+                    return Err(
+                        "Shell nennt den Originalpfad; relativ zu work_path arbeiten".into(),
+                    );
                 }
             }
-            let allowed = match name {
-                "job_status" | "job_cancel" | "job_input" | "status" | "list" | "stat" | "read"
-                | "grep" | "search" => true,
-                "root" => args.opt_string("action")?.as_deref().unwrap_or("show") == "show",
-                "project" => matches!(args.string("action")?.as_str(), "status" | "list" | "wait"),
-                "shell" | "write" | "edit" | "mkdir" | "remove" | "apply_patch" | "copy"
-                | "move" | "replace" => !binding.view.merged().map_err(|e| e.to_string())?,
-                _ => false,
-            };
-            if !allowed {
-                return Err(
-                    "In dieser Agentensicht nicht verfügbar; zuerst project view_close".into(),
-                );
-            }
         }
-        Box::new(permit)
-    };
-    if session
-        .targets
-        .view
-        .1
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return Err("Ghost-Sicht unterbrochen; MCP neu verbinden".into());
+        let allowed = match name {
+            "job_status" | "job_cancel" | "job_input" | "status" | "list" | "stat" | "read"
+            | "grep" | "search" => true,
+            "root" => args.opt_string("action")?.as_deref().unwrap_or("show") == "show",
+            "project" => matches!(args.string("action")?.as_str(), "status" | "list" | "wait"),
+            "shell" | "write" | "edit" | "mkdir" | "remove" | "apply_patch" | "copy" | "move"
+            | "replace" => !binding.view.merged().map_err(|e| e.to_string())?,
+            _ => false,
+        };
+        if !allowed {
+            return Err("In dieser Agentensicht nicht verfügbar; zuerst project view_close".into());
+        }
     }
     Ok(Call {
         session: session.clone(),
         _permit: permit,
     })
+}
+
+#[test]
+fn agent_view_task_generation_changes_before_admission() {
+    // Split precisely at the two sides of the await. A view change may
+    // complete even when, afterwards, the slot looks exactly as before.
+    let slot = Slot::default();
+    let gate = Arc::default();
+    for transitions in [1, 2] {
+        let read = slot.generation();
+        let write = slot.generation();
+        for _ in 0..transitions {
+            let _guard = permit(Arc::clone(&gate), &slot, slot.generation(), true).unwrap();
+            slot.set(None);
+        }
+        for (ticket, exclusive) in [(read, false), (write, true)] {
+            let failure = permit(gate.clone(), &slot, ticket, exclusive)
+                .err()
+                .unwrap();
+            assert!(failure.contains("Sichtwechsel während"));
+        }
+        let _ongoing = permit(gate.clone(), &slot, slot.generation(), false).unwrap();
+        assert!(permit(gate.clone(), &slot, slot.generation(), false).is_ok());
+        assert!(permit(gate.clone(), &slot, slot.generation(), true).is_err());
+    }
 }

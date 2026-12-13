@@ -95,6 +95,7 @@ impl ServerHandler for SeServer {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let entered = self.session.targets.view.generation();
         // Page sizes follow what this client keeps inline (`response.rs`).
         response::set_client(context.client_info().as_ref().map(|c| c.name.as_str()));
         if !self.tools.iter().any(|tool| tool.name == request.name) {
@@ -147,7 +148,7 @@ impl ServerHandler for SeServer {
             return Ok(mask_layer::finish(&masks, response::error(refusal)).into());
         }
         let project = Arc::new(ProjectGuard::new(call_mark::tool_use_id(&context)));
-        let result = match dispatch(&self.session, &request, &context, &project).await {
+        let result = match dispatch(&self.session, entered, &request, &context, &project).await {
             Ok(CallToolResponse::Complete(result)) => result,
             // A task handle carries no output; its result is masked when
             // `tasks/get` returns it.
@@ -196,6 +197,7 @@ impl ServerHandler for SeServer {
 
 async fn dispatch(
     session: &Arc<Session>,
+    entered: super::agent_route::Generation,
     request: &CallToolRequestParams,
     context: &RequestContext<RoleServer>,
     project: &Arc<ProjectGuard>,
@@ -222,7 +224,7 @@ async fn dispatch(
     };
     let args = Args::new(request.arguments.as_ref());
     let owned = request.arguments.clone();
-    let session_for_work = super::agent_route::admit(session, &request.name, &args)?;
+    let session_for_work = super::agent_route::admit(session, entered, &request.name, &args)?;
     if matches!(request.name.as_ref(), "shell" | "exec") {
         let shell = request.name == "shell";
         // Claude Code's id of this call: its `PostToolUse` hook waits for the

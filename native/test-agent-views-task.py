@@ -31,6 +31,20 @@ def development_cli():
     return tools["se"], tools.get("se-mcp-launcher")
 
 
+def admission_and_catalog():
+    # Only the affected CLI library. The scheduling gap before admit is
+    # deterministic here, not a race against two host-side pipe writes.
+    cases = ["agent_view_task_generation_changes_before_admission",
+             "project_sync_task_tools_list_offers_project_with_the_guide"]
+    outcome = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "smart_explorer_cli", "--lib", "--", *cases],
+        cwd=NATIVE, text=True, stdout=subprocess.PIPE, timeout=3600)
+    print(outcome.stdout, flush=True)
+    outcome.check_returncode()
+    for case in cases:
+        assert f"::{case} ... ok" in outcome.stdout, case
+
+
 # Keep transport arguments positional: shell's own "session" belongs in args.
 def call(session, tool, /, fail=False, **args):
     # ProjectGuard may put a work-order hint before the JSON text.
@@ -259,6 +273,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="se-agent-view-") as directory, ExitStack() as cleanup:
         scenario(binary, Path(directory).resolve(), cleanup)
     if sys.platform == "linux":
+        if not opt.se:
+            admission_and_catalog()
         from agent_ghost_cases import exercise
         assert launcher, "--se also requires --launcher on Linux"
         with tempfile.TemporaryDirectory(prefix="se-ghost-") as directory, ExitStack() as cleanup:
