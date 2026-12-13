@@ -4,8 +4,8 @@
 //!
 //! The relay reads newline-delimited JSON-RPC (MCP stdio transport) only far
 //! enough to know: which host requests still wait for an answer, which
-//! runtime requests the host answers, and the host's `initialize` handshake.
-//! Every other byte passes through unchanged.
+//! runtime requests the host answers, the host's `initialize` handshake and
+//! whether this connection may survive a runtime change. Bytes pass unchanged.
 //!
 //! Rules: a request that was delivered to an ended runtime gets an error
 //! answer and is never sent again (its effect is unknown). A request the host
@@ -15,7 +15,9 @@
 //! stateless lifecycle (no `initialize`) needs no replay. Afterwards the host
 //! receives `notifications/tools/list_changed`, if an answer it received
 //! declared `capabilities.tools.listChanged`. A request the host cancels while
-//! it still waits for a runtime is withdrawn and reaches none.
+//! it still waits for a runtime is withdrawn and reaches none. From the first
+//! project view_ghost request on, even if queued, the connection must end
+//! with its runtime: another runtime has no access to the session's view slot.
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -44,6 +46,8 @@ pub struct RelayBook {
     replay_id: Option<String>,
     /// The host has sent at least one request (the session exists).
     started: bool,
+    /// Irreversible, even on cancellation, a failed open or view_close.
+    ghost_requested: bool,
     /// An answer the host received declared `capabilities.tools.listChanged`
     /// (the `initialize` result): only then it expects the notification.
     list_changed: bool,
@@ -61,6 +65,22 @@ fn key(id: &Value) -> String {
 fn is_request(message: &Value) -> bool {
     message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null())
 }
+/// Use the same decoded, literal action here and on both sides of mask
+/// restoration in the runtime. Neither a view_id nor any other field binds.
+pub fn literal_ghost(tool: &str, arguments: Option<&serde_json::Map<String, Value>>) -> bool {
+    tool == "project"
+        && arguments
+            .and_then(|args| args.get("action"))
+            .and_then(Value::as_str)
+            == Some("view_ghost")
+}
+fn requests_ghost(message: &Value) -> bool {
+    let params = &message["params"];
+    message["method"] == "tools/call"
+        && params["name"]
+            .as_str()
+            .is_some_and(|name| literal_ghost(name, params["arguments"].as_object()))
+}
 fn is_answer(message: &Value) -> bool {
     message.get("method").is_none()
         && message.get("id").is_some()
@@ -73,6 +93,18 @@ fn line(value: &Value) -> Vec<u8> {
 }
 
 impl RelayBook {
+    /// Queuing is not delivery: do not record pending ids or a handshake yet.
+    pub(in crate::mcp_launcher) fn observe_queued(&mut self, bytes: &[u8]) {
+        if !self.ghost_requested {
+            self.ghost_requested =
+                parse(bytes).is_some_and(|batch| batch.iter().any(requests_ghost));
+        }
+    }
+
+    pub(in crate::mcp_launcher) fn ghost_requested(&self) -> bool {
+        self.ghost_requested
+    }
+
     /// A line from the host about to be delivered to the current runtime.
     pub fn host_to_runtime(&mut self, bytes: &[u8]) -> Route {
         let Some(messages) = parse(bytes) else {
@@ -80,6 +112,7 @@ impl RelayBook {
         };
         let mut route = Route::Forward;
         for message in &messages {
+            self.ghost_requested |= requests_ghost(message);
             if is_request(message) {
                 self.started = true;
                 if message["method"] == "initialize" {
@@ -141,6 +174,9 @@ impl RelayBook {
 
     /// Lines the next runtime receives before any queued host line.
     pub fn replay(&mut self, generation: u64) -> Vec<Vec<u8>> {
+        if self.ghost_requested {
+            return Vec::new();
+        }
         let Some(initialize) = &self.initialize else {
             return Vec::new();
         };

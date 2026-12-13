@@ -35,7 +35,7 @@ pub use recovery::{
 mod relay;
 #[path = "os/shared/transaction.rs"]
 mod transaction;
-pub use relay::relayed;
+pub use relay::{ghost_session_allowed, relayed};
 
 #[path = "os/shared/child.rs"]
 mod child;
@@ -48,6 +48,7 @@ pub use admission::{
 };
 pub use core::lifecycle::{RuntimeHello, RuntimeHelloReply, DAEMON_OUTSIDE_INSTALLATION};
 pub use core::manifest::{Manifest, RuntimeContract, IPC_CONTRACT, STATE_CONTRACT};
+pub use core::relay::literal_ghost;
 pub use installation::{profile_refresh_deferred, Installation, RuntimeIdentity};
 pub use launcher::{
     is_maintenance, launch, launch_from_installed, refresh_current_profile, run_launcher,

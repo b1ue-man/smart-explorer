@@ -11,7 +11,9 @@
 //! is the end of its output or, when a process it started still holds that
 //! pipe, of its process. Interactive Claude Code does not restart a stdio server that
 //! exited (docs/AI_AGENT_PLUGIN.md, "Updates"); without this relay every
-//! update would leave the agent without its Smart Explorer tools.
+//! update would leave the agent without its Smart Explorer tools. Exception:
+//! after project view_ghost a fresh runtime could write to the original, so
+//! the relay ends this connection instead of starting another runtime.
 use crate::mcp_launcher::core::relay::{tools_list_changed, RelayBook, Route};
 use crate::mcp_launcher::{os, GenerationChild, Installation};
 use std::collections::VecDeque;
@@ -26,6 +28,9 @@ use std::time::{Duration, Instant};
 /// sets it for that runtime, which words its update message for a relayed
 /// session. Each of the two reads it once and removes it (`relayed`).
 pub const RELAY_CHILD_ENV: &str = "SE_MCP_RELAY_CHILD";
+/// Only the outer relay can promise to end the connection. In particular a
+/// new child started by an old registered launcher must not invent this mark.
+const GHOST_GUARD_ENV: &str = "SE_MCP_RELAY_GHOST_GUARD";
 /// A runtime that ends sooner without having answered anything failed to start.
 const QUICK_EXIT: Duration = Duration::from_secs(10);
 /// Quick failures in a row after which the relay ends the session.
@@ -36,6 +41,7 @@ const POLL: Duration = Duration::from_millis(500);
 /// How long the output of a runtime whose process has ended is still read.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 const ENDED: &str = "Smart Explorer replaced its MCP runtime (update or runtime exit) before this request was answered; its outcome is unknown. Check the current state before repeating a change.";
+const GHOST_ENDED: &str = "Smart Explorer closed this connection after project view_ghost. The outcome of in-flight changes is unknown. Reconnect and explicitly resume with project view_ghost and view_id before accessing files.";
 const GAVE_UP: &str = "Smart Explorer could not start its MCP runtime again; the server's standard error names the reason.";
 
 enum Event {
@@ -86,6 +92,10 @@ pub fn run(root: &Path) -> Result<i32, String> {
             .wait()
             .map(|status| status.code().unwrap_or(1))
             .map_err(|e| format!("relay_child_wait_failed: {e}"))?;
+        if relay.book.ghost_requested() {
+            relay.end_ghost_session();
+            return Ok(code);
+        }
         if !relay.host_open {
             return Ok(code);
         }
@@ -127,7 +137,7 @@ fn pump<R: Read, E>(input: R, mut send: impl FnMut(Option<Vec<u8>>) -> Result<()
 
 impl Relay {
     /// Starts the installation's confirmed launcher once the installation is
-    /// not being updated. `None`: the host ended the session meanwhile.
+    /// not being updated. `None`: the connection must end instead.
     fn start(&mut self, root: &Path, failures: u32) -> Result<Option<Running>, String> {
         let backoff = match failures {
             0 => Duration::ZERO,
@@ -242,7 +252,7 @@ impl Relay {
     }
 
     /// Waits `duration` while no runtime runs: host lines queue up, `ping`
-    /// is answered here. `false`: the host ended the session.
+    /// is answered here. `false`: the connection must end.
     fn wait(&mut self, duration: Duration) -> bool {
         let until = Instant::now() + duration;
         loop {
@@ -262,7 +272,15 @@ impl Relay {
             match event {
                 Event::Host(Some(line)) => match RelayBook::local_ping_answer(&line) {
                     Some(answer) => self.to_host(&answer),
-                    None => self.enqueue(line),
+                    None => {
+                        self.enqueue(line);
+                        // The first start may drain this queue. Never let a
+                        // replacement pick up a ghost call racing runtime EOF.
+                        if self.generation != 0 && self.book.ghost_requested() {
+                            self.end_ghost_session();
+                            return false;
+                        }
+                    }
                 },
                 Event::Host(None) => {
                     self.host_open = false;
@@ -277,6 +295,7 @@ impl Relay {
     /// that still waits here withdraws it: neither line reaches a runtime,
     /// and the host expects no answer to a request it cancelled.
     fn enqueue(&mut self, line: Vec<u8>) {
+        self.book.observe_queued(&line);
         if let Some(cancelled) = RelayBook::cancelled_request(&line) {
             let waiting = self
                 .queue
@@ -288,6 +307,26 @@ impl Relay {
             }
         }
         self.queue.push_back(line);
+    }
+
+    fn end_ghost_session(&mut self) {
+        if self.host_open {
+            eprintln!("se-mcp-launcher: {GHOST_ENDED}");
+        }
+        for answer in self.book.runtime_ended(GHOST_ENDED) {
+            self.to_host(&answer);
+        }
+        // Bound the drain to events already waiting behind runtime EOF.
+        // Further host traffic must not keep this connection alive.
+        let _ = self.events.send(Event::Host(None));
+        while let Ok(event) = self.inbox.try_recv() {
+            match event {
+                Event::Host(Some(line)) => self.enqueue(line),
+                Event::Host(None) => break,
+                Event::Runtime(..) => {}
+            }
+        }
+        self.refuse_queue(GHOST_ENDED);
     }
 
     fn refuse_queue(&mut self, reason: &str) {
@@ -345,22 +384,58 @@ fn spawn_confirmed(root: &Path) -> Result<GenerationChild, String> {
         &installation.manifest.launcher_sha256,
     )?;
     let mut command = Command::new(&path);
-    command.arg("mcp").env(RELAY_CHILD_ENV, "1");
+    command
+        .arg("mcp")
+        .env(RELAY_CHILD_ENV, "1")
+        .env(GHOST_GUARD_ENV, "1");
     os::spawn_relayed(command, image)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelayMode {
+    Direct,
+    Legacy,
+    GhostGuard,
+}
+
 /// Whether this process is the relay's child launcher or the runtime that
-/// one started. The mark is read once and then removed from the environment:
+/// one started. Both marks are read once and removed from the environment:
 /// a process this one starts (the background worker, a job, an agent host
 /// started inside one of them) must not take itself for a relay's child, or
 /// its registered launcher would start a runtime itself and end with it.
 pub fn relayed() -> bool {
-    static RELAYED: OnceLock<bool> = OnceLock::new();
-    *RELAYED.get_or_init(|| {
+    relay_mode() != RelayMode::Direct
+}
+
+/// Direct processes have no replay path. A relay must explicitly opt in.
+pub fn ghost_session_allowed() -> bool {
+    relay_mode() != RelayMode::Legacy
+}
+
+pub(super) fn mark_runtime(command: &mut Command) {
+    if relayed() {
+        command.env(RELAY_CHILD_ENV, "1");
+        if ghost_session_allowed() {
+            command.env(GHOST_GUARD_ENV, "1");
+        }
+    }
+}
+
+fn relay_mode() -> RelayMode {
+    static MODE: OnceLock<RelayMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
         let marked =
-            std::env::var_os(RELAY_CHILD_ENV).as_deref() == Some(std::ffi::OsStr::new("1"));
+            |key: &str| std::env::var_os(key).as_deref() == Some(std::ffi::OsStr::new("1"));
+        let mode = if !marked(RELAY_CHILD_ENV) {
+            RelayMode::Direct
+        } else if marked(GHOST_GUARD_ENV) {
+            RelayMode::GhostGuard
+        } else {
+            RelayMode::Legacy
+        };
         std::env::remove_var(RELAY_CHILD_ENV);
-        marked
+        std::env::remove_var(GHOST_GUARD_ENV);
+        mode
     })
 }
 

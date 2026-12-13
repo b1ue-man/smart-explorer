@@ -22,6 +22,7 @@ use super::{
     mask_layer, masks_tool, patch_tool, project_tool, replace_tool, response, root_tool,
     screen_tool, search_tool, sessions_tool, shell_tool, status_tools, task_view, transfer_tools,
 };
+use crate::mcp_launcher::{ghost_session_allowed, literal_ghost};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, GetTaskParams,
     GetTaskResult, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
@@ -53,7 +54,7 @@ impl ServerHandler for SeServer {
                 runtime.installation.manifest.installation_id,
                 runtime.installation.manifest.generation,
                 if crate::mcp_launcher::relayed() {
-                    "After a Smart Explorer update the launcher keeps this connection, starts the updated runtime and announces a changed tool list; a call that was running at that moment returns an error and is not repeated."
+                    "After a Smart Explorer update the launcher keeps this connection, starts the updated runtime and announces a changed tool list; a call that was running at that moment returns an error and is not repeated. Exception: after project view_ghost a runtime exit ends the connection. Reconnect and resume explicitly with view_id before accessing files."
                 } else {
                     "Its tool catalog stays fixed until this MCP process ends. New capabilities require the host to start a new MCP process."
                 }
@@ -95,12 +96,7 @@ impl ServerHandler for SeServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         // Page sizes follow what this client keeps inline (`response.rs`).
-        response::set_client(
-            context
-                .client_info()
-                .as_ref()
-                .map(|info| info.name.as_str()),
-        );
+        response::set_client(context.client_info().as_ref().map(|c| c.name.as_str()));
         if !self.tools.iter().any(|tool| tool.name == request.name) {
             return Err(McpError::invalid_params(
                 format!("unknown tool `{}`", request.name),
@@ -115,10 +111,9 @@ impl ServerHandler for SeServer {
                 return Ok(mask_layer::refusal(reason).into());
             }
         }
-        // The active lists of this call and its arguments with the real
-        // values of their placeholders, off the async threads (secret store,
-        // file). Unreadable lists fail the call: without them no output can
-        // be masked.
+        // The relay sees only the literal action, before mask restoration.
+        let ghost = literal_ghost(&request.name, request.arguments.as_ref());
+        // Read masks and restore arguments off the async threads. Fail closed.
         let layer = self.session.masks.clone();
         let name = request.name.to_string();
         let arguments = request.arguments.take();
@@ -133,6 +128,21 @@ impl ServerHandler for SeServer {
                 return Ok(mask_layer::refusal(format!("mask list worker failed: {error}")).into())
             }
         };
+        if request.name == "project" {
+            let restored = literal_ghost(&request.name, request.arguments.as_ref());
+            let effective = Args::new(request.arguments.as_ref())
+                .string("action")
+                .is_ok_and(|s| s == "view_ghost");
+            let refuse = |reason: &str| -> CallToolResponse {
+                mask_layer::finish(&masks, response::error(reason.to_owned())).into()
+            };
+            if ghost != restored || effective != restored {
+                return Ok(refuse("project view_ghost requires a literal, unmasked action"));
+            }
+            if ghost && !ghost_session_allowed() {
+                return Ok(refuse("project view_ghost requires a newer relay. Reconnect."));
+            }
+        }
         if let Some(refusal) = mask_layer::image_refusal(&masks, &request) {
             return Ok(mask_layer::finish(&masks, response::error(refusal)).into());
         }
@@ -469,7 +479,7 @@ pub(super) fn serve() -> Result<i32, String> {
                 eprintln!(
                     "{}",
                     if crate::mcp_launcher::relayed() {
-                        "se mcp: Smart Explorer is being updated; this runtime ends and the launcher continues the connection with the updated one."
+                        "se mcp: Smart Explorer is being updated; the launcher continues with the updated runtime unless project view_ghost was requested."
                     } else {
                         "se mcp: Smart Explorer is being updated; this session ends now. Reconnect the MCP server after the update."
                     }

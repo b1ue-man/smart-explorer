@@ -109,11 +109,8 @@ pub fn launch(installation: &Installation) -> Result<i32, String> {
     command
         .arg("mcp")
         .env("SE_MCP_STARTER_SHA256", starter_hash);
-    // `relayed` removed the mark from this process's environment; the runtime
-    // of a relayed session gets it by name and removes it again at admission.
-    if crate::mcp_launcher::relay::relayed() {
-        command.env(crate::mcp_launcher::relay::RELAY_CHILD_ENV, "1");
-    }
+    // Forward only the capabilities of the outer relay, not this launcher's.
+    crate::mcp_launcher::relay::mark_runtime(&mut command);
     // Keep parent lifetime admission until the child acquired its own locks.
     let mut child = os::spawn_verified(command, image, true, false, false)?;
     drop(control);
