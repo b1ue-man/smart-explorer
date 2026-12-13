@@ -232,6 +232,9 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   entstehen Steuerdaten und eine private Änderungsdatenbank. Keine
   automatischen Git-Referenzen: benötigte Objekte nicht wegräumen, bis alle
   betroffenen Sichten abgegeben sind. Fehlende Basis ist ein Fehler.
+  Fällt der Git-Leseprozess aus, die Sicht mit `view_close` schließen und mit
+  `view_ghost` und derselben `view_id` wieder öffnen. Das startet den Leser neu,
+  ohne die Basis zu wechseln oder private Änderungen zu verwerfen.
 - Vorinstallierte `node_modules` sind gemeinsame Leseeingaben. Während der
   Arbeit nicht neu installieren. Workspace-Links sind für die Shell gedacht;
   die MCP-Dateiwerkzeuge folgen keinen Links. Private Ausgaben wie ignorierte

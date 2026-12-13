@@ -152,6 +152,36 @@ def rename_contract(a, root, view):
     print("Ghost rename: identical targets, second page decisions and remount", flush=True)
 
 
+def stop_fixture_reader(session, root):
+    # Only the batch reader of this fixture's direct MCP process. Pin its
+    # identity before checking the executable, cwd and parent; no PID reuse.
+    parent = session.process.pid
+    children = set()
+    for task in (Path("/proc") / str(parent) / "task").iterdir():
+        try:
+            children.update(map(int, (task / "children").read_text().split()))
+        except FileNotFoundError:
+            continue
+    for pid in children:
+        proc = Path("/proc") / str(pid)
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            continue
+        try:
+            if ((proc / "exe").samefile("/usr/bin/git")
+                    and (proc / "cwd").samefile(root)
+                    and (proc / "cmdline").read_bytes().endswith(b"cat-file\0--batch\0")
+                    and f"PPid:\t{parent}" in (proc / "status").read_text().splitlines()):
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+                return True
+        except FileNotFoundError:
+            continue
+        finally:
+            os.close(fd)
+    return False
+
+
 def exercise(binary, launcher, temp, stack, mcp, call, view):
     root = temp / "Project folder"
     fixture(root)
@@ -193,6 +223,19 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
 
     outside(a, wb / "late")
     outside(b, wa / "late")
+    # A cold read from inside the server must not spawn in a FUSE callback.
+    # After a broken stream, a second uncached read must not respawn either.
+    # /proc may omit a child if another exits during enumeration. Retry
+    # only a missed lookup; a successful signal is never sent twice.
+    assert any(stop_fixture_reader(a, root) for _ in range(3)), "no batch reader for this view"
+    for name in ("removed", "change"):
+        call(a, "read", target=str(wa / name), fail=True)
+    view(a, "close", aa)
+    assert not wa.exists() and delta(home) == (0, 0, 0)
+    wa = Path(view(a, "ghost", aa)["work_path"])
+    assert call(a, "read", target=str(wa / "removed"))["content"] == "kept"
+    assert call(a, "read", target=str(wa / "change"))["content"] == ORIGINAL
+    print("Ghost reader: cold MCP read, failed stream, close and explicit resume", flush=True)
     first_mount = wa
     view(connect("busy"), "ghost", aa, fail=True)
     for path in (".git", ".se-project", ".env.test", "node_modules/escape"):

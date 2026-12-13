@@ -374,11 +374,16 @@ impl Basis {
         }
         let entries = Arc::new(entries);
         let exclusions = Exclusions::new(catalog.exclusions, Arc::clone(&entries))?;
+        // Spawn before mounting, for both new and resumed views. During a
+        // FUSE read the caller can be this same process: closing inherited
+        // CLOEXEC descriptors in the child can then synchronously request
+        // FLUSH from the very server waiting for that child.
+        let batch = Some(repo.batch()?);
         Ok(Self {
             root,
             shared: shared.to_owned(),
             repo,
-            batch: None,
+            batch,
             entries,
             exclusions: Arc::new(exclusions),
             origins,
@@ -450,12 +455,9 @@ impl Basis {
                     return Ok(data);
                 }
                 if let Some(id) = blob {
-                    // A failed request discards the pipe: never read the tail
-                    // of a bad frame as another object's header on retry.
-                    let mut batch = match self.batch.take() {
-                        Some(batch) => batch,
-                        None => self.repo.batch()?,
-                    };
+                    // A failed frame poisons this stream. Only an explicit
+                    // resume may start a fresh one, never a FUSE callback.
+                    let mut batch = self.batch.take().ok_or_else(stale)?;
                     let data = batch.blob(id, &NO_CANCEL)?;
                     if catalog::hash(&data) != *hash {
                         return Err(stale());
