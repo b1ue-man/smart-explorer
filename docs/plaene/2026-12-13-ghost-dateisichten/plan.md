@@ -4,10 +4,10 @@
 
 > ein wichtiger Punkt dass das viablenist ist ja, dass nur ghost Dateien für die geänderten erstellt werden, nicht alles drum herum. dat nur so btw
 >
-> ok, ich möchte dass du das umsetzt aber nicht voreilig. das ist ja nur ne fixer grober Plan soweit. 
-> 
-> nutze die workflowsnzur Planung, nutze dabei nur Astra 6.3 via codex auf xhigh und von agy carbon oder neon auf high und xhigh, je nach Aufgabe weil sie meine ich in unterschiedlichen Sachen besser waren. 
-> 
+> ok, ich möchte dass du das umsetzt aber nicht voreilig. das ist ja nur ne fixer grober Plan soweit.
+>
+> nutze die workflowsnzur Planung, nutze dabei nur Astra 6.3 via codex auf xhigh und von agy carbon oder neon auf high und xhigh, je nach Aufgabe weil sie meine ich in unterschiedlichen Sachen besser waren.
+>
 > wenn du mit der Planung fertig bist setze normal um, Modellwahl bleibt die gleiche Begrenzung, aber leihe dier aus dem vier Augenprinzip das Vorgehen dass sichergestellt werden muss dass die Umsetzung zu keiner ungeplanten Regression führt. führe alles bis zum deploy fertig.
 > du machst nur se btw
 
@@ -181,3 +181,15 @@ Erstfassung nicht freigegeben. Diese Korrekturen haben Vorrang.
   C/mcp/server.rs akzeptiert view_ghost nur als wörtliche Aktion vor und
   nach Maskenauflösung. In derselben Suite das Verhalten bei Abbruch mit
   wartendem Folgezugriff, altem Relais und normaler Neuverbindung abgrenzen.
+
+### Tor 2 · Befunde am integrierten Stand und Abnahme der Korrekturen
+
+| Grenze | Schutz und erwartetes Ergebnis in derselben Suite |
+| --- | --- |
+| M1/M2 Git-Ausschluss | Ausgeblendete Originale bleiben auch bei gleicher Neuanlage unsichtbar. Gemeinsame Regeln inkl. geschachtelter Ausnahme und info/exclude; ignorierte Ausgabe privat, aufgenommene Quelle weiterhin sichtbar. Kein Übergang per Rename. Bei neuer Ausschlussregel im Projekt keine Übergabe des betroffenen neuen Pfades. |
+| M2/M4 Umbenennung | Zielpflicht unabhängig von Speicherblöcken über Editor-Rename und Wiederaufnahme behalten. Verschwundenes bytegleiches Ziel (auch leer) erzeugt Konflikt, nicht bloß Quelllöschung. Ziel vor dem Löschen erneut vergleichen. |
+| M4 Folgeentscheidung | Bei abgelehntem Ziel nur zugehörige Löschung bestätigen. Ghost-Status mit bereits getroffenen Entscheidungen paginieren, Token auch auf Folgeseite erreichbar, Vorschau schreibt nichts. |
+| M4 Rechte | Zusätzlich zur Verzeichnisprüfung wirksames Schreibrecht am gehaltenen Original prüfen. Auch Modus 0460 verweigert dem Eigentümer die Änderung; kein früherer Schreibpfad ausgeführt. |
+| M5 Aufrufgrenze | Beim Eintritt vor Masken und Runtime die Generation erfassen, unter der passenden Sperre prüfen. Nach einem oder zwei Wechseln beide Sperrarten ablehnen, frische Lesezugriffe bleiben parallel. |
+| M3/M6 Lebensdauer | Geändertes Shared-Mapping ohne offenen Nutzer-FD sperrt Merge. Ein Relais bleibt nach Schließen einer Ghost-Sicht bis zum Verbindungsende an seine Runtime gebunden. |
+| M1/M6 Bereichslesen | Große Quelle über dem kleinen RAM-Cache, Paketdaten über Seitenrand und EOF lesen. Der begrenzte Lesepuffer im RAM (8 MiB plus höchstens ein großes Quellobjekt pro Sicht, zusätzlich zu temporären Puffern und Inventar) ist kein privater Dateibaum. |

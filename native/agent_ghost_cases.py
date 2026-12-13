@@ -1,5 +1,6 @@
 """Linux cases of test-agent-views-task.py. No separate test entry point."""
 from contextlib import closing
+import ctypes
 import hashlib
 import json
 import mmap
@@ -20,7 +21,9 @@ BAD = "export const answer = 'wrong';\n"
 def fixture(root):
     root.mkdir()
     files = {
-        ".gitignore": "node_modules/\ntarget/\n.se-project/\n*.tsbuildinfo\n.env.test\n",
+        ".gitignore": "node_modules/\ntarget/\n.se-project/\n*.tsbuildinfo\n.env.test\ncoverage/\n",
+        "frontend/.gitignore": "generated-*.tmp\n!generated-keep.tmp\n",
+        "frontend/generated-tracked.tmp": "tracked",
         "frontend/index.ts": GOOD,
         "frontend/package.json": '{"name":"example-lib","types":"index.ts"}',
         "package.json": '{"private":true,"workspaces":["frontend"]}',
@@ -34,11 +37,13 @@ def fixture(root):
         "local/Cargo.toml": '[package]\nname="local"\nversion="0.1.0"\nedition="2021"\n',
         "local/src/lib.rs": "pub fn value() -> i32 { 42 }\n",
     }
+    files.update({f"delete-{i:02}": "old" for i in range(25)})
+    files.update({"z-source": "", "z-target": "", "same-a": "same", "same-b": "same"})
     for name, data in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(data)
-    (root / "large").write_bytes(b"abcd" * (1024 * 1024))
+    (root / "large").write_bytes(b"abcd" * (3 * 1024 * 1024))
     (root / "change").chmod(0o750)
     (root / ".env.test").write_text("outside")
     # Use real npm-created .bin and workspace links, not a global tsc.
@@ -50,11 +55,13 @@ def fixture(root):
     (root / "node_modules/escape").symlink_to("../../")
     (root / "node_modules/check").write_bytes(b"shared")
     subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, timeout=60)
-    for args in (["init", "-q"], ["add", "--", *files, "large", "Cargo.lock"],
+    for args in (["init", "-q"], ["add", "-f", "--", *files, "large", "Cargo.lock"],
                  ["-c", "user.name=Ghost", "-c", "user.email=fixture@example.invalid",
                   "-c", "commit.gpgsign=false", "commit", "-qm", "base"]):
         subprocess.run(["git", *args], cwd=root, check=True, timeout=30)
     (root / "local-only").write_bytes(b"untracked")
+    with (root / ".git/info/exclude").open("a") as out:
+        out.write("\ninfo-output\n")
 
 
 def mounts(temp):
@@ -82,6 +89,67 @@ def refused(f):
     except OSError:
         return
     raise AssertionError("unexpected access")
+
+
+def mapped_writer(path, session, handle, view):
+    # Python 3.12 mmap keeps a dup(fd). Close our only fd, leaving just
+    # a shared mapping with dirty bytes, to exercise kernel release semantics.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libptr = ctypes.c_void_p
+    libc.mmap.argtypes = [libptr, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
+                          ctypes.c_int, ctypes.c_long]
+    libc.mmap.restype = libptr
+    libc.munmap.argtypes = [libptr, ctypes.c_size_t]
+    libc.msync.argtypes = [libptr, ctypes.c_size_t, ctypes.c_int]
+    with path.open("r+b") as f:
+        ptr = libc.mmap(None, 4096, mmap.PROT_READ | mmap.PROT_WRITE,
+                        mmap.MAP_SHARED, f.fileno(), 0)
+    assert ptr and ptr != libptr(-1).value, ctypes.get_errno()
+    try:
+        ctypes.memmove(ptr, b"WXYZ", 4)
+        assert libc.msync(ptr, 4096, 4) == 0  # Linux MS_SYNC
+        view(session, "merge", handle, fail=True)
+    finally:
+        assert libc.munmap(ptr, 4096) == 0
+    with path.open("r+b") as f:
+        assert f.read(4) == b"WXYZ"
+        f.seek(0)
+        f.write(b"abcd")
+
+
+def rename_contract(a, root, view):
+    handle = view(a, "ghost")
+    work = Path(handle["work_path"])
+    for i in range(25):
+        (work / f"delete-{i:02}").unlink()
+    for source, target in [("same-a", "same-b"), ("z-source", "z-target")]:
+        (work / source).replace(work / target)
+        (root / target).unlink()
+    # Replace the destination inode once more and remount before reconciling.
+    (work / "editor").write_bytes(b"same")
+    (work / "editor").replace(work / "same-b")
+    view(a, "close", handle)
+    view(a, "ghost", handle)
+    assert view(a, "merge", handle)["conflicts"] == 2
+    assert (root / "z-source").exists() and (root / "delete-00").exists()
+    entries = view(a, "status", offset=24)["changes"]
+    choices = [{"path": c["path"], "take": "project" if c["path"] == "z-target" else "agent",
+                "token": c["token"]} for c in entries if c["action"] == "conflict"]
+    assert {c["path"] for c in choices} == {"same-b", "z-target"}
+    assert view(a, "merge", handle, resolutions=choices)["conflicts"] == 1
+    page = view(a, "status", resolutions=choices)
+    assert page["conflicts"] == 1 and page["next_offset"] == 24
+    tail = view(a, "status", offset=page["next_offset"], resolutions=choices)
+    secondary, = [c for c in tail["changes"] if c["action"] == "conflict"]
+    assert secondary["path"] == "z-source" and (root / "same-a").exists()
+    choices.append({"path": "z-source", "token": secondary["token"], "take": "project"})
+    assert view(a, "merge", handle, resolutions=choices)["merged"]
+    assert (root / "z-source").exists() and not (root / "z-target").exists()
+    assert not (root / "same-a").exists() and (root / "same-b").read_text() == "same"
+    assert not (root / "delete-00").exists()
+    view(a, "close", handle)
+    view(a, "discard", handle, confirm_discard=True)
+    print("Ghost rename: identical targets, second page decisions and remount", flush=True)
 
 
 def exercise(binary, launcher, temp, stack, mcp, call, view):
@@ -123,6 +191,12 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     call(a, "read", target="node_modules/example-lib/index.ts", fail=True)
     call(a, "shell", command="true", elevated=True, fail=True)
     assert (wa / "large").read_bytes() == (root / "large").read_bytes()
+    for name in ("large", "node_modules/typescript/lib/typescript.js"):
+        expected = (root / name).read_bytes()
+        with (wa / name).open("rb", buffering=0) as f:
+            for start in (4093, 65534, len(expected) - 7, len(expected)):
+                f.seek(start)
+                assert f.read(23) == expected[start:start+23]
     with (wa / "large").open("r+b"):
         pass
     tsc = [root / "node_modules/.bin/tsc", "--noEmit", "--pretty", "false",
@@ -153,6 +227,36 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     (wa / "large").chmod((root / "large").stat().st_mode & 0o777)
     assert view(a, "status")["total"] == 0
     print("Ghost delta_only: full read, tsc, open, rewrite, sparse change, resume and revert", flush=True)
+
+    # Non-inputs are private, even if a tool chooses the name of a
+    # concealed existing file. Details must not reveal that original.
+    (wa / "coverage").mkdir()
+    for path in (".env.test", "coverage/report.html", "frontend/generated-a.tmp", "info-output"):
+        (wa / path).write_text("private")
+        assert view(a, "status", path=path)["changes"] == []
+    refused(lambda: (wa / "late").replace(wa / ".env.test"))
+    assert (root / ".env.test").read_text() == "outside"
+    assert view(a, "status")["total"] == 0
+
+    assert (wa / "frontend/generated-tracked.tmp").read_text() == "tracked"
+    (wa / "frontend/generated-keep.tmp").write_text("new input")
+    assert view(a, "status", path="frontend/generated-keep.tmp")["total"] == 1
+    rules = root / ".gitignore"
+    initial = rules.read_text()
+    nested = root / "frontend/.gitignore"
+    child_rules = nested.read_text()
+    try:
+        # Removing the rule outside the view must not turn old scratch
+        # files into input. New live ignores must prevent publication.
+        rules.write_text(initial.replace(".env.test\n", ""))
+        nested.write_text("generated-*.tmp\n")
+        view(a, "merge", aa, fail=True)
+        assert not (root / "frontend/generated-keep.tmp").exists()
+        assert (root / ".env.test").read_text() == "outside"
+    finally:
+        rules.write_text(initial)
+        nested.write_text(child_rules)
+    (wa / "frontend/generated-keep.tmp").unlink()
 
     # Real CLI with no MCP lease. Two paths, same mounted files, child and stdin.
     view(a, "close", aa)
@@ -188,11 +292,7 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     with (wa / "large").open("r+b") as f:
         view(a, "merge", aa, fail=True)
         view(a, "close", aa, fail=True)
-        mapped = mmap.mmap(f.fileno(), 4096)
-    with mapped:
-        mapped[0:4] = b"abcd"
-        mapped.flush()
-        view(a, "merge", aa, fail=True)
+    mapped_writer(wa / "large", a, aa, view)
     job = call(a, "shell", argv=["cat"], keep_stdin_open=True, background=True)
     view(a, "merge", aa, fail=True)
     assert a.wait_job(call(a, "job_cancel", job_id=job["job_id"]))["status"] == "cancelled"
@@ -207,11 +307,17 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     (root / "late").chmod(0o400)
     view(a, "merge", aa, fail=True)
     assert (root / "change").read_text() == ORIGINAL and not (root / "created").exists()
+    (root / "late").chmod(0o460)  # owner r--, group rw- is not owner write
+    view(a, "merge", aa, fail=True)
+    assert (root / "change").read_text() == ORIGINAL and not (root / "created").exists()
     (root / "late").chmod(0o644)
     assert view(a, "merge", aa)["merged"]
     assert (root / "change").stat().st_mode & 0o777 == 0o750
     assert (root / "late").read_text() == "after" and not (root / "removed").exists()
     assert not (root / "target").exists() and not (root / "tsconfig.tsbuildinfo").exists()
+    assert (root / ".env.test").read_text() == "outside"
+    for path in ("coverage", "frontend/generated-a.tmp", "info-output"):
+        assert not (root / path).exists()
     assert (wb / "late").read_text() == "before" and not (wb / "created").exists()
     assert (wb / "removed").read_text() == "kept"
     refused(lambda: (wa / "forbidden").write_text("sealed"))
@@ -272,6 +378,7 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
         view(a, "discard", old, confirm_discard=True)
     assert not shared.exists() and not mounts(temp)
     print("Ghost handoff: stale choice, package replacement, stale mount descriptor, disposal", flush=True)
+    rename_contract(a, root, view)
     relay_contract(binary, launcher, temp, client, connect, view, call, root)
     assert not mounts(temp)
 
@@ -367,4 +474,10 @@ def relay_contract(binary, launcher, temp, client, connect, view, call, root):
     assert call(after, "read", target="survivor")["content"] == "retained"
     view(after, "close", handle)
     view(after, "discard", handle, confirm_discard=True)
-    print("Ghost relay: legacy refused, ordinary restart, no replay, resume after SIGKILL", flush=True)
+    # Pinning lasts to EOF, even if the host had just closed/discarded the view.
+    os.kill(victim(after), signal.SIGKILL)
+    deadline = time.monotonic() + 60
+    while (event := after.messages.get(timeout=max(0, deadline - time.monotonic()))) is not None:
+        assert event.get("method") != "notifications/tools/list_changed", event
+    after.process.wait(timeout=10)
+    print("Ghost relay: legacy refused, ordinary restart, no replay through close, resume after SIGKILL", flush=True)

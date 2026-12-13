@@ -220,7 +220,11 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   unterstützte Rust-Toolchains sind nur lesbar. Keine vorhandenen Cargo-Caches,
   Host-Zugangsdaten oder Hintergrunddienste einplanen.
   Keine Submodule, ausgelagerten Git-Verzeichnisse
-  oder Teilklone. Während der Aufnahme keine externen Schreiber.
+  oder Teilklone. Vor der Aufnahme Schreibvorgänge am Original anhalten.
+  Obergrenzen: 256 MiB je Datei, 16 384 unversionierte Eingabepfade
+  (zusammen höchstens 64 MiB unversionierte Dateien), 250 000 Quellpfade
+  und 500 000 Paketeinträge. Quell-Links werden ausgelassen. Ganze
+  Quellverzeichnisbäume lassen sich nicht mit einem Schritt umbenennen.
 - Unveränderte Quellen stammen aus dem festgehaltenen Git-Stand. Erlaubte
   abweichende Arbeitsdateien (auch nicht ignorierte neue Dateien) belegen
   gemeinsamen Platz unter `ghost-bases`. Das Einlesen und Prüfen kostet I/O
@@ -232,6 +236,9 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   Arbeit nicht neu installieren. Workspace-Links sind für die Shell gedacht;
   die MCP-Dateiwerkzeuge folgen keinen Links. Private Ausgaben wie ignorierte
   Buildordner und TypeScript-Inkrementalstände zählen nicht als Quelländerungen.
+  Neu erzeugte, beim Öffnen Git-ignorierte Namen bleiben privat. Eine bereits
+  erfasste, versionierte Quelle bleibt dagegen eine Quelle. Regeln während
+  der Arbeit nicht wechseln; bei widersprüchlichen Regeln nicht übernehmen.
 - Dateien, Einzelbefehle und ihre Kinder benutzen die Sicht. **Nur im durch
   Smart Explorer gestarteten Werkzeugprozess** bezeichnet der gewöhnliche
   absolute Projektpfad die private Sicht. Beispiel für eine getrennte Sicht
@@ -241,11 +248,16 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   automatisch in dieser Sicht. `work_path` ist der kurzlebige Mount dieser
   Öffnung und darf nicht als dauerhafte Adresse gespeichert werden.
 - Für Status und Übergabe gelten Schritte 3–5 unten, **außer** dass Ghost
-  immer mit `view_ghost` und ID fortgesetzt wird. Vorher alle Schreiber
+  immer mit `view_ghost` und ID fortgesetzt wird. `view_discard` entfernt
+  die private Datenbank und nach der letzten Sicht auch die gemeinsame
+  Basis des Projekts, nicht die Sicherungen. Vorher alle Schreiber
   beenden. Ein geöffneter Schreibzugriff blockiert die Übergabe. Unsichere
   Ersetzungen (z. B. Mehrfachlinks oder zusätzliche Zugriffslisten) werden
   abgelehnt. Nach einem Zielkonflikt kann eine zusätzliche Entscheidung zur
-  Löschung des alten Namens erforderlich sein.
+  Löschung des alten Namens erforderlich sein. Dieselben `resolutions` lassen
+  sich hier mit `view_status` ohne Übergabe vorab prüfen, auch mit `path` oder
+  `offset` für Folgeseiten. Bei einem Sichtwechsel während eines MCP-Aufrufs
+  erst die aktuelle Bindung prüfen, statt den Vorgang blind zu wiederholen.
 
 ### Arbeitskopie (ohne Git-Anforderung)
 
@@ -670,8 +682,16 @@ Prozess, den eine Runtime startet (Hintergrunddienst, Auftrag, ein darin
 gestartetes Agentenprogramm), erbt sie; sonst hielte sich dessen eingetragener
 Starter für das Kind eines Relais und endete wieder mit seiner Runtime. Das
 Relais reicht die zeilengetrennten JSON-RPC-Nachrichten
-unverändert durch und merkt sich nur offene Anfragen, Anfragen der Runtime an den
-Host und den `initialize`-Handshake. Das Ende der Runtime ist das Ende ihrer
+unverändert durch und merkt sich offene Anfragen, Anfragen der Runtime an den
+Host und den `initialize`-Handshake. Zusätzlich merkt es sich ab Eingang der
+ersten wörtlichen Aktion `project` → `view_ghost` dauerhaft, dass es diese
+Verbindung nicht wiederherstellen darf, auch bei einer wartenden Anfrage,
+einem Fehler oder nach `view_close`. Bei einem Runtime-Ende weist es offene
+und wartende Anfragen ab und trennt die Verbindung. Das Kind gibt die
+Fähigkeitsmarke `SE_MCP_RELAY_GHOST_GUARD=1` nur von einem solchen Relais
+weiter; fehlt sie beim Relaisbetrieb, verweigert die Runtime die Ghost-Aktion.
+
+Für alle anderen Verbindungen gilt: Das Ende der Runtime ist das Ende ihrer
 Ausgabe oder, wenn ein von ihr gestarteter Prozess diese Leitung noch hält, das
 Ende ihres Prozesses (die schon geschriebenen Zeilen werden dann noch 2 Sekunden
 gelesen). Endet die Runtime, während der Host verbunden bleibt (Update-Stopp
