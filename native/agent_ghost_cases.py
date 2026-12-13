@@ -187,8 +187,12 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     assert wa != wb and wa.is_mount() and wb.is_mount()
     # Same FUSE subtype and generation, different mount authority.
     assert call(a, "read", target=str(wa / "late"))["content"] == "before"
-    call(a, "read", target=str(wb / "late"), fail=True)
-    call(b, "read", target=str(wa / "late"), fail=True)
+    def outside(session, path):
+        error = call(session, "read", target=str(path), fail=True)
+        assert "Ziel außerhalb der lokalen Agentensicht" in str(error), error
+
+    outside(a, wb / "late")
+    outside(b, wa / "late")
     first_mount = wa
     view(connect("busy"), "ghost", aa, fail=True)
     for path in (".git", ".se-project", ".env.test", "node_modules/escape"):
@@ -214,7 +218,7 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     view(a, "resume", aa, fail=True)
     wa = Path(view(a, "ghost", aa)["work_path"])
     assert wa != first_mount
-    call(a, "read", target=str(first_mount / "late"), fail=True)
+    outside(a, first_mount / "late")
     assert call(a, "read", target=str(root / "late"))["content"] == "before"
     with (wa / "large").open("r+b") as f:
         f.write(b"abcd")
@@ -446,6 +450,21 @@ def relay_contract(binary, launcher, temp, client, connect, view, call, root):
     def victim(session):
         return child(child(session.process.pid, registered), runtime)
 
+    def all_stopped(proc):
+        # A group stop need not reach the stdin reader at the same instant
+        # as the leader. A thread exiting during enumeration requires a retry.
+        tasks = proc / "task"
+        threads = set(tasks.iterdir())
+        try:
+            for thread in threads:
+                status = (thread / "status").read_text()
+                if not any(line.split()[1] == "T" for line in status.splitlines()
+                           if line.startswith("State:")):
+                    return False
+        except FileNotFoundError:
+            return False
+        return bool(threads) and threads == set(tasks.iterdir())
+
     legacy = connect("legacy", registered, SE_MCP_RELAY_CHILD="1")
     assert legacy.tools()
     assert "newer relay" in str(view(legacy, "ghost", fail=True))
@@ -476,8 +495,7 @@ def relay_contract(binary, launcher, temp, client, connect, view, call, root):
         import array
         proc = Path("/proc") / str(pid)
         deadline = time.monotonic() + 10
-        while not any(line.split()[1] == "T" for line in (proc / "status").read_text().splitlines()
-                      if line.startswith("State:")):
+        while not all_stopped(proc):
             assert time.monotonic() < deadline, "runtime did not stop"
             time.sleep(.02)
         fd = os.open(proc / "fd/0", os.O_RDONLY | os.O_NONBLOCK)
