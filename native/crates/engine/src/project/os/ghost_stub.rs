@@ -46,6 +46,9 @@ impl Runtime {
     pub(super) fn identity(&self) -> &str {
         match *self {}
     }
+    pub(super) fn backend(&self) -> Result<crate::vfs::BackendHandle> {
+        match *self {}
+    }
     pub(super) fn omitted(&self) -> Result<Vec<String>> {
         unsupported()
     }

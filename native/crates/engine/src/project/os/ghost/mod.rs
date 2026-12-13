@@ -149,6 +149,7 @@ pub(in crate::project::os) struct Runtime {
     receipt: PathBuf,
     state: Arc<Mutex<Option<State>>>,
     session: Option<fuser::BackgroundSession>,
+    backend: Option<crate::vfs::BackendHandle>,
 }
 
 type Result<T> = io::Result<T>;
@@ -182,11 +183,12 @@ impl Runtime {
             state.freeze()?;
         }
         let state = Arc::new(Mutex::new(Some(state)));
+        let (probe, lookup) = crate::vfs::GhostMountProbe::pair()?;
         let path = carrier.join(new_project_id().map_err(io::Error::other)?);
         std::fs::create_dir(&path)?;
         private::ensure_private_dir(&path)?;
         let bare = Dir::open_root(&path)?.identity()?;
-        let session = fs::mount(&path, state.clone()).map_err(|e| {
+        let session = fs::mount(&path, state.clone(), lookup).map_err(|e| {
             let _ = std::fs::remove_dir(&path);
             io::Error::other(format!("Ghost: FUSE-Mount nicht möglich: {e}"))
         })?;
@@ -197,12 +199,21 @@ impl Runtime {
             identity: String::new(),
             state,
             session: Some(session),
+            backend: None,
         };
         let mounted = Dir::open_root(&runtime.path)?;
         runtime.identity = mounted.identity()?;
         if !mounted.has_mount_identity() || runtime.identity == runtime.bare {
             return Err(io::Error::other("Keine eindeutige FUSE-Mountkennung"));
         }
+        let prefix = runtime
+            .path
+            .to_str()
+            .ok_or_else(|| io::Error::other("Ghost: kein UTF-8-Pfad"))?;
+        if prefix.contains('\\') {
+            return Err(io::Error::other("Ghost: mehrdeutiger Mountpfad"));
+        }
+        runtime.backend = Some(Arc::new(probe.bind(mounted, prefix)?));
         epoch::record(
             &runtime.receipt,
             &runtime.path,
@@ -217,6 +228,12 @@ impl Runtime {
     }
     pub(in crate::project::os) fn identity(&self) -> &str {
         &self.identity
+    }
+
+    pub(in crate::project::os) fn backend(&self) -> Result<crate::vfs::BackendHandle> {
+        self.backend
+            .clone()
+            .ok_or_else(|| io::Error::other("Ghost: Sicht abgelöst"))
     }
 
     fn with<T>(&self, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
@@ -333,6 +350,7 @@ impl Runtime {
             return Ok(());
         };
         self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.backend.take();
         drop(session);
         if Dir::open_root(&self.path)?.identity()? != self.bare {
             return Err(io::Error::other(

@@ -166,6 +166,25 @@ impl View {
         checked(self.path(), self.identity()).map(drop)
     }
 
+    /// Use the exact root authenticated during this Ghost lease. Ordinary
+    /// copies still go through the general local filesystem qualification.
+    pub fn work_backend(&self) -> io::Result<crate::vfs::BackendHandle> {
+        let backend = match &self.ghost {
+            Some(runtime) => runtime.backend()?,
+            None => {
+                let path = self
+                    .path()
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Arbeitsordner ist kein UTF-8-Pfad"))?;
+                std::sync::Arc::new(crate::vfs::ConfinedLocalBackend::open(
+                    &path.replace('\\', "/"),
+                )?)
+            }
+        };
+        self.verify_work()?;
+        Ok(backend)
+    }
+
     pub fn create(record: ProjectRecord, cancel: &AtomicBool) -> io::Result<Self> {
         Self::allocate(record, cancel, false)
     }

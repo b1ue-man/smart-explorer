@@ -127,6 +127,11 @@ mod confined_local_platform;
 #[path = "os/linux_os/confined_local.rs"]
 mod confined_local_platform;
 pub use confined_local::ConfinedLocalBackend;
+#[cfg(target_os = "linux")]
+#[path = "os/linux_os/ghost_mount.rs"]
+mod ghost_mount;
+#[cfg(target_os = "linux")]
+pub use ghost_mount::{GhostLookup, GhostMountProbe};
 #[path = "core/fs_profile.rs"]
 mod fs_profile;
 #[path = "core/key_tally.rs"]

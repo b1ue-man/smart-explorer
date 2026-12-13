@@ -43,7 +43,7 @@ impl ConfinedLocalBackend {
             Err(error) => Err(error),
         }
     }
-    fn from_held(held: ConfinedDirectory, root: &str) -> Self {
+    pub(super) fn from_held(held: ConfinedDirectory, root: &str) -> Self {
         let original = super::LocalBackend::new(root);
         Self {
             root: held,

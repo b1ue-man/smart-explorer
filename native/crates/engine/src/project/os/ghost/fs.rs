@@ -43,10 +43,12 @@ fn with_state<T>(
 pub(super) fn mount(
     work: &Path,
     state: Arc<Mutex<Option<State>>>,
+    probe: crate::vfs::GhostLookup,
 ) -> io::Result<BackgroundSession> {
     let metadata = with_state(&state, |s| Ok(Metadata::new(s)))
         .map_err(|e| io::Error::from_raw_os_error(e.code()))?;
     let filesystem = Ghost {
+        probe,
         state,
         metadata,
         handles: Mutex::new(Handles::default()),
@@ -67,6 +69,7 @@ pub(super) fn mount(
 }
 
 struct Ghost {
+    probe: crate::vfs::GhostLookup,
     state: Arc<Mutex<Option<State>>>,
     metadata: Metadata,
     handles: Mutex<Handles>,
@@ -142,7 +145,10 @@ impl Filesystem for Ghost {
         Ok(())
     }
 
-    fn lookup(&self, _req: &Request, parent: INodeNo, child: &OsStr, reply: ReplyEntry) {
+    fn lookup(&self, req: &Request, parent: INodeNo, child: &OsStr, reply: ReplyEntry) {
+        if parent.0 == 1 && self.probe.acknowledge(req.pid(), child) {
+            return reply.error(Errno::ENOENT);
+        }
         self.entry(reply, |state| Ok(state.lookup(parent.0, name(child)?)?));
     }
 

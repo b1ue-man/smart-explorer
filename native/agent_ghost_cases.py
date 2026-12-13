@@ -185,6 +185,11 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     assert [p.read_bytes() for p in (shared / "objects").iterdir()] == [b"untracked"]
     wa, wb = Path(aa["work_path"]), Path(bb["work_path"])
     assert wa != wb and wa.is_mount() and wb.is_mount()
+    # Same FUSE subtype and generation, different mount authority.
+    assert call(a, "read", target=str(wa / "late"))["content"] == "before"
+    call(a, "read", target=str(wb / "late"), fail=True)
+    call(b, "read", target=str(wa / "late"), fail=True)
+    first_mount = wa
     view(connect("busy"), "ghost", aa, fail=True)
     for path in (".git", ".se-project", ".env.test", "node_modules/escape"):
         assert not os.path.lexists(wa / path)
@@ -208,6 +213,9 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     assert sum(p.stat().st_size for p in home.rglob("*") if p.is_file()) < 512 * 1024
     view(a, "resume", aa, fail=True)
     wa = Path(view(a, "ghost", aa)["work_path"])
+    assert wa != first_mount
+    call(a, "read", target=str(first_mount / "late"), fail=True)
+    assert call(a, "read", target=str(root / "late"))["content"] == "before"
     with (wa / "large").open("r+b") as f:
         f.write(b"abcd")
         f.seek(131072)

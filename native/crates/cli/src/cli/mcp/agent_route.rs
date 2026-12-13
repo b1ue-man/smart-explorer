@@ -4,7 +4,7 @@ use super::args::Args;
 use super::root_path::{self, RootKind, WorkRoot};
 use super::session::Session;
 use crate::project::{self, agent::View};
-use crate::vfs::{BackendHandle, ConfinedLocalBackend};
+use crate::vfs::BackendHandle;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,11 +23,9 @@ impl Binding {
             .to_str()
             .ok_or("Arbeitsordner ist kein UTF-8-Pfad")?
             .replace('\\', "/");
-        let backend = Arc::new(
-            ConfinedLocalBackend::open(&path)
-                .map_err(|e| format!("Sicht {} nicht einhängbar: {e}", view.id()))?,
-        );
-        view.verify_work().map_err(|e| e.to_string())?;
+        let backend = view
+            .work_backend()
+            .map_err(|e| format!("Sicht {} nicht einhängbar: {e}", view.id()))?;
         let root = Arc::new(WorkRoot {
             spec: path.clone(),
             kind: RootKind::Local,
