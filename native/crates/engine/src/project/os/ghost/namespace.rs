@@ -2,7 +2,7 @@
 //! arguments to host path APIs. An inode can outlive its last name.
 use super::super::tree;
 use super::{err, sql, Attr, Class, Delta, Kind, Node, State, FIRST_PRIVATE, R};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::time::SystemTime;
 
 fn child_path(parent: &str, name: &str) -> R<String> {
@@ -46,6 +46,13 @@ impl State {
                 || n.prefix > n.size
                 || n.size > i64::MAX as u64
                 || n.perm & !0o777 != 0
+                || (!n.moved_from.is_empty()
+                    && (dir
+                        || class != Class::Source
+                        || n.moved_from.iter().any(|p| {
+                            !base.get(p).is_some_and(|a| a.kind == Kind::File)
+                                || self.policy.classify(p, false) != Class::Source
+                        })))
                 || (dir && (n.private || n.prefix != 0 || n.origin.is_some()))
             {
                 return Err(err(libc::EIO));
@@ -82,6 +89,7 @@ impl State {
                 perm: a.perm,
                 prefix: if a.kind == Kind::File { a.size } else { 0 },
                 origin: None,
+                moved_from: BTreeSet::new(),
                 private: false,
                 detached: false,
             };
@@ -198,6 +206,7 @@ impl State {
             perm: perm & 0o777,
             modified: SystemTime::now(),
             origin,
+            moved_from: BTreeSet::new(),
             prefix: 0,
             private: false,
             detached: false,
@@ -268,6 +277,16 @@ impl State {
                 return Err(err(libc::EOPNOTSUPP));
             }
         } else {
+            if class == Class::Source {
+                if self.basis.entries().contains_key(&n.path) {
+                    n.moved_from.insert(n.path.clone());
+                }
+                // A later atomic editor save at the destination replaces
+                // the inode, but not the obligation to publish that name.
+                if let Some(old) = &replaced {
+                    n.moved_from.extend(old.moved_from.iter().cloned());
+                }
+            }
             n.origin = n.source().map(str::to_owned);
         }
         n.parent = to;

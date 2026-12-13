@@ -5,6 +5,7 @@ mod epoch;
 pub(in crate::project::os) use epoch::recover;
 mod fs;
 mod launch;
+mod moves;
 mod rights;
 mod state;
 

@@ -51,6 +51,7 @@ pub(super) struct Write {
     pub before: Option<Stamp>,
     pub after: Option<Stamp>,
     pub combined: Option<String>,
+    pub destinations: Vec<(String, Option<Stamp>)>,
 }
 
 struct Inputs<'a> {
@@ -140,9 +141,11 @@ impl View {
         };
         let mut choices = BTreeMap::new();
         for choice in decisions {
-            if !publish || choices.insert(choice.path.clone(), choice).is_some() {
+            if (!publish && !self.is_ghost())
+                || choices.insert(choice.path.clone(), choice).is_some()
+            {
                 return Err(io::Error::other(
-                    "Entscheidungen nur einmal pro Datei bei view_merge",
+                    "Entscheidungen nur einmal pro Datei (view_merge oder Ghost-Vorschau)",
                 ));
             }
         }
@@ -162,6 +165,13 @@ impl View {
                 "Link oder Sonderdatei in der Sicht: {first} – vor Übergabe entfernen"
             )));
         }
+        let moves = inputs
+            .ghost
+            .map(|g| g.moves())
+            .transpose()?
+            .unwrap_or_default();
+        let targets = moves.values().flatten().collect::<BTreeSet<_>>();
+        let mut results = BTreeMap::new();
         let paths: BTreeSet<_> = base.files.keys().chain(mine.files.keys()).collect();
         let mut writes = Vec::new();
         let mut report = Report {
@@ -180,7 +190,8 @@ impl View {
             }
             let b = base.files.get(path);
             let m = mine.files.get(path);
-            if b == m {
+            let destination = targets.contains(path);
+            if b == m && !destination {
                 continue;
             }
             // An empty directory, a filtered replacement or another type of
@@ -213,7 +224,13 @@ impl View {
                 } else {
                     "update"
                 }
-            } else if let Some((data, stamp)) = inputs.combine(path, b, m, l)? {
+            } else if let Some((data, stamp)) = if b == m {
+                // A rename onto identical bytes still needs this destination.
+                // A concurrent deletion or edit cannot be auto-combined.
+                None
+            } else {
+                inputs.combine(path, b, m, l)?
+            } {
                 memory += data.len();
                 if memory > 64 * 1024 * 1024 {
                     return Err(io::Error::other("Zu viele gleichzeitige Textkonflikte"));
@@ -251,11 +268,20 @@ impl View {
             } else {
                 None
             };
+            if destination {
+                let expected = if matches!(action, "already_applied" | "keep_project") {
+                    current.clone()
+                } else {
+                    after.clone()
+                };
+                results.insert(path, (action, expected, m.cloned(), current.clone()));
+            }
             if publish && !matches!(action, "already_applied" | "conflict" | "keep_project") {
                 writes.push(Write {
                     path: path.clone(),
                     mine: m.cloned(),
                     before: l.cloned(),
+                    destinations: Vec::new(),
                     after,
                     combined,
                 });
@@ -270,17 +296,38 @@ impl View {
                 texts,
             });
         }
-        // A conflict at the destination of a rename may have been
-        // resolved by keeping the project version. Do not silently drop
-        // its source. Require an explicit decision for any pending delete.
-        if self.is_ghost() && report.changes.iter().any(|c| c.action == "keep_project") {
-            for change in report.changes.iter_mut().filter(|c| c.action == "delete") {
+        // If a target is rejected, the related source must not silently
+        // disappear. Simulating the same choices in paged view_status exposes
+        // even secondary decisions beyond the first page.
+        let mut dependencies = BTreeMap::new();
+        for change in report
+            .changes
+            .iter_mut()
+            .filter(|c| matches!(c.action, "delete" | "take_agent") && c.agent.is_none())
+        {
+            let Some(destinations) = moves.get(&change.path) else {
+                continue;
+            };
+            let mut guards = Vec::new();
+            let mut rejected = Vec::new();
+            for dest in destinations {
+                let result = results
+                    .get(dest)
+                    .ok_or_else(|| io::Error::other("Umbenennungsziel fehlt"))?;
+                if result.0 == "keep_project" {
+                    rejected.push((dest, result));
+                }
+                guards.push((dest.clone(), result.1.clone()));
+            }
+            dependencies.insert(change.path.clone(), guards);
+            if !rejected.is_empty() && change.action == "delete" {
                 let key = serde_json::to_vec(&(
                     self.id(),
                     &change.path,
                     &change.base,
                     &change.agent,
                     &change.project,
+                    rejected,
                 ))?;
                 let expected = format!("{:x}", Sha256::digest(key));
                 match choices.remove(&change.path) {
@@ -307,8 +354,9 @@ impl View {
         if !publish || report.conflicts != 0 {
             return Ok(report);
         }
-        for w in &writes {
+        for w in &mut writes {
             cancelled(cancel)?;
+            w.destinations = dependencies.remove(&w.path).unwrap_or_default();
             authorize(&root.join(&w.path)).map_err(io::Error::other)?;
             if self.is_ghost() {
                 ghost::preflight(&inputs.live, &w.path, w.before.is_some())?;

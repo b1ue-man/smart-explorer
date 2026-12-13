@@ -123,7 +123,7 @@ pub(super) fn properties() -> Value {
         "view_id": text("view_ghost: ohne ID neu, mit ID fortsetzen. Kennung aus view_ghost oder view_open, Pflicht für view_resume, view_merge, view_close und view_discard."),
         "offset": {"type":"integer","minimum":0,"description":"view_status: nächste Seite ab next_offset; path zeigt die Fassungen einer Datei."},
         "confirm_discard": {"type":"boolean","description":"view_discard: getrennte Arbeitskopie auch mit nicht übernommenen Änderungen löschen."},
-        "resolutions": {"type":"array","description":"view_merge: je Konflikt nach manueller Wahl path, aktueller token aus view_status und take: agent (auch nach manueller Bearbeitung) oder project (Projekt behalten).",
+        "resolutions": {"type":"array","description":"view_merge (bei Ghost auch Vorschau über view_status mit path/offset): je Konflikt nach manueller Wahl path, aktueller token aus view_status und take: agent (auch nach manueller Bearbeitung) oder project (Projekt behalten).",
             "items":{"type":"object","required":["path","token","take"],"additionalProperties":false,
             "properties":{"path":{"type":"string"},"token":{"type":"string"},"take":{"type":"string","enum":["agent","project"]}}}},
         "question": text("wait: die Frage an den Nutzer.")

@@ -26,6 +26,11 @@ impl Freeze {
 }
 
 impl Runtime {
+    pub(super) fn moves(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
+        unsupported()
+    }
     pub(super) fn mount(
         _: &ProjectRecord,
         _: &Path,

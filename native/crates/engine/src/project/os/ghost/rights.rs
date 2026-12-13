@@ -31,6 +31,26 @@ fn safe(file: &File) -> io::Result<Metadata> {
     Ok(m)
 }
 
+// Access the already verified file, not its pathname (which could have
+// been replaced). A write bit for another user is not our permission.
+fn writable(file: &File) -> io::Result<Metadata> {
+    let m = safe(file)?;
+    // SAFETY: the live fd is pinned, and the empty pathname is terminated.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_faccessat2,
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::W_OK,
+            libc::AT_EMPTY_PATH | libc::AT_EACCESS,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(m)
+}
+
 fn parent_ok(parent: &Dir) -> io::Result<()> {
     safe(parent.file())?;
     // SAFETY: live directory descriptor and NUL-terminated constant.
@@ -66,7 +86,7 @@ pub(in crate::project::os) fn prepare(
     exec: u32,
 ) -> io::Result<()> {
     let meta = match from {
-        Some(old) => safe(old)?,
+        Some(old) => writable(old)?,
         None => file.metadata()?,
     };
     let identity = match from {
@@ -97,7 +117,7 @@ pub(in crate::project::os) fn preflight(root: &Dir, path: &str, existed: bool) -
     parent_ok(&parent)?;
     let source = if existed {
         let f = super::super::agent::tree::open(root, path)?;
-        safe(&f)?
+        writable(&f)?
     } else {
         parent.file().metadata()?
     };
@@ -124,7 +144,7 @@ pub(in crate::project::os) fn check_target(
     previous: &Metadata,
 ) -> io::Result<()> {
     parent_ok(parent)?;
-    let m = safe(current)?;
+    let m = writable(current)?;
     let old = previous;
     if m.dev() != old.dev()
         || m.ino() != old.ino()

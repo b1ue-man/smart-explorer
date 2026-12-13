@@ -39,6 +39,9 @@ struct Node {
     // None on an original inode means its *own* name (until first rename).
     // New inodes have no implicit origin.
     origin: Option<String>,
+    // Independent of the backing bytes: identical replacements and
+    // compaction must not erase the publication dependency of a rename.
+    moved_from: BTreeSet<String>,
     private: bool,
     detached: bool,
 }
@@ -152,6 +155,24 @@ impl State {
             && self.policy.classify(path, false) == Class::Source
     }
 
+    pub(super) fn moves(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut moves = BTreeMap::<String, BTreeSet<String>>::new();
+        for n in self.edited.iter().filter_map(|ino| self.nodes.get(ino)) {
+            if n.detached || n.moved_from.is_empty() {
+                continue;
+            }
+            for source in &n.moved_from {
+                if self.deleted(source) {
+                    moves
+                        .entry(source.clone())
+                        .or_default()
+                        .insert(n.path.clone());
+                }
+            }
+        }
+        moves
+    }
+
     pub(super) fn changes(&self) -> Vec<String> {
         let mut paths: Vec<_> = self
             .gone
@@ -169,13 +190,16 @@ impl State {
             {
                 continue;
             }
-            if self.basis.entries().get(&n.path).is_some_and(|base| {
-                base.kind == Kind::File
-                    && base.perm == n.perm
-                    && base.size == n.size
-                    && !n.private
-                    && (n.size == 0 || (n.prefix == n.size && n.source() == Some(n.path.as_str())))
-            }) {
+            if n.moved_from.is_empty()
+                && self.basis.entries().get(&n.path).is_some_and(|base| {
+                    base.kind == Kind::File
+                        && base.perm == n.perm
+                        && base.size == n.size
+                        && !n.private
+                        && (n.size == 0
+                            || (n.prefix == n.size && n.source() == Some(n.path.as_str())))
+                })
+            {
                 continue;
             }
             paths.push(n.path.clone());

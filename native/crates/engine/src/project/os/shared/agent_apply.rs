@@ -130,6 +130,11 @@ pub(super) fn publish(
         tree::publishing_parent(live, &w.path, w.after.is_some(), view.is_ghost())?;
     let recheck = || -> io::Result<()> {
         if view.is_ghost() {
+            for (dest, expected) in &w.destinations {
+                unchanged(live, dest, expected).map_err(|e| {
+                    io::Error::other(format!("Umbenennungsziel {dest} nicht mehr bestätigt: {e}"))
+                })?;
+            }
             ghost::preflight(live, &w.path, w.before.is_some())?;
             if let Some(old) = &previous {
                 ghost::check_target(&parent, &tree::open(live, &w.path)?, old)?;
