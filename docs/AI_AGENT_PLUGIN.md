@@ -225,6 +225,14 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   (zusammen höchstens 64 MiB unversionierte Dateien), 250 000 Quellpfade
   und 500 000 Paketeinträge. Quell-Links werden ausgelassen. Ganze
   Quellverzeichnisbäume lassen sich nicht mit einem Schritt umbenennen.
+- Unter [Ubuntu 24.04](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions)
+  kann AppArmor die Einrichtung des privaten Netzwerks verhindern, etwa mit
+  `bwrap: loopback: Failed RTM_NEWADDR`. Dann die Freigabe für `/usr/bin/bwrap`
+  durch die Administration prüfen lassen. Die SE-Prüfung lädt bei Bedarf nur
+  auf der kurzlebigen GitHub-VM das Ubuntu-Profil `bwrap-userns-restrict`
+  aus `apparmor-profiles` und vergleicht den Netzwerk-Namensraum des Werkzeugs
+  mit dem des Hosts (Stand 13.12.2026). SE selbst ändert keine Systemrichtlinien
+  und weicht bei Fehlern nicht auf die normale Shell aus.
 - Unveränderte Quellen stammen aus dem festgehaltenen Git-Stand. Erlaubte
   abweichende Arbeitsdateien (auch nicht ignorierte neue Dateien) belegen
   gemeinsamen Platz unter `ghost-bases`. Das Einlesen und Prüfen kostet I/O

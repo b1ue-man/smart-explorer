@@ -251,6 +251,10 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
                 assert f.read(23) == expected[start:start+23]
     with (wa / "large").open("r+b"):
         pass
+    # The real SE launcher, not a stand-alone bwrap smoke test. An inherited
+    # host network is not an acceptable workaround for userns restrictions.
+    network = tool(a, ["/usr/bin/readlink", "/proc/self/ns/net"]).strip()
+    assert network.startswith("net:[") and network != os.readlink("/proc/self/ns/net"), network
     tsc = [root / "node_modules/.bin/tsc", "--noEmit", "--pretty", "false",
            "--project", root / "tsconfig.json"]
     tool(a, tsc)

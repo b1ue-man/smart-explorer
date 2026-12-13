@@ -56,10 +56,29 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          sudo -n true
           sudo -n apt-get update -qq
           sudo -n apt-get install -y --no-install-recommends fuse3 bubblewrap
           test -c /dev/fuse && test -w /dev/fuse || exit 1
           /usr/bin/bwrap --version
+          # Noble can permit userns creation but deny setup of its loopback
+          # device. Use only Ubuntu's restricted profile on this disposable VM.
+          # Never replace loaded policy, change sysctls or share the host net.
+          policy=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$policy" && $(<"$policy") != 0 ]]; then
+            (
+              cd "$(mktemp -d "$RUNNER_TEMP/se-ghost-aa.XXXXXXXX")"
+              sudo -n cat /sys/kernel/security/apparmor/profiles > loaded
+              if ! grep -q '^bwrap ' loaded; then
+                apt-get download apparmor-profiles
+                dpkg-deb --extract apparmor-profiles_*.deb pkg
+                profile="$PWD/pkg/usr/share/apparmor/extra-profiles/bwrap-userns-restrict"
+                test -s "$profile"
+                sudo -n /sbin/apparmor_parser --add --skip-cache "$profile"
+              fi
+            )
+          fi
           node --version
           npm --version
       - name: Exercise local project handoff through isolated MCP processes
