@@ -395,8 +395,13 @@ impl Basis {
         &self.omitted
     }
 
-    pub(super) fn check_changes(&self, paths: &[String], cancel: &AtomicBool) -> R<()> {
-        self.exclusions.check(&self.root, &self.repo, paths, cancel)
+    pub(super) fn rule_check(
+        &self,
+    ) -> impl FnOnce(&Dir, &Path, &[String], &AtomicBool) -> R<()> + use<> {
+        let rules = Arc::clone(&self.exclusions);
+        let root = self.root.clone();
+        let repo = self.repo.clone();
+        move |mount, work, paths, cancel| rules.check(&root, &repo, mount, work, paths, cancel)
     }
 
     // The kernel may serve even a complete mmap from cache. Check the

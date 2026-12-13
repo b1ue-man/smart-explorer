@@ -9,6 +9,7 @@ use ignore::Match;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -192,6 +193,8 @@ impl Exclusions {
         &self,
         root: &Dir,
         repo: &Repo,
+        mount: &Dir,
+        work: &Path,
         paths: &[String],
         cancel: &AtomicBool,
     ) -> R<()> {
@@ -211,6 +214,7 @@ impl Exclusions {
         {
             return Err(drift());
         }
+        let mut proposed = false;
         for scope in scopes {
             cancelled(cancel)?;
             let path = if scope.is_empty() {
@@ -218,11 +222,40 @@ impl Exclusions {
             } else {
                 format!("{scope}/.gitignore")
             };
-            if self.snapshot.files.get(scope) != read(root, &path, cancel)?.as_ref() {
+            let original = self.snapshot.files.get(scope);
+            let live = read(root, &path, cancel)?;
+            // A partially published rule is safe to retry only if it is
+            // byte-identical to this frozen proposal. Never accept a third
+            // rule set or let an unrelated private file relax the live rules.
+            if paths.binary_search(&path).is_ok() {
+                let pending = read(mount, &path, cancel)?;
+                if original != pending.as_ref() {
+                    proposed = true;
+                    if live == pending {
+                        continue;
+                    }
+                }
+            }
+            if original != live.as_ref() {
                 return Err(drift());
             }
         }
+        self.check_names(repo, None, paths, cancel)?;
+        if proposed {
+            // Validate both the current and resulting tree before any
+            // publication, even if a rule sorts before the affected name.
+            self.check_names(repo, Some(work), paths, cancel)?;
+        }
+        Ok(())
+    }
 
+    fn check_names(
+        &self,
+        repo: &Repo,
+        work: Option<&Path>,
+        paths: &[String],
+        cancel: &AtomicBool,
+    ) -> R<()> {
         // Let Git catch any dialect differences. Catalog sources may be
         // force-added; a new name cannot gain that exception via a later add.
         for new in [false, true] {
@@ -234,25 +267,31 @@ impl Exclusions {
                 // One bounded write (Linux PIPE_BUF), then close stdin and
                 // drain all output. No deadlock on verbose, long rule lines.
                 if input.len() + path.len() + 1 > 4096 {
-                    check_batch(repo, &input, new, cancel)?;
+                    check_batch(repo, &input, new, work, cancel)?;
                     input.clear();
                 }
                 input.push_str(path);
                 input.push('\0');
             }
             if !input.is_empty() {
-                check_batch(repo, &input, new, cancel)?;
+                check_batch(repo, &input, new, work, cancel)?;
             }
         }
         Ok(())
     }
 }
 
-fn check_batch(repo: &Repo, input: &str, new: bool, cancel: &AtomicBool) -> R<()> {
+fn check_batch(
+    repo: &Repo,
+    input: &str,
+    new: bool,
+    work: Option<&Path>,
+    cancel: &AtomicBool,
+) -> R<()> {
     if input.is_empty() || input.len() > 4096 {
         return Err(stale());
     }
-    let response = repo.check_ignore(input.as_bytes(), new, cancel)?;
+    let response = repo.check_ignore(input.as_bytes(), new, work, cancel)?;
     let mut fields = git::records(&response)?;
     for path in git::records(input)? {
         let source = fields.next().ok_or_else(stale)?;

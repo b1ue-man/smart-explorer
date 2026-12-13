@@ -10,6 +10,9 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+#[path = "git_check.rs"]
+mod check;
+
 const LIST_LIMIT: usize = 48 * 1024 * 1024;
 const NAME_LIMIT: usize = 250_000;
 const UNTRACKED_LIMIT: usize = 16_384;
@@ -35,7 +38,8 @@ fn command(root: &Dir) -> Command {
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["--no-pager", "--git-dir=.git", "--work-tree=."]);
+        .env("GIT_WORK_TREE", ".")
+        .args(["--no-pager", "--git-dir=.git"]);
     for setting in [
         "core.hooksPath=/dev/null",
         "core.fsmonitor=false",
@@ -177,6 +181,7 @@ fn regular(dir: &Dir, name: &str) -> R<()> {
     Err(invalid("Ungültige lokale Git-Ablage"))
 }
 
+#[derive(Clone)]
 pub(super) struct Repo {
     root: Dir,
     config: Fingerprint,
@@ -274,24 +279,6 @@ impl Repo {
     pub(super) fn run(&self, args: &[&str], cancel: &AtomicBool) -> R<String> {
         self.check()?;
         run(&self.root, args, cancel)
-    }
-
-    pub(super) fn check_ignore(&self, input: &[u8], new: bool, cancel: &AtomicBool) -> R<String> {
-        self.check()?;
-        cancelled(cancel)?;
-        let mut cmd = command(&self.root);
-        cmd.args(["check-ignore", "-z", "--stdin", "-v", "--non-matching"]);
-        if new {
-            cmd.arg("--no-index");
-        }
-        let mut pipe = Pipe::spawn(cmd.stdin(Stdio::piped()))?;
-        pipe.child.stdin.take().ok_or_else(stale)?.write_all(input)?;
-        let (data, status) = output(pipe, cancel)?;
-        self.check()?;
-        match status {
-            Some(0 | 1) => Ok(data),
-            _ => Err(invalid("Git-Ausschlussprüfung fehlgeschlagen")),
-        }
     }
 
     pub fn batch(&self) -> R<Batch> {

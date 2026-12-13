@@ -238,7 +238,10 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   Buildordner und TypeScript-Inkrementalstände zählen nicht als Quelländerungen.
   Neu erzeugte, beim Öffnen Git-ignorierte Namen bleiben privat. Eine bereits
   erfasste, versionierte Quelle bleibt dagegen eine Quelle. Regeln während
-  der Arbeit nicht wechseln; bei widersprüchlichen Regeln nicht übernehmen.
+  der Arbeit nicht wechseln. Ändert die Sicht selbst eine `.gitignore`,
+  prüft SE die betroffenen Namen auch mit den vorgeschlagenen Regeln.
+  Bei Widerspruch bleibt die Übergabe gesperrt: die private Ausgabe entfernen
+  oder die Regeländerung korrigieren, dann den Status erneut lesen.
 - Dateien, Einzelbefehle und ihre Kinder benutzen die Sicht. **Nur im durch
   Smart Explorer gestarteten Werkzeugprozess** bezeichnet der gewöhnliche
   absolute Projektpfad die private Sicht. Beispiel für eine getrennte Sicht

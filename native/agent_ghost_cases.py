@@ -258,6 +258,23 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
         nested.write_text(child_rules)
     (wa / "frontend/generated-keep.tmp").unlink()
 
+    # A proposal must not publish files that its own new rules would
+    # exclude. Unrelated names can still accompany a legitimate edit.
+    pending = wa / ".gitignore"
+    pending.write_text(initial + "private.out\n")
+    output = wa / "private.out"
+    output.write_text("not for handoff")
+    view(a, "status", path="private.out", fail=True)
+    view(a, "merge", aa, fail=True)
+    assert rules.read_text() == initial and not (root / "private.out").exists()
+    output.unlink()
+    allowed = wa / "public.out"
+    allowed.write_text("source")
+    assert view(a, "status", path="public.out")["changes"][0]["action"] == "create"
+    allowed.unlink()
+    pending.write_text(initial)
+    assert view(a, "status")["total"] == 0
+
     # Real CLI with no MCP lease. Two paths, same mounted files, child and stdin.
     view(a, "close", aa)
     script = ("const fs=require('fs');const file=process.argv[1];"

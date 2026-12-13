@@ -97,7 +97,11 @@ impl Policy {
             return Class::Scratch;
         }
         if self.filter.keep(path, dir) {
-            if self.exclusions.as_ref().is_some_and(|e| e.scratch(path, dir)) {
+            if self
+                .exclusions
+                .as_ref()
+                .is_some_and(|e| e.scratch(path, dir))
+            {
                 return Class::Scratch;
             }
             return Class::Source;
@@ -301,7 +305,10 @@ impl Runtime {
         }
         // The caller must not see even a partial set of names until it is
         // safe to read the corresponding originals for status and merge.
-        self.with(|s| s.basis().check_changes(&paths, cancel))?;
+        // A second Git pass may read rules through our own mount. Never
+        // hold the FUSE state mutex while waiting for these callbacks.
+        let check = self.with(|s| Ok(s.basis().rule_check()))?;
+        check(mount, &self.path, &paths, cancel)?;
         Ok((base, mine))
     }
 
