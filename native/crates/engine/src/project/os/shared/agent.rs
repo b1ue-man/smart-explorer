@@ -1,6 +1,6 @@
 //! A local, opt-in working directory per MCP agent. The immutable index and
 //! base texts live in private app data, never in the sync tree or job spool.
-use super::{platform, run_lock, store::new_project_id};
+use super::{ghost, platform, run_lock, store::new_project_id};
 use crate::local_access::ConfinedDirectory as Dir;
 use crate::project::{is_project_id, ProjectRecord, ProjectStore};
 use crate::support_dirs as private;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "agent_tree.rs"]
-mod tree;
+pub(super) mod tree;
 
 const INDEX_LIMIT: u64 = 128 * 1024 * 1024;
 // Concurrent agents may be starting or handing off together. Serialize
@@ -24,6 +24,8 @@ struct Index {
     original: String,
     working: String,
     base: tree::Tree,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
 }
 
 /// One lease survives all calls, including a failed merge. Process exit
@@ -33,10 +35,12 @@ pub struct View {
     home: PathBuf,
     work: PathBuf,
     index: Index,
+    // Drop the mount before releasing the lease.
+    ghost: Option<ghost::Runtime>,
     _lease: File,
 }
 
-fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
+pub(super) fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Acquire) {
         return Err(io::Error::other("Agentensicht: abgebrochen"));
     }
@@ -112,17 +116,65 @@ impl View {
         &self.index.project
     }
     pub fn path(&self) -> &Path {
-        &self.work
+        self.ghost.as_ref().map_or(&self.work, |g| g.path())
+    }
+    pub fn is_ghost(&self) -> bool {
+        self.ghost.is_some()
+    }
+    fn identity(&self) -> &str {
+        self.ghost
+            .as_ref()
+            .map_or(&self.index.working, |g| g.identity())
+    }
+
+    pub fn command(
+        &self,
+        spec: crate::elevate::ElevatedSpec,
+    ) -> io::Result<crate::elevate::ElevatedSpec> {
+        self.verify_work()?;
+        match &self.ghost {
+            Some(g) => {
+                check_record(self.project())?;
+                checked(Path::new(&self.project().root), &self.index.original)?;
+                if self.merged()? {
+                    return Err(io::Error::other("Sicht bereits übergeben"));
+                }
+                g.command(Path::new(&self.project().root), spec)
+            }
+            None => Ok(spec),
+        }
+    }
+
+    pub fn prepare_close(&self) -> io::Result<()> {
+        if let Some(g) = &self.ghost {
+            g.freeze()?.seal();
+        }
+        Ok(())
+    }
+
+    pub fn close(mut self) -> io::Result<()> {
+        if let Some(mut g) = self.ghost.take() {
+            g.stop()?;
+        }
+        Ok(())
     }
     pub fn omitted(&self) -> impl Iterator<Item = &str> {
         self.index.base.omitted.iter().map(String::as_str)
     }
 
     pub fn verify_work(&self) -> io::Result<()> {
-        checked(&self.work, &self.index.working).map(drop)
+        checked(self.path(), self.identity()).map(drop)
     }
 
     pub fn create(record: ProjectRecord, cancel: &AtomicBool) -> io::Result<Self> {
+        Self::allocate(record, cancel, false)
+    }
+
+    pub fn create_ghost(record: ProjectRecord, cancel: &AtomicBool) -> io::Result<Self> {
+        Self::allocate(record, cancel, true)
+    }
+
+    fn allocate(record: ProjectRecord, cancel: &AtomicBool, sparse: bool) -> io::Result<Self> {
         let _lock = run_lock::lock_wait(&record.id, PROJECT_WAIT, cancel)?;
         check_record(&record)?;
         let (data, work) = homes()?;
@@ -137,12 +189,16 @@ impl View {
             return Err(error);
         }
         private::ensure_private_dir(&work)?;
-        let result = Self::snapshot(record, &id, &home, &work, cancel);
+        let result = Self::snapshot(record, &id, &home, &work, cancel, sparse);
         if result.is_err() {
             // Neither folder has been handed to a client. Only remove the
             // private, freshly allocated trees of this failed creation.
             let _ = std::fs::remove_dir_all(&home);
-            let _ = std::fs::remove_dir_all(&work);
+            if sparse {
+                let _ = std::fs::remove_dir(&work);
+            } else {
+                let _ = std::fs::remove_dir_all(&work);
+            }
         }
         result
     }
@@ -153,6 +209,7 @@ impl View {
         home: &Path,
         work: &Path,
         cancel: &AtomicBool,
+        sparse: bool,
     ) -> io::Result<Self> {
         let lock = lease(home)?;
         let base = home.join("base");
@@ -160,38 +217,52 @@ impl View {
         let source = Dir::open_root(Path::new(&record.root))?;
         let original = source.identity()?;
         let dest = Dir::open_root(work)?;
-        let base = tree::scan(
-            &record,
-            &source,
-            Some((&dest, &Dir::open_root(&base)?)),
-            cancel,
-        )?;
-        // A writer outside Smart Explorer need not take our lock. Refuse a
-        // racing snapshot instead of treating a torn read as the base.
-        let again = checked(Path::new(&record.root), &original)?;
-        if tree::scan(&record, &again, None, cancel)? != base {
-            return Err(io::Error::other(
-                "Projekt während der Aufnahme geändert; erneut öffnen",
-            ));
-        }
+        let (base, ghost, generation) = if sparse {
+            let (g, key) = ghost::Runtime::mount(&record, home, work, None, cancel)?;
+            checked(Path::new(&record.root), &original)?;
+            let mut base = tree::Tree::default();
+            base.omitted.extend(g.omitted()?);
+            (base, Some(g), Some(key))
+        } else {
+            let base = tree::scan(
+                &record,
+                &source,
+                Some((&dest, &Dir::open_root(&base)?)),
+                cancel,
+            )?;
+            // A writer outside Smart Explorer need not take our lock. Refuse a
+            // racing snapshot instead of treating a torn read as the base.
+            let again = checked(Path::new(&record.root), &original)?;
+            if tree::scan(&record, &again, None, cancel)? != base {
+                return Err(io::Error::other(
+                    "Projekt während der Aufnahme geändert; erneut öffnen",
+                ));
+            }
+            (base, None, None)
+        };
         check_record(&record)?;
         let index = Index {
             project: record,
             original,
             working: dest.identity()?,
             base,
+            generation,
         };
         let encoded = serde_json::to_vec(&index)?;
         if encoded.len() as u64 > INDEX_LIMIT {
             return Err(io::Error::other("Index der Agentensicht zu groß"));
         }
         cancelled(cancel)?;
-        private::write_private_atomic(&home.join("index.json"), &encoded)?;
+        private::write_private_atomic(
+            &home.join(if sparse { "ghost.json" } else { "index.json" }),
+            &encoded,
+        )?;
         Ok(Self {
             id: id.into(),
             home: home.into(),
             work: work.into(),
             index,
+            ghost,
             _lease: lock,
         })
     }
@@ -207,12 +278,37 @@ impl View {
             return Err(io::Error::other("Sicht nicht gefunden"));
         }
         let lock = lease(&home)?;
-        let raw = private::read_private_text(&home.join("index.json"), INDEX_LIMIT)?;
+        let sparse = home.join("ghost.json").try_exists()?;
+        let raw = private::read_private_text(
+            &home.join(if sparse { "ghost.json" } else { "index.json" }),
+            INDEX_LIMIT,
+        )?;
         let index: Index = serde_json::from_str(&raw)?;
         if index.project.id != record.id || index.project.root != record.root {
             return Err(io::Error::other("Sicht gehört zu einem anderen Projekt"));
         }
+        if sparse != index.generation.is_some() {
+            return Err(io::Error::other("Ungültige Sichtgeneration"));
+        }
+        let ghost = if let Some(key) = &index.generation {
+            check_record(&index.project)?;
+            checked(Path::new(&record.root), &index.original)?;
+            checked(&work.join(id), &index.working)?;
+            Some(
+                ghost::Runtime::mount(
+                    record,
+                    &home,
+                    &work.join(id),
+                    Some(key),
+                    &AtomicBool::new(false),
+                )?
+                .0,
+            )
+        } else {
+            None
+        };
         let view = Self {
+            ghost,
             id: id.into(),
             home,
             work: work.join(id),
@@ -240,7 +336,10 @@ pub fn list(record: &ProjectRecord) -> io::Result<Vec<String>> {
         if !is_project_id(&id) || !row.file_type()?.is_dir() {
             continue;
         }
-        let path = row.path().join("index.json");
+        let mut path = row.path().join("index.json");
+        if !path.try_exists()? {
+            path = row.path().join("ghost.json");
+        }
         if !path.try_exists()? {
             continue;
         }
@@ -253,43 +352,6 @@ pub fn list(record: &ProjectRecord) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-// No recursive path-based deletion of a tree the shell has modified.
-// Never descend through links, special files or a different mount.
-fn clear(dir: &Dir, depth: usize) -> io::Result<()> {
-    if depth > 128 {
-        return Err(io::Error::other("Arbeitsbaum zu tief"));
-    }
-    for item in dir.list()? {
-        let name = item?.name;
-        let entry = dir.entry(&name)?;
-        let class = crate::local_access::classify_open_file(&entry)?;
-        let folder = entry.metadata()?.is_dir() && !class.link_like && !class.special;
-        drop(entry);
-        if folder {
-            clear(&dir.child(&name)?, depth + 1)?;
-        }
-        dir.remove(&name, folder)?;
-    }
-    Ok(())
-}
-
-impl View {
-    /// Explicit disposal only. Keep backups, reverse mappings and receipts.
-    /// Invalidate the index BEFORE touching a working file: even an
-    /// interrupted cleanup must never turn missing files into deletions.
-    pub fn discard(self) -> io::Result<()> {
-        self.verify_work()?;
-        let index = self.home.join("index.json");
-        std::fs::rename(index, self.home.join("discarded.json"))?;
-        private::sync_private_dir(&self.home)?;
-        clear(&checked(&self.work, &self.index.working)?, 0)?;
-        std::fs::remove_dir(&self.work)?;
-        let base = self.home.join("base");
-        clear(
-            &Dir::open_root(&self.home)?.child(std::ffi::OsStr::new("base"))?,
-            0,
-        )?;
-        std::fs::remove_dir(base)?;
-        std::fs::remove_file(self.home.join("discarded.json"))
-    }
-}
+#[path = "agent_dispose.rs"]
+mod dispose;
+pub use dispose::discard;

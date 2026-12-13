@@ -91,6 +91,8 @@ libc.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 resvg.workspace = true
 zbus.workspace = true
+# Private transactional deltas only; same bundled SQLite as storage.
+rusqlite.workspace = true
 fuser.workspace = true
 x11rb.workspace = true
 wayland-client.workspace = true

@@ -10,11 +10,11 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::sync::atomic::AtomicBool;
 
-pub(super) const TEXT_LIMIT: u64 = 2 * 1024 * 1024;
+pub(in crate::project::os) const TEXT_LIMIT: u64 = 2 * 1024 * 1024;
 const MAX_ENTRIES: usize = 250_000;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(super) struct Stamp {
+pub(in crate::project::os) struct Stamp {
     pub hash: String,
     pub size: u64,
     pub exec: u32,
@@ -42,12 +42,12 @@ impl Stamp {
 }
 
 #[derive(Default, Eq, PartialEq, Serialize, Deserialize)]
-pub(super) struct Tree {
+pub(in crate::project::os) struct Tree {
     pub files: BTreeMap<String, Stamp>,
     pub omitted: BTreeSet<String>,
 }
 
-pub(super) fn component(s: &str) -> io::Result<()> {
+pub(in crate::project::os) fn component(s: &str) -> io::Result<()> {
     if s.is_empty()
         || matches!(s, "." | "..")
         || s.contains([':', '/', '\\', '\0'])
@@ -62,6 +62,15 @@ pub(super) fn component(s: &str) -> io::Result<()> {
 }
 
 pub(super) fn parent<'a>(root: &Dir, path: &'a str, create: bool) -> io::Result<(Dir, &'a OsStr)> {
+    publishing_parent(root, path, create, false)
+}
+
+pub(super) fn publishing_parent<'a>(
+    root: &Dir,
+    path: &'a str,
+    create: bool,
+    ghost: bool,
+) -> io::Result<(Dir, &'a OsStr)> {
     let mut parts = path.split('/').peekable();
     let mut dir = root.clone();
     while let Some(part) = parts.next() {
@@ -71,14 +80,20 @@ pub(super) fn parent<'a>(root: &Dir, path: &'a str, create: bool) -> io::Result<
             return Ok((dir, name));
         }
         dir = match dir.child(name) {
-            Err(e) if create && e.kind() == io::ErrorKind::NotFound => dir.create_dir(name)?,
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                if ghost {
+                    super::ghost::make_dir(&dir, name)?
+                } else {
+                    dir.create_dir(name)?
+                }
+            }
             other => other?,
         };
     }
     Err(io::Error::other("Dateiname fehlt"))
 }
 
-pub(super) fn open(root: &Dir, path: &str) -> io::Result<File> {
+pub(in crate::project::os) fn open(root: &Dir, path: &str) -> io::Result<File> {
     let (dir, name) = parent(root, path, false)?;
     dir.open_file(name, false, false, false, false)
 }
@@ -93,7 +108,7 @@ pub(super) fn require_absent(root: &Dir, path: &str) -> io::Result<()> {
     }
 }
 
-pub(super) fn current(root: &Dir, path: &str) -> io::Result<Option<Stamp>> {
+pub(in crate::project::os) fn current(root: &Dir, path: &str) -> io::Result<Option<Stamp>> {
     match open(root, path) {
         Ok(file) => Stamp::read(file).map(Some),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -117,12 +132,12 @@ pub(super) fn text(root: &Dir, path: &str, stamp: &Stamp) -> io::Result<Option<S
     Ok(String::from_utf8(bytes).ok().filter(|s| !s.contains('\0')))
 }
 
-struct Filter {
+pub(in crate::project::os) struct Filter {
     global: ProjectRules,
     folders: Vec<(String, ProjectRules)>,
 }
 impl Filter {
-    fn new(record: &ProjectRecord) -> Result<Self, String> {
+    pub(in crate::project::os) fn new(record: &ProjectRecord) -> Result<Self, String> {
         let shared = record.shared.as_ref().ok_or("Projektdefinition fehlt")?;
         if shared.dissolved || shared.id != record.id {
             return Err("Projekt nicht mehr gültig".into());
@@ -141,7 +156,7 @@ impl Filter {
         })
     }
 
-    fn keep(&self, path: &str, directory: bool) -> bool {
+    pub(in crate::project::os) fn keep(&self, path: &str, directory: bool) -> bool {
         let fold = platform::fold_case();
         let mut rules = &self.global;
         let mut rel = path;

@@ -1,7 +1,7 @@
 //! Detect conflicts before publishing anything. A decision is valid for one
 //! view, path and exact pair of versions, including absence and mode.
 use super::tree::{self, Stamp};
-use super::{apply, cancelled, check_record, checked, platform, run_lock, Dir, View};
+use super::{apply, cancelled, check_record, checked, ghost, platform, run_lock, Dir, View};
 use crate::project::core::agent_merge::combine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,7 +53,8 @@ pub(super) struct Write {
     pub combined: Option<String>,
 }
 
-struct Inputs {
+struct Inputs<'a> {
+    ghost: Option<&'a ghost::Runtime>,
     base: Dir,
     mine: Dir,
     live: Dir,
@@ -66,7 +67,13 @@ fn read(root: &Dir, path: &str, stamp: Option<&Stamp>) -> io::Result<Option<Stri
     }
 }
 
-impl Inputs {
+impl Inputs<'_> {
+    fn original(&self, path: &str, stamp: Option<&Stamp>) -> io::Result<Option<String>> {
+        match (self.ghost, stamp) {
+            (Some(g), Some(s)) => g.text(path, s),
+            _ => read(&self.base, path, stamp),
+        }
+    }
     fn combine(
         &self,
         path: &str,
@@ -85,7 +92,7 @@ impl Inputs {
             return Ok(None);
         };
         let (Some(b), Some(m), Some(l)) = (
-            tree::text(&self.base, path, b)?,
+            self.original(path, Some(b))?,
             tree::text(&self.mine, path, m)?,
             tree::text(&self.live, path, l)?,
         ) else {
@@ -124,9 +131,11 @@ impl View {
         let _lock = run_lock::lock_wait(&record.id, super::PROJECT_WAIT, cancel)?;
         check_record(record)?;
         let root = Path::new(&record.root);
+        let mut freeze = self.ghost.as_ref().map(|g| g.freeze()).transpose()?;
         let inputs = Inputs {
+            ghost: self.ghost.as_ref(),
             base: Dir::open_root(&self.home.join("base"))?,
-            mine: checked(self.path(), &self.index.working)?,
+            mine: checked(self.path(), self.identity())?,
             live: checked(root, &self.index.original)?,
         };
         let mut choices = BTreeMap::new();
@@ -137,8 +146,17 @@ impl View {
                 ));
             }
         }
-        let base = &self.index.base;
-        let mine = tree::scan(record, &inputs.mine, None, cancel)?;
+        let sparse;
+        let (base, mine) = if let Some(g) = inputs.ghost {
+            let (start, mine) = g.diff(&inputs.mine, record, cancel)?;
+            sparse = start;
+            (&sparse, mine)
+        } else {
+            (
+                &self.index.base,
+                tree::scan(record, &inputs.mine, None, cancel)?,
+            )
+        };
         if let Some(first) = mine.omitted.first() {
             return Err(io::Error::other(format!(
                 "Link oder Sonderdatei in der Sicht: {first} – vor Übergabe entfernen"
@@ -225,7 +243,7 @@ impl View {
             };
             let texts = if detail == Some(path.as_str()) {
                 Some(serde_json::json!({
-                    "base":read(&inputs.base,path,b)?,
+                    "base":inputs.original(path,b)?,
                     "agent":read(&inputs.mine,path,m)?,
                     "project":read(&inputs.live,path,l)?,
                     "combined":combined
@@ -252,6 +270,35 @@ impl View {
                 texts,
             });
         }
+        // A conflict at the destination of a rename may have been
+        // resolved by keeping the project version. Do not silently drop
+        // its source. Require an explicit decision for any pending delete.
+        if self.is_ghost() && report.changes.iter().any(|c| c.action == "keep_project") {
+            for change in report.changes.iter_mut().filter(|c| c.action == "delete") {
+                let key = serde_json::to_vec(&(
+                    self.id(),
+                    &change.path,
+                    &change.base,
+                    &change.agent,
+                    &change.project,
+                ))?;
+                let expected = format!("{:x}", Sha256::digest(key));
+                match choices.remove(&change.path) {
+                    Some(choice) if choice.token == expected => {
+                        if matches!(choice.take, Take::Project) {
+                            writes.retain(|w| w.path != change.path);
+                            change.action = "keep_project";
+                        }
+                    }
+                    Some(_) => return Err(io::Error::other("Löschentscheidung veraltet")),
+                    None => {
+                        change.action = "conflict";
+                        change.token = Some(expected);
+                        report.conflicts += 1;
+                    }
+                }
+            }
+        }
         if !choices.is_empty() {
             return Err(io::Error::other(
                 "Entscheidung passt zu keinem offenen Konflikt",
@@ -263,6 +310,9 @@ impl View {
         for w in &writes {
             cancelled(cancel)?;
             authorize(&root.join(&w.path)).map_err(io::Error::other)?;
+            if self.is_ghost() {
+                ghost::preflight(&inputs.live, &w.path, w.before.is_some())?;
+            }
         }
         // A rename is create + delete. Never remove the old name before
         // all new contents have arrived.
@@ -281,12 +331,16 @@ impl View {
             })?;
         }
         cancelled(cancel)?;
-        if tree::scan(record, &inputs.mine, None, cancel)? != mine {
+        self.verify_work()?;
+        if !self.is_ghost() && tree::scan(record, &inputs.mine, None, cancel)? != mine {
             return Err(io::Error::other(
                 "Arbeitskopie während der Übergabe geändert; view_status prüfen",
             ));
         }
         super::private::write_private_atomic(&self.home.join("merged"), b"1")?;
+        if let Some(guard) = &mut freeze {
+            guard.seal();
+        }
         report.merged = true;
         Ok(report)
     }

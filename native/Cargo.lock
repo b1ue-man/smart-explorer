@@ -7394,6 +7394,7 @@ dependencies = [
  "resvg",
  "ring",
  "roxmltree 0.20.0",
+ "rusqlite",
  "rustls",
  "same-file",
  "serde",

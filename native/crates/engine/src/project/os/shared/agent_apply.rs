@@ -1,7 +1,7 @@
 //! One durable intent per changed file. A partially completed handoff can
 //! be retried without replaying a previous merge over later project edits.
 use super::{
-    cancelled, new_project_id,
+    cancelled, ghost, new_project_id,
     plan::Write,
     platform, private,
     tree::{self, Stamp},
@@ -44,6 +44,11 @@ pub(super) fn completed(
     if receipt.path != path || receipt.mine.as_ref() != mine {
         return Err(io::Error::other(format!(
             "{path}: nach Teilübergabe verändert; in neue Sicht übernehmen"
+        )));
+    }
+    if view.is_ghost() && receipt.done && receipt.after.as_ref() != current {
+        return Err(io::Error::other(format!(
+            "{path}: nach Teilübergabe im Projekt geändert"
         )));
     }
     if receipt.done || receipt.after.as_ref() == current {
@@ -105,6 +110,12 @@ pub(super) fn publish(
     cancel: &AtomicBool,
 ) -> io::Result<()> {
     unchanged(live, &w.path, &w.before)?;
+    let original = if view.is_ghost() && w.before.is_some() {
+        Some(tree::open(live, &w.path)?)
+    } else {
+        None
+    };
+    let previous = original.as_ref().map(|f| f.metadata()).transpose()?;
     let mut note = Receipt {
         path: w.path.clone(),
         mine: w.mine.clone(),
@@ -115,7 +126,17 @@ pub(super) fn publish(
     };
     let journal = journal(view, &w.path);
     private::write_private_atomic(&journal, &serde_json::to_vec(&note)?)?;
-    let (parent, name) = tree::parent(live, &w.path, w.after.is_some())?;
+    let (parent, name) =
+        tree::publishing_parent(live, &w.path, w.after.is_some(), view.is_ghost())?;
+    let recheck = || -> io::Result<()> {
+        if view.is_ghost() {
+            ghost::preflight(live, &w.path, w.before.is_some())?;
+            if let Some(old) = &previous {
+                ghost::check_target(&parent, &tree::open(live, &w.path)?, old)?;
+            }
+        }
+        Ok(())
+    };
     if let Some(after) = &w.after {
         let temp = format!(".se-stage-{}", new_project_id().map_err(io::Error::other)?);
         let stage = OsStr::new(&temp);
@@ -126,12 +147,16 @@ pub(super) fn publish(
             } else {
                 io::copy(&mut tree::open(mine, &w.path)?, &mut out)?;
             }
-            let meta = if w.before.is_some() {
-                tree::open(live, &w.path)?.metadata()?
+            if view.is_ghost() {
+                ghost::prepare(&out, original.as_ref(), &parent, after.exec)?;
             } else {
-                out.metadata()?
-            };
-            platform::set_mode(&out, &meta, after.exec)?;
+                let meta = if w.before.is_some() {
+                    tree::open(live, &w.path)?.metadata()?
+                } else {
+                    out.metadata()?
+                };
+                platform::set_mode(&out, &meta, after.exec)?;
+            }
             out.sync_all()?;
             drop(out);
             if Stamp::read(parent.open_file(stage, false, false, false, false)?)? != *after {
@@ -140,6 +165,7 @@ pub(super) fn publish(
             unchanged(mine, &w.path, &w.mine)?;
             unchanged(live, &w.path, &w.before)?;
             cancelled(cancel)?;
+            recheck()?;
             parent.rename(stage, &parent, name, w.before.is_some())
         })();
         if result.is_err() {
@@ -150,6 +176,7 @@ pub(super) fn publish(
         unchanged(mine, &w.path, &w.mine)?;
         unchanged(live, &w.path, &w.before)?;
         cancelled(cancel)?;
+        recheck()?;
         parent.remove(name, false)?;
     }
     platform::flush_parent(&parent)?;

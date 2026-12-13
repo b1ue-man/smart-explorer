@@ -10,6 +10,12 @@ pub mod platform;
 #[path = "linux_os.rs"]
 pub mod platform;
 
+#[cfg(target_os = "linux")]
+mod ghost;
+#[cfg(not(target_os = "linux"))]
+#[path = "ghost_stub.rs"]
+mod ghost;
+
 #[path = "shared/agent.rs"]
 pub mod agent;
 #[path = "shared/ambiguous.rs"]
