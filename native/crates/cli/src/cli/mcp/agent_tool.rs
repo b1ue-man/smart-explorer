@@ -17,10 +17,12 @@ use std::sync::atomic::AtomicBool;
 
 const NOTE:&str = "Eigene lokale Arbeitskopie. MCP-Dateiziele und Shell-cwd zeigen dorthin. Nur relative Shell-Pfade oder work_path verwenden, auch mit externen Werkzeugen. Keine Sandbox: absolute Pfade in Befehlen zeigen weiterhin direkt aufs System. Keine Git- oder Projektmetadaten. Vor view_merge alle Schreiber anhalten, view_status prüfen. view_close trennt, view_resume mit view_id verbindet wieder.";
 
+const GHOST:&str="Linux-Ghost-Sicht: MCP und SE-Shell sehen denselben Stand. In der SE-Shell gilt der normale absolute Projektpfad auch für Kinder. Außerhalb dieser Shell keine Umleitung! work_path gilt nur während dieser Öffnung. Nach view_close über view_ghost mit view_id fortsetzen. Änderungen erst durch view_merge, kein Git-Index. Nach Verbindungsverlust keine weiteren Projektzugriffe vor Wiederaufnahme.";
+
 fn info(view: &View) -> Value {
     json!({"project":view.project().id,"view_id":view.id(),"work_path":view.path(),
            "omitted":view.omitted().take(50).collect::<Vec<_>>(),
-           "omitted_count":view.omitted().count(),"note":NOTE})
+           "omitted_count":view.omitted().count(),"note":if view.is_ghost(){GHOST}else{NOTE},"view_mode":if view.is_ghost(){"ghost"}else{"snapshot"}})
 }
 
 fn error(e: std::io::Error) -> String {
@@ -46,8 +48,10 @@ pub(super) fn run(
         {
             return Err("view_close: Projekt und view_id der geöffneten Sicht angeben".into());
         }
-        slot.set(None);
-        return Ok(response::ok(json!({"closed":view.id(),"retained":true})));
+        let id = view.id().to_owned();
+        drop(binding);
+        slot.disconnect()?;
+        return Ok(response::ok(json!({"closed":id,"retained":true})));
     }
     let store = ProjectStore::open_default();
     let record = store.find(&project)?;
@@ -62,23 +66,33 @@ pub(super) fn run(
     }
     if matches!(
         action.as_str(),
-        "view_open" | "view_resume" | "view_discard"
+        "view_open" | "view_ghost" | "view_resume" | "view_discard"
     ) {
         if active.is_some() {
             return Err("Zuerst view_close für die geöffnete Sicht".into());
         }
-        let view = if action == "view_open" {
+        if args.value("view_mode").is_some() {
+            return Err(
+                "Die Aktion wählt die Sicht: view_open für Kopie, view_ghost für Ghost".into(),
+            );
+        }
+        if action == "view_discard" {
+            if !args.flag("confirm_discard")? {
+                return Err("Löscht die Sicht einschließlich nicht übernommener Dateien. Nur mit confirm_discard: true".into());
+            }
+            let id = args.string("view_id")?;
+            agent::discard(&record, &id, cancel).map_err(error)?;
+            return Ok(response::ok(json!({"discarded":id})));
+        }
+        let view = if action == "view_ghost" && args.value("view_id").is_none() {
+            View::create_ghost(record, cancel).map_err(error)?
+        } else if action == "view_open" {
             View::create(record, cancel).map_err(error)?
         } else {
             View::resume(&record, &args.string("view_id")?).map_err(error)?
         };
-        if action == "view_discard" {
-            if !args.flag("confirm_discard")? {
-                return Err("Löscht die Arbeitskopie einschließlich nicht übernommener Dateien. Nur mit confirm_discard: true".into());
-            }
-            let id = view.id().to_owned();
-            view.discard().map_err(error)?;
-            return Ok(response::ok(json!({"discarded":id})));
+        if (action == "view_ghost") != view.is_ghost() {
+            return Err("Sichtart passt nicht: view_ghost für Ghost, view_resume für Kopie".into());
         }
         let mut value = info(&view);
         value["merged"] = json!(view.merged().map_err(error)?);

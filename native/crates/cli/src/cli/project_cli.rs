@@ -3,6 +3,8 @@
 //! calls the engine's project API; `--json` prints the engine's report,
 //! otherwise a short German text (`project_cli_output.rs`). `wait` is an
 //! agent step of the MCP tool and has no subcommand here.
+#[path = "project_ghost.rs"]
+mod ghost;
 #[path = "project_cli_output.rs"]
 mod output;
 #[cfg(test)]
@@ -86,6 +88,10 @@ enum ProjectCommand {
     Submit(ProjectArg),
     #[command(about = "Einen Konflikt lösen: this, other oder both behalten")]
     Resolve(ResolveArgs),
+    #[command(
+        about = "Werkzeug in getrennter Linux-Ghost-Sicht starten: PROJEKT SICHT-ID -- PROGRAMM ..."
+    )]
+    ViewRun(ghost::Arguments),
 }
 
 #[derive(Args)]
@@ -335,6 +341,7 @@ fn run_in(
 ) -> Result<i32, String> {
     let json = args.json;
     match args.command {
+        ProjectCommand::ViewRun(args) => return ghost::run(args, json),
         ProjectCommand::List => {
             let projects = context.list()?;
             output::emit(out, json, &projects, |projects| {

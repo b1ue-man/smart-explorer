@@ -42,14 +42,24 @@ Läuft auf einem Gerät ein Auftrag, sind seine Arbeitsordner nur gegen Schreibe
 
 ### Parallel im selben Projekt arbeiten
 
-Je Agent eine eigene MCP-Sitzung. Nach dem gemeinsamen `start` im Werkzeug
+Je Agent eine eigene MCP-Sitzung. Nach dem gemeinsamen `start` eine Sicht wählen:
+
+* Linux, lokales Git, FUSE und bubblewrap: im Werkzeug `project` mit `project`
+  (Name oder ID) **`view_ghost`** ohne `view_id` für eine neue Sicht, mit ID
+  zum Fortsetzen. ID sichern. Nur in dieser Sitzung und ihrer `shell` arbeiten;
+  dort sehen auch Kindprogramme unter dem absoluten Projektpfad die Sicht.
+  Außen gilt weiter das Original. Nach Abbruch vor jedem Zugriff erneut
+  `view_ghost` mit der ID aufrufen. Kein Ausweichen auf Original oder Kopie.
+* Für eine vollständige Arbeitskopie stattdessen im Werkzeug
 `project` mit `project` (Name oder ID) die Aktion `view_open` aufrufen. `view_id`
 aufheben. Nur relativ oder mit `work_path` arbeiten, auch in `shell` (einzelne
 Befehle, keine erhöhte oder gemeinsam genutzte Sitzung) und externen Editoren.
-Keine Sandbox: nie außerhalb der Sicht schreiben. Keine Git- oder Projektmetadaten.
+Keine Sandbox: nie außerhalb der Sicht schreiben.
+
+Für beide: Keine Git- oder Projektmetadaten.
 Jobs beenden, externe Schreiber stoppen, `view_status` lesen, pro Agent `view_merge`
 mit `view_id`. Bei Konflikten mit `view_status` und `path` die Fassungen zeigen.
 Nur nach manueller Wahl `resolutions` mit path, aktuellem token und take
 (`agent` oder `project`) an `view_merge` geben. Nach Bearbeitung neuen token holen.
 `view_close` mit `view_id` trennt ohne Löschen, `view_list` und `view_resume`
-mit der ID helfen nach Abbruch. Erst nach allen Übergaben einmal `submit`.
+mit der ID helfen bei Kopien nach Abbruch. Erst nach allen Übergaben einmal `submit`.

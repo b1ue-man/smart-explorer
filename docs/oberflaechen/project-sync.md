@@ -1,5 +1,13 @@
 # Project Sync
 
+Ergänzung 2026-12-13: [Lokale Agentensichten](../AI_AGENT_PLUGIN.md#agentensichten-im-projektordner)
+öffnen im MCP-Werkzeug `project` je Sitzung eine Kopie (`view_open`) oder
+unter Linux eine Ghost-Sicht (`view_ghost`, Fortsetzung mit `view_id`).
+`se project view-run PROJEKT SICHT-ID -- PROGRAMM ...` übernimmt eine freie
+Ghost-Sicht für einen Werkzeugprozess. Erst `view_merge` übergibt Dateien
+lokal. Das ersetzt weder den Auftrag noch `submit` und ändert die Bedeutung
+von `project://` auf anderen Geräten nicht.
+
 Ergänzung 2026-12-12: Auf Mitgliedsgeräten zeigt der Projektstatus „Setups des Hauptgeräts“ mit Ort, Zustand und Selektor an (`engine/src/project/os/shared/service.rs:278`). Die [Gegenstücke](sync-gegenstuecke.md) lassen sich dort nicht aus dem Projekt lösen: Bearbeiten und Löschen bleiben der Projektverwaltung am Hauptgerät vorbehalten.
 
 Stand: 2026-12-08 (Plan `docs/plaene/2026-12-08-project-sync/plan.md`, Fassung 8: Abschnitte C1–C9, „Zerstörungsfreiheits-Matrix“ und „Oberflächen-Abgleich“; Fortschritt und Abweichungen `A-01` bis `A-53` in `docs/plaene/2026-12-08-project-sync/fortschritt.md`; Nutzerauftrag wörtlich in `docs/plaene/2026-12-08-project-sync/auftrag.md`). Project Sync hält einen Projektordner auf zwei oder mehr Geräten zusammen. Ein Hauptgerät gleicht die aktiven Arbeitsordner mit jedem Mitglied ab. Agenten und Personen sehen über die Projektsicht die Dateien aller Geräte, ohne sie dauerhaft zu holen. Ein Arbeitsauftrag (Start Work mit Ziel und Grund) friert die Arbeitsordner seines Geräts ein, bis er abgegeben ist (Submit Work); Konflikte der Abgabe löst der Agent mit `this`, `other` oder `both`.

@@ -181,6 +181,9 @@ pub(super) fn cli_refusal(set: &MaskSet, arguments: &[String]) -> Option<String>
                 "`se masks` is for the user at a terminal or in the desktop app; list mask lists and add lists, entries and guarded folders with the `masks` tool".into(),
             )
         }
+        ["project","view-run",..] => {
+            return Some("Use project view_ghost, then shell in the bound MCP session".into())
+        }
         ["elevated", ..] => {
             return Some("`se elevated` is an internal helper of the `shell` tool".into())
         }

@@ -9,9 +9,10 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
 pub(super) struct Binding {
-    pub view: View,
     pub root: Arc<WorkRoot>,
     pub backend: BackendHandle,
+    // Release every backend directory pin before dropping the mount.
+    pub view: View,
 }
 
 impl Binding {
@@ -80,8 +81,8 @@ impl Binding {
         Ok(root_path::join_spec(&self.root.path, &rel))
     }
 
-    /// The shell receives a real directory. Like any local shell it is
-    /// NOT a sandbox: external programs must use this directory as well.
+    /// Map cwd through the same confined backend as file tools. Ghost
+    /// shells translate it to the private namespace only at launch.
     pub fn cwd(&self, spec: &str) -> Result<String, String> {
         let path = self.map(spec)?;
         let meta = self.backend.stat(&path).map_err(|e| e.to_string())?;
@@ -93,11 +94,44 @@ impl Binding {
 }
 
 #[derive(Default)]
-pub(super) struct Slot(Mutex<Option<Arc<Binding>>>);
+pub(super) struct Slot(Mutex<Option<Arc<Binding>>>, std::sync::atomic::AtomicBool);
 impl Slot {
     pub fn get(&self) -> Option<Arc<Binding>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+    // The exclusive call permit already excludes running jobs and file
+    // calls. A direct writer on the FUSE path must be checked separately.
+    pub fn disconnect(&self) -> Result<(), String> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = slot.as_ref() {
+            if !b.view.is_ghost() {
+                slot.take();
+                return Ok(());
+            }
+            if Arc::strong_count(b) != 1 {
+                return Err("Sicht noch belegt".into());
+            }
+            b.view.prepare_close().map_err(|e| e.to_string())?;
+        }
+        let Some(binding) = slot.take() else {
+            return Err("Keine Sicht".into());
+        };
+        let binding = Arc::try_unwrap(binding).map_err(|b| {
+            *slot = Some(b);
+            "Sicht noch belegt"
+        })?;
+        let Binding {
+            view,
+            backend,
+            root: _,
+        } = binding;
+        drop(backend);
+        view.close().map_err(|e| {
+            self.1.store(true, std::sync::atomic::Ordering::Release);
+            format!("{e}; MCP neu verbinden und Sicht wiederaufnehmen")
+        })
+    }
+
     pub fn set(&self, binding: Option<Binding>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = binding.map(Arc::new);
     }
@@ -134,7 +168,7 @@ pub(super) fn admit(session: &Arc<Session>, name: &str, args: &Args<'_>) -> Resu
     } else {
         let permit = gate.try_read_owned().map_err(|_| busy)?;
         if let Some(binding) = session.targets.view.get() {
-            if name == "shell" {
+            if name == "shell" && !binding.view.is_ghost() {
                 // Refuse the common mistake of pasting the absolute original
                 // path into a command. Not an interpreter or a sandbox.
                 let key = |s: &str| s.replace('\\', "/").to_lowercase();
@@ -167,6 +201,14 @@ pub(super) fn admit(session: &Arc<Session>, name: &str, args: &Args<'_>) -> Resu
         }
         Box::new(permit)
     };
+    if session
+        .targets
+        .view
+        .1
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err("Ghost-Sicht unterbrochen; MCP neu verbinden".into());
+    }
     Ok(Call {
         session: session.clone(),
         _permit: permit,

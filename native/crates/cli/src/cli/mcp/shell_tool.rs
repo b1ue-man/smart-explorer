@@ -159,14 +159,20 @@ fn local_command(
         if request.elevated { " (elevated)" } else { "" },
         request.command_text()
     );
+    let mut spec = ElevatedSpec {
+        command,
+        cwd,
+        env: request.env,
+    };
+    if let Some(binding) = session.targets.view.get() {
+        if binding.view.is_ghost() {
+            spec = binding.view.command(spec).map_err(|e| e.to_string())?;
+        }
+    }
     super::shell_tool_local::start(
         session,
         LocalRun {
-            spec: ElevatedSpec {
-                command,
-                cwd,
-                env: request.env,
-            },
+            spec,
             shell,
             elevated: request.elevated,
             stdin: request.stdin,

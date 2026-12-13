@@ -199,8 +199,55 @@ bisher je Aufruf geöffnet.
 
 Das Werkzeug `project` kann je MCP-Sitzung eine eigene Sicht auf den lokalen
 Ordner eines registrierten Projekts öffnen. Jede Sitzung braucht einen eigenen
-MCP-Serverprozess (bei der HTTP-Bridge getrennte Sessions). Das ist unabhängig
-von einem Git-Repository. Es werden weder Branches noch Worktrees angelegt.
+MCP-Serverprozess (bei der HTTP-Bridge getrennte Sessions). Es werden weder
+Branches noch Worktrees angelegt. Es gibt zwei ausdrücklich getrennte Wege.
+
+### Ghost-Sicht (Linux)
+
+`{"action":"view_ghost","project":"Demo"}` öffnet eine neue Sicht, derselbe
+Aufruf **mit** `view_id` setzt sie nach `view_close` oder einem Abbruch fort.
+Die Kennung sichern. Vor der Bestätigung keine Dateioperationen senden.
+Kein automatischer Ersatz durch Kopie oder Original. Bei einem Runtimewechsel
+endet die Relaisverbindung nach einem Ghost-Aufruf absichtlich. In einer
+neuen Verbindung zuerst die Bindung mit der ID wiederherstellen. Der
+Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
+
+- Voraussetzung: regulärer lokaler Git-Projektordner mit gültigem Commit,
+  Git im System, FUSE 3 samt Zugriffsrecht und für die Shell bubblewrap mit
+  erlaubten Benutzer- und Mount-Namensräumen. Werkzeugstart nur als regulärer
+  Benutzer (kein root, kein Setuid-bwrap) über `/usr/bin/bwrap`, ohne Netzwerk,
+  mit privatem Home und Temp. Systemwerkzeuge unter `/usr` und `/opt` und
+  unterstützte Rust-Toolchains sind nur lesbar. Keine vorhandenen Cargo-Caches,
+  Host-Zugangsdaten oder Hintergrunddienste einplanen.
+  Keine Submodule, ausgelagerten Git-Verzeichnisse
+  oder Teilklone. Während der Aufnahme keine externen Schreiber.
+- Unveränderte Quellen stammen aus dem festgehaltenen Git-Stand. Erlaubte
+  abweichende Arbeitsdateien (auch nicht ignorierte neue Dateien) belegen
+  gemeinsamen Platz unter `ghost-bases`. Das Einlesen und Prüfen kostet I/O
+  und RAM, erzeugt aber keinen privaten Lese- oder Projektbaum. Pro Sicht
+  entstehen Steuerdaten und eine private Änderungsdatenbank. Keine
+  automatischen Git-Referenzen: benötigte Objekte nicht wegräumen, bis alle
+  betroffenen Sichten abgegeben sind. Fehlende Basis ist ein Fehler.
+- Vorinstallierte `node_modules` sind gemeinsame Leseeingaben. Während der
+  Arbeit nicht neu installieren. Workspace-Links sind für die Shell gedacht;
+  die MCP-Dateiwerkzeuge folgen keinen Links. Private Ausgaben wie ignorierte
+  Buildordner und TypeScript-Inkrementalstände zählen nicht als Quelländerungen.
+- Dateien, Einzelbefehle und ihre Kinder benutzen die Sicht. **Nur im durch
+  Smart Explorer gestarteten Werkzeugprozess** bezeichnet der gewöhnliche
+  absolute Projektpfad die private Sicht. Beispiel für eine getrennte Sicht
+  ohne aktive MCP-Lease: `se project view-run Demo SICHT-ID -- node node_modules/typescript/bin/tsc --noEmit`.
+  Der Prozess gibt weder Änderungen ab noch verwirft er sie. Ein bereits
+  laufender Dienst, eine IDE am Original oder ein fremder MCP landet nicht
+  automatisch in dieser Sicht. `work_path` ist der kurzlebige Mount dieser
+  Öffnung und darf nicht als dauerhafte Adresse gespeichert werden.
+- Für Status und Übergabe gelten Schritte 3–5 unten, **außer** dass Ghost
+  immer mit `view_ghost` und ID fortgesetzt wird. Vorher alle Schreiber
+  beenden. Ein geöffneter Schreibzugriff blockiert die Übergabe. Unsichere
+  Ersetzungen (z. B. Mehrfachlinks oder zusätzliche Zugriffslisten) werden
+  abgelehnt. Nach einem Zielkonflikt kann eine zusätzliche Entscheidung zur
+  Löschung des alten Namens erforderlich sein.
+
+### Arbeitskopie (ohne Git-Anforderung)
 
 1. Für einen geräteübergreifenden Auftrag einmal `start` koordinieren. Dann je
    Agent z. B. `{"action":"view_open","project":"Demo"}`. Antwort: `view_id`,

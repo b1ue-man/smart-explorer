@@ -35,9 +35,9 @@ mod tests;
 
 pub(super) const DESCRIPTION: &str = "\
 Project Sync: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal. \
-Agenten: je MCP-Sitzung `view_open` mit project für eigene lokale Dateien und Shell (relativ, \
-keine Sandbox), `view_status`, dann `view_merge` (Konflikte: resolutions), `view_close` trennt, \
-`view_list`, `view_resume`, `view_discard` löscht nur die Kopie. Kein Ersatz für start/submit. \
+Je Sitzung: Kopie `view_open`/`view_resume` (Shell relativ, keine Sandbox) oder Linux-Git \
+`view_ghost` (neu ohne view_id, sonst fortsetzen). `view_status`, `view_merge` (resolutions), \
+`view_close` trennt, `view_list`, `view_discard` verwirft. Kein Ersatz für start/submit. \
 Aktionen (`action`): `list`, `status`, `create` (`name`, `folder`, `work_folders`), `join` \
 (`hub`, `hub_folder`, `folder`), `add_member` (`contact`, `member_folder`), `remove_member` \
 (`device`), `leave`, `folders` (`work_folders`), `rules` (`rules`), `cache` (`minutes`), \
