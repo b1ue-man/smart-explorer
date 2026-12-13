@@ -18,14 +18,17 @@ MCP = runpy.run_path(str(NATIVE / "test-ai-plugin-task.py"))
 def development_cli():
     # Build just the affected development binary, once. Use Cargo's reported
     # path rather than assuming a target directory, suffix or host triple.
+    names = ["se"] + (["se-mcp-launcher"] if sys.platform == "linux" else [])
+    bins = [token for name in names for token in ("--bin", name)]
     result = subprocess.run(
-        ["cargo", "build", "--locked", "-p", "smart_explorer", "--bin", "se",
+        ["cargo", "build", "--locked", "-p", "smart_explorer", *bins,
          "--message-format=json-render-diagnostics"], check=True, stdout=subprocess.PIPE,
         cwd=NATIVE, text=True, encoding="utf-8", timeout=8100)
-    tools = [Path(row["executable"]) for row in map(json.loads, result.stdout.splitlines())
-             if row.get("executable") and row["target"]["name"] == "se"]
-    assert len(tools) == 1, tools
-    return tools[0]
+    tools = {row["target"]["name"]: Path(row["executable"])
+             for row in map(json.loads, result.stdout.splitlines())
+             if row.get("executable") and row["target"]["name"] in names}
+    assert set(names) == tools.keys(), tools
+    return tools["se"], tools.get("se-mcp-launcher")
 
 
 # Keep transport arguments positional: shell's own "session" belongs in args.
@@ -56,7 +59,7 @@ def scenario(binary, temp, stack):
     project = next(t for t in catalog if t["name"] == "project")
     assert len(project["description"].encode()) <= 2048
     actions = project["inputSchema"]["properties"]["action"]["enum"]
-    assert {"view_open", "view_status", "view_merge", "start", "resolve", "submit"} <= set(actions)
+    assert {"view_open", "view_ghost", "view_status", "view_merge", "start", "resolve", "submit"} <= set(actions)
     root = temp / "Project folder"
     src = root / "src"
     src.mkdir(parents=True)
@@ -74,7 +77,12 @@ def scenario(binary, temp, stack):
         file.chmod(0o750)
     call(a, "project", action="create", name="Demo", folder=str(root), work_folders=["."])
     call(a, "root", action="set", target=str(temp))
+    # Unsupported platform or an incomplete Git root must not create a copy.
+    view(a, "ghost", fail=True)
+    assert not view(a, "list")["views"]
     aa = view(a, "open")
+    assert aa["view_mode"] == "snapshot"
+    view(b, "ghost", aa, fail=True)
     wa = Path(aa["work_path"])
     assert not (wa / ".git").exists() and not (wa / ".se-project").exists()
     assert not (wa / "node_modules").exists()
@@ -242,7 +250,17 @@ if __name__ == "__main__":
         raise SystemExit("Use the remote task workflow with assertions enabled")
     parser = argparse.ArgumentParser()
     parser.add_argument("--se", type=Path)
+    parser.add_argument("--launcher", type=Path)
     opt = parser.parse_args()
-    binary = opt.se.resolve(strict=True) if opt.se else development_cli()
+    if opt.se:
+        binary, launcher = opt.se.resolve(strict=True), opt.launcher
+    else:
+        binary, launcher = development_cli()
     with tempfile.TemporaryDirectory(prefix="se-agent-view-") as directory, ExitStack() as cleanup:
         scenario(binary, Path(directory).resolve(), cleanup)
+    if sys.platform == "linux":
+        from agent_ghost_cases import exercise
+        assert launcher, "--se also requires --launcher on Linux"
+        with tempfile.TemporaryDirectory(prefix="se-ghost-") as directory, ExitStack() as cleanup:
+            exercise(binary, launcher.resolve(strict=True), Path(directory).resolve(), cleanup,
+                     MCP, call, view)

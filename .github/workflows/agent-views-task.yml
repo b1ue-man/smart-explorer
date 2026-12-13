@@ -51,6 +51,17 @@ jobs:
           python-version: '3.12'
 
       - uses: ./.github/actions/native-setup
+      - name: Linux tool namespace and real user mounts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -y --no-install-recommends fuse3 bubblewrap
+          test -c /dev/fuse && test -w /dev/fuse || exit 1
+          /usr/bin/bwrap --version
+          node --version
+          npm --version
       - name: Exercise local project handoff through isolated MCP processes
         timeout-minutes: 160
         run: python native/test-agent-views-task.py
