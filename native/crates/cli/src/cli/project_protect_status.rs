@@ -14,8 +14,8 @@ use crate::cli::hook::{hook_install, hook_install_agy, hook_managed};
 use crate::cli::plugin;
 use crate::project::{
     binding_fingerprint, fold_case, lexical_key, load_snapshot_with, load_system_protection,
-    system_protected_path, LocalProtection, ProjectProtection, ProjectStore,
-    ProtectedProjectEntry, ProtectionSnapshot, SystemProtection,
+    system_protected_path, LocalProtection, ProjectProtection, ProjectStore, ProtectedProjectEntry,
+    ProtectionSnapshot, SystemProtection,
 };
 
 #[derive(Clone, Debug)]
@@ -130,8 +130,14 @@ pub(in crate::cli) fn build_status_from_snapshot(
         gaps.push(format!("Lokale Projektliste beschädigt: {reason}"));
     }
     if !hook_program.trusted {
-        let why = hook_program.reason.as_deref().unwrap_or("nicht vertrauenswürdig");
-        gaps.push(format!("Hook-Programm {} ist nicht einsatzbereit: {why}", hook_program.path.display()));
+        let why = hook_program
+            .reason
+            .as_deref()
+            .unwrap_or("nicht vertrauenswürdig");
+        gaps.push(format!(
+            "Hook-Programm {} ist nicht einsatzbereit: {why}",
+            hook_program.path.display()
+        ));
     }
     for entry in &projects {
         if let Some(conflict) = &entry.binding_conflict {
@@ -142,7 +148,10 @@ pub(in crate::cli) fn build_status_from_snapshot(
         if claude["profile_hook"]["state"] != "current"
             && claude["managed_hook"]["has_pre_tool_use"] != true
         {
-            gaps.push("Claude Code: weder Profil-Plugin-Hook noch verwalteter PreToolUse-Hook aktiv.".into());
+            gaps.push(
+                "Claude Code: weder Profil-Plugin-Hook noch verwalteter PreToolUse-Hook aktiv."
+                    .into(),
+            );
         }
         if codex["profile_hook"]["state"] != "current"
             && codex["managed_hook"]["state"] != "current"
@@ -383,7 +392,9 @@ fn inspect_codex(config_toml: Option<&Path>, managed_req: &Path, hook_program: &
 fn inspect_agy(hooks_json: Option<&Path>, hook_program: &Path) -> Value {
     let profile = match hooks_json {
         Some(path) => hook_install_agy::status_at(path, hook_program),
-        None => json!({"host": "agy", "state": "absent", "installed": false, "error": "HOME/USERPROFILE fehlt"}),
+        None => {
+            json!({"host": "agy", "state": "absent", "installed": false, "error": "HOME/USERPROFILE fehlt"})
+        }
     };
     json!({
         "profile_hook": profile,
@@ -398,7 +409,11 @@ fn inspect_agy(hooks_json: Option<&Path>, hook_program: &Path) -> Value {
 pub(in crate::cli) fn status_lines(report: &ProtectStatusReport) -> Vec<String> {
     let mut lines = vec![
         format!("Projektschutz-Status: {}", report.status),
-        format!("System-Schutzliste ({}): {}", report.system_path.display(), report.system_state),
+        format!(
+            "System-Schutzliste ({}): {}",
+            report.system_path.display(),
+            report.system_state
+        ),
         format!("Lokale Projektliste: {}", report.local_state),
         format!(
             "Hook-Programm: {} ({})",
@@ -406,7 +421,11 @@ pub(in crate::cli) fn status_lines(report: &ProtectStatusReport) -> Vec<String> 
             if report.hook_program.trusted {
                 "vertrauenswürdig"
             } else {
-                report.hook_program.reason.as_deref().unwrap_or("nicht vertrauenswürdig")
+                report
+                    .hook_program
+                    .reason
+                    .as_deref()
+                    .unwrap_or("nicht vertrauenswürdig")
             }
         ),
     ];
@@ -432,18 +451,30 @@ pub(in crate::cli) fn status_lines(report: &ProtectStatusReport) -> Vec<String> 
     }
     lines.push(format!(
         "Claude Code: Profil={}, Skill-Shell-Hook={}, Managed={}",
-        report.hosts["claude"]["profile_hook"]["state"].as_str().unwrap_or("?"),
-        report.hosts["claude"]["skill_shell_hook"]["profile_pre_skill_shell_hook"].as_bool().unwrap_or(false),
-        report.hosts["claude"]["managed_hook"]["state"].as_str().unwrap_or("?"),
+        report.hosts["claude"]["profile_hook"]["state"]
+            .as_str()
+            .unwrap_or("?"),
+        report.hosts["claude"]["skill_shell_hook"]["profile_pre_skill_shell_hook"]
+            .as_bool()
+            .unwrap_or(false),
+        report.hosts["claude"]["managed_hook"]["state"]
+            .as_str()
+            .unwrap_or("?"),
     ));
     lines.push(format!(
         "Codex: Profil={}, Managed={}",
-        report.hosts["codex"]["profile_hook"]["state"].as_str().unwrap_or("?"),
-        report.hosts["codex"]["managed_hook"]["state"].as_str().unwrap_or("?"),
+        report.hosts["codex"]["profile_hook"]["state"]
+            .as_str()
+            .unwrap_or("?"),
+        report.hosts["codex"]["managed_hook"]["state"]
+            .as_str()
+            .unwrap_or("?"),
     ));
     lines.push(format!(
         "Antigravity (AGY): Profil={}",
-        report.hosts["agy"]["profile_hook"]["state"].as_str().unwrap_or("?"),
+        report.hosts["agy"]["profile_hook"]["state"]
+            .as_str()
+            .unwrap_or("?"),
     ));
     for gap in &report.gaps {
         lines.push(format!("Lücke: {gap}"));

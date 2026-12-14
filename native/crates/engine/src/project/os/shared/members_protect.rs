@@ -12,7 +12,11 @@ use crate::project::core::protect::AccessReach;
 
 /// Validates `folder`, checks duplicates and protected-project overlaps BEFORE
 /// creating the directory, then creates `folder` if missing.
-pub(in crate::project) fn prepare_new_folder(env: &Env, name: &str, folder: &str) -> Result<String, String> {
+pub(in crate::project) fn prepare_new_folder(
+    env: &Env,
+    name: &str,
+    folder: &str,
+) -> Result<String, String> {
     let normalized = validate_folder_path(folder)?;
     refuse_taken(env, name, &normalized)?;
     refuse_protected_overlap(env, &normalized)?;

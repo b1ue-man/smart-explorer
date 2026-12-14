@@ -10,8 +10,12 @@ pub mod locator;
 pub mod merge;
 pub mod policy;
 pub mod protect;
+#[cfg(test)]
+mod protect_tests;
 pub mod rules;
 pub mod shell_scan;
+#[cfg(test)]
+mod shell_scan_tests;
 pub mod signed;
 pub mod types;
 pub mod work;

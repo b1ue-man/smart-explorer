@@ -19,6 +19,9 @@
 //!   because non-zero exit fails open on AGY user/workspace hooks!);
 //!   `PostToolUse` emits `{}` + exit 0; `Stop` emits `{"decision":"allow"}` or
 //!   `{"decision":"continue","reason":...}` + exit 0; other events emit `{}`.
+#[cfg(test)]
+#[path = "hook_agy_tests.rs"]
+mod hook_agy_tests;
 #[path = "hook_elevate.rs"]
 pub(in crate::cli) mod hook_elevate;
 #[path = "hook_harden.rs"]
@@ -43,6 +46,9 @@ mod hook_policy;
 mod hook_project;
 #[path = "hook_project_protect.rs"]
 mod hook_project_protect;
+#[cfg(test)]
+#[path = "hook_project_protect_tests.rs"]
+mod hook_project_protect_tests;
 #[path = "hook_servers.rs"]
 pub(super) mod hook_servers;
 #[cfg(test)]
@@ -95,9 +101,7 @@ fn route_call(call: &HookCall<'_>) -> Route {
         EventKind::Stop => Route::Stop,
         EventKind::SubagentStop => Route::Silent,
         EventKind::PostToolUse => {
-            if call.host == HookHost::Claude
-                && call.tool.is_some_and(hook_install::is_job_tool)
-            {
+            if call.host == HookHost::Claude && call.tool.is_some_and(hook_install::is_job_tool) {
                 Route::JobPost
             } else {
                 Route::ProjectPost

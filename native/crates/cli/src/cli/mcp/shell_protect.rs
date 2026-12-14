@@ -24,6 +24,21 @@ pub(super) enum PortOrigin {
     AttachedExternal,
 }
 
+impl PortOrigin {
+    pub(super) fn for_opened(key: &str, generation: u64, attachable: bool) -> Self {
+        if key == "local" || key.starts_with("local ") {
+            Self::LocalOwned {
+                generation,
+                attachable,
+            }
+        } else {
+            Self::RemoteOwned {
+                target_key: key.to_string(),
+            }
+        }
+    }
+}
+
 /// Mutable execution state protected by `Port::exec_lock` across check,
 /// submission, and result capture (plan R2-D).
 #[derive(Clone, Debug)]
@@ -282,10 +297,7 @@ fn check_local_stdin(
     Ok(())
 }
 
-fn check_stdin_control_and_admin(
-    snapshot: &ProtectionSnapshot,
-    text: &str,
-) -> Result<(), String> {
+fn check_stdin_control_and_admin(snapshot: &ProtectionSnapshot, text: &str) -> Result<(), String> {
     let cp = control_planes();
     if let Some(hit) = crate::masks::refers_to_any_path(text, &cp) {
         return Err(format!(

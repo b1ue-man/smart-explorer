@@ -135,7 +135,12 @@ pub(in crate::cli::hook) fn host_read_targets(
 ) -> Option<Result<(Vec<String>, crate::project::AccessReach), String>> {
     use crate::project::AccessReach::{Entry, Tree};
     let first = |keys: &[&str]| keys.iter().find_map(|k| text(input, k));
-    let req = |keys: &[&str]| first(keys).map(str::to_owned).into_iter().collect::<Vec<_>>();
+    let req = |keys: &[&str]| {
+        first(keys)
+            .map(str::to_owned)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     let dot = |keys: &[&str]| vec![first(keys).unwrap_or(".").to_string()];
     Some(Ok(match tool {
         "Read" => (req(&["file_path"]), Entry),

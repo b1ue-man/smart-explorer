@@ -8,7 +8,9 @@
 pub(super) mod resolve;
 
 use super::hook_policy::{self, Decision, HookCall, HookHost};
-use resolve::{host_setting, is_rooted, local_path, locate, patch_raw_paths, plain, strings, under};
+use resolve::{
+    host_setting, is_rooted, local_path, locate, patch_raw_paths, plain, strings, under,
+};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
@@ -248,9 +250,10 @@ fn targets(tool: &str, input: &Value) -> Option<Result<Vec<Target>, String>> {
         | "edit_file"
         | "write_to_file"
         | "replace_file_content"
-        | "multi_replace_file_content" => {
-            required(&["Path", "path", "file_path", "TargetFile", "AbsolutePath"], Write)
-        }
+        | "multi_replace_file_content" => required(
+            &["Path", "path", "file_path", "TargetFile", "AbsolutePath"],
+            Write,
+        ),
         "read_file" => required(&["Path", "file_path", "path", "AbsolutePath"], Read),
         "view_file" | "view_file_outline" | "view_code_item" => {
             required(&["AbsolutePath", "Path", "path", "file_path", "File"], Read)

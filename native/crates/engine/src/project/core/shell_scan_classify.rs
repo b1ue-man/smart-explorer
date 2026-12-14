@@ -181,7 +181,11 @@ fn classify_archive_extract(
         }
         i += 1;
     }
-    if prog == "unzip" || args.first().is_some_and(|s| matches!(s.as_str(), "x" | "e")) {
+    if prog == "unzip"
+        || args
+            .first()
+            .is_some_and(|s| matches!(s.as_str(), "x" | "e"))
+    {
         report.candidates.push(PathCandidate {
             base_dirs: cmd_dirs.to_vec(),
             raw: ".".into(),
@@ -220,15 +224,30 @@ fn classify_copy(args: &[String], arg_skip: &[bool], cmd_dirs: &[String], report
 fn default_arg_kind(prog: &str, args: &[String]) -> CandidateKind {
     if matches!(
         prog,
-        "rm" | "rmdir" | "mv" | "chmod" | "chown" | "chgrp" | "del" | "rd" | "erase"
-            | "remove-item" | "move-item" | "rename-item" | "clear-content" | "shred" | "unlink"
+        "rm" | "rmdir"
+            | "mv"
+            | "chmod"
+            | "chown"
+            | "chgrp"
+            | "del"
+            | "rd"
+            | "erase"
+            | "remove-item"
+            | "move-item"
+            | "rename-item"
+            | "clear-content"
+            | "shred"
+            | "unlink"
     ) {
         return CandidateKind::WriteTree;
     }
     if prog == "find"
-        && args
-            .iter()
-            .any(|a| matches!(a.as_str(), "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir"))
+        && args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir"
+            )
+        })
     {
         return CandidateKind::WriteTree;
     }
@@ -274,9 +293,25 @@ fn default_arg_kind(prog: &str, args: &[String]) -> CandidateKind {
     }
     if matches!(
         prog,
-        "ls" | "dir" | "stat" | "df" | "cat" | "head" | "tail" | "wc" | "file" | "readlink"
-            | "realpath" | "grep" | "egrep" | "fgrep" | "get-childitem" | "gci" | "get-content"
-            | "type" | "test" | "["
+        "ls" | "dir"
+            | "stat"
+            | "df"
+            | "cat"
+            | "head"
+            | "tail"
+            | "wc"
+            | "file"
+            | "readlink"
+            | "realpath"
+            | "grep"
+            | "egrep"
+            | "fgrep"
+            | "get-childitem"
+            | "gci"
+            | "get-content"
+            | "type"
+            | "test"
+            | "["
     ) {
         return CandidateKind::ReadEntry;
     }

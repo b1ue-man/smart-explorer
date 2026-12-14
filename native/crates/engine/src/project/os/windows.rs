@@ -209,20 +209,17 @@ pub fn verify_handle_owner_and_dacl(path: &Path, handle: HANDLE) -> io::Result<(
     result
 }
 
-fn check_sd(
-    path: &Path,
-    sd: PSECURITY_DESCRIPTOR,
-    owner: PSID,
-    dacl: *mut ACL,
-) -> io::Result<()> {
+fn check_sd(path: &Path, sd: PSECURITY_DESCRIPTOR, owner: PSID, dacl: *mut ACL) -> io::Result<()> {
     if sd.is_null() || owner.is_null() || dacl.is_null() {
-        return Err(untrusted(path, "hat keinen gültigen Eigentümer oder keine DACL"));
+        return Err(untrusted(
+            path,
+            "hat keinen gültigen Eigentümer oder keine DACL",
+        ));
     }
     let sys = Sid::well_known(WinLocalSystemSid)?;
     let admins = Sid::well_known(WinBuiltinAdministratorsSid)?;
-    let owner_ok = unsafe {
-        EqualSid(owner, sys.as_psid()) != 0 || EqualSid(owner, admins.as_psid()) != 0
-    };
+    let owner_ok =
+        unsafe { EqualSid(owner, sys.as_psid()) != 0 || EqualSid(owner, admins.as_psid()) != 0 };
     if !owner_ok {
         return Err(untrusted(
             path,
@@ -294,7 +291,13 @@ pub fn verify_strict_dir(directory: &Path) -> io::Result<()> {
         .parent()
         .ok_or_else(|| untrusted(directory, "hat keinen Elternordner"))?;
     let parent_flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
-    let parent_h = open_handle(parent, FILE_READ_ATTRIBUTES, OPEN_EXISTING, parent_flags, None)?;
+    let parent_h = open_handle(
+        parent,
+        FILE_READ_ATTRIBUTES,
+        OPEN_EXISTING,
+        parent_flags,
+        None,
+    )?;
     let parent_info = handle_info(parent_h.0)?;
     if is_link(&parent_info) || !is_dir(&parent_info) {
         return Err(untrusted(parent, "ist ein Link oder kein Verzeichnis"));

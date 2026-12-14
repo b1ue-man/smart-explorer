@@ -232,8 +232,8 @@ pub(super) fn instead(host: HookHost, tool: &str) -> String {
         "Grep" | "grep_files" | "grep_search" => &["grep"],
         "LSP" => &["grep", "read"],
         "Bash" | "PowerShell" | "Monitor" | "exec_command" | "shell" | "local_shell"
-        | "unified_exec" | "write_stdin" | "run_command" | "send_command_input"
-        | "manage_task" | "run_workflow" => &["shell"],
+        | "unified_exec" | "write_stdin" | "run_command" | "send_command_input" | "manage_task"
+        | "run_workflow" => &["shell"],
         "BashOutput" | "TaskOutput" | "command_status" | "read_terminal" => &["job_status"],
         _ => &["list", "read", "grep", "edit", "shell"],
     };

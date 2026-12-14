@@ -72,7 +72,16 @@ pub(in crate::cli) fn move_observed_with_folders(
     observer: &TreeObserver,
     folders: crate::transfer::FolderConflict,
 ) -> Result<TreeOutcome, String> {
-    move_observed_in_job_guarded(src, dst, recursive, force, observer, Some(folders), None, None)
+    move_observed_in_job_guarded(
+        src,
+        dst,
+        recursive,
+        force,
+        observer,
+        Some(folders),
+        None,
+        None,
+    )
 }
 
 pub(in crate::cli) fn move_observed_with_folders_guarded(

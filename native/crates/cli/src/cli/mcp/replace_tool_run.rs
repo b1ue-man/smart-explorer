@@ -269,11 +269,7 @@ pub(super) fn check_and_bind_replace(
                 for hit in hits {
                     if seen.insert(hit.rel.as_str()) {
                         let p = std::path::Path::new(&target.path).join(&hit.rel);
-                        out.push(project.bind_local_path(
-                            &p,
-                            Change::Entry,
-                            AccessReach::Entry,
-                        )?);
+                        out.push(project.bind_local_path(&p, Change::Entry, AccessReach::Entry)?);
                     }
                 }
             }

@@ -53,15 +53,13 @@ impl ProtectionSnapshot {
     /// True if any protected area requires a bound view (`GhostOnly`/`Strict`)
     /// OR either protection store is unreadable/broken.
     pub fn has_view_required_or_broken(&self) -> bool {
-        self.unreadable_reason().is_some()
-            || self.areas.iter().any(|a| a.mode.requires_view())
+        self.unreadable_reason().is_some() || self.areas.iter().any(|a| a.mode.requires_view())
     }
 
     /// True if any protected area blocks host reads (`Strict`) OR either store
     /// is unreadable/broken (fail-closed: a broken store may have held `Strict`).
     pub fn blocks_host_reads(&self) -> bool {
-        self.unreadable_reason().is_some()
-            || self.areas.iter().any(|a| a.mode.blocks_host_read())
+        self.unreadable_reason().is_some() || self.areas.iter().any(|a| a.mode.blocks_host_read())
     }
 
     /// Highest effective protection level among all active areas (or `Off`).
@@ -97,9 +95,9 @@ impl ProtectionSnapshot {
             (SystemProtection::Unreadable(s), LocalProtection::Broken(l)) => Some(format!(
                 "System-Schutzliste unlesbar ({s}); lokale Projektliste beschädigt ({l})"
             )),
-            (SystemProtection::Unreadable(s), _) => {
-                Some(format!("System-Schutzliste nicht vertrauenswürdig/unlesbar: {s}"))
-            }
+            (SystemProtection::Unreadable(s), _) => Some(format!(
+                "System-Schutzliste nicht vertrauenswürdig/unlesbar: {s}"
+            )),
             (_, LocalProtection::Broken(l)) => {
                 Some(format!("Lokale Projektliste beschädigt/unlesbar: {l}"))
             }
@@ -262,8 +260,7 @@ fn merge_areas(local: &LocalProtection, system: &SystemProtection) -> Vec<Protec
                     .into_owned()
             });
             let existing = areas.iter_mut().find(|a| {
-                same_root(&a.canonical_root, &canon, fold)
-                    || same_root(&a.root, &entry.root, fold)
+                same_root(&a.canonical_root, &canon, fold) || same_root(&a.root, &entry.root, fold)
             });
             if let Some(area) = existing {
                 let mut conflicts = Vec::new();

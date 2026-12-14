@@ -106,7 +106,8 @@ pub fn list_in(store: &super::store::ProjectStore) -> Result<Vec<ProjectSummary>
     let load = store
         .load()
         .map_err(|error| format!("Projektliste: {error}"))?;
-    let snapshot = super::protect::load_snapshot_with(store, super::protect::load_system_protection());
+    let snapshot =
+        super::protect::load_snapshot_with(store, super::protect::load_system_protection());
     Ok(load
         .projects
         .iter()
@@ -257,7 +258,8 @@ fn status_with(env: &Env, project: &str, resume: bool) -> Result<ProjectStatus, 
         Ok(orphans) => warnings.extend(orphans),
         Err(error) => warnings.push(format!("Aufräumen nicht prüfbar: {error}")),
     }
-    let snapshot = super::protect::load_snapshot_with(&env.store, super::protect::load_system_protection());
+    let snapshot =
+        super::protect::load_snapshot_with(&env.store, super::protect::load_system_protection());
     let (sys_p, eff_p) = protection_levels(&snapshot, &record);
     Ok(ProjectStatus {
         id: record.id.clone(),

@@ -332,7 +332,10 @@ fn resolve_glob_static_prefix(pattern: &str) -> String {
     let resolved = path_id::plain_path(&path_id::resolve_best_effort(Path::new(static_prefix)));
     format!(
         "{}{rest}",
-        resolved.to_string_lossy().replace('\\', "/").trim_end_matches('/')
+        resolved
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
     )
 }
 

@@ -54,10 +54,16 @@ pub mod members;
 pub mod pair_gate;
 #[path = "shared/path_id.rs"]
 pub mod path_id;
+#[cfg(test)]
+#[path = "shared/path_id_tests.rs"]
+mod path_id_tests;
 #[path = "shared/protect.rs"]
 pub mod protect;
 #[path = "shared/protect_control.rs"]
 pub(super) mod protect_control;
+#[cfg(test)]
+#[path = "shared/protect_os_tests.rs"]
+mod protect_os_tests;
 #[path = "shared/protect_registry.rs"]
 pub mod protect_registry;
 #[path = "shared/protect_shell.rs"]

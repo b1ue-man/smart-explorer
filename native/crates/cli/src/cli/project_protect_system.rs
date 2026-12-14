@@ -57,21 +57,34 @@ pub(in crate::cli) fn run_protect_system_with(
     args: ProtectSystemArgs,
     absolute_folder: &dyn Fn(&str) -> Result<String, String>,
     read_system: &dyn Fn() -> SystemProtection,
-    apply_system: &dyn Fn(&RegistryAction, &WeakeningAuth) -> Result<RegistryMutationOutcome, String>,
+    apply_system: &dyn Fn(
+        &RegistryAction,
+        &WeakeningAuth,
+    ) -> Result<RegistryMutationOutcome, String>,
     confirm_interactive: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<(Value, i32, Vec<String>), String> {
     match args.command {
         ProtectSystemCommand::List => list_system(read_system),
-        ProtectSystemCommand::Add(add) => {
-            add_system(add, absolute_folder, read_system, apply_system, confirm_interactive)
-        }
-        ProtectSystemCommand::Remove(rem) => {
-            remove_system(rem, absolute_folder, read_system, apply_system, confirm_interactive)
-        }
+        ProtectSystemCommand::Add(add) => add_system(
+            add,
+            absolute_folder,
+            read_system,
+            apply_system,
+            confirm_interactive,
+        ),
+        ProtectSystemCommand::Remove(rem) => remove_system(
+            rem,
+            absolute_folder,
+            read_system,
+            apply_system,
+            confirm_interactive,
+        ),
     }
 }
 
-fn list_system(read_system: &dyn Fn() -> SystemProtection) -> Result<(Value, i32, Vec<String>), String> {
+fn list_system(
+    read_system: &dyn Fn() -> SystemProtection,
+) -> Result<(Value, i32, Vec<String>), String> {
     match read_system() {
         SystemProtection::Unreadable(reason) => Ok((
             json!({"status": "unreadable", "path": system_protected_path(), "error": reason}),
@@ -132,7 +145,10 @@ fn add_system(
     add: ProtectSystemAddArgs,
     absolute_folder: &dyn Fn(&str) -> Result<String, String>,
     read_system: &dyn Fn() -> SystemProtection,
-    apply_system: &dyn Fn(&RegistryAction, &WeakeningAuth) -> Result<RegistryMutationOutcome, String>,
+    apply_system: &dyn Fn(
+        &RegistryAction,
+        &WeakeningAuth,
+    ) -> Result<RegistryMutationOutcome, String>,
     confirm_interactive: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<(Value, i32, Vec<String>), String> {
     let mode = ProjectProtection::parse(&add.mode)?;
@@ -207,7 +223,10 @@ fn remove_system(
     rem: ProtectSystemRemoveArgs,
     absolute_folder: &dyn Fn(&str) -> Result<String, String>,
     read_system: &dyn Fn() -> SystemProtection,
-    apply_system: &dyn Fn(&RegistryAction, &WeakeningAuth) -> Result<RegistryMutationOutcome, String>,
+    apply_system: &dyn Fn(
+        &RegistryAction,
+        &WeakeningAuth,
+    ) -> Result<RegistryMutationOutcome, String>,
     confirm_interactive: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<(Value, i32, Vec<String>), String> {
     let root = absolute_folder(&rem.folder)?;
@@ -215,7 +234,9 @@ fn remove_system(
         return Ok((
             json!({"status": "absent", "removed": false, "root": root}),
             0,
-            vec![format!("Kein Eintrag in der System-Schutzliste für {root}.")],
+            vec![format!(
+                "Kein Eintrag in der System-Schutzliste für {root}."
+            )],
         ));
     };
     let action = RegistryAction::Remove {
@@ -243,7 +264,10 @@ fn remove_system(
             "verified": outcome.verified,
         }),
         code,
-        vec![format!("System-Schutzliste entfernt ({status}): {}", old.root)],
+        vec![format!(
+            "System-Schutzliste entfernt ({status}): {}",
+            old.root
+        )],
     ))
 }
 

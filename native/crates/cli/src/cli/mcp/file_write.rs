@@ -130,7 +130,7 @@ pub(super) fn edit(
         binding.as_ref(),
         project,
     )
-        .inspect_err(|_| session.targets.after_failure(&target))?;
+    .inspect_err(|_| session.targets.after_failure(&target))?;
     if result.is_error == Some(true) {
         return Ok(result);
     }

@@ -211,7 +211,10 @@ pub fn resolve_absolute(path: &Path) -> ResolveOutcome {
                 if is_ambiguous_device_path(&target.to_string_lossy()) {
                     return ResolveOutcome::Unresolved {
                         lexical,
-                        reason: format!("Link `{}` verweist auf unklaren Gerätepfad.", next.display()),
+                        reason: format!(
+                            "Link `{}` verweist auf unklaren Gerätepfad.",
+                            next.display()
+                        ),
                     };
                 }
                 // Check whether the immediate target (relative to `current`) exists;

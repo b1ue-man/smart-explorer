@@ -150,7 +150,9 @@ pub struct Member {
 /// outside Smart Explorer / open agent views (plan 2026-12-14).
 ///
 /// Ordered strictly by strength (`Off < SeOnly < GhostOnly < Strict`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectProtection {
     /// No folder protection: classic Project Sync write rules apply.

@@ -131,11 +131,15 @@ impl ProtectedArea {
 /// Validates an OS account binding (`uid:<u32>` or `sid:S-1-...`).
 pub fn validate_owner_account(text: &str) -> Result<(), String> {
     if let Some(rest) = text.strip_prefix("uid:") {
-        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) && rest.parse::<u32>().is_ok()
+        if !rest.is_empty()
+            && rest.bytes().all(|b| b.is_ascii_digit())
+            && rest.parse::<u32>().is_ok()
         {
             return Ok(());
         }
-        return Err(format!("Ungültige Unix-Kontobindung `{text}` (erwartet uid:<u32>)."));
+        return Err(format!(
+            "Ungültige Unix-Kontobindung `{text}` (erwartet uid:<u32>)."
+        ));
     }
     if let Some(rest) = text.strip_prefix("sid:") {
         if rest.starts_with("S-1-")
@@ -158,14 +162,15 @@ pub fn validate_owner_account(text: &str) -> Result<(), String> {
 /// Validates a configured path string without performing any OS I/O.
 pub fn validate_protected_path(path: &str) -> Result<(), String> {
     if path.is_empty() || path.trim() != path {
-        return Err("Geschützter Pfad darf nicht leer sein oder Rand-Leerzeichen enthalten.".into());
+        return Err(
+            "Geschützter Pfad darf nicht leer sein oder Rand-Leerzeichen enthalten.".into(),
+        );
     }
     if path.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
         return Err("Geschützter Pfad enthält ungültige Steuerzeichen.".into());
     }
-    let parts = split_absolute_lexical(path).ok_or_else(|| {
-        format!("Geschützter Pfad `{path}` ist kein gültiger absoluter Pfad.")
-    })?;
+    let parts = split_absolute_lexical(path)
+        .ok_or_else(|| format!("Geschützter Pfad `{path}` ist kein gültiger absoluter Pfad."))?;
     if parts.segments.is_empty() {
         return Err(format!(
             "Die Dateisystemwurzel `{path}` darf nicht als Projektordner registriert werden."
@@ -257,10 +262,7 @@ fn hash_binding(hasher: &mut Sha256, entry: Option<&ProtectedProjectEntry>) {
 }
 
 fn hex_prefix(digest: &[u8], bytes: usize) -> String {
-    digest[..bytes]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    digest[..bytes].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// State-comparison fingerprint of one complete binding
@@ -308,8 +310,14 @@ pub fn is_weakening_or_rebinding(
     if lexical_key(&old.root, fold_case) != lexical_key(&new.root, fold_case) {
         return true;
     }
-    let old_canon = old.canonical_root.as_deref().map(|s| lexical_key(s, fold_case));
-    let new_canon = new.canonical_root.as_deref().map(|s| lexical_key(s, fold_case));
+    let old_canon = old
+        .canonical_root
+        .as_deref()
+        .map(|s| lexical_key(s, fold_case));
+    let new_canon = new
+        .canonical_root
+        .as_deref()
+        .map(|s| lexical_key(s, fold_case));
     if old_canon.is_some() && old_canon != new_canon {
         return true;
     }

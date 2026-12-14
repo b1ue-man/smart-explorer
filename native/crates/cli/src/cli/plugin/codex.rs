@@ -366,11 +366,15 @@ pub(super) fn hook_status_at(path: &Path, executable: &Path) -> Value {
     let bytes = match managed::read(path) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return json!({"present": false, "state": "absent", "path": path}),
-        Err(error) => return json!({"present": false, "state": "unreadable", "path": path, "error": error}),
+        Err(error) => {
+            return json!({"present": false, "state": "unreadable", "path": path, "error": error})
+        }
     };
     let doc = match document(Some(&bytes)) {
         Ok(doc) => doc,
-        Err(error) => return json!({"present": false, "state": "conflict", "path": path, "error": error}),
+        Err(error) => {
+            return json!({"present": false, "state": "conflict", "path": path, "error": error})
+        }
     };
     let mut state = hooks::status(&doc, path, executable);
     let label = if state["present"] != true {

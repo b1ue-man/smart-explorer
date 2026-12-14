@@ -187,10 +187,22 @@ fn check_guarded(
                 return Ok(());
             }
             let root = abs_local(&folder)?;
-            check_direct_access(snapshot, &root, AccessReach::Tree, ProjectProtection::SeOnly, true)?;
+            check_direct_access(
+                snapshot,
+                &root,
+                AccessReach::Tree,
+                ProjectProtection::SeOnly,
+                true,
+            )?;
             for wf in &work_folders {
                 let p = join_relative(&root, wf);
-                check_direct_access(snapshot, &p, AccessReach::Tree, ProjectProtection::SeOnly, true)?;
+                check_direct_access(
+                    snapshot,
+                    &p,
+                    AccessReach::Tree,
+                    ProjectProtection::SeOnly,
+                    true,
+                )?;
             }
             Ok(())
         }
@@ -204,7 +216,13 @@ fn check_guarded(
                 return Ok(());
             }
             let root = abs_local(&folder)?;
-            check_direct_access(snapshot, &root, AccessReach::Tree, ProjectProtection::SeOnly, true)?;
+            check_direct_access(
+                snapshot,
+                &root,
+                AccessReach::Tree,
+                ProjectProtection::SeOnly,
+                true,
+            )?;
             if is_local_absolute(&hub_folder) {
                 check_control_plane(Path::new(hub_folder.trim()), AccessReach::Tree)?;
             }
@@ -295,10 +313,7 @@ fn check_guarded(
     }
 }
 
-fn parse_cli_project_action(
-    raw_args: &[String],
-    pos: &[&str],
-) -> Result<GuardedAction, String> {
+fn parse_cli_project_action(raw_args: &[String], pos: &[&str]) -> Result<GuardedAction, String> {
     let Some(&verb) = pos.first() else {
         return Ok(GuardedAction::ReadOnly);
     };

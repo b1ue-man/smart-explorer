@@ -93,10 +93,9 @@ pub fn lexical_key(path: &str, fold_case: bool) -> Option<(String, Vec<String>)>
 
 /// Component-wise check: `inner` equals `outer` or lies beneath it.
 pub fn lexical_within(inner: &str, outer: &str, fold_case: bool) -> bool {
-    let (Some((ir, is)), Some((or, os))) = (
-        lexical_key(inner, fold_case),
-        lexical_key(outer, fold_case),
-    ) else {
+    let (Some((ir, is)), Some((or, os))) =
+        (lexical_key(inner, fold_case), lexical_key(outer, fold_case))
+    else {
         return false;
     };
     ir == or && is.len() >= os.len() && is[..os.len()] == os[..]

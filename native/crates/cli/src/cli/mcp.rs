@@ -57,6 +57,9 @@ mod mask_layer_read;
 mod mask_layer_stream;
 #[path = "mcp/masks_tool.rs"]
 mod masks_tool;
+#[cfg(test)]
+#[path = "mcp/mcp_protect_tests.rs"]
+mod mcp_protect_tests;
 #[path = "mcp/os/mod.rs"]
 mod os;
 #[path = "mcp/patch_tool.rs"]

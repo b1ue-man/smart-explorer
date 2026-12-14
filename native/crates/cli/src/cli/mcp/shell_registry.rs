@@ -95,18 +95,16 @@ impl ShellRegistry {
         )?;
         let key = spec.key();
         let initial_cwd = client.info().cwd.or(cwd);
-        let origin = if key == "local" || key.starts_with("local ") {
-            let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
-            PortOrigin::LocalOwned {
-                generation,
-                attachable,
-            }
-        } else {
-            PortOrigin::RemoteOwned {
-                target_key: key.clone(),
-            }
-        };
-        let port = Arc::new(Port::new(client, true, Some(key), origin, initial_cwd, false)?);
+        let gen = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let origin = PortOrigin::for_opened(&key, gen, attachable);
+        let port = Arc::new(Port::new(
+            client,
+            true,
+            Some(key),
+            origin,
+            initial_cwd,
+            false,
+        )?);
         *current = Some(port.clone());
         Ok(port)
     }
@@ -152,7 +150,14 @@ impl ShellRegistry {
             ));
         }
         let client = SessionClient::attach(&entry, &owner_label())?;
-        let port = Arc::new(Port::new(client, false, None, PortOrigin::AttachedExternal, None, true)?);
+        let port = Arc::new(Port::new(
+            client,
+            false,
+            None,
+            PortOrigin::AttachedExternal,
+            None,
+            true,
+        )?);
         *current = Some(port.clone());
         Ok(port)
     }
@@ -294,10 +299,11 @@ impl Port {
         env_tainted: bool,
     ) -> Result<Self, String> {
         let operation = Arc::new(Mutex::new(crate::mcp_launcher::continuation_operation()?));
-        let active = operation.clone();
-        let log = Arc::new(Mutex::new(ActivityLog::default()));
-        let events = client.activity();
-        let writer = log.clone();
+        let (active, log) = (
+            operation.clone(),
+            Arc::new(Mutex::new(ActivityLog::default())),
+        );
+        let (events, writer) = (client.activity(), log.clone());
         let logging = std::thread::Builder::new()
             .name("se-mcp-shell-log".into())
             .spawn(move || {
@@ -307,14 +313,10 @@ impl Port {
                         log.push(&event);
                     }
                     if ended {
-                        if let Ok(mut guard) = active.lock() {
-                            guard.take();
-                        }
+                        active.lock().ok().and_then(|mut g| g.take());
                     }
                 }
-                if let Ok(mut guard) = active.lock() {
-                    guard.take();
-                }
+                active.lock().ok().and_then(|mut g| g.take());
             });
         if let Err(error) = logging {
             client.leave();
@@ -394,27 +396,23 @@ pub(super) enum Opening<'a> {
     Spec(TargetSpec),
 }
 
-/// A resolved target must be the one the open session runs on (the same
-/// remote, elevated or not).
 fn check_key(name: &str, port: &Port, key: &str) -> Result<(), String> {
-    match &port.target_key {
-        Some(own) if own == key => Ok(()),
-        None => Ok(()),
-        Some(_) => Err(format!(
+    if port.target_key.as_deref().is_none_or(|own| own == key) {
+        Ok(())
+    } else {
+        Err(format!(
             "session `{name}` runs on {} (another device or another elevation); use another session name",
             port.client.info().target
-        )),
+        ))
     }
 }
 
-/// A given `target` must name the session's remote: a command must never
-/// run on another machine than the caller expects.
 fn check_target(name: &str, port: &Port, target: &str) -> Result<(), String> {
     let info = port.client.info();
     let same = match &port.target_key {
-        Some(key) => shell_session::resolve_target(Some(target))
-            .map(|spec| &spec.key() == key)
-            .unwrap_or(false),
+        Some(key) => {
+            shell_session::resolve_target(Some(target)).is_ok_and(|spec| &spec.key() == key)
+        }
         None => target == info.target,
     };
     if same {

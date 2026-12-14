@@ -1,0 +1,228 @@
+//! Engine-OS tests for the unified `path_id` resolver and shell path evaluator
+//! (plan M6, T1-09, T1-10, R2-G, R2-I).
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::project::core::protect::{AccessReach, ProtectedArea, ProtectionSource};
+use crate::project::core::shell_scan::{ShellDialect, ShellInput};
+use crate::project::core::types::ProjectProtection;
+use crate::project::os::path_id::{self, is_ambiguous_device_path, plain_path, ResolveOutcome};
+use crate::project::os::protect::{
+    evaluate_shell, LocalProtection, ProtectionSnapshot, SystemProtection,
+};
+
+fn snapshot_for(root: &Path, mode: ProjectProtection) -> ProtectionSnapshot {
+    let canon = plain_path(&path_id::resolve_best_effort(root))
+        .to_string_lossy()
+        .into_owned();
+    let root_s = plain_path(root).to_string_lossy().into_owned();
+    ProtectionSnapshot {
+        system: SystemProtection::Absent,
+        local: LocalProtection::Empty,
+        areas: vec![ProtectedArea {
+            root: root_s,
+            canonical_root: canon,
+            mode,
+            local_mode: mode,
+            system_mode: ProjectProtection::Off,
+            name: "CreativeToolsHub".into(),
+            project_id: Some("proj-1".into()),
+            owner_account: None,
+            system_project_id: None,
+            system_owner_account: None,
+            source: ProtectionSource::Local,
+            binding_conflict: None,
+        }],
+    }
+}
+
+#[test]
+fn project_protect_task_path_id_symlinks_new_child_and_dangling_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("arbeit");
+    let proj = work.join("CreativeToolsHub");
+    let free = work.join("N");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&free).unwrap();
+
+    // Windows ambiguous device paths vs plain_path stripping `\\?\`.
+    assert!(is_ambiguous_device_path(r"\\.\PhysicalDrive0"));
+    assert!(is_ambiguous_device_path(r"\??\C:\Work"));
+    assert!(is_ambiguous_device_path(
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1"
+    ));
+    assert!(!is_ambiguous_device_path(r"\\?\C:\Work\P"));
+    assert!(!is_ambiguous_device_path("/arbeit/CreativeToolsHub"));
+    let _ = plain_path(Path::new("/arbeit/CreativeToolsHub"));
+
+    // New child below existing protected folder resolves cleanly to canonical parent + child.
+    let new_child = proj.join("src").join("neu.rs");
+    let out = path_id::resolve_path(&new_child.to_string_lossy(), None, false);
+    let ResolveOutcome::Resolved(res) = out else {
+        panic!("expected resolved path, got {out:?}");
+    };
+    assert!(res
+        .canonical
+        .ends_with(Path::new("CreativeToolsHub").join("src").join("neu.rs")));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // Relative symlink `L -> CreativeToolsHub` and new child `L/neu.rs`.
+        let link = work.join("L");
+        symlink("CreativeToolsHub", &link).unwrap();
+        let out_link = path_id::resolve_path("L/neu.rs", Some(&work), false);
+        let ResolveOutcome::Resolved(res_link) = out_link else {
+            panic!("expected resolved link child: {out_link:?}");
+        };
+        assert!(
+            res_link.canonical.ends_with("CreativeToolsHub/neu.rs"),
+            "{res_link:?}"
+        );
+
+        // Dangling symlink `dangling -> ../CreativeToolsHub/missing.rs` STILL exposes target in forms!
+        let dang = free.join("dangling");
+        symlink("../CreativeToolsHub/missing.rs", &dang).unwrap();
+        let out_dang = path_id::resolve_path(&dang.to_string_lossy(), None, false);
+        let ResolveOutcome::Resolved(res_dang) = out_dang else {
+            panic!("expected resolved dangling link: {out_dang:?}");
+        };
+        let forms = res_dang.forms();
+        assert!(
+            forms.iter().any(|f| f.contains("CreativeToolsHub")),
+            "dangling target must stay visible in forms: {forms:?}"
+        );
+
+        // Symlink loop -> `Unresolved` (fail-closed!).
+        let loop_a = free.join("loop_a");
+        let loop_b = free.join("loop_b");
+        symlink(&loop_b, &loop_a).unwrap();
+        symlink(&loop_a, &loop_b).unwrap();
+        assert!(matches!(
+            path_id::resolve_path(&loop_a.to_string_lossy(), None, false),
+            ResolveOutcome::Unresolved { .. }
+        ));
+    }
+}
+
+#[test]
+fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("arbeit");
+    let proj = work.join("CreativeToolsHub");
+    let free = work.join("N");
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::create_dir_all(&free).unwrap();
+
+    let snap = snapshot_for(&proj, ProjectProtection::GhostOnly);
+    let strict_snap = snapshot_for(&proj, ProjectProtection::Strict);
+    let env = BTreeMap::new();
+
+    // Direct writes, globs, cd chains, redirects, inline python, and parent rm -rf are blocked!
+    let proj_s = plain_path(&proj).to_string_lossy().replace('\\', "/");
+    let work_s = plain_path(&work).to_string_lossy().replace('\\', "/");
+    let free_s = plain_path(&free).to_string_lossy().replace('\\', "/");
+
+    for blocked in [
+        format!("echo hi > {proj_s}/src/a.rs"),
+        format!("cd {work_s} && rm CreativeToolsHub/src/a.rs"),
+        format!("touch {work_s}/Creative''ToolsHub/new.rs"),
+        format!("rm {work_s}/Creative*/src/a.rs"),
+        format!("python3 -c \"open('{proj_s}/x.txt','w').write('x')\""),
+        format!("rm -rf {work_s}"),
+    ] {
+        let (reason, _) = evaluate_shell(
+            &snap,
+            ShellInput::Command {
+                text: &blocked,
+                dialect: ShellDialect::Posix,
+            },
+            &[free.clone()],
+            &env,
+            ProjectProtection::SeOnly,
+            false,
+            None,
+        );
+        assert!(reason.is_some(), "expected block for `{blocked}`");
+    }
+
+    // Strict mode blocks recursive read over parent `/arbeit`, GhostOnly allows `ls /arbeit`.
+    let (strict_rg, _) = evaluate_shell(
+        &strict_snap,
+        ShellInput::Command {
+            text: &format!("rg secret {work_s}"),
+            dialect: ShellDialect::Posix,
+        },
+        &[free.clone()],
+        &env,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+    );
+    assert!(
+        strict_rg.is_some(),
+        "Strict must block recursive rg over parent"
+    );
+
+    // Counterexamples allowed in GhostOnly!
+    for allowed in [
+        format!("echo ok > {free_s}/note.txt"),
+        format!("ls {work_s}"),
+        "df -h /".to_string(),
+        "adb devices".to_string(),
+        format!("git commit -m \"ref {proj_s} safely\""),
+    ] {
+        let (reason, _) = evaluate_shell(
+            &snap,
+            ShellInput::Command {
+                text: &allowed,
+                dialect: ShellDialect::Posix,
+            },
+            &[free.clone()],
+            &env,
+            ProjectProtection::SeOnly,
+            false,
+            None,
+        );
+        assert!(
+            reason.is_none(),
+            "expected allow for `{allowed}`, got {reason:?}"
+        );
+    }
+
+    // Symlink `L` as `cwd`/`workdir` MUST be caught via `path_id`!
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = work.join("L");
+        symlink(&proj, &link).unwrap();
+        let (reason, _) = evaluate_shell(
+            &snap,
+            ShellInput::Command {
+                text: "touch leaked.txt",
+                dialect: ShellDialect::Posix,
+            },
+            &[link.clone()],
+            &env,
+            ProjectProtection::SeOnly,
+            false,
+            None,
+        );
+        assert!(
+            reason.is_some(),
+            "symlink cwd into protected project must block"
+        );
+
+        // Adapter parity: same path resolved through `path_id::resolve_best_effort` matches
+        // both project protection and mask-layer containment checks.
+        let best = path_id::resolve_best_effort(&link.join("src/a.rs"));
+        let expected = path_id::resolve_best_effort(&proj.join("src/a.rs"));
+        assert_eq!(best, expected);
+        assert!(crate::project::core::protect::lexical_overlaps(
+            &best.to_string_lossy(),
+            &plain_path(&proj).to_string_lossy(),
+            AccessReach::Entry,
+            false,
+        ));
+    }
+}

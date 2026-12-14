@@ -4,6 +4,9 @@
 pub(in crate::cli) mod status;
 #[path = "project_protect_system.rs"]
 pub(in crate::cli) mod system;
+#[cfg(test)]
+#[path = "project_protect_cli_tests.rs"]
+mod tests;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -81,7 +84,10 @@ pub(in crate::cli) struct ProtectSystemRemoveArgs {
 
 #[derive(Args)]
 pub(super) struct ProtectArgs {
-    #[arg(value_name = "PROJEKT", help = "Name, ID oder eindeutiges ID-Präfix des Projekts")]
+    #[arg(
+        value_name = "PROJEKT",
+        help = "Name, ID oder eindeutiges ID-Präfix des Projekts"
+    )]
     pub(super) project: String,
     #[arg(
         value_name = "STUFE",
@@ -158,7 +164,10 @@ pub(in crate::cli) fn run_protect_with(
     system: bool,
     confirm_change: Option<&str>,
     read_system: &dyn Fn() -> SystemProtection,
-    apply_system: &dyn Fn(&RegistryAction, &WeakeningAuth) -> Result<RegistryMutationOutcome, String>,
+    apply_system: &dyn Fn(
+        &RegistryAction,
+        &WeakeningAuth,
+    ) -> Result<RegistryMutationOutcome, String>,
     confirm_interactive: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<ProtectReport, String> {
     let mode = ProjectProtection::parse(mode_str)?;

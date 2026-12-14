@@ -1,17 +1,20 @@
 //! Platform-neutral shell command analyzer and central `se` administration
 //! classifier for project folder protection (plan T1-10, T1-15, R2-F, R2-G).
+#[path = "shell_scan_admin.rs"]
+mod admin;
 #[path = "shell_scan_classify.rs"]
 mod classify;
 #[path = "shell_scan_parse.rs"]
 mod parse;
 
+pub use admin::se_admin_refusal;
 pub use classify::base_program;
-pub use parse::{ShellDialect, MAX_DIRS, MAX_NESTING};
 use classify::{
     classify_command_args, embedded_script_body, is_archive_extract, looks_path_like,
     nested_shell_body, skip_wrappers, strip_file_url,
 };
 use parse::{parse_commands, Separator, SimpleCmd};
+pub use parse::{ShellDialect, MAX_DIRS, MAX_NESTING};
 use std::collections::BTreeMap;
 
 /// Input to the shell analyzer: either literal `argv` (no shell quoting) or a
@@ -84,7 +87,15 @@ pub fn scan_shell(
             };
             let mut dir_stack = Vec::new();
             let mut prev_dirs = dirs.clone();
-            analyze_cmd(&cmd, &mut dirs, &mut prev_dirs, &mut dir_stack, vars, 0, &mut report);
+            analyze_cmd(
+                &cmd,
+                &mut dirs,
+                &mut prev_dirs,
+                &mut dir_stack,
+                vars,
+                0,
+                &mut report,
+            );
         }
         ShellInput::Command { text, dialect } => {
             scan_command_text(text, dialect, &mut dirs, vars, 0, &mut report);
@@ -145,7 +156,15 @@ fn scan_command_text(
             }
         }
         prev_dirs = dirs.clone();
-        analyze_cmd(cmd, dirs, &mut prev_dirs, &mut dir_stack, vars, depth, report);
+        analyze_cmd(
+            cmd,
+            dirs,
+            &mut prev_dirs,
+            &mut dir_stack,
+            vars,
+            depth,
+            report,
+        );
         for _ in 0..cmd.close_subshells {
             if let Some((saved_dirs, saved_stack)) = subshell_saves.pop() {
                 *dirs = saved_dirs;
@@ -213,8 +232,19 @@ fn analyze_cmd(
     }
     if matches!(
         prog.as_str(),
-        "alias" | "unalias" | "function" | "eval" | "source" | "." | "export" | "set" | "unset"
-            | "set-alias" | "new-alias" | "invoke-expression" | "iex"
+        "alias"
+            | "unalias"
+            | "function"
+            | "eval"
+            | "source"
+            | "."
+            | "export"
+            | "set"
+            | "unset"
+            | "set-alias"
+            | "new-alias"
+            | "invoke-expression"
+            | "iex"
     ) {
         report.env_taints_session = true;
     }
@@ -376,7 +406,11 @@ fn advance_dirs(current: &[String], target: &str) -> Vec<String> {
     }
     let mut next = Vec::with_capacity(current.len());
     for base in current {
-        let sep = if base.contains('\\') && !base.contains('/') { '\\' } else { '/' };
+        let sep = if base.contains('\\') && !base.contains('/') {
+            '\\'
+        } else {
+            '/'
+        };
         let b = base.trim_end_matches(['/', '\\']);
         let joined = if b.is_empty() {
             format!("{sep}{target}")
@@ -398,73 +432,4 @@ fn dedup_bounded(list: Vec<String>) -> Vec<String> {
         }
     }
     out
-}
-
-/// Central `se` administration classifier shared by `se hook`, `mcp/shell_tool_guard.rs`
-/// and `mcp/cli_tool.rs` (plan T1-15, R2-F).
-pub fn se_admin_refusal(
-    words: &[String],
-    protection_active: bool,
-    mcp_context: bool,
-) -> Option<String> {
-    for (at, word) in words.iter().enumerate() {
-        if base_program(word) != "se" {
-            continue;
-        }
-        let help = words[at + 1..].iter().any(|w| w == "--help" || w == "-h");
-        let rest: Vec<&str> = words[at + 1..]
-            .iter()
-            .map(String::as_str)
-            .filter(|w| !w.starts_with('-') || *w == "--help" || *w == "-h")
-            .take(3)
-            .collect();
-        match rest.as_slice() {
-            ["masks", "list" | "status" | "--help" | "-h", ..] | ["masks"] if help => {}
-            ["masks", "list" | "status"] => {}
-            ["masks", ..] if !help => {
-                return Some(
-                    "`se masks` is for the user at a terminal or in the desktop app; use the `masks` tool to list lists and add lists, entries and guarded folders".into(),
-                );
-            }
-            ["elevated", ..] => {
-                return Some(
-                    "`se elevated` is an internal helper of se; give `elevated: true` to run a command with administrator or root rights".into(),
-                );
-            }
-            ["hook", ..] => {
-                return Some("`se hook` is the agent host's hook, not a command".into());
-            }
-            ["plugin", "uninstall" | "retire-installation", ..] => {
-                return Some(
-                    "removing the agent plugin is for the user; run `se plugin uninstall` in a terminal".into(),
-                );
-            }
-            ["plugin", "install", ..] if protection_active => {
-                return Some(
-                    "changing agent plugin hooks while Smart Explorer project protection is active is for the user in a terminal".into(),
-                );
-            }
-            ["project", "view-run", ..] if mcp_context || protection_active => {
-                return Some("Use project view_ghost, then shell in the bound MCP session".into());
-            }
-            ["project", "protect", ..] if !help => {
-                return Some(
-                    "`se project protect` is restricted to the user at a terminal; agents cannot alter project folder protection".into(),
-                );
-            }
-            ["project", "protect-system", "list" | "--help" | "-h", ..] => {}
-            ["project", "protect-system", ..] if !help => {
-                return Some(
-                    "`se project protect-system` is restricted to the administrator at a terminal; agents cannot alter the system protection registry".into(),
-                );
-            }
-            ["project", "leave", ..] if protection_active && !mcp_context && !help => {
-                return Some(
-                    "`se project leave` in a shell is blocked while Smart Explorer project protection is active; manage protected projects in a user terminal".into(),
-                );
-            }
-            _ => {}
-        }
-    }
-    None
 }

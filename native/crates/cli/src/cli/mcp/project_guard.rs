@@ -105,7 +105,9 @@ impl LocalBinding {
     /// Re-verifies BOTH fresh protection snapshot AND unchanged OS directory
     /// identity immediately before filesystem mutation.
     pub(super) fn reverify(&self, guard: &ProjectGuard) -> Result<(), String> {
-        guard.fresh().check_local_reach(&self.path, self.change, self.reach)?;
+        guard
+            .fresh()
+            .check_local_reach(&self.path, self.change, self.reach)?;
         let reopened = ConfinedDirectory::open_root(&self.parent_path).map_err(|error| {
             format!(
                 "Smart Explorer Projektschutz: Elternverzeichnis `{}` vor Ausführung nicht mehr öffnbar ({error}).",
@@ -213,7 +215,13 @@ impl ProjectGuard {
         if let Some(local) = target.local_path.as_deref() {
             let local_path = Path::new(local);
             let snapshot = self.snapshot();
-            check_direct_access(&snapshot, local_path, reach, ProjectProtection::GhostOnly, true)?;
+            check_direct_access(
+                &snapshot,
+                local_path,
+                reach,
+                ProjectProtection::GhostOnly,
+                true,
+            )?;
             self.check_view(local_path, change);
             return Ok(());
         }

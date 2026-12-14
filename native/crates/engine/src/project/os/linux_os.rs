@@ -60,7 +60,9 @@ pub fn system_protected_path() -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn system_lock_path() -> Option<PathBuf> {
-    Some(PathBuf::from("/etc/smart-explorer/.protected-projects.lock"))
+    Some(PathBuf::from(
+        "/etc/smart-explorer/.protected-projects.lock",
+    ))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -147,7 +149,10 @@ mod linux_strict {
         expected_uid: u32,
     ) -> io::Result<()> {
         if !directory.is_absolute() || !anchor.is_absolute() || !directory.starts_with(anchor) {
-            return Err(untrusted(directory, "liegt außerhalb des vertrauenswürdigen Ankers"));
+            return Err(untrusted(
+                directory,
+                "liegt außerhalb des vertrauenswürdigen Ankers",
+            ));
         }
         for ancestor in directory.ancestors() {
             let meta = fs::symlink_metadata(ancestor)?;

@@ -77,7 +77,10 @@ fn decide_skill_shell(snapshot: &ProtectionSnapshot, call: &HookCall<'_>) -> Opt
                 .into(),
         );
     };
-    let cwds = resolved_shell_cwds(call, first_text(call.tool_input, &["cwd", "Cwd", "workdir"]));
+    let cwds = resolved_shell_cwds(
+        call,
+        first_text(call.tool_input, &["cwd", "Cwd", "workdir"]),
+    );
     let (refusal, _) = evaluate_shell(
         snapshot,
         ShellInput::Command {
@@ -424,8 +427,10 @@ fn extract_shell_input(input: &Value) -> Option<OwnedShellInput> {
                 return Some(OwnedShellInput::Script(s.clone()));
             }
             Some(Value::Array(items)) if !items.is_empty() => {
-                let args: Option<Vec<String>> =
-                    items.iter().map(|v| v.as_str().map(str::to_owned)).collect();
+                let args: Option<Vec<String>> = items
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect();
                 if let Some(args) = args {
                     return Some(OwnedShellInput::Argv(args));
                 }

@@ -12,8 +12,7 @@ use super::protect::{parse_system_bytes, SystemProtection};
 use super::store::ProjectStore;
 use crate::project::core::protect::{
     binding_fingerprint, change_auth_fingerprint, is_weakening_or_rebinding, lexical_key,
-    validate_doc, validate_entry, ProtectedProjectEntry, ProtectedProjectsDoc,
-    PROTECTED_MAX_BYTES,
+    validate_doc, validate_entry, ProtectedProjectEntry, ProtectedProjectsDoc, PROTECTED_MAX_BYTES,
 };
 use crate::project::core::types::{ProjectProtection, ProjectRecord};
 use crate::project::os::platform;
@@ -109,8 +108,7 @@ pub fn apply_doc_mutation(
     //    (action, old_binding, target_binding) — never just an old-state hash!
     let weakens = is_weakening_or_rebinding(previous.as_ref(), target, fold_case);
     if weakens {
-        let required_digest =
-            change_auth_fingerprint(action.label(), previous.as_ref(), target);
+        let required_digest = change_auth_fingerprint(action.label(), previous.as_ref(), target);
         if !auth.interactive_confirmed {
             match auth.confirm_change.as_deref() {
                 Some(given) if given.eq_ignore_ascii_case(&required_digest) => {}
@@ -269,7 +267,8 @@ pub fn set_local_protection(
         }
     }
     if new_mode < old_mode && !auth.interactive_confirmed {
-        let required = change_auth_fingerprint("local_protect", old_entry.as_ref(), new_entry.as_ref());
+        let required =
+            change_auth_fingerprint("local_protect", old_entry.as_ref(), new_entry.as_ref());
         match auth.confirm_change.as_deref() {
             Some(given) if given.eq_ignore_ascii_case(&required) => {}
             _ => {

@@ -1,0 +1,220 @@
+name: project-protect-task
+run-name: Project Protect ${{ inputs.candidate_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Full pushed main SHA including reviewed implementation and suite
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-protect-task-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind workflow and checkout to exact candidate SHA
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$CANDIDATE_SHA" =~ ^[a-fA-F0-9]{40}$ ]]
+          [[ "${CANDIDATE_SHA,,}" == "${GITHUB_SHA,,}" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git rev-parse --verify 'v0.5.226^{commit}'
+
+      - uses: ./.github/actions/native-setup
+        with:
+          components: clippy, rustfmt
+          workspaces: native
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install fuse3 and bubblewrap for Linux ghost view tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo -n true
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -y --no-install-recommends fuse3 bubblewrap
+          policy=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$policy" && $(<"$policy") != 0 ]]; then
+            (
+              cd "$(mktemp -d "$RUNNER_TEMP/se-pp-aa.XXXXXXXX")"
+              sudo -n cat /sys/kernel/security/apparmor/profiles > loaded
+              if ! grep -q '^bwrap ' loaded; then
+                apt-get download apparmor-profiles
+                dpkg-deb --extract apparmor-profiles_*.deb pkg
+                profile="$PWD/pkg/usr/share/apparmor/extra-profiles/bwrap-userns-restrict"
+                test -s "$profile"
+                sudo -n /sbin/apparmor_parser --add --skip-cache "$profile"
+              fi
+            )
+          fi
+
+      - name: Run project-protect-task (linux)
+        shell: bash
+        timeout-minutes: 130
+        run: >-
+          python3 native/test-project-protect-task.py --job linux
+          --log-root "$RUNNER_TEMP/project-protect-linux"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          summary="$RUNNER_TEMP/project-protect-linux/summary.md"
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-protect-linux-${{ inputs.candidate_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/project-protect-linux
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 1
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind workflow and checkout to exact candidate SHA
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$CANDIDATE_SHA" =~ ^[a-fA-F0-9]{40}$ ]]
+          [[ "${CANDIDATE_SHA,,}" == "${GITHUB_SHA,,}" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+
+      - uses: ./.github/actions/native-setup
+        with:
+          workspaces: native
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run project-protect-task (windows)
+        shell: bash
+        timeout-minutes: 130
+        run: >-
+          python native/test-project-protect-task.py --job windows
+          --log-root "$RUNNER_TEMP/project-protect-windows"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          summary="$RUNNER_TEMP/project-protect-windows/summary.md"
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-protect-windows-${{ inputs.candidate_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/project-protect-windows
+          if-no-files-found: warn
+          retention-days: 14
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Bind workflow and checkout to exact candidate SHA
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$CANDIDATE_SHA" =~ ^[a-fA-F0-9]{40}$ ]]
+          [[ "${CANDIDATE_SHA,,}" == "${GITHUB_SHA,,}" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: ./.github/actions/native-setup
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+          workspaces: native
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run project-protect-task (android)
+        shell: bash
+        timeout-minutes: 130
+        run: >-
+          python3 native/test-project-protect-task.py --job android
+          --out "$RUNNER_TEMP/project-protect-apk"
+          --log-root "$RUNNER_TEMP/project-protect-android"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          summary="$RUNNER_TEMP/project-protect-android/summary.md"
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload failure diagnostics
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-protect-android-${{ inputs.candidate_sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/project-protect-android
+          if-no-files-found: warn
+          retention-days: 14

@@ -107,8 +107,7 @@ pub(in crate::cli) fn uninstall_at(path: &Path) -> Result<Value, String> {
     let removed = root.remove(AGY_HOOK_NAME).is_some();
     if removed {
         if root.is_empty() {
-            std::fs::remove_file(path)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
         } else {
             write_atomic(path, &Value::Object(root))?;
         }

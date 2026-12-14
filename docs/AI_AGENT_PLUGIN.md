@@ -26,9 +26,10 @@ allen Remotes, Übertragungen, Namenssuche, Befehle auf entfernten Rechnern und 
 | `se plugin install` | in jeden gefundenen Host (Claude Code und/oder Codex) |
 | `se plugin install claude` | nur Claude Code |
 | `se plugin install codex` | nur Codex |
+| `se plugin install agy [--path <PFAD>]` | Antigravity-Hooks (`hooks.json`, Standard `~/.gemini/config/hooks.json`; idempotent, Fremdeinträge bleiben erhalten) |
 | `se plugin status [--json]` | gefundene Host-CLIs, installierter Stand, ob die erzeugten Dateien zu diesem `se` passen |
-| `se plugin uninstall [claude\|codex]` | Plugin/Servereintrag entfernen und nur die von `se` erzeugten Dateien löschen; Ordner, die dadurch leer werden, entfernt `se` mit, Ordner mit eigenen Dateien des Nutzers bleiben |
-| `se plugin config <claude\|codex\|generic\|vscode\|opencode>` | Konfiguration für weitere MCP-Clients mit absolutem Pfad ausgeben |
+| `se plugin uninstall [claude\|codex\|agy]` | Plugin/Servereintrag bzw. AGY-Hook-Eintrag entfernen und nur die von `se` erzeugten Dateien löschen; Ordner, die dadurch leer werden, entfernt `se` mit, Ordner mit eigenen Dateien des Nutzers bleiben |
+| `se plugin config <claude\|codex\|generic\|vscode\|opencode\|agy-hooks>` | Konfiguration bzw. AGY-`hooks.json`-Vorlage mit absolutem Pfad ausgeben |
 
 Danach eine neue Agent-Sitzung starten.
 
@@ -898,6 +899,42 @@ Für HTTP-basierte MCP-Clients und Multi-Agent-Gateways stellt das Repository un
   Windows-Host und Windows-Client gegen Linux-Host (`ETERM-ANDROID`, `AIPLUG-WINSSH`,
   `ETERM-XHOST` in `docs/TODO.md`). `se exec -t` (ein einzelner Befehl mit PTY) und lesendes
   Beobachten durch Agenten gibt es nicht (`ETERM-EXEC-T`, `ETERM-AGENT-VIEW`).
+
+## Projektordner-Schutz (Claude Code, Codex, Antigravity)
+
+Projektordner können gegen direkte Änderungen außerhalb der Smart-Explorer-Tools bzw. außerhalb
+geöffneter Ghost-/Agentensichten geschützt werden — über alle fünf Project-Sync-Arbeitszustände
+(`idle`, `active`, `submitting`, `submitted`, `conflicts`) hinweg und ohne Warn-und-Erlauben-Ausnahme.
+
+| Stufe | Direktes Host-Schreiben / Host-Shell | Direkte `se mcp`-Dateitools / `shell` | Host-Lesen | Geöffnete Ghost-/Agentensicht (`view_ghost`/`view_open` + `view_merge`) |
+|---|---|---|---|---|
+| `off` | erlaubt (klassischer Project Sync) | erlaubt | erlaubt | erlaubt |
+| `se-only` | blockiert | erlaubt | erlaubt | erlaubt |
+| `ghost-only` | blockiert | blockiert (nur über gebundene Sicht) | erlaubt | erlaubt (bei gültiger Projekt-+Kontobindung) |
+| `strict` | blockiert | blockiert (nur über gebundene Sicht) | blockiert | erlaubt (bei gültiger Projekt-+Kontobindung) |
+
+- **Weniger harsch als Masken-Lockdown:** Normale Host-Shells und Dateizugriffe außerhalb
+  geschützter Projektordner und SE-/Host-Control-Planes bleiben frei nutzbar. Alle konfigurierten
+  MCP-Tools (`mcp__*`, AGY `mcp_*`, `call_mcp_tool`, MCP-Ressourcen) erhalten im Projektschutz-Hook
+  per Default **kein** Veto (auch in `strict` oder bei `Unreadable`/`Broken`); Masken-Lockdown und
+  die serverseitigen `se mcp`-Schranken gelten unverändert.
+- **3-Provider-Hooks (`se hook claude|codex|agy`):** Antigravity (`agy`) wird über
+  `se plugin install agy [--path <PFAD>]` bzw. `se plugin config agy-hooks` eingebunden (striktes
+  camelCase-Protojson, `Exit 0` auf `PreToolUse` `deny`, `terminationReason`/`continuationActive`
+  im `Stop`-Hook). Isolierte Sitzungs-HOMEs brauchen die `hooks.json` in ihrem jeweiligen `$HOME`.
+- **Multi-User-Schutz (Linux/Windows):** Systemweite geschützte Pfade liegen unter
+  `/etc/smart-explorer/protected-projects.json` (Linux, `uid == 0`, `0o644`, `nlink == 1`,
+  `O_NONBLOCK`) bzw. `%ProgramData%\Smart Explorer\protected-projects.json` (Windows, geschützte
+  Admin-DACL). Ist die System-Schutzliste oder lokale Projektliste beschädigt/unvertrauenswürdig,
+  schaltet der Schutz für Host-Tools fail-closed.
+- **Verwaltung im Terminal (für Agenten über `se_admin_refusal` gesperrt):**
+  - `se project protect <PROJEKT> <off|se-only|ghost-only|strict> [--system] [--confirm-change <CODE>] [--json]`
+  - `se project protect-system list | add <ORDNER> <se-only|ghost-only|strict> [--name <NAME>] [--project-id <ID> --owner <KONTO>] | remove <ORDNER> [--confirm-change <CODE>] [--json]`
+  - `se project protect-status [--agy-path <PFAD>] [--json]` (zeigt `local_mode`, `system_mode`,
+    `effective_mode`, `binding_conflict`, `hook_program` und getrennte Host-Diagnose für Claude Code,
+    Codex und Antigravity ohne fremde Dateien zu verändern).
+  - Abschwächen, Entfernen oder Umbinden bestehender Einträge erfordert interaktive Bestätigung oder
+    im Headless-Betrieb `--confirm-change <sha256-16(action || old_binding || target_binding)>`.
 
 ## Fehlersuche
 

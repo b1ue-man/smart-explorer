@@ -45,7 +45,7 @@ pub(super) fn stop_in(
 }
 
 /// The block reason of the stop in `call`, or `None`.
-pub(super) fn stop_in_call(
+pub(in crate::cli::hook) fn stop_in_call(
     store: &ProjectStore,
     call: &HookCall<'_>,
 ) -> Result<Option<String>, String> {

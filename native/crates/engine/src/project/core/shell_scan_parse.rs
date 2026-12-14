@@ -3,6 +3,8 @@
 //! budget-bounded so oversized or opaque inputs fail closed.
 use std::collections::BTreeMap;
 
+pub(super) use super::admin::expand_vars;
+
 pub const MAX_TOKENS: usize = 512;
 pub const MAX_COMMANDS: usize = 64;
 pub const MAX_DIRS: usize = 16;
@@ -87,39 +89,71 @@ fn tokenize(input: &str, dialect: ShellDialect) -> Result<Vec<Tok>, String> {
     while i < chars.len() {
         let c = chars[i];
         match c {
-            ' ' | '\t' | '\r' => { i += 1; continue; }
-            '\n' | ';' | '{' | '}' => { push(&mut out, Tok::Seq)?; i += 1; continue; }
-            '#' if dialect != ShellDialect::Cmd => {
-                while i < chars.len() && chars[i] != '\n' { i += 1; }
+            ' ' | '\t' | '\r' => {
+                i += 1;
                 continue;
             }
-            '(' => { push(&mut out, Tok::LParen)?; i += 1; continue; }
-            ')' => { push(&mut out, Tok::RParen)?; i += 1; continue; }
+            '\n' | ';' | '{' | '}' => {
+                push(&mut out, Tok::Seq)?;
+                i += 1;
+                continue;
+            }
+            '#' if dialect != ShellDialect::Cmd => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '(' => {
+                push(&mut out, Tok::LParen)?;
+                i += 1;
+                continue;
+            }
+            ')' => {
+                push(&mut out, Tok::RParen)?;
+                i += 1;
+                continue;
+            }
             '&' => {
                 if chars.get(i + 1) == Some(&'&') {
-                    push(&mut out, Tok::And)?; i += 2;
+                    push(&mut out, Tok::And)?;
+                    i += 2;
                 } else if chars.get(i + 1) == Some(&'>') {
                     push(&mut out, Tok::Redir { is_write: true })?;
                     i += if chars.get(i + 2) == Some(&'>') { 3 } else { 2 };
                 } else {
-                    push(&mut out, Tok::Seq)?; i += 1;
+                    push(&mut out, Tok::Seq)?;
+                    i += 1;
                 }
                 continue;
             }
             '|' => {
-                if chars.get(i + 1) == Some(&'|') { push(&mut out, Tok::Or)?; i += 2; }
-                else { push(&mut out, Tok::Seq)?; i += 1; }
+                if chars.get(i + 1) == Some(&'|') {
+                    push(&mut out, Tok::Or)?;
+                    i += 2;
+                } else {
+                    push(&mut out, Tok::Seq)?;
+                    i += 1;
+                }
                 continue;
             }
             '>' | '<' => {
                 let is_write = c == '>' || chars.get(i + 1) == Some(&'>');
-                i += if matches!(chars.get(i + 1), Some('>' | '&')) { 2 } else { 1 };
+                i += if matches!(chars.get(i + 1), Some('>' | '&')) {
+                    2
+                } else {
+                    1
+                };
                 push(&mut out, Tok::Redir { is_write })?;
                 continue;
             }
             d if d.is_ascii_digit() && matches!(chars.get(i + 1), Some('>' | '<')) => {
                 let is_write = chars[i + 1] == '>' || chars.get(i + 2) == Some(&'>');
-                i += if matches!(chars.get(i + 2), Some('>' | '&')) { 3 } else { 2 };
+                i += if matches!(chars.get(i + 2), Some('>' | '&')) {
+                    3
+                } else {
+                    2
+                };
                 push(&mut out, Tok::Redir { is_write })?;
                 continue;
             }
@@ -128,17 +162,30 @@ fn tokenize(input: &str, dialect: ShellDialect) -> Result<Vec<Tok>, String> {
 
         // Read one word (merging adjacent quotes like `Creative''ToolsHub`).
         let (word, has_sub) = read_word(&chars, &mut i, dialect)?;
-        push(&mut out, Tok::Word { text: word, has_sub })?;
+        push(
+            &mut out,
+            Tok::Word {
+                text: word,
+                has_sub,
+            },
+        )?;
     }
     Ok(out)
 }
 
-fn read_word(chars: &[char], i: &mut usize, dialect: ShellDialect) -> Result<(String, bool), String> {
+fn read_word(
+    chars: &[char],
+    i: &mut usize,
+    dialect: ShellDialect,
+) -> Result<(String, bool), String> {
     let mut buf = String::new();
     let mut has_sub = false;
     while *i < chars.len() {
         let c = chars[*i];
-        if matches!(c, ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '>' | '<') {
+        if matches!(
+            c,
+            ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '>' | '<'
+        ) {
             break;
         }
         match c {
@@ -347,8 +394,7 @@ fn build_commands(
                 }
                 if b.words.len() == 1
                     && (b.words[0].eq_ignore_ascii_case("export")
-                        || (dialect == ShellDialect::Cmd
-                            && b.words[0].eq_ignore_ascii_case("set")))
+                        || (dialect == ShellDialect::Cmd && b.words[0].eq_ignore_ascii_case("set")))
                 {
                     if let Some((k, v)) = parse_assignment(&expanded, dialect) {
                         record_var(&mut b.vars, &k, &v)?;
@@ -381,88 +427,11 @@ fn parse_assignment(word: &str, dialect: ShellDialect) -> Option<(String, String
         lhs
     };
     if !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !name.as_bytes()[0].is_ascii_digit()
     {
         Some((name.to_string(), rhs.to_string()))
     } else {
         None
     }
-}
-
-pub(super) fn expand_vars(text: &str, dialect: ShellDialect, vars: &BTreeMap<String, String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        // `%VAR%` (cmd / Windows)
-        if bytes[i] == b'%' {
-            if let Some(end) = text[i + 1..].find('%') {
-                let name = &text[i + 1..i + 1 + end];
-                if let Some(val) = lookup_var(vars, name, true) {
-                    out.push_str(val);
-                    i += end + 2;
-                    continue;
-                }
-            }
-        }
-        // `$env:VAR`, `${VAR}`, `$VAR`
-        if bytes[i] == b'$' {
-            if let Some(rest) = text[i..].strip_prefix("$env:").or_else(|| text[i..].strip_prefix("$ENV:")) {
-                let len = ident_len(rest);
-                if len > 0 {
-                    if let Some(val) = lookup_var(vars, &rest[..len], true) {
-                        out.push_str(val);
-                        i += 5 + len;
-                        continue;
-                    }
-                }
-            } else if bytes.get(i + 1) == Some(&b'{') {
-                if let Some(end) = text[i + 2..].find('}') {
-                    let name = &text[i + 2..i + 2 + end];
-                    if let Some(val) = lookup_var(vars, name, dialect != ShellDialect::Posix) {
-                        out.push_str(val);
-                        i += end + 3;
-                        continue;
-                    }
-                }
-            } else if i + 1 < bytes.len() {
-                let len = ident_len(&text[i + 1..]);
-                if len > 0 {
-                    let name = &text[i + 1..i + 1 + len];
-                    if let Some(val) = lookup_var(vars, name, dialect != ShellDialect::Posix) {
-                        out.push_str(val);
-                        i += 1 + len;
-                        continue;
-                    }
-                }
-            }
-        }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn ident_len(text: &str) -> usize {
-    text.bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        .count()
-}
-
-fn lookup_var<'a>(vars: &'a BTreeMap<String, String>, name: &str, ignore_case: bool) -> Option<&'a str> {
-    if let Some(v) = vars.get(name) {
-        return Some(v.as_str());
-    }
-    if ignore_case {
-        for (k, v) in vars {
-            if k.eq_ignore_ascii_case(name) {
-                return Some(v.as_str());
-            }
-        }
-    }
-    None
 }

@@ -126,7 +126,7 @@ const WAIT: &str = "Seconds to wait for completion before returning a job_id (de
 pub(super) const BACKGROUND: &str = "Run in the background like your own shell's background run: the call returns at once and you go on working. Claude Code tells you when it ends, as a background task with its result or as a note naming the job_id whose output job_status reads (no polling needed); other clients get the job_id at once (follow it with job_status). Without it a command still running after wait_seconds continues in the background the same way.";
 const MAX_BYTES: &str = "Payload budget of this answer in bytes: default and largest 45000 under Claude Code (it moves larger answers into a file), default 20000 elsewhere.";
 
-pub(super) fn tools() -> Vec<Tool> {
+pub(in crate::cli) fn tools() -> Vec<Tool> {
     let tools = vec![
         tool("status", "Smart Explorer status",
             "Version, installation and app-data paths, credential store, background worker (login start, pause, check interval, automatic pause), number of sync setups, Share worker and connectivity state, a running Direct-code renewal with the devices it still waits for (`share.code_renewal`, null without one). Use it when a connection, peer, sync or remote command does not work.",

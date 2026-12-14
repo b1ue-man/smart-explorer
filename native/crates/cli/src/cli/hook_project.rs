@@ -14,7 +14,7 @@
 #[path = "hook_project_places.rs"]
 pub(super) mod places;
 #[path = "hook_project_stop.rs"]
-mod stop;
+pub(super) mod stop;
 #[cfg(test)]
 #[path = "hook_project_tests.rs"]
 mod tests;
@@ -46,7 +46,9 @@ pub(super) fn post_tool_use_call(call: &HookCall<'_>) -> Option<String> {
 
 /// `Stop` on normalized [`HookCall`].
 pub(super) fn stop_call(call: &HookCall<'_>) -> Option<String> {
-    guarded("Stop", || stop::stop_in_call(&ProjectStore::open_default(), call))
+    guarded("Stop", || {
+        stop::stop_in_call(&ProjectStore::open_default(), call)
+    })
 }
 
 /// Compatibility wrapper for existing tests.
