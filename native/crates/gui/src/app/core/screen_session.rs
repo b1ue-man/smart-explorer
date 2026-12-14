@@ -282,6 +282,7 @@ impl Shared {
 /// Frames for the sender thread.
 pub enum Outgoing {
     Frame(ViewerFrame),
+    Passthrough(ViewerFrame),
     Close,
 }
 
@@ -452,7 +453,8 @@ impl ViewerSession {
     }
 
     pub fn input_ready(&self) -> bool {
-        lock(&self.shared.presentation).validity.active() && lock(&self.shared.resume).ready()
+        let active = lock(&self.shared.presentation).validity.active();
+        active && lock(&self.shared.resume).ready()
     }
 
     pub fn set_prefer_yuv(&self, on: bool) {

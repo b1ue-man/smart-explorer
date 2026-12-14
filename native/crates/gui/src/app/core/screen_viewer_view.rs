@@ -167,10 +167,12 @@ impl ViewState {
 
     pub fn end_session(&mut self) {
         super::screen_audio::forget();
-        self.widget.retire();
         if let Some(session) = self.session.take() {
+            self.widget.detach_session(&session);
             self.widget.release_input(&session);
             session.close();
+        } else {
+            self.widget.retire();
         }
     }
 
@@ -193,6 +195,8 @@ impl ViewState {
         let Some(session) = &self.session else {
             return state_text(SessionState::Connecting, None);
         };
+        // Check `input_ready` before locking `Shared::info` so `info` stays a leaf lock.
+        let input_ready = self.control_on && session.input_ready();
         let info = session.info();
         if let Some(end) = &info.end {
             return end.text.clone();
@@ -209,14 +213,12 @@ impl ViewState {
                 false => format!("{status} – {line}"),
             };
         };
-        // E2: input the host holds back, else a block, while it steers; a
-        // block repeated in the held state is the one named before.
         if self.control_on {
             if let Some(line) = super::screen_texts::control_status_hint(
                 info.hello.as_ref(),
                 info.held,
                 info.blocked,
-                info.state != SessionState::Streaming || session.input_ready(),
+                info.state != SessionState::Streaming || input_ready,
             ) {
                 add(line);
             }

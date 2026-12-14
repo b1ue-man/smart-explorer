@@ -52,8 +52,16 @@ pub(super) fn run(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = memory.clone();
     }
-    spawn_sender(inbox, send.clone(), close, shared.clone());
-    let mut state = DecodeState::new(shared, backend.decoder.clone(), send, take_control);
+    spawn_sender(inbox, send, close, shared.clone());
+    // Route decode-thread control frames through the non-blocking sender channel
+    // so `next()` never stalls on a busy/backpressured IPC write socket.
+    let queued = outbox.clone();
+    let decode_send: SendFrame = Arc::new(move |frame: &ViewerFrame| {
+        queued
+            .send(Outgoing::Passthrough(frame.clone()))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "viewer sender closed"))
+    });
+    let mut state = DecodeState::new(shared, backend.decoder.clone(), decode_send, take_control);
     state.announce_continuation(continues);
     loop {
         let asked = std::time::Instant::now();
@@ -67,7 +75,9 @@ pub(super) fn run(
                     state.count_queued();
                 }
                 let last = state.on_event(event);
-                wake();
+                if last || state.take_wake() {
+                    wake();
+                }
                 if last {
                     break;
                 }
@@ -136,6 +146,11 @@ fn spawn_sender(
                 match item {
                     Outgoing::Frame(mut frame) => {
                         shared.decoder_mode(&mut frame);
+                        if send(&frame).is_err() {
+                            break;
+                        }
+                    }
+                    Outgoing::Passthrough(frame) => {
                         if send(&frame).is_err() {
                             break;
                         }

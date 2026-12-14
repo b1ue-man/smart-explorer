@@ -98,6 +98,9 @@ mod screen_wgpu_yuv;
 #[path = "core/screen_viewer_fake.rs"]
 mod screen_viewer_fake;
 #[cfg(test)]
+#[path = "core/screen_viewer_hang_task_tests.rs"]
+mod screen_viewer_hang_task_tests;
+#[cfg(test)]
 #[path = "core/screen_viewer_misc_tests.rs"]
 mod screen_viewer_misc_tests;
 #[cfg(test)]

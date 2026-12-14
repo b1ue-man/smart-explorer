@@ -4,6 +4,7 @@ use super::*;
 impl DecodeState {
     /// Applies one event; `true` when it was the session's last.
     pub fn on_event(&mut self, event: StreamEvent) -> bool {
+        self.wake_needed = true;
         if self
             .shared
             .presentation

@@ -148,7 +148,8 @@ impl ViewerDevice {
         let Some(profile) = profile_of(codec) else {
             return false;
         };
-        // SAFETY: plain queries of the video device.
+        let _guard = self.lock();
+        // SAFETY: plain queries of the video device under its multithread lock.
         let format = unsafe {
             self.video_device
                 .CheckVideoDecoderFormat(&profile, DXGI_FORMAT_NV12)

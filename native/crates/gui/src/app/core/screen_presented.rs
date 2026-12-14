@@ -136,9 +136,12 @@ impl Shared {
     /// `frame` belongs to the current presentation but waits for the
     /// visibility acknowledgement (`ResumeGate::awaiting_floor`).
     pub(super) fn awaiting_floor(&self, frame: &PresentedFrame) -> bool {
-        lock(&self.presentation).matches(frame)
-            && lock(&self.resume).awaiting_floor()
-            && self.display_active()
+        if !self.display_active() {
+            return false;
+        }
+        let presentation = lock(&self.presentation);
+        let resume = lock(&self.resume);
+        presentation.matches(frame) && resume.awaiting_floor()
     }
 
     /// Puts a picture that could not be shown yet back, unless a newer one
@@ -157,9 +160,12 @@ impl Shared {
     /// decision under both locks (Codex 8/3: an acknowledgement between
     /// `can_present` and `awaiting_floor` dropped the only still picture).
     pub(super) fn decide(&self, frame: &PresentedFrame) -> Presentable {
+        if !self.display_active() {
+            return Presentable::Stale;
+        }
         let presentation = lock(&self.presentation);
         let resume = lock(&self.resume);
-        if !presentation.matches(frame) || !self.display_active() {
+        if !presentation.matches(frame) {
             Presentable::Stale
         } else if resume.can_present(frame.frame_id) {
             Presentable::Now
@@ -171,35 +177,57 @@ impl Shared {
     }
 
     pub(super) fn can_present(&self, frame: &PresentedFrame) -> bool {
-        lock(&self.presentation).matches(frame)
-            && lock(&self.resume).can_present(frame.frame_id)
-            && self.display_active()
+        if !self.display_active() {
+            return false;
+        }
+        let presentation = lock(&self.presentation);
+        let resume = lock(&self.resume);
+        presentation.matches(frame) && resume.can_present(frame.frame_id)
     }
 
     pub(super) fn presented(&self, frame: PresentedFrame, send: impl FnOnce() -> bool) -> bool {
+        self.presented_outcome(frame, send).accepted
+    }
+
+    pub(super) fn presented_outcome(
+        &self,
+        frame: PresentedFrame,
+        send: impl FnOnce() -> bool,
+    ) -> PresentedOutcome {
+        if !self.display_active() {
+            return PresentedOutcome::default();
+        }
         let mut state = lock(&self.presentation);
-        if !state.matches(&frame) || !self.display_active() {
-            return false;
+        if !state.matches(&frame) {
+            return PresentedOutcome::default();
         }
         let mut resume = lock(&self.resume);
         if !resume.can_present(frame.frame_id) {
-            return false;
+            return PresentedOutcome::default();
         }
         if state
             .last
             .as_ref()
             .is_some_and(|last| last.gop_id == frame.gop_id && last.frame_id >= frame.frame_id)
         {
-            return false;
+            return PresentedOutcome::default();
         }
         if !send() {
-            return false;
+            return PresentedOutcome::default();
         }
-        // A new picture was presented (statistics, `screen_flow.rs`).
-        self.info().latency.flow.presented();
+        let was_ready = resume.ready();
         resume.complete(frame.frame_id);
+        let input_became_ready = !was_ready && resume.ready();
         state.last = Some(frame);
-        true
+        drop(resume);
+        drop(state);
+        // A new picture was presented (statistics, `screen_flow.rs`), recorded
+        // after releasing `presentation`/`resume` so `Shared::info` stays a leaf lock.
+        self.info().latency.flow.presented();
+        PresentedOutcome {
+            accepted: true,
+            input_became_ready,
+        }
     }
 
     pub fn stop_presentation(&self) {
@@ -334,4 +362,11 @@ pub(super) enum Presentable {
     Wait,
     /// Of an old presentation or below the floor: dropped.
     Stale,
+}
+
+/// Outcome of recording a presented picture (`Shared::presented_outcome`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PresentedOutcome {
+    pub accepted: bool,
+    pub input_became_ready: bool,
 }

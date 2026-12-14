@@ -199,7 +199,8 @@ impl ScreenViewerApp {
         if !self.fullscreen || self.toolbar_open {
             let devices = device_list(&common.devices);
             choice::toolbar(ctx, self.fullscreen, |ui| {
-                let info = view.session.as_ref().map(|session| session.info());
+                // Snapshot `SessionInfo` so `Shared::info` is never held across UI/toolbar locks.
+                let info = view.session.as_ref().map(|session| session.info().clone());
                 let holder = info.as_ref().and_then(|info| {
                     info.controller
                         .as_ref()
@@ -210,7 +211,7 @@ impl ScreenViewerApp {
                     devices: &devices,
                     current: &view.target,
                     current_name: &name,
-                    info: info.as_deref(),
+                    info: info.as_ref(),
                     source: view.source.as_ref(),
                     prefs: &common.prefs,
                     control_on: view.control_on,
@@ -256,9 +257,10 @@ impl ScreenViewerApp {
                     (info.state, info.end.is_some())
                 };
                 let stats = common.stats_on.then(|| {
+                    let info = session.info().clone();
                     super::screen_present::view_lines(
                         ui.ctx(),
-                        &session.info(),
+                        &info,
                         view.widget.planes_drawn(),
                         view.widget.unmapped_keys(),
                     )
@@ -373,6 +375,7 @@ impl ScreenViewerApp {
             ScreenTileGrid::new(self.scope.clone(), backend, self.common.devices.clone());
         if let Mode::View(view) = &mut self.mode {
             if let Some(session) = view.session.take() {
+                view.widget.detach_session(&session);
                 view.widget.release_input(&session);
                 session.invalidate_input();
                 let edge = preview_edge(240.0, ctx.pixels_per_point());

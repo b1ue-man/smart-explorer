@@ -177,14 +177,18 @@ impl ViewWidget {
         self.release_input(session);
         session.invalidate_input();
         let _ = session.take_picture();
-        // The old source's picture leaves the Direct3D 11 child too.
-        self.direct.deactivate();
+        self.direct.clear_session(session);
         self.current = None;
         self.cpu.reset();
         self.source_stamp = None;
         self.source_geometry = None;
         self.pan = Vec2::ZERO;
         self.visibility.invalidate();
+    }
+
+    pub fn detach_session(&mut self, session: &ViewerSession) {
+        self.direct.detach_session(session);
+        self.retire();
     }
 
     pub fn retire(&mut self) {

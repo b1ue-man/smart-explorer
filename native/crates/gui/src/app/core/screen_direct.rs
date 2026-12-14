@@ -19,18 +19,22 @@
 //! egui cannot draw the host's pointer over the child: while the view shows
 //! with it and only watches, the host draws it (`CURSOR_OVERLAY` off).
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{self, Order, Rect};
 
 use super::screen_direct_layout as layout;
-use super::screen_present::window_renderer_label;
-use super::screen_presented::PresentedFrame;
-use super::screen_session::{Shared, ViewerSession};
+use super::screen_session::ViewerSession;
 use crate::screen::core::gpu_picture::GpuPicture;
 use crate::screen::core::pixel_convert::FrameSize;
 use crate::screen::core::wire_control::ViewerFrame;
+
+#[path = "screen_direct_slot.rs"]
+mod slot;
+pub(super) use slot::{deliver, not_direct, DeliverOutcome};
+pub use slot::{last_error, DirectSlot};
+use slot::{owner, report, LAST_ERROR};
 
 #[cfg(windows)]
 #[path = "../os/windows/screen_d3d11_present.rs"]
@@ -59,19 +63,25 @@ mod platform {
     }
 }
 
-/// What draws GPU pictures straight to the screen. `owner` names the
-/// session a picture belongs to (the address of its `Shared`), so a held
-/// picture of an ended session is never drawn for the next one.
+/// Outcome of attempting to show a held GPU picture on the GUI thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldShow {
+    Shown,
+    WaitingSurface,
+    Empty,
+}
+
+/// Draws GPU pictures straight to the screen. `owner` keys each session (`Shared` address).
 pub trait DirectPresenter: Send + Sync {
-    /// Draws `picture` now; `false` when the window has no swap chain yet
-    /// (the picture is held and drawn by `show_held`).
+    /// Draws `picture` now; `false` when no swap chain exists yet (picture is held).
     fn present(&self, picture: GpuPicture, owner: usize) -> io::Result<bool>;
-    /// Keeps `picture` without drawing it (replaces a held one).
+    /// Keeps `picture` without drawing it (replaces any held one).
     fn hold(&self, picture: GpuPicture, owner: usize);
-    /// Draws the picture `owner` holds; `false` when it holds none or the
-    /// window cannot draw yet.
-    fn show_held(&self, owner: usize) -> io::Result<bool>;
-    /// The size of the picture drawn last.
+    /// Draws the picture `owner` holds.
+    fn show_held(&self, owner: usize) -> io::Result<HeldShow>;
+    /// Clears shown/held pictures belonging to `owner` (dropping outside locks).
+    fn clear_owner(&self, owner: usize);
+    /// The size of the picture drawn last (lock-free on Windows).
     fn picture_size(&self) -> Option<FrameSize>;
     /// The last picture of the session came this way (and none in the slot since).
     fn active(&self) -> bool;
@@ -79,179 +89,8 @@ pub trait DirectPresenter: Send + Sync {
     fn failed(&self) -> bool;
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(self) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The last error of the Direct3D 11 display in this process, for the
-/// toolbar and the status line; cleared when a presenter is made again.
-static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
-
-/// The Direct3D 11 display's last error (`screen_toolbar_state::display_state`).
-pub fn last_error() -> Option<String> {
-    lock(&LAST_ERROR).clone()
-}
-
-/// Notes `error` for the toolbar and shows it in the session's status line.
-fn report(shared: &Shared, error: &str) {
-    *lock(&LAST_ERROR) = Some(error.to_string());
-    let chosen = super::screen_prefs::display_choice();
-    // A chosen „Direct3D 11“ shows no picture another way (Codex 3/12).
-    let shown = match chosen == super::screen_prefs::DisplayChoice::Direct3d11 {
-        true => "es wird kein Bild über das Fenster gezeigt".to_string(),
-        false => format!("das Bild zeigt das Fenster ({})", window_renderer_label()),
-    };
-    let text = format!(
-        "Anzeige „{}“: Direct3D 11 nicht verfügbar ({error}); {shown}.",
-        chosen.label()
-    );
-    shared.update(|info| info.notice = Some(text));
-}
-
-/// The session's link to its window's presenter (`Shared::direct`).
-#[derive(Default)]
-pub struct DirectSlot {
-    presenter: Mutex<Option<Arc<dyn DirectPresenter>>>,
-    held: Mutex<Option<PresentedFrame>>,
-    /// The host draws its pointer into the picture (`DirectView::frame`);
-    /// `decided` once the view set it.
-    pointer_in_picture: AtomicBool,
-    decided: AtomicBool,
-    /// The decoder whose planes a chosen „Direct3D 11“ named last.
-    noted: Mutex<Option<String>>,
-    /// The child was placed on screen last frame (window shown, area
-    /// visible, session not ended): only then does a picture count as
-    /// presented (fix 2026-11-19); otherwise it is held.
-    target_visible: AtomicBool,
-}
-
-/// The session's key for its held pictures.
-fn owner(shared: &Shared) -> usize {
-    shared as *const Shared as usize
-}
-
-impl DirectSlot {
-    /// The presenter while it works.
-    pub fn get(&self) -> Option<Arc<dyn DirectPresenter>> {
-        lock(&self.presenter)
-            .clone()
-            .filter(|presenter| !presenter.failed())
-    }
-
-    fn set(&self, presenter: Option<Arc<dyn DirectPresenter>>) {
-        let attached = lock(&self.presenter).as_ref().map(Arc::as_ptr);
-        let next = presenter.as_ref().map(Arc::as_ptr);
-        if attached.map(|p| p as *const ()) != next.map(|p| p as *const ()) {
-            *lock(&self.presenter) = presenter;
-            *lock(&self.held) = None;
-        }
-    }
-
-    /// Whether the decoder should keep its pictures on the GPU.
-    pub fn wanted(&self) -> bool {
-        self.get().is_some()
-    }
-
-    /// `CURSOR_OVERLAY` as the session asks for it now (P6, sent again on a
-    /// new connection); `None` before the view decided (Gemini 8/1).
-    pub fn cursor_overlay(&self) -> Option<bool> {
-        let decided = self.decided.load(Ordering::Acquire);
-        decided.then(|| !self.pointer_in_picture.load(Ordering::Acquire))
-    }
-
-    /// A new choice: a decoder that still gives no D3D11 picture is named
-    /// again (`not_direct`, Gemini 3/23).
-    pub fn forget_noted(&self) {
-        *lock(&self.noted) = None;
-    }
-}
-
-/// The `PRESENTED` receipt of `frame` (as `ViewerSession::presented_callback`).
-fn receipt(
-    shared: &Shared,
-    send: &(dyn Fn(&ViewerFrame) -> io::Result<()> + Send + Sync),
-    frame: PresentedFrame,
-) {
-    let modern = shared.modern();
-    let (gop_id, frame_id) = (frame.gop_id, frame.frame_id);
-    shared.presented(frame, || {
-        !modern || send(&ViewerFrame::Presented { gop_id, frame_id }).is_ok()
-    });
-}
-
-/// The presenter is attached but the decoder gave planes or BGRA: under
-/// „Automatisch“ the window's renderer shows it (`false`); a chosen
-/// „Direct3D 11“ shows it no other way (Codex 16, user rule 2026-11-18):
-/// `true`, the picture is left out, the error names the decoder once.
-pub(super) fn not_direct(shared: &Shared) -> bool {
-    if super::screen_prefs::display_choice() != super::screen_prefs::DisplayChoice::Direct3d11 {
-        return false;
-    }
-    let decoder = shared.info().decoder.clone().unwrap_or_default();
-    {
-        let mut noted = lock(&shared.direct.noted);
-        if noted.as_deref() == Some(decoder.as_str()) {
-            return true;
-        }
-        *noted = Some(decoder.clone());
-    }
-    let error = format!("der Dekodierer „{decoder}“ gibt keine Direct3D-11-Bilder aus");
-    *lock(&LAST_ERROR) = Some(error.clone());
-    let text = format!(
-        "Anzeige „Direct3D 11“: {error}; es wird kein Bild über das Fenster gezeigt. \
-         „Anzeige: Automatisch“ zeigt es über das Fenster, oder ein Dekodierer mit \
-         D3D11VA (FFmpeg)."
-    );
-    shared.update(|info| info.notice = Some(text));
-    true
-}
-
-/// The decode thread hands a GPU picture over; `false` when no presenter
-/// took it (the session falls back to planes from the next picture on).
-pub(super) fn deliver(
-    shared: &Shared,
-    send: &(dyn Fn(&ViewerFrame) -> io::Result<()> + Send + Sync),
-    picture: GpuPicture,
-    presented: PresentedFrame,
-) -> bool {
-    let Some(presenter) = shared.direct.get() else {
-        return false;
-    };
-    shared.update(|info| {
-        info.latency.on_put(false);
-        info.latency.on_taken();
-    });
-    // The presenter's held texture and its stamp change together under this
-    // lock, and `DirectView::show_held` reads both under it (Codex 9: it
-    // could draw a newer texture and confirm the older stamp).
-    let mut held = lock(&shared.direct.held);
-    if !shared.can_present(&presented) || !shared.direct.target_visible.load(Ordering::Acquire) {
-        presenter.hold(picture, owner(shared));
-        let replaced = held.replace(presented).is_some();
-        drop(held);
-        if replaced {
-            // A held picture replaced before it was shown (statistics).
-            let overwritten = super::screen_chain_window::flow::Dropped::Overwritten;
-            shared.update(|info| info.latency.flow.dropped(overwritten));
-        }
-        return true;
-    }
-    let shown = presenter.present(picture, owner(shared));
-    if matches!(shown, Ok(false)) {
-        *held = Some(presented);
-        return true;
-    }
-    drop(held);
-    match shown {
-        Ok(true) => receipt(shared, send, presented),
-        Ok(false) => {}
-        Err(error) => {
-            shared.direct.set(None);
-            report(shared, &error.to_string());
-            return false;
-        }
-    }
-    true
 }
 
 /// Whether the window of `ctx` shows a picture through Direct3D 11 now
@@ -317,8 +156,25 @@ impl DirectView {
         }
     }
 
-    fn detach(&mut self, session: &ViewerSession) {
+    /// Clears `session`'s textures from the presenter while keeping the slot attached
+    /// (source switches on the same session keep D3D11VA active).
+    pub fn clear_session(&self, session: &ViewerSession) {
+        session.shared.direct.clear_held();
+        let key = owner(&session.shared);
+        if let Some(presenter) = self.presenter().or_else(|| session.shared.direct.get()) {
+            presenter.clear_owner(key);
+            presenter.set_active(false);
+        }
+    }
+
+    /// Fully detaches an ended/demoted session from the presenter (keeps the child surface).
+    pub fn detach_session(&self, session: &ViewerSession) {
+        self.clear_session(session);
         session.shared.direct.set(None);
+    }
+
+    fn detach(&mut self, session: &ViewerSession) {
+        self.detach_session(session);
         self.surface = None;
     }
 
@@ -389,11 +245,7 @@ impl DirectView {
         }
         let placement = self.placement(&ctx, area, dest, overlays, visible);
         let target = placement.is_some();
-        let was = session
-            .shared
-            .direct
-            .target_visible
-            .swap(target, Ordering::AcqRel);
+        let was = session.shared.direct.set_target_visible(target);
         if target && !was {
             // A held picture is drawn by the next frame's `show_held`.
             ctx.request_repaint();
@@ -424,26 +276,34 @@ impl DirectView {
         }
     }
 
-    fn show_held(&self, session: &ViewerSession, presenter: &dyn DirectPresenter) {
+    pub(crate) fn show_held(&self, session: &ViewerSession, presenter: &dyn DirectPresenter) {
         let direct = &session.shared.direct;
-        // Stamp and held texture are read together (`deliver`, Codex 9).
+        if !direct.has_held.load(Ordering::Acquire) {
+            return;
+        }
         let mut held = lock(&direct.held);
         let Some(stamp) = held.take() else {
+            direct.has_held.store(false, Ordering::Release);
             return;
         };
+        direct.has_held.store(false, Ordering::Release);
         if !direct.target_visible.load(Ordering::Acquire) {
-            // Drawn into a child nobody sees, it would give a false receipt.
             *held = Some(stamp);
+            direct.has_held.store(true, Ordering::Release);
             return;
         }
         let decision = session.shared.decide(&stamp);
         if decision == super::screen_presented::Presentable::Now {
             match presenter.show_held(owner(&session.shared)) {
-                Ok(true) => {
+                Ok(HeldShow::Shown) => {
                     drop(held);
                     (session.presented_callback(stamp))();
                 }
-                Ok(false) => *held = Some(stamp),
+                Ok(HeldShow::WaitingSurface) => {
+                    *held = Some(stamp);
+                    direct.has_held.store(true, Ordering::Release);
+                }
+                Ok(HeldShow::Empty) => {}
                 Err(error) => {
                     drop(held);
                     report(&session.shared, &error.to_string());
@@ -451,6 +311,7 @@ impl DirectView {
             }
         } else if decision == super::screen_presented::Presentable::Wait {
             *held = Some(stamp);
+            direct.has_held.store(true, Ordering::Release);
         } else {
             drop(held);
             let floor = super::screen_chain_window::flow::Dropped::Floor;

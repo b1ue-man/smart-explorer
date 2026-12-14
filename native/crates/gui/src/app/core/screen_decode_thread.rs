@@ -83,6 +83,8 @@ pub struct DecodeState {
     reported: crate::screen::core::decoder_health::GivenUp,
     /// Records of a family layout newer than its state (round 12 rest).
     layout_hold: crate::screen::core::family_layout_hold::LayoutHold,
+    /// Whether the last `on_event` needs to wake the GUI thread (`screen_decode_run`).
+    wake_needed: bool,
     // Declared last: decoder/pending pictures must die before the session lease.
     shared: Arc<Shared>,
     memory: crate::screen::core::frame_memory::MemoryHold,
@@ -128,7 +130,13 @@ impl DecodeState {
             guard: Default::default(),
             reported: Default::default(),
             layout_hold: Default::default(),
+            wake_needed: true,
         }
+    }
+
+    /// Consumes whether the last event requires a GUI repaint wake.
+    pub(super) fn take_wake(&mut self) -> bool {
+        std::mem::replace(&mut self.wake_needed, true)
     }
 
     fn now(&self) -> u64 {
@@ -441,8 +449,17 @@ impl DecodeState {
         // P8: a D3D11VA picture goes to the presenter on this thread.
         if let Some(picture) = gop.gpu.then(|| gop.decoder.take_gpu_picture()).flatten() {
             self.seq += 1;
-            if !super::screen_direct::deliver(&self.shared, &*self.send, picture, presented) {
-                self.request_keyframe(KeyframeReason::DecodeError, gop.header.gop_id);
+            match super::screen_direct::deliver(&self.shared, &*self.send, picture, presented) {
+                super::screen_direct::DeliverOutcome::Presented { wake_gui } => {
+                    self.wake_needed = wake_gui;
+                }
+                super::screen_direct::DeliverOutcome::Held => {
+                    self.wake_needed = true;
+                }
+                super::screen_direct::DeliverOutcome::Fallback => {
+                    self.wake_needed = true;
+                    self.request_keyframe(KeyframeReason::DecodeError, gop.header.gop_id);
+                }
             }
             return;
         }

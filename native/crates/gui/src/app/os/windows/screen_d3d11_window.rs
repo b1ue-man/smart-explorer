@@ -92,7 +92,7 @@ fn set_region(child: usize, width: i32, height: i32, cutouts: &[PixelRect]) -> i
     // system owns the region, every other one is deleted.
     unsafe {
         if cutouts.is_empty() {
-            SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 0);
             return Ok(());
         }
         let region = CreateRectRgn(0, 0, width, height);
@@ -106,7 +106,7 @@ fn set_region(child: usize, width: i32, height: i32, cutouts: &[PixelRect]) -> i
                 DeleteObject(hole);
             }
         }
-        if SetWindowRgn(hwnd, region, 1) == 0 {
+        if SetWindowRgn(hwnd, region, 0) == 0 {
             DeleteObject(region);
             return Err(io::Error::last_os_error());
         }
@@ -123,6 +123,8 @@ pub struct Surface {
     placed: Option<PixelRect>,
     shown: bool,
     region: Option<(PixelRect, Vec<PixelRect>)>,
+    /// Last geometry passed to `Presenter::configure` (avoids per-frame locking).
+    configured: Option<(usize, u32, u32, PixelRect)>,
 }
 
 impl Surface {
@@ -134,6 +136,7 @@ impl Surface {
             placed: None,
             shown: false,
             region: None,
+            configured: None,
         })
     }
 
@@ -160,6 +163,7 @@ impl Surface {
         self.placed = None;
         self.shown = false;
         self.region = None;
+        self.configured = None;
     }
 
     /// On the window's thread, each frame: places the child under `parent`
@@ -210,13 +214,15 @@ impl Surface {
             self.placed = Some(child);
             self.shown = show;
         }
-        let hwnd = windows::Win32::Foundation::HWND(self.child as *mut core::ffi::c_void);
-        self.presenter.configure(
-            hwnd,
-            child.width().max(1) as u32,
-            child.height().max(1) as u32,
-            geometry.dest,
-        )
+        let (width, height) = (child.width().max(1) as u32, child.height().max(1) as u32);
+        let config = (self.child, width, height, geometry.dest);
+        if self.configured != Some(config) {
+            let hwnd = windows::Win32::Foundation::HWND(self.child as *mut core::ffi::c_void);
+            self.presenter
+                .configure(hwnd, width, height, geometry.dest)?;
+            self.configured = Some(config);
+        }
+        Ok(())
     }
 }
 
