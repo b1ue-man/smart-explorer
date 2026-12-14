@@ -228,6 +228,13 @@ impl Session<'_> {
             }
         }
     }
+    /// Completes a release job woken by `select!` and flushes queued/revoked work.
+    pub(super) fn settle_release(&mut self, result: Result<(), ControlBlock>) {
+        self.release_ended(result);
+        if !self.health.queued.is_empty() || self.health.revoke_pending {
+            self.flush_releases();
+        }
+    }
     /// The end of a release job: its block for the next batch (none for a
     /// nudge, which refuses nothing of ours), and whether the sink may still
     /// owe releases of its own (`sink_owes`).
@@ -349,6 +356,10 @@ impl Session<'_> {
             self.retry_failed_releases();
             return;
         };
+        if !job.is_finished() {
+            self.input_release = Some(job);
+            return;
+        }
         let mut cx = std::task::Context::from_waker(futures_util::task::noop_waker_ref());
         match std::pin::Pin::new(&mut job).poll(&mut cx) {
             std::task::Poll::Pending => {

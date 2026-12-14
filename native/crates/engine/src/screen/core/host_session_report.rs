@@ -193,7 +193,12 @@ impl Session<'_> {
         reference: u64,
     ) -> bool {
         use crate::screen::core::wire_control::ControlBlock;
-        if blocked != ControlBlock::ControlUnavailable {
+        if blocked != ControlBlock::ControlUnavailable
+            || !self
+                .pipeline
+                .input_sink()
+                .is_some_and(|sink| sink.checks_reference_generation())
+        {
             self.health.unconfirmed = None;
             return false;
         }

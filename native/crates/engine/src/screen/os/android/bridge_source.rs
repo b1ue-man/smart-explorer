@@ -146,12 +146,17 @@ fn ended_error(reason: String) -> StageError {
     StageError::new(code, io::Error::other(reason))
 }
 
+/// Session-bound Android input sink for a prepared or activated bridge channel.
+pub(super) fn input_sink(
+    channel: Arc<Channel>,
+) -> Arc<dyn crate::screen::core::host_backend::ScreenInputSink> {
+    Arc::new(input::BridgeInputSink { channel })
+}
+
 impl ScreenSource for BridgeSource {
     /// Input bound to this session (`input::BridgeInputSink`).
     fn input_sink(&self) -> Option<Arc<dyn crate::screen::core::host_backend::ScreenInputSink>> {
-        Some(Arc::new(input::BridgeInputSink {
-            channel: self.channel.clone(),
-        }))
+        Some(input_sink(self.channel.clone()))
     }
     fn capture_grant(&self) -> Option<CaptureGrant> {
         self.channel.capture.current()

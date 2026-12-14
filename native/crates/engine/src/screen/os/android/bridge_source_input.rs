@@ -134,15 +134,17 @@ impl BridgeInputSink {
 }
 
 impl ScreenInputSink for BridgeInputSink {
+    fn checks_reference_generation(&self) -> bool {
+        false
+    }
     fn inject(
         &self,
         events: &[InputEvent],
         _reference_generation: u64,
         _presented: bool,
     ) -> Result<(), ControlBlock> {
-        let streaming = super::super::bridge_channels::channels()
-            .iter()
-            .any(|channel| matches!(channel.phase(), Phase::Ready { .. }) && !channel.start.still);
+        let streaming =
+            matches!(self.channel.phase(), Phase::Ready { .. }) && !self.channel.start.still;
         if !streaming {
             return Err(ControlBlock::ControlUnavailable);
         }

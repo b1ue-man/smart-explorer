@@ -466,3 +466,5 @@ fn screen_task_android_overflow_wakes_immediately_and_static_screen_keeps_codec(
 
 #[path = "bridge_codec_task_tests.rs"]
 mod bridge_codec_task_tests;
+#[path = "bridge_control_task_tests.rs"]
+mod bridge_control_task_tests;

@@ -61,6 +61,9 @@ impl PreparedSource for AndroidPrepared {
     fn source_key(&self) -> &SourceKey {
         &self.source
     }
+    fn input_sink(&self) -> Option<Arc<dyn crate::screen::core::host_backend::ScreenInputSink>> {
+        Some(super::bridge_source::input_sink(self.channel.clone()))
+    }
     fn description(&self) -> PreparedSourceInfo {
         let (native_size, state) = match self.channel.phase() {
             Phase::Ready { width, height, .. } if width != 0 && height != 0 => {

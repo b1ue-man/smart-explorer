@@ -8,6 +8,13 @@ pub trait ScreenInputSink: Send + Sync {
     fn legacy_input_invalid(&self) -> bool {
         false
     }
+    /// Whether `inject` validates the session's `reference_generation` and
+    /// refuses stale references with `ControlUnavailable`. Sinks that ignore
+    /// `reference_generation` (such as Android) return `false` so platform
+    /// refusals are not masked as `WaitingForPicture`.
+    fn checks_reference_generation(&self) -> bool {
+        true
+    }
     fn inject(
         &self,
         _events: &[InputEvent],

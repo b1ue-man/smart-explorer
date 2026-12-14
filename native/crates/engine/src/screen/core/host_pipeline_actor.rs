@@ -170,6 +170,9 @@ impl PipelineActor {
             self.fallback_notice = Some(notice);
         }
         if let Some(p) = self.pipeline.as_ref() {
+            if self.input_sink.is_none() {
+                self.input_sink = p.stage.as_ref().and_then(|stage| stage.source.input_sink());
+            }
             self.facts.next = p.next_frame_id();
             self.facts.gop = p.newest_gop();
             self.facts.floor = p.reference_floor();
@@ -288,8 +291,6 @@ impl PipelineActor {
         if std::mem::take(&mut self.pending.second) {
             self.facts.stats = p.second(&self.connection);
         }
-        // The viewer's `FRAME_LOSS` (`host_pipeline_video.rs`).
-        p.apply_video_events();
         while let Some(receipt) = self.pending.receipts.pop_front() {
             match receipt {
                 Receipt::Ack(ack, arrived) => {
@@ -303,6 +304,8 @@ impl PipelineActor {
                 }
             }
         }
+        // The viewer's `FRAME_LOSS` (`host_pipeline_video.rs`).
+        p.apply_video_events();
         self.pipeline = Some(p);
         self.blocked = self.stopped;
         self.refresh();

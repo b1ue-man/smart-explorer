@@ -13,6 +13,11 @@ pub(super) struct ReferencePresentation {
     floor: u64,
     gop: Option<u64>,
     sent: VecDeque<u64>,
+    /// Pre-unlock `(gop, frame)` pairs of the current reference (`floor`) kept
+    /// across same-reference group restarts (carrier switch or UDP loss) until
+    /// the first presentation receipt unlocks input or `invalidate` advances
+    /// the reference.
+    unlock_candidates: VecDeque<(u64, u64)>,
     ready: bool,
 }
 impl ReferencePresentation {
@@ -21,6 +26,7 @@ impl ReferencePresentation {
             floor: 1,
             gop: None,
             sent: VecDeque::new(),
+            unlock_candidates: VecDeque::new(),
             ready: false,
         }
     }
@@ -31,6 +37,7 @@ impl ReferencePresentation {
         self.floor = floor;
         self.gop = None;
         self.sent.clear();
+        self.unlock_candidates.clear();
         self.ready = false;
     }
     /// A new picture group of the same reference (a key frame of the
@@ -57,12 +64,21 @@ impl ReferencePresentation {
             self.sent.pop_front();
         }
         self.sent.push_back(frame);
+        if !self.ready {
+            if self.unlock_candidates.len() == PRESENTATION_HISTORY {
+                self.unlock_candidates.pop_front();
+            }
+            self.unlock_candidates.push_back((gop, frame));
+        }
     }
     fn presented(&mut self, gop: u64, frame: u64) -> bool {
-        if self.gop != Some(gop) || !self.sent.contains(&frame) {
+        let current = self.gop == Some(gop) && self.sent.contains(&frame);
+        let pending_unlock = !self.ready && self.unlock_candidates.contains(&(gop, frame));
+        if !current && !pending_unlock {
             return false;
         }
         self.ready = true;
+        self.unlock_candidates.clear();
         true
     }
 }

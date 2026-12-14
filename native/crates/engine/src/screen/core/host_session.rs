@@ -174,6 +174,7 @@ impl<'a> Session<'a> {
         // halved the rate of every operation longer than one tick).
         let mut missed_tick = false;
         let ending: Ending = loop {
+            let input_busy = self.health.injecting.is_some() || self.input_release.is_some();
             tokio::select! {
                 changed = stop.changed() => {
                     let signalled = *stop.borrow();
@@ -210,7 +211,7 @@ impl<'a> Session<'a> {
                     self.metadata.advance(self.context, self.principal);
                 }
                 // Hidden viewer: no capture tick, unless an acknowledgement or release waits.
-                _ = capture.tick(), if self.visible || self.visibility_ack_pending || self.input_release.is_some() || self.health.injecting.is_some() => {
+                _ = capture.tick(), if self.visible || self.visibility_ack_pending || input_busy => {
                     let started = self.pipeline.work_started();
                     if let Some(ending) = self.produce().await {
                         break ending;
@@ -233,8 +234,11 @@ impl<'a> Session<'a> {
                         break self.unwritable();
                     }
                 }
-                // A self-paced stage (the host process, BK3b) gets its next
-                // credit as soon as the last picture is written, not per tick.
+                done = control::inject::wait_input_work(&mut self.health.injecting, &mut self.input_release), if input_busy => {
+                    if self.finish_input_work(done).await.is_err() {
+                        break self.unwritable();
+                    }
+                }
                 _ = self.pipeline.finished(), if missed_tick || self.pipeline.chained() => {
                     missed_tick = false;
                     let chained = self.pipeline.self_paced();

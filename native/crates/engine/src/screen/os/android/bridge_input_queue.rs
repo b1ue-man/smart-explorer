@@ -102,13 +102,45 @@ fn wheel_sum(batch: &[InputEvent]) -> (i16, i16) {
         })
 }
 
-/// Merges `batch` into the waiting `tail` when both are pointer moves only
-/// (the newest position wins) or wheel steps only at the same position (the
-/// steps add up).
+fn single_touch_move_id(batch: &[InputEvent]) -> Option<u8> {
+    let InputEvent::Touch {
+        id,
+        phase: TouchPhase::Move,
+        ..
+    } = batch.first()?
+    else {
+        return None;
+    };
+    batch
+        .iter()
+        .all(|event| {
+            matches!(
+                event,
+                InputEvent::Touch {
+                    id: event_id,
+                    phase: TouchPhase::Move,
+                    ..
+                } if *event_id == *id
+            )
+        })
+        .then_some(*id)
+}
+
+/// Merges `batch` into the waiting `tail` when both are pointer moves only,
+/// single-finger touch moves for the same pointer id, or wheel steps only at
+/// the same position (the steps add up).
 fn merge(tail: &mut Vec<InputEvent>, batch: &[InputEvent]) -> bool {
     if pointer_only(tail) && pointer_only(batch) {
         *tail = batch[batch.len() - 1..].to_vec();
         return true;
+    }
+    if let (Some(tail_id), Some(batch_id)) =
+        (single_touch_move_id(tail), single_touch_move_id(batch))
+    {
+        if tail_id == batch_id {
+            *tail = batch[batch.len() - 1..].to_vec();
+            return true;
+        }
     }
     if wheel_only(tail) && wheel_only(batch) {
         let (ax, ay) = wheel_sum(tail);

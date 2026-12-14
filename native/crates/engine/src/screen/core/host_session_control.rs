@@ -57,10 +57,8 @@ impl Session<'_> {
                     ));
                 }
                 self.pipeline.note_presented(frame_id);
-                if self.visible
-                    && !self.visibility_ack_pending
-                    && self.pipeline.on_presented(gop_id, frame_id)
-                {
+                let accepted = self.visible && self.pipeline.on_presented(gop_id, frame_id);
+                if !self.visibility_ack_pending && accepted {
                     self.input_floor = None;
                 }
                 Ok(())
@@ -492,6 +490,6 @@ impl Session<'_> {
 }
 
 #[path = "host_session_inject.rs"]
-mod inject;
+pub(super) mod inject;
 #[path = "host_session_report.rs"]
 mod report;

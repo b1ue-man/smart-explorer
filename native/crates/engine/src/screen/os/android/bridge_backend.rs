@@ -128,7 +128,15 @@ impl ScreenHostBackend for BridgeBackend {
     }
 
     fn limits(&self) -> Vec<String> {
-        LIMITS.iter().map(|limit| limit.to_string()).collect()
+        let mut limits: Vec<String> = LIMITS.iter().map(|limit| limit.to_string()).collect();
+        let prereqs = channels::prereqs();
+        if !prereqs.accessibility_on() {
+            limits.push(match prereqs.accessibility.as_str() {
+                "restricted" => "android_accessibility_restricted".to_string(),
+                _ => "android_accessibility_off".to_string(),
+            });
+        }
+        limits
     }
 
     fn windows(&self) -> io::Result<WindowList> {
@@ -168,7 +176,7 @@ impl ScreenHostBackend for BridgeBackend {
         session: &str,
         source: &SourceId,
         wanted: Option<FrameSize>,
-        _control: bool,
+        control: bool,
         admission: Arc<crate::screen::core::capture_admission::SessionAdmission>,
     ) -> Result<Box<dyn crate::screen::core::host_backend::PreparedSource>, SourceRefusal> {
         let prereqs = channels::prereqs();
@@ -190,7 +198,7 @@ impl ScreenHostBackend for BridgeBackend {
                 FrameSize::new(0, 0)
             }
         });
-        let start = start_for(source, max);
+        let start = start_for(source, max, control);
         let key =
             crate::screen::core::capture_admission::SourceKey::new(session, &source.to_string())
                 .map_err(|e| SourceRefusal::new(&e.to_string()))?;
@@ -281,7 +289,7 @@ impl ScreenHostBackend for BridgeBackend {
 /// The start of a session for `source`: the viewer is the newest session of
 /// the registry that waits for this source and has no channel yet, so the
 /// app can name it before it asks its user.
-fn start_for(source: &SourceId, max: FrameSize) -> HostStart {
+fn start_for(source: &SourceId, max: FrameSize, control: bool) -> HostStart {
     let key = source.to_string();
     let viewer = channels::registry().and_then(|registry| {
         let (_, sessions) = registry.sessions();
@@ -298,9 +306,10 @@ fn start_for(source: &SourceId, max: FrameSize) -> HostStart {
     });
     HostStart {
         source: key,
-        still: viewer
-            .as_ref()
-            .is_some_and(|session| session.mode == SessionMode::Preview),
+        still: !control
+            && viewer
+                .as_ref()
+                .is_some_and(|session| session.mode == SessionMode::Preview),
         viewer_device_id: viewer
             .as_ref()
             .map(|s| s.device_id.clone())

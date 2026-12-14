@@ -77,3 +77,28 @@ fn batches_task_b6_presentation_history_evicts_old_receipts() {
     assert!(!reference.ready);
     assert!(!reference.presented(3, PRESENTATION_HISTORY as u64 + 1));
 }
+
+#[test]
+fn batches_task_b6_pre_unlock_group_restart_accepts_same_reference_receipt() {
+    let mut reference = ReferencePresentation::new();
+    // Key frame of GOP 1 sent while input is still waiting for the first picture.
+    reference.sent(1, 1, true);
+    assert!(!reference.ready);
+    // Carrier switch or direct-UDP loss starts a new group of the SAME reference.
+    reference.restart_group();
+    reference.sent(2, 2, true);
+    assert!(!reference.ready);
+    // In-flight presentation receipt for GOP 1 still unlocks this reference.
+    assert!(reference.presented(1, 1));
+    assert!(reference.ready);
+    // Once unlocked, restart_group preserves the existing E1 rejection of old GOPs.
+    reference.restart_group();
+    assert!(!reference.presented(1, 1));
+    assert!(!reference.presented(2, 2));
+    // A real reference invalidation clears unlock candidates so old receipts cannot unlock.
+    reference.invalidate(3);
+    reference.sent(3, 3, true);
+    reference.invalidate(4);
+    assert!(!reference.presented(3, 3));
+    assert!(!reference.ready);
+}

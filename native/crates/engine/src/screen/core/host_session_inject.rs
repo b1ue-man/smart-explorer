@@ -132,6 +132,9 @@ impl Session<'_> {
         self.poll_receipts().await?;
         loop {
             if let Some(job) = self.health.injecting.as_mut() {
+                if !job.handle.is_finished() {
+                    return Ok(());
+                }
                 use std::future::Future;
                 // The poll context is not `Send`; it ends before the next
                 // `await`, so the session future stays `Send`.
@@ -167,8 +170,27 @@ impl Session<'_> {
     /// checked against its reason now (round 12, S5: `on_frame` checks it
     /// after the new reference; without viewer frames only the ticks do).
     pub(in super::super) async fn settle_input_on_tick(&mut self) -> io::Result<()> {
+        self.pipeline.poll();
         self.settle_input().await?;
+        self.refresh_input_reference();
         self.end_hold().await
+    }
+
+    /// Finishes one input injection or release job woken by `select!`.
+    pub(in super::super) async fn finish_input_work(
+        &mut self,
+        done: InputWorkDone,
+    ) -> io::Result<()> {
+        match done {
+            InputWorkDone::Inject(job, applied) => {
+                self.applied(job, applied).await?;
+                self.flush_releases();
+            }
+            InputWorkDone::Release(result) => self.settle_release(result),
+        }
+        self.settle_input().await?;
+        self.end_hold().await?;
+        self.report_refusal().await
     }
 
     /// What a finished injection means for the session and its viewer.
@@ -285,4 +307,41 @@ impl Session<'_> {
             }
         }
     }
+}
+
+pub(in super::super) enum InputWorkDone {
+    Inject(
+        super::super::input_release::Injection,
+        Result<(), ControlBlock>,
+    ),
+    Release(Result<(), ControlBlock>),
+}
+
+/// Cancel-safe wait for a running input injection or release `JoinHandle`.
+/// Takes the completed slot before returning `Ready` so no handle is polled
+/// after completion.
+pub(in super::super) async fn wait_input_work(
+    injecting: &mut Option<super::super::input_release::Injection>,
+    releasing: &mut Option<tokio::task::JoinHandle<Result<(), ControlBlock>>>,
+) -> InputWorkDone {
+    use std::future::Future;
+    std::future::poll_fn(|cx| {
+        if let Some(job) = injecting.as_mut() {
+            if let std::task::Poll::Ready(result) = std::pin::Pin::new(&mut job.handle).poll(cx) {
+                if let Some(job) = injecting.take() {
+                    let applied = result.unwrap_or(Err(ControlBlock::ControlUnavailable));
+                    return std::task::Poll::Ready(InputWorkDone::Inject(job, applied));
+                }
+            }
+        }
+        if let Some(job) = releasing.as_mut() {
+            if let std::task::Poll::Ready(result) = std::pin::Pin::new(job).poll(cx) {
+                let _ = releasing.take();
+                let outcome = result.unwrap_or(Err(ControlBlock::ControlUnavailable));
+                return std::task::Poll::Ready(InputWorkDone::Release(outcome));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
