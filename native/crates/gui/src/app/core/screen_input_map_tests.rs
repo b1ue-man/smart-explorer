@@ -437,3 +437,62 @@ fn screen_task_viewer_input_releases_everything_held() {
     let sent = run(&mut mapper, &[Event::WindowFocused(false)], Modifiers::NONE);
     assert_eq!(sent, [key_event("escape", false)]);
 }
+
+#[test]
+fn screen_task_viewer_input_text_only_android_keys() {
+    use crate::screen::core::input_model::SystemAction;
+    let caps = InputCapabilities {
+        pointer: true,
+        keyboard: false,
+        text: true,
+        touch: true,
+        actions: vec![SystemAction::Back],
+        toolbar_keys: Vec::new(),
+    };
+    let mut mapper = InputMapper::new(caps);
+    let repeat_of = |key: Key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: true,
+        modifiers: Modifiers::NONE,
+    };
+    let sent = run(
+        &mut mapper,
+        &[
+            press(Key::Enter, true, Modifiers::NONE),
+            repeat_of(Key::Enter),
+            press(Key::Enter, false, Modifiers::NONE),
+            press(Key::Backspace, true, Modifiers::NONE),
+            repeat_of(Key::Backspace),
+            press(Key::Delete, true, Modifiers::NONE),
+            repeat_of(Key::Delete),
+            press(Key::Escape, true, Modifiers::NONE),
+            repeat_of(Key::Escape),
+            press(Key::Enter, true, Modifiers::CTRL),
+            press(Key::Escape, true, Modifiers::SHIFT),
+        ],
+        Modifiers::NONE,
+    );
+    assert_eq!(
+        sent,
+        [
+            InputEvent::Text { text: "\n".into() },
+            InputEvent::Text {
+                text: "\u{0008}".into()
+            },
+            InputEvent::Text {
+                text: "\u{0008}".into()
+            },
+            InputEvent::Text {
+                text: "\u{007f}".into()
+            },
+            InputEvent::Text {
+                text: "\u{007f}".into()
+            },
+            InputEvent::Action {
+                action: SystemAction::Back
+            },
+        ]
+    );
+}

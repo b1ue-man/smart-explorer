@@ -133,3 +133,40 @@ fn screen_task_viewer_state_texts_complete() {
         assert!(!blocked[..index].contains(text), "{text:?} repeats");
     }
 }
+
+#[test]
+fn screen_task_viewer_control_unavailable_and_waiting_hints() {
+    use crate::screen::core::input_model::InputCapabilities;
+    use crate::screen::core::wire_hello::HostPlatform;
+    use crate::share::access_grant::CapabilityDecision;
+
+    let mut hello = super::super::screen_viewer_fake::hello(CapabilityDecision::Allow);
+    // Input-capable host has no unavailable hint, and waiting hint shows while !input_ready.
+    assert_eq!(control_unavailable_hint(&hello), None);
+    assert_eq!(
+        control_status_hint(Some(&hello), None, None, false),
+        Some("Warte auf ein vollständiges aktuelles Bild …")
+    );
+    assert_eq!(control_status_hint(Some(&hello), None, None, true), None);
+
+    // Permission Off must never claim Android accessibility is missing.
+    hello.input = InputCapabilities::default();
+    hello.platform = HostPlatform::Android;
+    hello.authorization.control = CapabilityDecision::Off;
+    assert_eq!(control_unavailable_hint(&hello), None);
+
+    // Allowed Android host with empty capabilities surfaces accessibility hint.
+    hello.authorization.control = CapabilityDecision::Allow;
+    hello.limits = vec!["android_accessibility_off".into()];
+    let off = control_unavailable_hint(&hello).expect("accessibility off hint");
+    assert!(off.contains("Bedienungshilfe"));
+    assert_eq!(
+        control_status_hint(Some(&hello), None, None, false),
+        Some(off)
+    );
+
+    // Restricted settings limit names restricted settings explicitly.
+    hello.limits = vec!["android_accessibility_restricted".into()];
+    let restricted = control_unavailable_hint(&hello).expect("restricted hint");
+    assert!(restricted.contains("Eingeschränkte Einstellungen"));
+}

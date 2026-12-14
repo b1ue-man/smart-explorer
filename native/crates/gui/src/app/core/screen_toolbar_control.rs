@@ -15,6 +15,11 @@ fn control_items(ui: &mut egui::Ui, input: &ToolbarInput, out: &mut Vec<ToolbarA
         return;
     };
     if !control_offered(hello) {
+        if let Some(hint) = super::super::screen_texts::control_unavailable_hint(hello) {
+            wrap::reserve(ui, wrap::button_width(ui, "Steuern"));
+            ui.add_enabled(false, egui::SelectableLabel::new(false, "Steuern"))
+                .on_disabled_hover_text(hint);
+        }
         return;
     }
     let mut on = input.control_on;

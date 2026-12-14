@@ -426,15 +426,15 @@ impl ViewWidget {
             self.release_input(session);
         }
         self.was_focused = focused;
-        let Some(hello) = session
-            .info()
-            .hello
-            .as_ref()
-            .map(|hello| hello.input.clone())
-        else {
+        let Some((hello, offered)) = session.info().hello.as_ref().map(|hello| {
+            (
+                hello.input.clone(),
+                super::screen_toolbar_ui::input_possible(hello),
+            )
+        }) else {
             return (locals, escape);
         };
-        if !params.control || !session.input_ready() || geometry.is_none() {
+        if !params.control || !offered || !session.input_ready() || geometry.is_none() {
             if self.mapper.is_some() {
                 self.release_input(session);
             }

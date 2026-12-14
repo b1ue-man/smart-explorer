@@ -77,6 +77,46 @@ impl InputMapper {
         }
     }
 
+    /// Keys translated to text edits or navigation when the host accepts text
+    /// or system actions without raw HID key events (Android).
+    pub(super) fn text_only_key(&mut self, key: Key, repeat: bool, modifiers: Modifiers) -> bool {
+        if self.caps.keyboard || modifiers.ctrl || modifiers.alt || modifiers.command {
+            return false;
+        }
+        match key {
+            Key::Enter if !repeat && self.caps.text => {
+                self.emit(InputEvent::Text { text: "\n".into() });
+                true
+            }
+            Key::Backspace if self.caps.text => {
+                self.emit(InputEvent::Text {
+                    text: "\u{0008}".into(),
+                });
+                true
+            }
+            Key::Delete if self.caps.text => {
+                self.emit(InputEvent::Text {
+                    text: "\u{007f}".into(),
+                });
+                true
+            }
+            Key::Escape
+                if !repeat
+                    && !modifiers.shift
+                    && self
+                        .caps
+                        .actions
+                        .contains(&crate::screen::core::input_model::SystemAction::Back) =>
+            {
+                self.emit(InputEvent::Action {
+                    action: crate::screen::core::input_model::SystemAction::Back,
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// `Text` events of at most `MAX_TEXT_BYTES`, without NUL.
     pub(super) fn text(&mut self, text: &str) {
         let mut rest: String = text.chars().filter(|c| *c != '\0').collect();

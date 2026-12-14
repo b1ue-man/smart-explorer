@@ -212,13 +212,29 @@ impl ViewState {
         // E2: input the host holds back, else a block, while it steers; a
         // block repeated in the held state is the one named before.
         if self.control_on {
-            if let Some(held) = info.held {
-                add(super::screen_texts::held_text(held));
-            } else if let Some(block) = info.blocked {
-                add(super::screen_texts::blocked_text(block));
+            if let Some(line) = super::screen_texts::control_status_hint(
+                info.hello.as_ref(),
+                info.held,
+                info.blocked,
+                info.state != SessionState::Streaming || session.input_ready(),
+            ) {
+                add(line);
             }
         }
         status
+    }
+
+    /// True while this view is actively steering an input-capable host.
+    pub fn steering(&self) -> bool {
+        self.control_on
+            && !self.is_over()
+            && self.session.as_ref().is_some_and(|session| {
+                session
+                    .info()
+                    .hello
+                    .as_ref()
+                    .is_some_and(super::screen_toolbar_ui::control_offered)
+            })
     }
 
     /// The session ended or the target was refused: „Erneut verbinden“ helps.

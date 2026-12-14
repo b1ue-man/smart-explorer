@@ -182,6 +182,61 @@ pub fn held_text(held: InputHeld) -> &'static str {
     }
 }
 
+/// Why „Steuern“ is currently unavailable even though the permission allows it.
+pub fn control_unavailable_hint(
+    hello: &crate::screen::core::wire_hello::ScreenHelloOk,
+) -> Option<&'static str> {
+    use crate::screen::core::wire_hello::HostPlatform;
+    use crate::share::access_grant::CapabilityDecision;
+    if hello.authorization.control == CapabilityDecision::Off
+        || super::screen_toolbar_ui::input_possible(hello)
+    {
+        return None;
+    }
+    if hello
+        .limits
+        .iter()
+        .any(|limit| limit == "android_accessibility_restricted")
+    {
+        return Some(
+            "Steuerung nicht verfügbar: Eingeschränkte Einstellungen und Bedienungshilfe für Smart Explorer auf dem Android-Gerät erlauben und neu verbinden",
+        );
+    }
+    if hello.platform == HostPlatform::Android
+        || hello
+            .limits
+            .iter()
+            .any(|limit| limit == "android_accessibility_off")
+    {
+        return Some(
+            "Steuerung nicht verfügbar: Bedienungshilfe für Smart Explorer auf dem Android-Gerät aktivieren und neu verbinden",
+        );
+    }
+    Some("Dieses Gerät nimmt derzeit keine Fernsteuerung an")
+}
+
+/// Active control hint shown over the picture while steering is switched on.
+pub fn control_status_hint(
+    hello: Option<&crate::screen::core::wire_hello::ScreenHelloOk>,
+    held: Option<InputHeld>,
+    blocked: Option<ControlBlock>,
+    input_ready: bool,
+) -> Option<&'static str> {
+    if let Some(hint) = hello.and_then(control_unavailable_hint) {
+        return Some(hint);
+    }
+    if let Some(held) = held {
+        return Some(held_text(held));
+    }
+    if let Some(block) = blocked {
+        return Some(blocked_text(block));
+    }
+    if hello.is_some_and(super::screen_toolbar_ui::control_offered) && !input_ready {
+        return Some("Warte auf ein vollständiges aktuelles Bild …");
+    }
+    None
+}
+
 #[cfg(test)]
 #[path = "screen_texts_tests.rs"]
 mod tests;

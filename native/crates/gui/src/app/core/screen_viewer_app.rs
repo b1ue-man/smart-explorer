@@ -183,23 +183,10 @@ impl ScreenViewerApp {
             }
             status.push_str(notice);
         }
-        // Painted over the picture: as a status panel it changed the picture
-        // area, and each change cost a visibility report and the picture (an
-        // endless black/picture loop while steering in a window).
-        let waiting = (status.is_empty()
-            && view.control_on
-            && view
-                .session
-                .as_ref()
-                .is_some_and(|session| !session.input_ready()))
-        .then_some("Warte auf ein vollständiges aktuelles Bild …");
         // The status goes over the picture, in full screen too (a panel
         // resized the picture area); an ended or refused session keeps it.
         let over = view.is_over();
-        let hint = match status.is_empty() {
-            true => waiting,
-            false => (!over).then_some(status.as_str()),
-        };
+        let hint = (!over && !status.is_empty()).then_some(status.as_str());
         let name = view.device_name(common);
         let denied = view
             .session
@@ -320,7 +307,7 @@ impl ScreenViewerApp {
                     }
                 }
             }
-            if result.escape && self.fullscreen && !view.control_on {
+            if result.escape && self.fullscreen && !view.steering() {
                 out.push(Transition::Fullscreen);
             }
         }

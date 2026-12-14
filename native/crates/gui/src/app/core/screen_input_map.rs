@@ -424,6 +424,8 @@ impl InputMapper {
                 self.text_keys.remove(index);
                 return;
             }
+        } else if self.text_only_key(key, repeat, modifiers) {
+            return;
         } else if repeat || self.swallowed.contains(&key) || self.text_keys.contains(&key) {
             // The host repeats a held key itself.
             return;
