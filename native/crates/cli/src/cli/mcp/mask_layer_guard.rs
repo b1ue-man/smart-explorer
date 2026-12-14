@@ -248,6 +248,7 @@ mod project_tests {
             hub_device_id: "hub-id".into(),
             members: Vec::new(),
             shared: None,
+            protection: Default::default(),
         };
         store.save(&record).unwrap();
         TestViews {

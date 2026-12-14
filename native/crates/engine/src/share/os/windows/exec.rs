@@ -4,11 +4,11 @@ mod exec_account_choices;
 #[path = "exec_account_client.rs"]
 mod exec_account_client;
 #[path = "exec_account_config.rs"]
-mod exec_account_config;
+pub(crate) mod exec_account_config;
 #[path = "exec_account_connection.rs"]
 mod exec_account_connection;
 #[path = "exec_account_files.rs"]
-mod exec_account_files;
+pub(crate) mod exec_account_files;
 #[path = "exec_account_install.rs"]
 mod exec_account_install;
 #[cfg(test)]
@@ -23,7 +23,7 @@ mod exec_account_s4u;
 #[path = "exec_account_scm.rs"]
 mod exec_account_scm;
 #[path = "exec_account_security.rs"]
-mod exec_account_security;
+pub(crate) mod exec_account_security;
 #[path = "exec_account_service.rs"]
 mod exec_account_service;
 #[path = "exec_account_setup.rs"]

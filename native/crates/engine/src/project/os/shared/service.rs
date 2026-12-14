@@ -14,7 +14,7 @@ use super::share_check::{self, ShareCheck};
 use super::tick::{self, SILENT_HUB_MS};
 use crate::project::core::files::{HubAnswer, RequestResult};
 use crate::project::core::policy;
-use crate::project::core::types::{ProjectRecord, Role};
+use crate::project::core::types::{ProjectProtection, ProjectRecord, Role};
 use crate::project::core::work::{ConflictRecord, MemberSeen, PairFreeze, WorkState};
 
 /// One line of `list`.
@@ -28,6 +28,12 @@ pub struct ProjectSummary {
     pub goal: Option<String>,
     pub work_folders: Vec<String>,
     pub devices: usize,
+    #[serde(default, skip_serializing_if = "ProjectProtection::is_off")]
+    pub protection: ProjectProtection,
+    #[serde(default, skip_serializing_if = "ProjectProtection::is_off")]
+    pub system_protection: ProjectProtection,
+    #[serde(default, skip_serializing_if = "ProjectProtection::is_off")]
+    pub effective_protection: ProjectProtection,
 }
 
 /// A device of the project as this device sees it.
@@ -83,6 +89,12 @@ pub struct ProjectStatus {
     /// submits; „Abgeben“ resumes it (Tor 2 R4-B-02).
     pub submit_interrupted: bool,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "ProjectProtection::is_off")]
+    pub protection: ProjectProtection,
+    #[serde(default, skip_serializing_if = "ProjectProtection::is_off")]
+    pub system_protection: ProjectProtection,
+    #[serde(default, skip_serializing_if = "ProjectProtection::is_off")]
+    pub effective_protection: ProjectProtection,
 }
 
 /// Every project of this device.
@@ -94,11 +106,13 @@ pub fn list_in(store: &super::store::ProjectStore) -> Result<Vec<ProjectSummary>
     let load = store
         .load()
         .map_err(|error| format!("Projektliste: {error}"))?;
+    let snapshot = super::protect::load_snapshot_with(store, super::protect::load_system_protection());
     Ok(load
         .projects
         .iter()
         .map(|record| {
             let work = store.work_file(&record.id).unwrap_or_default();
+            let (sys_p, eff_p) = protection_levels(&snapshot, record);
             ProjectSummary {
                 id: record.id.clone(),
                 name: record.name.clone(),
@@ -112,6 +126,9 @@ pub fn list_in(store: &super::store::ProjectStore) -> Result<Vec<ProjectSummary>
                     .as_ref()
                     .map(|shared| shared.members.len() + 1)
                     .unwrap_or(1),
+                protection: record.protection,
+                system_protection: sys_p,
+                effective_protection: eff_p,
             }
         })
         .collect())
@@ -240,6 +257,8 @@ fn status_with(env: &Env, project: &str, resume: bool) -> Result<ProjectStatus, 
         Ok(orphans) => warnings.extend(orphans),
         Err(error) => warnings.push(format!("Aufräumen nicht prüfbar: {error}")),
     }
+    let snapshot = super::protect::load_snapshot_with(&env.store, super::protect::load_system_protection());
+    let (sys_p, eff_p) = protection_levels(&snapshot, &record);
     Ok(ProjectStatus {
         id: record.id.clone(),
         name: record.name.clone(),
@@ -272,7 +291,33 @@ fn status_with(env: &Env, project: &str, resume: bool) -> Result<ProjectStatus, 
         state: work.state,
         submit_interrupted,
         warnings,
+        protection: record.protection,
+        system_protection: sys_p,
+        effective_protection: eff_p,
     })
+}
+
+fn protection_levels(
+    snapshot: &super::protect::ProtectionSnapshot,
+    record: &ProjectRecord,
+) -> (ProjectProtection, ProjectProtection) {
+    let forms = match super::path_id::resolve_absolute(Path::new(&record.root)) {
+        super::path_id::ResolveOutcome::Resolved(r) => r.forms(),
+        super::path_id::ResolveOutcome::Unresolved { lexical, .. } => {
+            vec![lexical.to_string_lossy().into_owned()]
+        }
+    };
+    let mut sys = ProjectProtection::Off;
+    let mut eff = record.protection;
+    for area in snapshot.matching_areas(
+        &forms,
+        crate::project::core::protect::AccessReach::Entry,
+        None,
+    ) {
+        sys = sys.max(area.system_mode);
+        eff = eff.max(area.mode);
+    }
+    (sys, eff)
 }
 
 fn hub_setups(record: &ProjectRecord) -> Vec<String> {

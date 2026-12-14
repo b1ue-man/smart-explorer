@@ -64,6 +64,7 @@ fn member_record(root: &Path) -> ProjectRecord {
             location: "share://direct/c-hub/Projekte/demo".into(),
         }],
         shared: Some(shared),
+        protection: Default::default(),
     }
 }
 

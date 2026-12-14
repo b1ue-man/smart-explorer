@@ -20,6 +20,7 @@ fn record(id: &str, root: &Path) -> ProjectRecord {
         hub_device_id: "hub-id".into(),
         members: Vec::new(),
         shared: None,
+        protection: Default::default(),
     }
 }
 

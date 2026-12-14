@@ -88,6 +88,7 @@ fn fixture(name: &str) -> Fixture {
             location: member_root.to_string_lossy().into_owned(),
         }],
         shared: Some(shared),
+        protection: Default::default(),
     };
     env.store.save(&record).unwrap();
     let fixture = Fixture {

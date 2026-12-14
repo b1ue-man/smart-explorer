@@ -65,6 +65,7 @@ fn hub(dir: &Path) -> Hub {
         hub_device_id: "dev-hub".into(),
         members: vec![other],
         shared: Some(shared.clone()),
+        protection: Default::default(),
     };
     let hub_record = record(
         Role::Hub,

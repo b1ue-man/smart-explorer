@@ -33,7 +33,7 @@ use super::exec_handles::OwnedHandle;
 const MAX_SID_TEXT: usize = 184;
 
 /// `text` as a NUL-terminated UTF-16 string.
-pub(super) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+pub(crate) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
@@ -63,14 +63,14 @@ pub(super) fn sid_text(text: &str) -> bool {
 
 /// A SID in a buffer of its own.
 #[derive(Clone, Debug)]
-pub(super) struct Sid(Vec<u8>);
+pub(crate) struct Sid(Vec<u8>);
 
 impl Sid {
     /// Copies the SID at `sid`.
     ///
     /// # Safety
     /// `sid` is null or points at memory that holds a SID.
-    pub(super) unsafe fn copy_from(sid: PSID) -> io::Result<Self> {
+    pub(crate) unsafe fn copy_from(sid: PSID) -> io::Result<Self> {
         if sid.is_null() || IsValidSid(sid) == 0 {
             return Err(invalid("not a valid SID"));
         }
@@ -83,7 +83,7 @@ impl Sid {
     }
 
     /// A well-known SID of this computer (`WinLocalSystemSid`, …).
-    pub(super) fn well_known(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
+    pub(crate) fn well_known(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
         let mut bytes = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
         let mut size = SECURITY_MAX_SID_SIZE;
         let created =
@@ -96,12 +96,12 @@ impl Sid {
     }
 
     /// The SID for calls that take one; they never change it.
-    pub(super) fn as_psid(&self) -> PSID {
+    pub(crate) fn as_psid(&self) -> PSID {
         self.0.as_ptr().cast_mut().cast()
     }
 
     /// The string form `S-1-…`.
-    pub(super) fn text(&self) -> io::Result<String> {
+    pub(crate) fn text(&self) -> io::Result<String> {
         let mut text: *mut u16 = null_mut();
         if unsafe { ConvertSidToStringSidW(self.as_psid(), &mut text) } == 0 {
             return Err(io::Error::last_os_error());
@@ -131,10 +131,10 @@ impl PartialEq for Sid {
 }
 
 /// A security descriptor made from SDDL, freed on drop.
-pub(super) struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
+pub(crate) struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 impl SecurityDescriptor {
-    pub(super) fn from_sddl(sddl: &str) -> io::Result<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> io::Result<Self> {
         let text = wide(sddl);
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         let converted = unsafe {
@@ -157,7 +157,7 @@ impl SecurityDescriptor {
 
     /// Attributes that create an object with this descriptor; `inherit`
     /// makes its handle inheritable.
-    pub(super) fn attributes(&self, inherit: bool) -> SECURITY_ATTRIBUTES {
+    pub(crate) fn attributes(&self, inherit: bool) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0,
@@ -285,7 +285,7 @@ fn process_token(access: u32) -> io::Result<OwnedHandle> {
 }
 
 /// The user this process runs as.
-pub(super) fn current_user_sid() -> io::Result<Sid> {
+pub(crate) fn current_user_sid() -> io::Result<Sid> {
     token_user(process_token(TOKEN_QUERY)?.raw())
 }
 

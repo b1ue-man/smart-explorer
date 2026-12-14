@@ -49,6 +49,9 @@ fn summary(id: &str) -> ProjectSummary {
         goal: None,
         work_folders: vec![".".into()],
         devices: 2,
+        protection: Default::default(),
+        system_protection: Default::default(),
+        effective_protection: Default::default(),
     }
 }
 
@@ -77,6 +80,9 @@ fn status(id: &str, cache_minutes: u32) -> ProjectStatus {
         refused: Vec::new(),
         submit_interrupted: false,
         warnings: Vec::new(),
+        protection: Default::default(),
+        system_protection: Default::default(),
+        effective_protection: Default::default(),
     }
 }
 

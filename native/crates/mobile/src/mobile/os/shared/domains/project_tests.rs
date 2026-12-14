@@ -91,6 +91,7 @@ fn fixture() -> Fixture {
         hub_device_id: "dev-hub".into(),
         members: Vec::new(),
         shared: Some(shared),
+        protection: Default::default(),
     };
     let store = ProjectStore::at(dir.path().join("projects"));
     store.save(&record).expect("save project");

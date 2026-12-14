@@ -91,7 +91,7 @@ fn check_record(record: &ProjectRecord) -> io::Result<()> {
     let fresh = ProjectStore::open_default()
         .read_record(&record.id)
         .map_err(io::Error::other)?;
-    if fresh != *record {
+    if !fresh.structural_eq(record) {
         return Err(io::Error::other("Projektdefinition inzwischen geändert"));
     }
     Ok(())

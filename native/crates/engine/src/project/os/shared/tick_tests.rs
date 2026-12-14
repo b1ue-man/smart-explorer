@@ -236,6 +236,7 @@ fn hub_with(dir: &Path, device: &str) -> (Env, ProjectRecord) {
             location: member_path,
         }],
         shared: Some(shared),
+        protection: Default::default(),
     };
     let env = Env::new(
         ProjectStore::at(dir.join("hub-projects")),

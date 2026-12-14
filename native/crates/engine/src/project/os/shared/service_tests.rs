@@ -63,6 +63,7 @@ fn partner_task_project_status_filters_hub_and_project() {
         hub_device_id: "hub".into(),
         members: vec![],
         shared: None,
+        protection: Default::default(),
     };
     for (device, project, name) in [
         ("other", "0123456789ab", "Falsches Gerät"),

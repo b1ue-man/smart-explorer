@@ -124,6 +124,7 @@ pub(crate) fn hub_pair(dir: &Path) -> HubPair {
             location: member_root.to_string_lossy().into_owned(),
         }],
         shared: Some(shared),
+        protection: Default::default(),
     };
     let (hub_keys, _, _) = test_keys();
     let hub = Env::new(

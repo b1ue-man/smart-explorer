@@ -3,7 +3,7 @@ mod exec_account;
 #[path = "exec_account_unit.rs"]
 mod exec_account_unit;
 #[path = "exec_binary_copy.rs"]
-mod exec_binary_copy;
+pub(crate) mod exec_binary_copy;
 #[path = "exec_helper_client.rs"]
 mod exec_helper_client;
 #[path = "exec_helper_config.rs"]

@@ -236,6 +236,7 @@ mod tests {
                 location: "share://direct/c1/proj".into(),
             }],
             shared: Some(shared),
+            protection: Default::default(),
         };
         // R4-B-03: one registration per managed setup; desktop paths need
         // no shared-storage access, so none is missing and nothing cancels.
@@ -269,6 +270,7 @@ mod tests {
                 location: "share://direct/c1/proj".into(),
             }],
             shared: Some(shared),
+            protection: Default::default(),
         };
         let setups = wanted(&record, &[".claude/settings.json"]).unwrap();
         assert_eq!(setups.len(), 2);

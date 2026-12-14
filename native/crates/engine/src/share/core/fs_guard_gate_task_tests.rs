@@ -115,6 +115,7 @@ pub(in crate::share) fn save(
         hub_device_id: "hub".into(),
         members: Vec::new(),
         shared: Some(shared),
+        protection: Default::default(),
     };
     store.save(&record).unwrap();
 }

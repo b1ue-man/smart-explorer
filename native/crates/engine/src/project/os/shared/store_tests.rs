@@ -18,6 +18,7 @@ fn record(id: &str, name: &str, root: &Path) -> ProjectRecord {
             location: "share://direct/c1/proj".into(),
         }],
         shared: None,
+        protection: Default::default(),
     }
 }
 

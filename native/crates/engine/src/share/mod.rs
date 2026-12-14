@@ -327,13 +327,13 @@ pub mod node_tcp;
 mod node_tcp_link;
 #[cfg(target_os = "android")]
 #[path = "os/android/exec.rs"]
-mod platform_exec;
+pub(crate) mod platform_exec;
 #[cfg(target_os = "linux")]
 #[path = "os/linux_os/exec.rs"]
-mod platform_exec;
+pub(crate) mod platform_exec;
 #[cfg(windows)]
 #[path = "os/windows/exec.rs"]
-mod platform_exec;
+pub(crate) mod platform_exec;
 #[path = "os/shared/poll_status.rs"]
 pub mod poll_status;
 #[path = "core/power.rs"]

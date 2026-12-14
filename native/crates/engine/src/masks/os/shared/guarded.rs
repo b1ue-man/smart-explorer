@@ -92,6 +92,18 @@ pub fn read_guarded_paths() -> Vec<PathBuf> {
     paths
 }
 
+/// Smart Explorer's own installation and launcher paths (reused by both the
+/// mask lockdown and project folder protection; plan R2-B, T1-15).
+pub fn installation_paths() -> Vec<PathBuf> {
+    installation_places()
+}
+
+/// System-wide agent host managed-configuration directories on this platform
+/// (reused by both the mask lockdown and project folder protection; plan R2-B).
+pub fn host_managed_dirs() -> Vec<PathBuf> {
+    platform::system_agent_config_dirs()
+}
+
 /// se's own installation as seen from the running program, decided once
 /// per process (the image of a process does not move).
 fn installation_places() -> Vec<PathBuf> {
@@ -157,21 +169,32 @@ fn named(path: Option<&Path>, names: &[&str]) -> bool {
         .is_some_and(|name| names.contains(&name))
 }
 
-/// The guarded path a command line or path text names, if any: absolute
-/// forms, forms behind `~` and environment variables, the names `.claude`,
-/// `.claude.json`, `.codex` as a path component anywhere (project settings
-/// too), `smart_explorer` next to a separator, and per-OS markers (the
-/// Claude Code policy key in the Windows registry).
-pub fn refers_to_guarded(text: &str) -> Option<PathBuf> {
+/// Whether `text` names any path in `paths` in absolute form, behind `~`, or
+/// behind known environment variables, with quotes stripped and word boundaries
+/// respected (shared by the mask lockdown and project folder protection).
+pub fn refers_to_any_path(text: &str, paths: &[PathBuf]) -> Option<PathBuf> {
     let variants = [normalize(text), normalize(&strip_quotes(text))];
-    let guarded = guarded_paths();
-    for path in &guarded {
+    for path in paths {
         for form in forms(path) {
             if variants.iter().any(|v| contains_bounded(v, &form, false)) {
                 return Some(path.clone());
             }
         }
     }
+    None
+}
+
+/// The guarded path a command line or path text names, if any: absolute
+/// forms, forms behind `~` and environment variables, the names `.claude`,
+/// `.claude.json`, `.codex` as a path component anywhere (project settings
+/// too), `smart_explorer` next to a separator, and per-OS markers (the
+/// Claude Code policy key in the Windows registry).
+pub fn refers_to_guarded(text: &str) -> Option<PathBuf> {
+    let guarded = guarded_paths();
+    if let Some(found) = refers_to_any_path(text, &guarded) {
+        return Some(found);
+    }
+    let variants = [normalize(text), normalize(&strip_quotes(text))];
     for tail in HOST_SETTING_TAILS {
         if variants
             .iter()
@@ -217,22 +240,10 @@ fn is_within(inner: &str, outer: &str) -> bool {
     inner == outer || inner.starts_with(&format!("{outer}/"))
 }
 
-/// The deepest existing ancestor resolved through links, with the rest
-/// appended.
+/// Delegates to the single Engine-OS `path_id` resolver (plan R2-I).
 fn resolve_existing(path: &Path) -> Option<PathBuf> {
-    let mut rest = Vec::new();
-    let mut current = path;
-    loop {
-        if let Ok(resolved) = std::fs::canonicalize(current) {
-            let mut out = resolved;
-            for part in rest.iter().rev() {
-                out.push(part);
-            }
-            return Some(out);
-        }
-        rest.push(current.file_name()?.to_os_string());
-        current = current.parent()?;
-    }
+    let resolved = crate::project::path_id::resolve_best_effort(path);
+    (resolved != path).then_some(resolved)
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {

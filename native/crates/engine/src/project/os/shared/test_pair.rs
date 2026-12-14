@@ -60,6 +60,7 @@ pub(crate) fn pair_with(dir: &Path, folders: &[&str]) -> Pair {
         hub_device_id: "dev-hub".into(),
         members: vec![other],
         shared: Some(shared.clone()),
+        protection: Default::default(),
     };
     let hub_record = record(
         Role::Hub,

@@ -46,6 +46,7 @@ fn project(dir: &Path, name: &str) -> (ProjectStore, PathBuf) {
         hub_device_id: "hub-id".into(),
         members: Vec::new(),
         shared: Some(shared),
+        protection: Default::default(),
     };
     store.save(&record).unwrap();
     (store, root)

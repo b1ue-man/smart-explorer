@@ -52,6 +52,16 @@ pub mod member_state;
 pub mod members;
 #[path = "shared/pair_gate.rs"]
 pub mod pair_gate;
+#[path = "shared/path_id.rs"]
+pub mod path_id;
+#[path = "shared/protect.rs"]
+pub mod protect;
+#[path = "shared/protect_control.rs"]
+pub(super) mod protect_control;
+#[path = "shared/protect_registry.rs"]
+pub mod protect_registry;
+#[path = "shared/protect_shell.rs"]
+pub(super) mod protect_shell;
 #[path = "shared/requests.rs"]
 pub mod requests;
 #[path = "shared/resolve.rs"]

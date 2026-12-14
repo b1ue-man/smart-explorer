@@ -146,6 +146,67 @@ pub struct Member {
     pub location: String,
 }
 
+/// Direct-access protection level of a project folder against AI agent tools
+/// outside Smart Explorer / open agent views (plan 2026-12-14).
+///
+/// Ordered strictly by strength (`Off < SeOnly < GhostOnly < Strict`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectProtection {
+    /// No folder protection: classic Project Sync write rules apply.
+    #[default]
+    Off,
+    /// Host file writes and project-targeting host shells are blocked in every
+    /// `WorkState`; Smart Explorer MCP tools work without a view requirement.
+    SeOnly,
+    /// Host file writes, project-targeting host shells, and direct `se mcp`
+    /// mutations/local shells are blocked outside an authorized open Ghost or
+    /// agent view (`view_ghost`/`view_open` + `view_merge`).
+    GhostOnly,
+    /// Like `GhostOnly`, plus host read/search tools targeting the protected
+    /// folder (or recursively walking an ancestor) are blocked.
+    Strict,
+}
+
+impl ProjectProtection {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    pub fn is_active(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn requires_view(self) -> bool {
+        matches!(self, Self::GhostOnly | Self::Strict)
+    }
+
+    pub fn blocks_host_read(self) -> bool {
+        self == Self::Strict
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::SeOnly => "se_only",
+            Self::GhostOnly => "ghost_only",
+            Self::Strict => "strict",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "aus" => Ok(Self::Off),
+            "se-only" | "se_only" | "se" => Ok(Self::SeOnly),
+            "ghost-only" | "ghost_only" | "ghost" => Ok(Self::GhostOnly),
+            "strict" | "streng" => Ok(Self::Strict),
+            other => Err(format!(
+                "Unbekannte Schutzstufe `{other}` – erlaubt sind off, se-only, ghost-only oder strict."
+            )),
+        }
+    }
+}
+
 /// The part of a project that belongs to this device (`<id>.conf`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRecord {
@@ -166,9 +227,25 @@ pub struct ProjectRecord {
     /// checks); on the hub the original.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<ProjectShared>,
+    /// Local direct-access protection level (mutable policy, excluded from
+    /// structural view identity checks so existing views survive mode changes).
+    #[serde(default, skip_serializing_if = "ProjectProtection::is_off")]
+    pub protection: ProjectProtection,
 }
 
 impl ProjectRecord {
+    /// Structural identity of the project definition, excluding the mutable
+    /// `protection` policy (plan 2026-12-14, T1-14).
+    pub fn structural_eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.root == other.root
+            && self.role == other.role
+            && self.hub_device_id == other.hub_device_id
+            && self.members == other.members
+            && self.shared == other.shared
+    }
+
     pub fn is_hub(&self) -> bool {
         self.role == Role::Hub
     }

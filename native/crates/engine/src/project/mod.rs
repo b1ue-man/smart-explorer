@@ -59,10 +59,21 @@ pub use self::core::policy::{
 };
 pub use self::core::rules::{ProjectRules, SetupRules, AMBIGUOUS_BUILD_NAMES, DEFAULT_EXCLUDES};
 pub use self::core::signed::SignedFile;
+pub use self::core::protect::{
+    binding_fingerprint, change_auth_fingerprint, glob_could_overlap, has_glob_meta,
+    is_weakening_or_rebinding, lexical_key, lexical_overlaps, lexical_within, validate_doc,
+    validate_entry, validate_owner_account, validate_protected_path, AccessReach, ProtectedArea,
+    ProtectedProjectEntry, ProtectedProjectsDoc, ProtectionSource, EXTRA_HOOK_CONFIG_TAILS,
+    PROTECTED_MAX_BYTES, PROTECTED_SCHEMA,
+};
+pub use self::core::shell_scan::{
+    base_program, extract_script_path_tokens, scan_shell, se_admin_refusal, CandidateKind,
+    PathCandidate, ScanReport, ShellDialect, ShellInput,
+};
 pub use self::core::types::{
     is_project_id, validate_cache_minutes, validate_name, validate_order_text, Member,
-    ProjectRecord, ProjectShared, Role, SharedMember, DEFAULT_CACHE_MINUTES, MAX_CACHE_MINUTES,
-    MIN_CACHE_MINUTES, PROJECT_DIR,
+    ProjectProtection, ProjectRecord, ProjectShared, Role, SharedMember, DEFAULT_CACHE_MINUTES,
+    MAX_CACHE_MINUTES, MIN_CACHE_MINUTES, PROJECT_DIR,
 };
 pub use self::core::work::{
     acknowledge, open_requests, ConflictRecord, FreezeState, Keep, MemberSeen, PairFreeze,
@@ -85,9 +96,27 @@ pub use self::os::shared_files::{
 #[cfg(any(test, feature = "test-support"))]
 pub use self::os::signed_io::test_keys;
 pub use self::os::signed_io::{open as open_signed, seal, ProjectKeys, StaticKeys};
-/// Whether this platform compares folder names without letter case (also
-/// the place digest of two-sided sync setups, plan 2026-12-12 C6).
-pub use self::os::platform::fold_case;
+pub use self::os::path_id;
+pub use self::os::platform::{current_os_account, fold_case, system_protected_path};
+pub use self::os::protect::{
+    check_control_plane, check_direct_access, check_view_authorization, control_planes,
+    evaluate_shell, load_snapshot, load_snapshot_with, load_system_protection, parse_system_bytes,
+    LocalProtection, ProtectionSnapshot, SystemProtection,
+};
+pub use self::os::protect_registry::{
+    apply_doc_mutation, entry_for_record, mutate_system_registry, set_local_protection,
+    RegistryAction, RegistryMutationOutcome, WeakeningAuth,
+};
+#[cfg(target_os = "linux")]
+pub use self::os::platform::{
+    ensure_strict_directory_below, lock_strict_file_below, read_strict_trusted_below,
+    remove_strict_file_below, trusted_directories_below, write_strict_file_below,
+};
+#[cfg(windows)]
+pub use self::os::platform::{
+    ensure_strict_dir_at, lock_strict_file_at, read_strict_trusted_at, remove_strict_trusted_at,
+    verify_handle_owner_and_dacl, verify_strict_dir,
+};
 pub use self::os::store::{
     relative_below, resolve_existing, unreadable_entry, ProjectLoad, ProjectStore, StoreGuard,
     PROJECTS_DIR,

@@ -7,8 +7,6 @@
 //! „Nur Direktkontakte“). Every file one device leaves for another is
 //! signed (`shared_files`); records, work files and marks change under the
 //! store lock, reads over Share happen before it (C4 „Reihenfolge“).
-use std::path::{Component, Path};
-
 use serde::Serialize;
 
 use super::answers::{self, HubPlace};
@@ -18,18 +16,22 @@ use super::jobs::{self, WantedSetup, HUB_REASON};
 use super::member_state::{self, OwnPlace};
 use super::share_check::ShareCheck;
 use super::shared_files;
-use super::store::{new_project_id, relative_below, resolve_existing};
+use super::store::new_project_id;
 use crate::project::core::policy::validate_work_folders;
 use crate::project::core::rules::ProjectRules;
 use crate::project::core::types::{
-    validate_cache_minutes, validate_name, Member, ProjectRecord, ProjectShared, Role,
+    validate_cache_minutes, validate_name, Member, ProjectProtection, ProjectRecord, ProjectShared,
+    Role,
 };
 use crate::project::core::work::WorkFile;
 use crate::syncjobs::SyncJob;
 
 #[path = "members_join.rs"]
 mod joining;
+#[path = "members_protect.rs"]
+mod members_protect;
 pub use joining::{add_member, adopt_shared, join, Adopted, JoinReport, MemberReport};
+pub(super) use members_protect::prepare_new_folder;
 
 /// C9: without the own background service nothing syncs.
 const SERVICE_DOWN: &str =
@@ -60,9 +62,7 @@ pub fn create(
 ) -> Result<ProjectRecord, String> {
     validate_name(name)?;
     let work_folders = validate_work_folders(&work_folders, super::platform::fold_case())?;
-    let root = own_folder(folder)?;
-    // Before `project.json` is written: never over a registered project.
-    refuse_taken(env, name, &root)?;
+    let root = prepare_new_folder(env, name, folder)?;
     let id = new_project_id()?;
     let own_id = env.own_id().to_owned();
     let mut shared = ProjectShared::new(
@@ -80,6 +80,7 @@ pub fn create(
         hub_device_id: own_id,
         members: Vec::new(),
         shared: Some(shared),
+        protection: ProjectProtection::Off,
     };
     if let Err(error) = publish_shared(env, &record) {
         let _ = env.store.remove(&id);
@@ -416,57 +417,6 @@ fn checked_shares(result: Result<ShareCheck, String>) -> ShareCheck {
         )],
         ..ShareCheck::default()
     })
-}
-
-/// This device's project folder: absolute, without `..`, created when
-/// missing; trailing separators dropped.
-fn own_folder(folder: &str) -> Result<String, String> {
-    let trimmed = folder.trim();
-    let path = Path::new(trimmed);
-    if trimmed.is_empty() || !path.is_absolute() {
-        return Err(format!(
-            "Der Projektordner `{folder}` ist kein absoluter Pfad – den vollständigen Pfad angeben."
-        ));
-    }
-    if path.components().any(|part| part == Component::ParentDir) {
-        return Err(format!(
-            "Der Projektordner `{folder}` enthält `..` – den Pfad ohne `..` angeben."
-        ));
-    }
-    std::fs::create_dir_all(path).map_err(|error| {
-        format!("Projektordner {trimmed} nicht anlegbar: {error} – Pfad und Rechte prüfen.")
-    })?;
-    if !path.is_dir() {
-        return Err(format!("{trimmed} ist kein Ordner – einen Ordner angeben."));
-    }
-    let shown = trimmed.trim_end_matches(['/', '\\']);
-    Ok(if shown.is_empty() || shown.ends_with(':') {
-        trimmed.to_owned()
-    } else {
-        shown.to_owned()
-    })
-}
-
-/// Refuses a project name or folder this device already uses.
-fn refuse_taken(env: &Env, name: &str, root: &str) -> Result<(), String> {
-    let load = env
-        .store
-        .load()
-        .map_err(|error| format!("Projektliste: {error}"))?;
-    let wanted = resolve_existing(Path::new(root));
-    for other in &load.projects {
-        if other.name.to_lowercase() == name.to_lowercase() {
-            return Err(format!("Ein Projekt `{}` gibt es auf diesem Gerät schon – einen anderen Namen wählen oder `project leave {}`.", other.name, other.name));
-        }
-        let other_root = resolve_existing(Path::new(&other.root));
-        if relative_below(&other_root, &wanted).is_some_and(|rest| rest.is_empty()) {
-            return Err(format!(
-                "Der Ordner {root} gehört schon zu Projekt `{}` – einen anderen Ordner angeben.",
-                other.name
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The member with this device ID, or the one member with this label.

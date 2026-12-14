@@ -79,6 +79,7 @@ fn record(id: &str, name: &str, root: &Path, role: Role, work_folders: &[&str]) 
         hub_device_id: "dev-hub".into(),
         members: Vec::new(),
         shared: Some(shared),
+        protection: Default::default(),
     }
 }
 

@@ -38,9 +38,9 @@ use super::exec_account_security::{owner_of, wide, SecurityDescriptor, Sid};
 use super::exec_handles::OwnedHandle;
 
 /// The data folder: SYSTEM and the Administrators change it, users read it.
-const DATA_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+pub(crate) const DATA_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 /// The configuration (D.2.8): users read it.
-pub(super) const CONFIG_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
+pub(crate) const CONFIG_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
 /// The service log (C5): SYSTEM and the Administrators only.
 const LOG_SDDL: &str = "O:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)";
 /// A log larger than this moves to `exec-accounts.log.1` before the next line.
@@ -109,7 +109,7 @@ fn trusted_owner(path: &Path, handle: HANDLE) -> io::Result<()> {
     }
 }
 
-pub(super) fn is_not_found(error: &io::Error) -> bool {
+pub(crate) fn is_not_found(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error().map(|code| code as u32),
         Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
@@ -219,7 +219,7 @@ pub(super) fn ensure_data_dir() -> io::Result<PathBuf> {
 
 /// Writes `bytes` as the file `path` of the trusted folder with the access
 /// list `sddl`: a new file beside it, written through, renamed over it.
-pub(super) fn write_trusted(path: &Path, bytes: &[u8], sddl: &str) -> io::Result<()> {
+pub(crate) fn write_trusted(path: &Path, bytes: &[u8], sddl: &str) -> io::Result<()> {
     let directory = path
         .parent()
         .ok_or_else(|| untrusted(path, "has no folder"))?;

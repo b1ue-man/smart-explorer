@@ -40,6 +40,7 @@ fn record(dir: &Path, role: Role, other: &Path) -> ProjectRecord {
             location: other.to_string_lossy().into_owned(),
         }],
         shared: Some(shared),
+        protection: Default::default(),
     }
 }
 

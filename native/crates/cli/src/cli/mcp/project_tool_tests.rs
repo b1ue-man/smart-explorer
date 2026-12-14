@@ -245,6 +245,7 @@ fn project_sync_task_mask_lock_checks_the_folders_and_files_project_names() {
         hub_device_id: "hub-id".into(),
         members: Vec::new(),
         shared: None,
+        protection: Default::default(),
     };
     store.save(&record).unwrap();
     assert!(guard_places(&masks, &store, &folders(&[name.as_str()])).is_err());

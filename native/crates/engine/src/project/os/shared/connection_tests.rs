@@ -47,6 +47,7 @@ fn record(role: Role, members: Vec<Member>) -> ProjectRecord {
         hub_device_id: "dev-hub".into(),
         members,
         shared: Some(shared),
+        protection: Default::default(),
     }
 }
 

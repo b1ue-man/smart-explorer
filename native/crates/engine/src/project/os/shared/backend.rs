@@ -263,6 +263,24 @@ impl ProjectViewBackend {
                 ))
             }
         };
+        let own_target = self.own_path(&rel);
+        // Second defense barrier for direct `project://` writes (plan R2-C),
+        // strictly separate from classic WorkState rules in `work.rs`.
+        let snapshot = super::protect::load_snapshot();
+        if snapshot.is_enforcing() {
+            let reach = match change {
+                Change::Entry => crate::project::core::protect::AccessReach::Entry,
+                Change::Tree => crate::project::core::protect::AccessReach::Tree,
+            };
+            super::protect::check_direct_access(
+                &snapshot,
+                std::path::Path::new(&own_target),
+                reach,
+                crate::project::core::types::ProjectProtection::GhostOnly,
+                false,
+            )
+            .map_err(|reason| io::Error::new(io::ErrorKind::PermissionDenied, reason))?;
+        }
         let project = &self.record.name;
         let decision = (self.check)(&self.record, &rel, change)
             .map_err(|error| io::Error::other(format!("Projekt `{project}`: {error}")))?;
@@ -272,7 +290,7 @@ impl ProjectViewBackend {
             });
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, text));
         }
-        Ok(self.own_path(&rel))
+        Ok(own_target)
     }
 }
 

@@ -397,29 +397,10 @@ fn same_folder(left: &str, right: &str) -> bool {
 }
 
 /// `path` with its longest existing ancestor resolved (links, `..`) and the
-/// missing rest appended; the path itself when nothing resolves.
+/// missing rest appended; delegates to the single Engine-OS `path_id` resolver
+/// (plan T1-09, R2-I).
 pub fn resolve_existing(path: &Path) -> PathBuf {
-    let mut missing: Vec<std::ffi::OsString> = Vec::new();
-    let mut current = path.to_path_buf();
-    loop {
-        if let Ok(resolved) = std::fs::canonicalize(&current) {
-            let mut resolved = resolved;
-            for part in missing.iter().rev() {
-                resolved.push(part);
-            }
-            return resolved;
-        }
-        match (
-            current.file_name().map(|name| name.to_os_string()),
-            current.parent(),
-        ) {
-            (Some(name), Some(parent)) => {
-                missing.push(name);
-                current = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
+    super::path_id::resolve_best_effort(path)
 }
 
 /// `path` relative to `root` when it lies in it (component-wise, compared

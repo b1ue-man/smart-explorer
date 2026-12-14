@@ -21,7 +21,7 @@ use crate::share::exec_types::ExecId;
 pub(super) const PROGRAM_COPY: &str = "/usr/local/sbin/smart-explorer-exec";
 const RUNNING_IMAGE: &str = "/proc/self/exe";
 /// Mode bits that let group or others write.
-const FOREIGN_WRITE: u32 = 0o022;
+pub(crate) const FOREIGN_WRITE: u32 = 0o022;
 
 /// Opens `path` for reading without following a symbolic link: every
 /// directory above it and the regular file itself belong to root, and
@@ -271,7 +271,7 @@ fn hash_reader(mut reader: impl Read) -> io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn create_temporary(path: &Path) -> io::Result<(PathBuf, File)> {
+pub(crate) fn create_temporary(path: &Path) -> io::Result<(PathBuf, File)> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -303,7 +303,7 @@ fn finish_root_file(file: &File, mode: u32) -> io::Result<()> {
     file.sync_all()
 }
 
-fn commit_temporary(temporary: &Path, path: &Path, written: io::Result<()>) -> io::Result<()> {
+pub(crate) fn commit_temporary(temporary: &Path, path: &Path, written: io::Result<()>) -> io::Result<()> {
     let result = written
         .and_then(|()| fs::rename(temporary, path))
         .and_then(|()| sync_directory(path));
@@ -313,7 +313,7 @@ fn commit_temporary(temporary: &Path, path: &Path, written: io::Result<()>) -> i
     result
 }
 
-fn sync_directory(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     match path.parent() {
         Some(directory) => File::open(directory)?.sync_all(),
         None => Ok(()),

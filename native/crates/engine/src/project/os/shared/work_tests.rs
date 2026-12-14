@@ -17,6 +17,7 @@ fn project(dir: &Path, role: Role) -> (ProjectStore, ProjectRecord) {
         hub_device_id: "dev-hub".into(),
         members: Vec::new(),
         shared: Some(shared),
+        protection: Default::default(),
     };
     store.save(&record).unwrap();
     (store, record)

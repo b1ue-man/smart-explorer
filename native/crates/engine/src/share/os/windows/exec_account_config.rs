@@ -196,7 +196,7 @@ pub(super) fn allowable_name(name: &str) -> bool {
 
 /// `%ProgramData%\Smart Explorer`, the folder of configuration, log and
 /// setup reports.
-pub(super) fn data_dir() -> io::Result<PathBuf> {
+pub(crate) fn data_dir() -> io::Result<PathBuf> {
     Ok(known_folder(&FOLDERID_ProgramData)?.join("Smart Explorer"))
 }
 

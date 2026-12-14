@@ -12,12 +12,13 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::{
-    apply_setups, checked_shares, hub_record, no_shared, own_folder, publish_shared,
-    refuse_during_order, refuse_taken, ORDER_MEMBERS, SERVICE_DOWN,
+    apply_setups, checked_shares, hub_record, no_shared, prepare_new_folder, publish_shared,
+    refuse_during_order, ORDER_MEMBERS, SERVICE_DOWN,
 };
 use crate::project::core::files::{FileKind, MemberFile};
 use crate::project::core::types::{
-    is_project_id, Member, ProjectRecord, ProjectShared, Role, SharedMember, PROJECT_DIR,
+    is_project_id, Member, ProjectProtection, ProjectRecord, ProjectShared, Role, SharedMember,
+    PROJECT_DIR,
 };
 use crate::project::core::work::WorkFile;
 use crate::project::os::env::{now_ms, open_location, own_backend, Env};
@@ -103,8 +104,7 @@ pub fn join(
             shared.name, shared.name
         ));
     }
-    let root = own_folder(folder)?;
-    refuse_taken(env, &shared.name, &root)?;
+    let root = prepare_new_folder(env, &shared.name, folder)?;
     let hub_label = if shared.hub_label.trim().is_empty() {
         contact.display_name.clone()
     } else {
@@ -122,6 +122,7 @@ pub fn join(
             location: hub_folder.to_owned(),
         }],
         shared: Some(shared),
+        protection: ProjectProtection::Off,
     };
     let saved = (|| -> Result<(), String> {
         let _guard = env.store.lock()?;
