@@ -9,7 +9,7 @@ const KEEP: usize = 8 * 1024;
 
 /// Starts `program args` elevated; returns its exit status. `reason` names
 /// the change in the error when the user declines.
-pub(super) fn run_elevated_program(
+pub(in crate::cli) fn run_elevated_program(
     program: &Path,
     args: &[String],
     reason: &str,

@@ -1,31 +1,32 @@
-//! `se hook <claude|codex>`: the `PreToolUse` (and Claude Code
-//! `PreSkillShellCommand`) hook of the agent hosts; in Claude Code also the
-//! `PostToolUse` hook of `shell` and `exec` that reports the end of a job the
-//! call left running (`post_tool_use`, `mcp/call_mark.rs`). For `PreToolUse`
-//! it decides one tool call from stdin within milliseconds: while no active mask list has a protected
-//! folder it prints nothing (the host's own permission flow continues); while
-//! the rules are known it refuses only file accesses in protected folders,
-//! shells as a whole and access to the se app data and installation
-//! (`hook_paths.rs`); while the mask state cannot be read it refuses every
-//! tool except the se tools and tools without file or process access
-//! (`hook_policy::decide_full`). Output formats: Claude Code and Codex read
-//! `hookSpecificOutput.permissionDecision = "deny"` with a non-empty reason
-//! (docs/refs/agenten-sperre-elevation-2026-11-28.md §1.3, §2.1); exit 2 with
-//! the reason on stderr is the fallback when stdout cannot be written.
+//! `se hook <claude|codex|agy>`: lifecycle hook entrypoint for Claude Code,
+//! Codex, and Antigravity (AGY).
 //!
-//! Project Sync (plan 2026-12-08 C4 „Stellen Host-Hooks“, C6) reads the
-//! event first: `Stop` goes to `hook_project::stop`; `PostToolUse` of the
-//! job tools to the job hook, every other one to
-//! `hook_project::post_tool_use`; `PreToolUse` first to
-//! `hook_project::pre_tool_use`, before the lockdown's early exit while it is
-//! off (U14). `SubagentStop` is never answered. The project part never fails
-//! (`hook_project.rs`).
+//! Two-stage Pre pipeline (plan `docs/plaene/2026-12-14-projektordner-schutz/plan.md`):
+//! 1. Project folder protection runs BEFORE Project Sync's `guarded`/
+//!    `no_projects` fast-path and BEFORE Mask Lockdown's `Off` early-exit.
+//!    Configured MCP tools are never vetoed by project protection.
+//! 2. Classic Project Sync (`hook_project`) and Mask Lockdown (`hook_paths` /
+//!    `hook_policy`) run unchanged afterwards.
+//!
+//! Host-specific output contracts:
+//! - Claude Code & Codex: `hookSpecificOutput.permissionDecision = "deny"` on
+//!   `PreToolUse` (stderr + exit 2 on `PreSkillShellCommand` or unwritable
+//!   stdout); `{"decision":"block","reason":...}` on `PostToolUse`/`Stop`;
+//!   empty on Claude allow, `{}` on Codex `Stop` allow.
+//! - AGY (strict camelCase protojson, `docs/refs/agy-hooks-contract-2026-12-14.md`):
+//!   `PreToolUse` always exits 0 with `{"decision":"allow"}` or
+//!   `{"decision":"deny","reason":...}` (including fail-closed malformed input,
+//!   because non-zero exit fails open on AGY user/workspace hooks!);
+//!   `PostToolUse` emits `{}` + exit 0; `Stop` emits `{"decision":"allow"}` or
+//!   `{"decision":"continue","reason":...}` + exit 0; other events emit `{}`.
 #[path = "hook_elevate.rs"]
-mod hook_elevate;
+pub(in crate::cli) mod hook_elevate;
 #[path = "hook_harden.rs"]
 pub(super) mod hook_harden;
 #[path = "hook_install.rs"]
 pub(super) mod hook_install;
+#[path = "hook_install_agy.rs"]
+pub(in crate::cli) mod hook_install_agy;
 #[path = "hook_managed.rs"]
 pub(super) mod hook_managed;
 #[cfg(test)]
@@ -40,6 +41,8 @@ mod hook_paths_tests;
 mod hook_policy;
 #[path = "hook_project.rs"]
 mod hook_project;
+#[path = "hook_project_protect.rs"]
+mod hook_project_protect;
 #[path = "hook_servers.rs"]
 pub(super) mod hook_servers;
 #[cfg(test)]
@@ -48,7 +51,7 @@ mod hook_tests;
 #[path = "hook_web.rs"]
 mod hook_web;
 
-use hook_policy::{Decision, HookHost};
+use hook_policy::{Decision, EventKind, HookCall, HookHost};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 
@@ -71,40 +74,37 @@ enum Lockdown<'a> {
     Unknown,
 }
 
-/// Which part answers one hook input (plan 2026-12-08 C4 „Stellen
-/// Host-Hooks“).
+/// Which part answers one hook input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    /// `hook_project::stop`.
     Stop,
-    /// No answer (`SubagentStop`, B-08).
     Silent,
-    /// The job hook of `shell` and `exec` (`post_tool_use`).
     JobPost,
-    /// `hook_project::post_tool_use`.
     ProjectPost,
-    /// `hook_project::pre_tool_use`, then the lockdown.
     Pre,
-    /// Only the lockdown (unchanged).
     Other,
 }
 
+#[cfg(test)]
 fn route(input: &Value) -> Route {
-    match input["hook_event_name"].as_str() {
-        Some("Stop") => Route::Stop,
-        Some("SubagentStop") => Route::Silent,
-        Some("PostToolUse") => {
-            if input["tool_name"]
-                .as_str()
-                .is_some_and(hook_install::is_job_tool)
+    route_call(&HookCall::parse(HookHost::Claude, input))
+}
+
+fn route_call(call: &HookCall<'_>) -> Route {
+    match call.event {
+        EventKind::Stop => Route::Stop,
+        EventKind::SubagentStop => Route::Silent,
+        EventKind::PostToolUse => {
+            if call.host == HookHost::Claude
+                && call.tool.is_some_and(hook_install::is_job_tool)
             {
                 Route::JobPost
             } else {
                 Route::ProjectPost
             }
         }
-        Some("PreToolUse" | "PreSkillShellCommand") => Route::Pre,
-        _ => Route::Other,
+        EventKind::PreToolUse | EventKind::PreSkillShell => Route::Pre,
+        EventKind::Other => Route::Other,
     }
 }
 
@@ -118,22 +118,50 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
         Ok(_) if input.len() as u64 <= MAX_INPUT => serde_json::from_slice::<Value>(&input).ok(),
         _ => None,
     };
-    let answer = value.as_ref().map_or(Route::Other, route);
+    let call = value.as_ref().map(|v| HookCall::parse(args.host, v));
+    let answer = call.as_ref().map_or(Route::Other, route_call);
     let mut project = None;
-    if let Some(value) = &value {
+    if let Some(call) = &call {
         match answer {
             Route::Stop => {
-                let reason = hook_project::stop(value);
+                let reason = hook_project::stop_call(call);
                 return Ok(emit_stop(args.host, reason.as_deref()));
             }
-            Route::Silent => return Ok(0),
-            Route::JobPost => return Ok(post_tool_use(value)),
+            Route::Silent => return Ok(emit_silent(args.host)),
+            Route::JobPost => return Ok(post_tool_use(call.raw)),
             Route::ProjectPost => {
-                let reason = hook_project::post_tool_use(args.host, value);
-                return Ok(emit_block(reason.as_deref()));
+                let reason = hook_project::post_tool_use_call(call);
+                return Ok(emit_post(args.host, reason.as_deref()));
             }
-            Route::Pre => project = hook_project::pre_tool_use(args.host, value),
-            Route::Other => {}
+            Route::Pre => {
+                // Stage 1: Project folder protection BEFORE classic Project Sync
+                // `guarded`/`no_projects` and BEFORE Mask Lockdown's `Off` exit.
+                if let Some(reason) = hook_project_protect::decide(call) {
+                    return Ok(emit_for_host(
+                        args.host,
+                        &Decision::Deny(reason),
+                        Some(call.event),
+                    ));
+                }
+                project = hook_project::pre_tool_use_call(call);
+            }
+            Route::Other => {
+                if args.host == HookHost::Agy && call.raw_event.is_some() {
+                    return Ok(emit_silent(args.host));
+                }
+            }
+        }
+    } else {
+        // Unreadable, oversized, or malformed JSON input: fail closed when
+        // project protection is enforcing (AGY emits deny + exit 0!).
+        let detail = match &read {
+            Ok(_) if input.len() as u64 > MAX_INPUT => "Eingabe zu groß".to_string(),
+            Ok(_) => "kein gültiges JSON".to_string(),
+            Err(error) => error.to_string(),
+        };
+        let snapshot = crate::project::load_snapshot();
+        if let Some(reason) = hook_project_protect::unreadable_input_reason(&snapshot, &detail) {
+            return Ok(emit_for_host(args.host, &Decision::Deny(reason), None));
         }
     }
     let state = crate::masks::lock_state();
@@ -143,15 +171,12 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
         crate::masks::LockState::Unknown => Lockdown::Unknown,
     };
     let decision = decide_input(args.host, &lockdown, project, &read, &input);
-    let event = value
-        .as_ref()
-        .and_then(|value| value["hook_event_name"].as_str());
-    Ok(emit(&decision, event))
+    let event = call.as_ref().map(|c| c.event);
+    Ok(emit_for_host(args.host, &decision, event))
 }
 
-/// Decision of a tool call: the Project Sync refusal `project` comes first,
-/// also while the lockdown is off (plan 2026-12-08 C4, U14); without one the
-/// lockdown decides unchanged.
+/// Decision of a tool call: project refusal `project` comes first (also while
+/// mask lockdown is off); without one the lockdown decides unchanged.
 fn decide_input(
     host: HookHost,
     lockdown: &Lockdown<'_>,
@@ -179,9 +204,7 @@ fn decide_input(
     }
 }
 
-/// Claude Code `PostToolUse` of `shell` and `exec` (`asyncRewake`, D22): waits
-/// for the end of the job the call left running and wakes the model with it
-/// (exit 2, notice on stderr); exit 0 when the call left no job running.
+/// Claude Code `PostToolUse` of `shell` and `exec` (`asyncRewake`, D22).
 fn post_tool_use(input: &Value) -> i32 {
     let notice = input["tool_use_id"]
         .as_str()
@@ -195,7 +218,6 @@ fn post_tool_use(input: &Value) -> i32 {
     }
 }
 
-/// Writes one JSON answer; `false` when stdout cannot be written.
 fn print_json(value: &Value) -> bool {
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "{value}")
@@ -203,9 +225,21 @@ fn print_json(value: &Value) -> bool {
         .is_ok()
 }
 
-/// `PostToolUse` and `Stop`: `{"decision":"block","reason":…}` (both hosts;
-/// exit 2 with the reason on stderr when stdout cannot be written, which
-/// both hosts read the same way), nothing without a reason.
+fn emit_silent(host: HookHost) -> i32 {
+    if host == HookHost::Agy {
+        let _ = print_json(&json!({}));
+    }
+    0
+}
+
+fn emit_post(host: HookHost, reason: Option<&str>) -> i32 {
+    if host == HookHost::Agy {
+        let _ = print_json(&json!({}));
+        return 0;
+    }
+    emit_block(reason)
+}
+
 fn emit_block(reason: Option<&str>) -> i32 {
     let Some(reason) = reason else {
         return 0;
@@ -218,20 +252,25 @@ fn emit_block(reason: Option<&str>) -> i32 {
     }
 }
 
-/// `Stop`: a block, or the answer that lets the session stop (Claude Code:
-/// nothing; Codex: `{}`, plan 2026-12-08 C6 „Ausgabe bei Stop erlaubt“).
 fn emit_stop(host: HookHost, reason: Option<&str>) -> i32 {
+    if host == HookHost::Agy {
+        let payload = match reason {
+            Some(reason) => json!({"decision": "continue", "reason": reason}),
+            None => json!({"decision": "allow"}),
+        };
+        let _ = print_json(&payload);
+        return 0;
+    }
     if reason.is_some() {
         return emit_block(reason);
     }
     if let Some(allowed) = hook_project::stop_allowed_output(host) {
-        // An unwritable stdout leaves nothing to do: the stop stays allowed.
         let _ = print_json(&allowed);
     }
     0
 }
 
-/// Decision for raw hook input bytes; separate from stdin for the tests.
+/// Decision for raw hook input bytes; separate from stdin for tests.
 fn decide_bytes(
     host: HookHost,
     lockdown: &Lockdown<'_>,
@@ -247,13 +286,14 @@ fn decide_bytes(
                 .into(),
         );
     };
-    let decision = match value["hook_event_name"].as_str() {
-        Some("PreSkillShellCommand") => Decision::Deny(hook_policy::skill_shell_reason()),
-        // Events this hook is not registered for are never decided here.
-        Some(event) if event != "PreToolUse" => Decision::Allow,
-        _ => match lockdown {
-            Lockdown::Rules(areas) => hook_paths::decide(host, &value, areas, allowed_servers),
-            _ => hook_policy::decide_full(host, &value, allowed_servers),
+    let call = HookCall::parse(host, &value);
+    let decision = match call.event {
+        EventKind::PreSkillShell => Decision::Deny(hook_policy::skill_shell_reason()),
+        EventKind::Other if call.raw_event.is_some() => Decision::Allow,
+        EventKind::PostToolUse | EventKind::Stop | EventKind::SubagentStop => Decision::Allow,
+        EventKind::PreToolUse | EventKind::Other => match lockdown {
+            Lockdown::Rules(areas) => hook_paths::decide_call(&call, areas, allowed_servers),
+            _ => hook_policy::decide_full_call(&call, allowed_servers),
         },
     };
     match (decision, lockdown) {
@@ -264,13 +304,33 @@ fn decide_bytes(
     }
 }
 
-/// Writes the decision; returns the exit status.
-fn emit(decision: &Decision, event: Option<&str>) -> i32 {
+/// Host-aware PreToolUse/PreSkillShell emitter.
+fn emit_for_host(host: HookHost, decision: &Decision, event: Option<EventKind>) -> i32 {
+    if host == HookHost::Agy {
+        let payload = match decision {
+            Decision::Allow => {
+                if matches!(event, Some(EventKind::PreToolUse) | None) {
+                    json!({"decision": "allow"})
+                } else {
+                    json!({})
+                }
+            }
+            Decision::Deny(reason) => json!({"decision": "deny", "reason": reason}),
+        };
+        return if print_json(&payload) {
+            0
+        } else {
+            if let Decision::Deny(reason) = decision {
+                eprintln!("{reason}");
+                return 2;
+            }
+            0
+        };
+    }
     let Decision::Deny(reason) = decision else {
         return 0;
     };
-    // `PreSkillShellCommand` documents only exit 2 as its block.
-    if event == Some("PreSkillShellCommand") {
+    if event == Some(EventKind::PreSkillShell) {
         eprintln!("{reason}");
         return 2;
     }
@@ -282,13 +342,11 @@ fn emit(decision: &Decision, event: Option<&str>) -> i32 {
     }
 }
 
-/// The `PreToolUse` refusal both hosts read.
+/// The `PreToolUse` refusal Claude Code and Codex read.
 fn deny_output(reason: &str) -> Value {
     json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":reason}})
 }
 
-/// Foreign MCP servers the user allowed (`se masks servers`), readable
-/// without the store key.
 fn allowed_servers() -> Vec<String> {
     hook_servers::allowed()
 }

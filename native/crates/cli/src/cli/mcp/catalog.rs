@@ -56,6 +56,44 @@ runs every other se command.";
 /// are blocked, plan 2026-11-28 S1; `project` carries the guide for the work
 /// orders of Project Sync, plan 2026-12-08-project-sync C7); the others stay
 /// deferred.
+/// Authoritative list of every tool name exposed by `se mcp` (`tools()`).
+/// Checked against `tools()` by a unit test so `se hook` never drifts from
+/// the MCP catalog (plan 2026-12-14, T1-13 / R2-H).
+pub(in crate::cli) const ALL_TOOL_NAMES: &[&str] = &[
+    "status",
+    "connections",
+    "root",
+    "list",
+    "stat",
+    "read",
+    "write",
+    "edit",
+    "apply_patch",
+    "mkdir",
+    "remove",
+    "copy",
+    "move",
+    "search",
+    "grep",
+    "replace",
+    "shell",
+    "exec",
+    "job_status",
+    "job_input",
+    "job_cancel",
+    "se",
+    "sessions",
+    "masks",
+    "screen",
+    "screen_window",
+    "screen_input",
+    "tcp_forward",
+    "apps",
+    "rdp",
+    "login",
+    "project",
+];
+
 const UPFRONT: &[&str] = &[
     "connections",
     "root",

@@ -130,27 +130,10 @@ pub(super) fn guard_local(guarded: &[PathBuf], path: &Path, reach: Reach) -> Res
     Ok(())
 }
 
-/// The path with links of its existing part resolved; the missing rest (a
-/// file about to be written) is appended as written.
+/// The path with links of its existing part resolved via the shared Engine
+/// `path_id` resolver (plan 2026-12-14, T1-09 / R2-I).
 fn effective(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    let mut current = path.to_path_buf();
-    loop {
-        if let Ok(real) = std::fs::canonicalize(&current) {
-            let mut real = real;
-            for name in missing.iter().rev() {
-                real.push(name);
-            }
-            return real;
-        }
-        match (current.parent(), current.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name.to_os_string());
-                current = parent.to_path_buf();
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
+    crate::project::path_id::resolve_best_effort(path)
 }
 
 /// Components compared without regard to case.

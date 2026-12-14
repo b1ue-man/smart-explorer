@@ -17,7 +17,7 @@ mod args;
 #[path = "mcp/call_mark.rs"]
 pub(super) mod call_mark;
 #[path = "mcp/catalog.rs"]
-mod catalog;
+pub(in crate::cli) mod catalog;
 #[path = "mcp/cli_tool.rs"]
 mod cli_tool;
 #[path = "mcp/exec_session_job.rs"]

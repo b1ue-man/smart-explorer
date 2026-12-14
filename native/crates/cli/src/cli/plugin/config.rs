@@ -17,6 +17,8 @@ pub(super) enum ConfigHost {
     Vscode,
     /// OpenCode `opencode.json` (`mcp`)
     Opencode,
+    /// Antigravity (AGY) `~/.gemini/config/hooks.json`
+    AgyHooks,
 }
 
 pub(super) fn render(host: ConfigHost, executable: &Path) -> String {
@@ -39,6 +41,10 @@ pub(super) fn render(host: ConfigHost, executable: &Path) -> String {
         ConfigHost::Opencode => pretty(json!({
             "mcp": {"smart-explorer": {"type": "local", "command": [command, "mcp"], "enabled": true}}
         })),
+        ConfigHost::AgyHooks => pretty(crate::cli::hook::hook_install_agy::agy_hooks_document(
+            executable,
+            cfg!(windows),
+        )),
     }
 }
 

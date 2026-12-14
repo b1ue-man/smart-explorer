@@ -77,6 +77,12 @@ enum Command {
 struct HostArgs {
     #[arg(value_enum, default_value_t = Host::All)]
     host: Host,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Target hooks.json path (only for `agy`; defaults to ~/.gemini/config/hooks.json)"
+    )]
+    path: Option<std::path::PathBuf>,
     #[arg(long, help = "Print machine-readable JSON")]
     json: bool,
 }
@@ -85,6 +91,7 @@ struct HostArgs {
 enum Host {
     Claude,
     Codex,
+    Agy,
     All,
 }
 
@@ -93,6 +100,7 @@ impl Host {
         match self {
             Host::Claude => &[Host::Claude],
             Host::Codex => &[Host::Codex],
+            Host::Agy => &[Host::Agy],
             Host::All => &[Host::Claude, Host::Codex],
         }
     }
@@ -153,12 +161,24 @@ pub(super) fn run(args: PluginArgs) -> Result<i32, String> {
             Ok(0)
         }
         Command::Install(selection) => {
+            if selection.path.is_some() && selection.host != Host::Agy {
+                return Err("`--path` is only supported for `se plugin install agy`".into());
+            }
             let mut reports = Vec::new();
             let mut installed = 0usize;
             let mut failed = 0usize;
             for host in selection.host.selected() {
                 let report = match host {
                     Host::Claude => claude::install(&executable),
+                    Host::Agy => {
+                        let path = match &selection.path {
+                            Some(path) => Ok(path.clone()),
+                            None => crate::cli::hook::hook_install_agy::default_hooks_path(),
+                        };
+                        path.and_then(|p| {
+                            crate::cli::hook::hook_install_agy::install_at(&p, &executable)
+                        })
+                    }
                     _ => codex::install(&executable),
                 };
                 match report {
@@ -182,10 +202,20 @@ pub(super) fn run(args: PluginArgs) -> Result<i32, String> {
             Ok(if ok { 0 } else { 1 })
         }
         Command::Uninstall(selection) => {
+            if selection.path.is_some() && selection.host != Host::Agy {
+                return Err("`--path` is only supported for `se plugin uninstall agy`".into());
+            }
             let mut reports = Vec::new();
             for host in selection.host.selected() {
                 let report = match host {
                     Host::Claude => claude::uninstall(),
+                    Host::Agy => {
+                        let path = match &selection.path {
+                            Some(path) => Ok(path.clone()),
+                            None => crate::cli::hook::hook_install_agy::default_hooks_path(),
+                        };
+                        path.and_then(|p| crate::cli::hook::hook_install_agy::uninstall_at(&p))
+                    }
                     _ => codex::uninstall(),
                 };
                 reports.push(
@@ -217,6 +247,7 @@ fn label(host: Host) -> &'static str {
     match host {
         Host::Claude => "claude",
         Host::Codex => "codex",
+        Host::Agy => "agy",
         Host::All => "all",
     }
 }

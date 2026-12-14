@@ -46,7 +46,7 @@ const STATUS: &str = "Smart Explorer: checking the mask list lockdown";
 /// Status line Claude Code shows while the `Stop` hook runs.
 const STOP_STATUS: &str = "Smart Explorer: Arbeitsauftrag des Projekts wird geprüft";
 
-fn sh_quote(text: &str) -> String {
+pub(super) fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -71,7 +71,7 @@ fn ps_quote(text: &str) -> String {
 /// and is never defined. With delayed expansion on, `!name!` is replaced as
 /// well, and that phase also reads `^` between quotes: then `^` and `!` are
 /// escaped there, only in a word that contains a `!` (the phase skips others).
-fn cmd_quote(program: &str, delayed_expansion: bool) -> String {
+pub(super) fn cmd_quote(program: &str, delayed_expansion: bool) -> String {
     let delayed = delayed_expansion && program.contains('!');
     let mut quoted = String::from("\"");
     for c in program.chars() {
@@ -249,7 +249,7 @@ pub(in crate::cli) fn codex_commands(executable: &Path) -> (String, String) {
 /// a drive path drops it. A path the prefix keeps meaningful stays as it is:
 /// MAX_PATH (260) or longer, or a component ending in a dot or a space,
 /// which the normal form would trim.
-fn cmd_program(exe: &str) -> &str {
+pub(super) fn cmd_program(exe: &str) -> &str {
     let Some(rest) = exe.strip_prefix(r"\\?\") else {
         return exe;
     };

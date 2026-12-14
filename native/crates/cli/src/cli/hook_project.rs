@@ -1,35 +1,25 @@
-//! The Project Sync part of `se hook` (plan 2026-12-08 C4 „Stellen
-//! Host-Hooks“, „Fehlerverhalten“, C6):
+//! The Project Sync part of `se hook` (plan 2026-12-08 C4, C6; extended for
+//! AGY in plan 2026-12-14):
 //!
-//! - `pre_tool_use`: refuses a host write tool (Claude Code `Write`, `Edit`,
-//!   `MultiEdit`, `NotebookEdit`; Codex `apply_patch`) whose target the write
+//! - `pre_tool_use_call`: refuses a host write tool whose target the write
 //!   rules of a project refuse, and notes the sessions that take part in a
-//!   work order: (a) the se tool `project` with `action` `start`, `submit`,
-//!   `resolve` or `wait` (`wait` frees the next stop once), (b) a host write
-//!   tool into a work folder while the order is active, and for Codex, which
-//!   sends no tool call ID, an se write tool with an absolute or `project://`
-//!   target in a work folder.
-//! - `post_tool_use`: after a host write tool into a work folder without an
-//!   order, a block whose reason starts with „Änderung ausgeführt.“ and
-//!   carries the interruption hint; after an se write tool of Claude Code the
-//!   note the MCP server left under its `tool_use_id` (`project::calls`)
-//!   makes the session take part (C6 (c)).
-//! - `stop` (`hook_project_stop.rs`): holds the sessions taking part.
-//!
-//! The part never fails: every error and every panic gives no decision with
-//! a message on stderr, because the Claude Code handler refuses the tool call
-//! on any hook failure (`onFailure: "block"`) and the part runs for every
-//! tool call of every session. Without a registered project it reads only
-//! `<AD>/projects/`. The store lock is awaited at most 5 s.
+//!   work order (Claude Code, Codex, AGY).
+//! - `post_tool_use_call`: after a host write tool into a work folder without
+//!   an order, a block whose reason starts with „Änderung ausgeführt.“ (for
+//!   Claude/Codex; AGY respects `error` and always returns `{}`); after an se
+//!   write tool of Claude Code the note under `tool_use_id` marks the session.
+//! - `stop_call` (`hook_project_stop.rs`): holds the sessions taking part
+//!   (for AGY checks `terminationReason` + `continuationActive` before replay
+//!   or mark consumption, using provider-isolated session key `agy:<id>`).
 #[path = "hook_project_places.rs"]
-mod places;
+pub(super) mod places;
 #[path = "hook_project_stop.rs"]
 mod stop;
 #[cfg(test)]
 #[path = "hook_project_tests.rs"]
 mod tests;
 
-use super::hook_policy::{self, HookHost, SE_PROJECT_TOOL};
+use super::hook_policy::{self, EventKind, HookCall, HookHost, SE_PROJECT_TOOL};
 use crate::project::{self, Change, ProjectStore, WorkFile, WorkState};
 use places::{host_places, in_work_folder, se_places, se_targets};
 use serde_json::{json, Value};
@@ -40,39 +30,56 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// `project` actions that make a session take part (C6 (a)).
 const PROJECT_ACTIONS: [&str; 4] = ["start", "submit", "resolve", "wait"];
 
-/// `PreToolUse`: the refusal of a host write tool, or `None`.
-pub(super) fn pre_tool_use(host: HookHost, input: &Value) -> Option<String> {
+/// `PreToolUse` on normalized [`HookCall`].
+pub(super) fn pre_tool_use_call(call: &HookCall<'_>) -> Option<String> {
     guarded("PreToolUse", || {
-        pre_tool_use_in(&ProjectStore::open_default(), host, input)
+        pre_tool_use_in_call(&ProjectStore::open_default(), call)
     })
 }
 
-/// `PostToolUse`: the block reason after a host write tool, or `None`.
-pub(super) fn post_tool_use(host: HookHost, input: &Value) -> Option<String> {
+/// `PostToolUse` on normalized [`HookCall`].
+pub(super) fn post_tool_use_call(call: &HookCall<'_>) -> Option<String> {
     guarded("PostToolUse", || {
-        post_tool_use_in(&ProjectStore::open_default(), host, input)
+        post_tool_use_in_call(&ProjectStore::open_default(), call)
     })
 }
 
-/// `Stop`: the block reason, or `None` when the session may stop (both
-/// hosts decide the same way; only the output differs).
-pub(super) fn stop(input: &Value) -> Option<String> {
-    guarded("Stop", || {
-        stop::stop_in(&ProjectStore::open_default(), input)
-    })
+/// `Stop` on normalized [`HookCall`].
+pub(super) fn stop_call(call: &HookCall<'_>) -> Option<String> {
+    guarded("Stop", || stop::stop_in_call(&ProjectStore::open_default(), call))
 }
 
-/// The block both hosts read after a tool call and at a stop.
+/// Compatibility wrapper for existing tests.
+#[cfg(test)]
+pub(super) fn pre_tool_use_in(
+    store: &ProjectStore,
+    host: HookHost,
+    input: &Value,
+) -> Result<Option<String>, String> {
+    pre_tool_use_in_call(store, &HookCall::parse(host, input))
+}
+
+/// Compatibility wrapper for existing tests.
+#[cfg(test)]
+pub(super) fn post_tool_use_in(
+    store: &ProjectStore,
+    host: HookHost,
+    input: &Value,
+) -> Result<Option<String>, String> {
+    post_tool_use_in_call(store, &HookCall::parse(host, input))
+}
+
+/// The block Claude Code and Codex read after a tool call and at a stop.
 pub(super) fn block_output(reason: &str) -> Value {
     json!({"decision": "block", "reason": reason})
 }
 
-/// What a host reads when a session may stop: Claude Code nothing, Codex
-/// `{}` (it expects JSON at exit 0 of a `Stop` hook).
+/// What a host reads when a session may stop: Claude Code nothing, Codex `{}`.
 pub(super) fn stop_allowed_output(host: HookHost) -> Option<Value> {
     match host {
         HookHost::Claude => None,
         HookHost::Codex => Some(json!({})),
+        HookHost::Agy => Some(json!({"decision": "allow"})),
     }
 }
 
@@ -94,34 +101,33 @@ fn guarded<T>(part: &str, run: impl FnOnce() -> Result<Option<T>, String>) -> Op
     }
 }
 
-/// [`pre_tool_use`] against `store`.
-fn pre_tool_use_in(
+pub(super) fn pre_tool_use_in_call(
     store: &ProjectStore,
-    host: HookHost,
-    input: &Value,
+    call: &HookCall<'_>,
 ) -> Result<Option<String>, String> {
-    if input["hook_event_name"].as_str() != Some("PreToolUse") {
+    if call.event != EventKind::PreToolUse {
         return Ok(None);
     }
-    let Some(tool) = input["tool_name"].as_str() else {
+    let Some(tool) = call.tool else {
         return Ok(None);
     };
-    let tool_input = &input["tool_input"];
-    if let Some(name) = hook_policy::se_tool(host, tool, input) {
-        if name == SE_PROJECT_TOOL {
-            note_action(store, host, input, tool_input)?;
-        } else if host == HookHost::Codex && hook_policy::is_se_write(name) {
-            note_se_write(store, host, input, name, tool_input)?;
+    if let Some(se) = hook_policy::se_call(call) {
+        if se.name == SE_PROJECT_TOOL {
+            note_action(store, call, se.args)?;
+        } else if matches!(call.host, HookHost::Codex | HookHost::Agy)
+            && hook_policy::is_se_write(se.name)
+        {
+            note_se_write(store, call, se.name, se.args)?;
         }
         return Ok(None);
     }
-    if !hook_policy::is_host_write(host, tool) || no_projects(store)? {
+    if !hook_policy::is_host_write(call.host, tool) || no_projects(store)? {
         return Ok(None);
     }
     let mut refusal = None;
     let mut failure = None;
     let mut taking_part = Vec::new();
-    for (record, relative) in host_places(store, input, tool) {
+    for (record, relative) in host_places(store, call, tool) {
         match project::write_check_with(store, &record, &relative, Change::Entry) {
             Ok(decision) if !decision.allowed => {
                 refusal.get_or_insert(decision.hint.unwrap_or_else(|| {
@@ -140,9 +146,9 @@ fn pre_tool_use_in(
             taking_part.push(record.id);
         }
     }
-    if let Some(session) = session_id(input) {
+    if let Some(session) = session_key(call) {
         for id in unique(taking_part) {
-            if let Err(error) = mark(store, &id, session, host, Mark::Write) {
+            if let Err(error) = mark(store, &id, &session, call.host, Mark::Write) {
                 eprintln!("Smart Explorer Project Sync (PreToolUse): {error}");
             }
         }
@@ -154,32 +160,35 @@ fn pre_tool_use_in(
     }
 }
 
-/// [`post_tool_use`] against `store`.
-fn post_tool_use_in(
+pub(super) fn post_tool_use_in_call(
     store: &ProjectStore,
-    host: HookHost,
-    input: &Value,
+    call: &HookCall<'_>,
 ) -> Result<Option<String>, String> {
-    let Some(tool) = input["tool_name"].as_str() else {
+    let Some(tool) = call.tool else {
         return Ok(None);
     };
-    if let Some(name) = hook_policy::se_tool(host, tool, input) {
-        if host == HookHost::Claude && hook_policy::is_se_write(name) {
-            take_note(store, host, input)?;
+    // AGY failed tool call carries non-empty `error` -> no mark, no hint.
+    if call.host == HookHost::Agy && call.error.is_some() {
+        return Ok(None);
+    }
+    if let Some(se) = hook_policy::se_call(call) {
+        if call.host == HookHost::Claude && hook_policy::is_se_write(se.name) {
+            take_note(store, call)?;
         }
         return Ok(None);
     }
-    if !hook_policy::is_host_write(host, tool) || no_projects(store)? {
+    if !hook_policy::is_host_write(call.host, tool) || no_projects(store)? {
         return Ok(None);
     }
-    // Claude Code runs a managed PostToolUse hook also after some failed
-    // calls; their `tool_response` is the error text (CC-hooks
-    // „PostToolUse input“). Codex sends no PostToolUse for a failed tool.
-    if host == HookHost::Claude && input["tool_response"].is_string() {
+    if call.host == HookHost::Claude && call.raw["tool_response"].is_string() {
+        return Ok(None);
+    }
+    // AGY `PostToolUse` has no block output schema (`{}` only).
+    if call.host == HookHost::Agy {
         return Ok(None);
     }
     let mut hints: Vec<String> = Vec::new();
-    for (record, relative) in host_places(store, input, tool) {
+    for (record, relative) in host_places(store, call, tool) {
         let work = store.work_file(&record.id)?;
         if !matches!(work.state, WorkState::Idle | WorkState::Submitted { .. }) {
             continue;
@@ -194,25 +203,21 @@ fn post_tool_use_in(
     Ok((!hints.is_empty()).then(|| format!("Änderung ausgeführt. {}", hints.join(" "))))
 }
 
-/// C6 (a): the se tool `project` with a taking-part action for `project`.
 fn note_action(
     store: &ProjectStore,
-    host: HookHost,
-    input: &Value,
+    call: &HookCall<'_>,
     tool_input: &Value,
 ) -> Result<(), String> {
     let Some(action) = tool_input["action"].as_str() else {
         return Ok(());
     };
-    // The tool trims the name the same way (Tor 2 R3-N-07).
     let name = tool_input["project"].as_str().map(str::trim);
-    let (Some(session), Some(name)) = (session_id(input), name) else {
+    let (Some(session), Some(name)) = (session_key(call), name) else {
         return Ok(());
     };
     if !PROJECT_ACTIONS.contains(&action) || no_projects(store)? {
         return Ok(());
     }
-    // An unknown project is the tool's own answer to give.
     let Ok(record) = store.find(name) else {
         return Ok(());
     };
@@ -222,20 +227,16 @@ fn note_action(
         "submit" => Mark::Submit,
         _ => Mark::Action,
     };
-    mark(store, &record.id, session, host, how)
+    mark(store, &record.id, &session, call.host, how)
 }
 
-/// C6 (c) without a tool call ID (Codex): an se write tool whose absolute or
-/// `project://` target lies in a work folder of an active order; relative
-/// targets do not count.
 fn note_se_write(
     store: &ProjectStore,
-    host: HookHost,
-    input: &Value,
+    call: &HookCall<'_>,
     name: &str,
     tool_input: &Value,
 ) -> Result<(), String> {
-    let Some(session) = session_id(input) else {
+    let Some(session) = session_key(call) else {
         return Ok(());
     };
     if no_projects(store)? {
@@ -250,45 +251,35 @@ fn note_se_write(
         }
     }
     for id in unique(taking_part) {
-        mark(store, &id, session, host, Mark::Write)?;
+        mark(store, &id, &session, call.host, Mark::Write)?;
     }
     Ok(())
 }
 
-/// C6 (c) with the tool call ID (Claude Code): takes the MCP server's note.
-fn take_note(store: &ProjectStore, host: HookHost, input: &Value) -> Result<(), String> {
-    let (Some(call), Some(session)) = (input["tool_use_id"].as_str(), session_id(input)) else {
+fn take_note(store: &ProjectStore, call: &HookCall<'_>) -> Result<(), String> {
+    let (Some(call_id), Some(session)) = (call.tool_use_id, session_key(call)) else {
         return Ok(());
     };
-    let Some(project_id) = project::calls::take_call(store, call) else {
+    let Some(project_id) = project::calls::take_call(store, call_id) else {
         return Ok(());
     };
     if !project::is_project_id(&project_id) {
-        return Err(format!("Notiz `{call}` nennt keine Projekt-ID"));
+        return Err(format!("Notiz `{call_id}` nennt keine Projekt-ID"));
     }
     store.read_record(&project_id)?;
-    mark(store, &project_id, session, host, Mark::Noted)
+    mark(store, &project_id, &session, call.host, Mark::Noted)
 }
 
-/// How a session takes part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
-    /// A write into a work folder; counts only while the order is active.
     Write,
-    /// A write the MCP server noted (it checked the state itself).
     Noted,
-    /// A project action: the stop counter starts again.
     Action,
-    /// `project start`: an action whose order the start binds.
     Start,
-    /// `project submit`: an action; without a running order the submit
-    /// binds it to the order it takes (Tor 2 R32-N-01).
     Submit,
-    /// `project wait`: also the next stop is free once.
     Wait,
 }
 
-/// Notes `session` of `host` in the work file of `project_id` (C6).
 fn mark(
     store: &ProjectStore,
     project_id: &str,
@@ -300,11 +291,6 @@ fn mark(
         if how == Mark::Write && !work.state.is_active() {
             return;
         }
-        // The mark belongs to the order the state concerns; a start before
-        // an order runs is bound by the start (Tor 2 R3-B-01). A submit in
-        // `Idle` is bound by the submit only, never by a start (R33-N-01);
-        // in `Conflicts` it keeps the conflicts' key, which the submit binds
-        // as well (R32-N-01).
         let order = match how {
             Mark::Start => work.state.order_seq().unwrap_or(project::STARTING_ORDER),
             Mark::Submit => work.order_key().unwrap_or(project::SUBMITTING_ORDER),
@@ -321,8 +307,6 @@ fn mark(
     })
 }
 
-/// Changes the work file of `project_id` under the store lock (at most
-/// [`LOCK_WAIT`]); writes only when `change` changed it.
 fn update_locked(
     store: &ProjectStore,
     project_id: &str,
@@ -345,14 +329,21 @@ fn no_projects(store: &ProjectStore) -> Result<bool, String> {
     Ok(load.projects.is_empty())
 }
 
-fn session_id(input: &Value) -> Option<&str> {
-    input["session_id"].as_str().filter(|id| !id.is_empty())
+/// Provider-isolated session key: AGY gets `agy:<conversationId>` so AGY
+/// conversation IDs can never collide with Claude/Codex session IDs.
+pub(super) fn session_key(call: &HookCall<'_>) -> Option<String> {
+    let id = call.session_id?;
+    match call.host {
+        HookHost::Agy => Some(format!("agy:{id}")),
+        HookHost::Claude | HookHost::Codex => Some(id.to_owned()),
+    }
 }
 
 fn host_name(host: HookHost) -> &'static str {
     match host {
         HookHost::Claude => "claude",
         HookHost::Codex => "codex",
+        HookHost::Agy => "agy",
     }
 }
 

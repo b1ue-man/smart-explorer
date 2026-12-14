@@ -1,54 +1,66 @@
-//! The `Stop` hook of Project Sync (plan 2026-12-08 C6): a session noted as
-//! taking part in the work order of a project whose state holds sessions
-//! (`Active`, `Submitting`, `Conflicts` without `waiting_for_hub`) is kept
-//! working with a reason; `Submitted`, `Idle` and a resolve waiting for the
-//! hub let it stop. After `project wait` the next stop passes once; after
-//! [`MAX_STOP_BLOCKS`] blocks in a row without a project action one stop
-//! passes (Codex has no limit of its own). A mark belongs to one order
-//! (`SessionMark::order`, Tor 2 R3-B-01): only a mark of the order the state
-//! concerns holds; a stop drops the session's own mark when it belongs to
-//! no such order and every other mark of an earlier order, so the next
-//! order holds only the sessions that take part in it.
-//!
-//! Claude Code runs a plugin's hook and the same hook of the managed
-//! settings separately (CC-hooks „Hook handler fields“: „A plugin's or
-//! skill's copy of the same handler stays separate“). That Codex likewise
-//! runs the hooks of `config.toml` and of `requirements.toml` side by side
-//! is an assumption (reference `project-sync-vorbilder-2026-12-08.md`
-//! section 8: proven only between requirement layers). Every copy gets the
-//! same input. The answer of one stop event is therefore kept under the
-//! session (`<AD>/projects/stops/`) and given once more to a copy, so a copy
-//! neither counts a second block nor uses up a free stop; if only one copy
-//! runs, nothing is replayed.
-use super::{session_id, LOCK_WAIT};
+//! The `Stop` hook of Project Sync (plan 2026-12-08 C6; AGY contract
+//! `docs/refs/agy-hooks-contract-2026-12-14.md`): holds sessions taking part in
+//! an active work order, with replay deduplication, `MAX_STOP_BLOCKS` limit,
+//! and AGY terminal-reason / `continuationActive` safety guards evaluated
+//! BEFORE replay or mark consumption.
+use super::super::hook_policy::{HookCall, HookHost};
+use super::{session_key, LOCK_WAIT};
 use crate::project::{self, ProjectStore, WorkFile, WorkState};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Blocks in a row after which a session may stop once (C6 „Endlosschutz“).
 pub(super) const MAX_STOP_BLOCKS: u32 = 8;
 const STOPS_DIR: &str = "stops";
-/// The copy of a stop event arrives within this time of the first.
 const REPLAY_MS: i64 = 30_000;
-/// Answers older than this are removed.
 const RECORD_MAX_MS: u64 = 60 * 60 * 1000;
 
-/// What one project answers to one stop.
+/// AGY `terminationReason` values that must NEVER be forced to continue.
+const AGY_TERMINAL_REASONS: [&str; 8] = [
+    "USER_CANCELED",
+    "ERROR",
+    "MAX_INVOCATIONS",
+    "MAX_FORCED_INVOCATIONS",
+    "MAX_TOKEN_BUDGET_EXCEEDED",
+    "TERMINAL_STEP_TYPE",
+    "TERMINAL_CUSTOM_HOOK",
+    "INJECTED_RESPONSE",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum StopAnswer {
-    /// The session may stop.
     Free,
-    /// The session may stop once after [`MAX_STOP_BLOCKS`] blocks.
     Released,
-    /// The session keeps working, with this reason.
     Block(String),
 }
 
-/// The block reason of the stop in `input`, or `None`.
-pub(super) fn stop_in(store: &ProjectStore, input: &Value) -> Result<Option<String>, String> {
-    let Some(session) = session_id(input) else {
+/// Compatibility wrapper for existing tests (Claude/Codex payload).
+#[cfg(test)]
+pub(super) fn stop_in(
+    store: &ProjectStore,
+    input: &serde_json::Value,
+) -> Result<Option<String>, String> {
+    stop_in_call(store, &HookCall::parse(HookHost::Claude, input))
+}
+
+/// The block reason of the stop in `call`, or `None`.
+pub(super) fn stop_in_call(
+    store: &ProjectStore,
+    call: &HookCall<'_>,
+) -> Result<Option<String>, String> {
+    // AGY safety check BEFORE replay or mark consumption (plan §2.7 / R2-H):
+    // terminal reasons or already-active continuation must pass untouched.
+    if call.host == HookHost::Agy {
+        if call.continuation_active
+            || call
+                .termination_reason
+                .is_some_and(|r| AGY_TERMINAL_REASONS.contains(&r))
+        {
+            return Ok(None);
+        }
+    }
+    let Some(session) = session_key(call) else {
         return Ok(None);
     };
     let load = store
@@ -61,7 +73,6 @@ pub(super) fn stop_in(store: &ProjectStore, input: &Value) -> Result<Option<Stri
                 taking_part.push(record);
             }
             Ok(_) => {}
-            // An unreadable state holds nobody (C6: „Fehler im Hook → Stop erlaubt“).
             Err(error) => eprintln!(
                 "Smart Explorer Project Sync (Stop): {}: {error}",
                 record.name
@@ -72,29 +83,31 @@ pub(super) fn stop_in(store: &ProjectStore, input: &Value) -> Result<Option<Stri
         return Ok(None);
     }
     let _guard = store.lock_within(Some(LOCK_WAIT))?;
-    let key = event_key(input);
-    if let Some(answer) = replay(store, session, &key) {
+    let key = event_key(call);
+    if let Some(answer) = replay(store, &session, &key) {
         return Ok(answer);
     }
     let now = project::now_ms();
     let mut reasons = Vec::new();
     for record in &taking_part {
-        match decide_locked(store, &record.id, &record.name, session, now) {
+        match decide_locked(store, &record.id, &record.name, &session, now) {
             Ok(StopAnswer::Block(reason)) => reasons.push(reason),
             Ok(StopAnswer::Released) => eprintln!(
                 "Smart Explorer Project Sync: {}: {MAX_STOP_BLOCKS} Blockaden ohne Projektaktion – diese Sitzung stoppt einmal.",
                 record.name
             ),
             Ok(StopAnswer::Free) => {}
-            Err(error) => eprintln!("Smart Explorer Project Sync (Stop): {}: {error}", record.name),
+            Err(error) => eprintln!(
+                "Smart Explorer Project Sync (Stop): {}: {error}",
+                record.name
+            ),
         }
     }
     let answer = (!reasons.is_empty()).then(|| reasons.join("\n\n"));
-    remember(store, session, &key, answer.as_deref(), now);
+    remember(store, &session, &key, answer.as_deref(), now);
     Ok(answer)
 }
 
-/// [`stop_decision`] on the stored work file (the caller holds the lock).
 fn decide_locked(
     store: &ProjectStore,
     id: &str,
@@ -111,7 +124,6 @@ fn decide_locked(
     Ok(answer)
 }
 
-/// The stop of `session` for one project with `work` (changed in place).
 fn stop_decision(work: &mut WorkFile, session: &str, project: &str, now_ms: i64) -> StopAnswer {
     prune(work, session, now_ms);
     let Some(index) = work
@@ -122,8 +134,6 @@ fn stop_decision(work: &mut WorkFile, session: &str, project: &str, now_ms: i64)
         return StopAnswer::Free;
     };
     if !work.holds(&work.sessions[index]) {
-        // Kept only while its order may hold it again (a submitted order's
-        // conflicts, a resolve waiting for the hub).
         let mark = &work.sessions[index];
         if mark.order <= 0 || work.order_key() != Some(mark.order) {
             work.sessions.remove(index);
@@ -146,11 +156,6 @@ fn stop_decision(work: &mut WorkFile, session: &str, project: &str, now_ms: i64)
     StopAnswer::Block(reason)
 }
 
-/// Drops the marks of other sessions that belong to no order the state
-/// concerns; the open mark of a start or submit stays for the engine's
-/// `STARTING_MAX_MS` (`SessionMark::is_open`, the limit its start or submit
-/// binds within; Tor 2 R32-N-02). A session that writes again is noted
-/// again.
 fn prune(work: &mut WorkFile, session: &str, now_ms: i64) {
     let key = work.order_key();
     work.sessions.retain(|mark| {
@@ -160,8 +165,6 @@ fn prune(work: &mut WorkFile, session: &str, now_ms: i64) {
     });
 }
 
-/// The reason a held session reads (C6; `Submitting` and `Conflicts` name
-/// their own next step).
 fn stop_reason(project: &str, state: &WorkState) -> String {
     let tail = "braucht ihr den Nutzer: `project wait`. Nur die Sitzung, die den Auftrag gestartet hat oder an ihm schreibt, gibt ab.";
     match state {
@@ -177,7 +180,6 @@ fn stop_reason(project: &str, state: &WorkState) -> String {
     }
 }
 
-/// The answer kept for the copy of one stop event.
 #[derive(Debug, Serialize, Deserialize)]
 struct StopRecord {
     key: String,
@@ -187,13 +189,11 @@ struct StopRecord {
     replayed: bool,
 }
 
-/// Identity of one stop event: its input and the length of its transcript
-/// (a later stop of the same session has a longer one).
-fn event_key(input: &Value) -> String {
+fn event_key(call: &HookCall<'_>) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(input.to_string().as_bytes());
-    let length = input["transcript_path"]
-        .as_str()
+    hasher.update(call.raw.to_string().as_bytes());
+    let length = call
+        .transcript_path
         .and_then(|path| std::fs::metadata(path).ok())
         .map_or(0, |meta| meta.len());
     hasher.update(length.to_le_bytes());
@@ -208,7 +208,6 @@ fn record_path(store: &ProjectStore, session: &str) -> PathBuf {
     store.dir().join(STOPS_DIR).join(format!("{name}.json"))
 }
 
-/// The answer of the same stop event, once, while it is fresh.
 fn replay(store: &ProjectStore, session: &str, key: &str) -> Option<Option<String>> {
     let path = record_path(store, session);
     let bytes = std::fs::read(&path).ok()?;
@@ -250,7 +249,6 @@ fn write_record(path: &Path, record: &StopRecord) -> std::io::Result<()> {
     })
 }
 
-/// Removes answers older than an hour.
 fn sweep(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
