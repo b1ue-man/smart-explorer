@@ -24,6 +24,9 @@ pub(super) fn run(args: ElevatedArgs) -> Result<i32, String> {
         Some((verb, rest)) if verb == "managed-hooks" => {
             super::hook::hook_managed::run_elevated(rest)
         }
+        Some((verb, rest)) if verb == "project-protect" => {
+            super::project_cli::protect::run_elevated(rest)
+        }
         Some((verb, rest)) if verb == "ask-password" => password::run_window(rest),
         _ => crate::elevate::run_helper(&args.args),
     }

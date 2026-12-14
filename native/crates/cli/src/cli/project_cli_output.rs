@@ -112,6 +112,9 @@ pub(super) fn record_lines(headline: &str, record: &ProjectRecord) -> Vec<String
         format!("Rolle: {}", role_text(record.role)),
         format!("Arbeitsordner: {}", joined(record.work_folders())),
     ];
+    if record.protection.is_active() {
+        lines.push(format!("Schutz: {}", record.protection.label()));
+    }
     if let Some(shared) = &record.shared {
         if !shared.rules.is_empty() {
             lines.push(format!("Regeln: {}", shared.rules.join(", ")));

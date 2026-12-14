@@ -316,3 +316,21 @@ pub(super) fn status_value() -> Value {
         "codex_skill": files::generated_state(files::codex_skill_dir(), &executable),
     })
 }
+
+/// Shared paths and hook-status helpers for `se project protect-status`.
+pub(in crate::cli) fn claude_hooks_path() -> std::path::PathBuf {
+    files::claude_marketplace_dir()
+        .join(files::PLUGIN)
+        .join("hooks/hooks.json")
+}
+
+pub(in crate::cli) fn codex_config_path() -> Option<std::path::PathBuf> {
+    codex::default_config_path()
+}
+
+pub(in crate::cli) fn codex_hook_status_at(
+    path: &std::path::Path,
+    executable: &std::path::Path,
+) -> Value {
+    codex::hook_status_at(path, executable)
+}

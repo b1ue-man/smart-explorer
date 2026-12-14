@@ -362,6 +362,35 @@ fn verify_removable_entry(table: &Item, owner: Option<&Value>, legacy: bool) -> 
     }
     Ok(())
 }
+pub(super) fn hook_status_at(path: &Path, executable: &Path) -> Value {
+    let bytes = match managed::read(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return json!({"present": false, "state": "absent", "path": path}),
+        Err(error) => return json!({"present": false, "state": "unreadable", "path": path, "error": error}),
+    };
+    let doc = match document(Some(&bytes)) {
+        Ok(doc) => doc,
+        Err(error) => return json!({"present": false, "state": "conflict", "path": path, "error": error}),
+    };
+    let mut state = hooks::status(&doc, path, executable);
+    let label = if state["present"] != true {
+        "absent"
+    } else if state["current"] == true && state["trusted"] == true {
+        "current"
+    } else if state["trusted"] != true {
+        "untrusted"
+    } else {
+        "outdated"
+    };
+    state["state"] = json!(label);
+    state["path"] = json!(path);
+    state
+}
+
+pub(super) fn default_config_path() -> Option<PathBuf> {
+    paths().ok().map(|(config, _)| config)
+}
+
 pub(super) fn status(executable: &Path) -> Value {
     let configured = (|| -> Result<Value, String> {
         let (path, owner_path) = paths()?;

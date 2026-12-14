@@ -7,6 +7,8 @@
 mod ghost;
 #[path = "project_cli_output.rs"]
 mod output;
+#[path = "project_protect_cli.rs"]
+pub(in crate::cli) mod protect;
 #[cfg(test)]
 #[path = "project_cli_tests.rs"]
 mod tests;
@@ -92,6 +94,12 @@ enum ProjectCommand {
         about = "Werkzeug in getrennter Linux-Ghost-Sicht starten: PROJEKT SICHT-ID -- PROGRAMM ..."
     )]
     ViewRun(ghost::Arguments),
+    #[command(about = "Projektschutz für ein Projekt setzen (lokal und optional systemweit)")]
+    Protect(protect::ProtectArgs),
+    #[command(about = "Systemweite Projektschutzliste verwalten (list, add, remove)")]
+    ProtectSystem(protect::ProtectSystemArgs),
+    #[command(about = "Projektschutz-, Bindungs- und Hook-Diagnose über alle Agenten-Hosts")]
+    ProtectStatus(protect::ProtectStatusArgs),
 }
 
 #[derive(Args)]
@@ -116,6 +124,13 @@ struct CreateArgs {
         help = "Aktiver Arbeitsordner relativ zum Projektordner (`.` = ganzer Ordner), mehrfach möglich"
     )]
     work: Vec<String>,
+    #[arg(
+        long = "protect",
+        value_name = "STUFE",
+        value_parser = ["off", "se-only", "ghost-only", "strict"],
+        help = "Optionaler lokaler Projektschutz (off, se-only, ghost-only, strict)"
+    )]
+    protect: Option<String>,
 }
 
 #[derive(Args)]
@@ -245,6 +260,14 @@ enum Context {
 }
 
 impl Context {
+    fn store(&self) -> project::ProjectStore {
+        match self {
+            Context::Default => project::ProjectStore::open_default(),
+            #[cfg(test)]
+            Context::Given { env, .. } => env.store.clone(),
+        }
+    }
+
     fn env(&self) -> Result<Env, String> {
         match self {
             Context::Default => Env::load(),
@@ -342,6 +365,17 @@ fn run_in(
     let json = args.json;
     match args.command {
         ProjectCommand::ViewRun(args) => return ghost::run(args, json),
+        ProjectCommand::Protect(args) => {
+            let store = context.store();
+            return protect::run_protect(&store, args, json, out);
+        }
+        ProjectCommand::ProtectSystem(args) => {
+            return protect::run_protect_system(args, json, out, &absolute_folder);
+        }
+        ProjectCommand::ProtectStatus(args) => {
+            let store = context.store();
+            return protect::run_protect_status(&store, args, json, out);
+        }
         ProjectCommand::List => {
             let projects = context.list()?;
             output::emit(out, json, &projects, |projects| {
@@ -354,7 +388,20 @@ fn run_in(
         }
         ProjectCommand::Create(args) => {
             let folder = absolute_folder(&args.folder)?;
-            let record = members::create(&context.env()?, &args.name, &folder, args.work)?;
+            let env = context.env()?;
+            let mut record = members::create(&env, &args.name, &folder, args.work)?;
+            if let Some(mode_str) = args.protect.as_deref() {
+                let mode = project::ProjectProtection::parse(mode_str)?;
+                if mode.is_active() {
+                    let (_, updated) = project::set_local_protection(
+                        &env.store,
+                        &record.id,
+                        mode,
+                        &project::WeakeningAuth::default(),
+                    )?;
+                    record = updated;
+                }
+            }
             output::emit(out, json, &record, |record| {
                 output::record_lines("Projekt angelegt", record)
             })?;
