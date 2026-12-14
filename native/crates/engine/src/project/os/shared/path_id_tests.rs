@@ -392,16 +392,18 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
     );
 
     let eval_posix = |text: &str, start: &Path, e: &BTreeMap<String, String>| {
-        evaluate_shell(
+        evaluate_shell_with_env(
             &snap,
             ShellInput::Command {
                 text,
                 dialect: ShellDialect::Posix,
             },
             &[start.to_path_buf()],
+            Some(&empty_base),
             e,
             ProjectProtection::SeOnly,
             false,
+            None,
             None,
         )
         .0
@@ -414,33 +416,35 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         "adb devices".to_string(),
         format!("git commit -m \"ref {proj_s} safely\""),
     ] {
-        let reason = eval_posix(&allowed, &free, &env);
         assert!(
-            reason.is_none(),
-            "expected allow for `{allowed}`, got {reason:?}"
+            eval_posix(&allowed, &free, &env).is_none(),
+            "allow: {allowed}"
         );
     }
 
-    // R6-04 / R7-04 / R7-05: POSIX `cd -`, `OLDPWD`, and `pushd`/`popd` across 3 real temp
-    // directories using relative forward-slash paths (safe on both Linux & Windows)!
+    // R6-04 / R7-04 / R7-05 / R8-02 / R8-03: isolated POSIX `cd -`, `OLDPWD`, and `pushd`/`popd`
+    // across 3 real temp dirs using relative forward-slash paths (never inherits runner OLDPWD)!
     let free2 = work.join("FreeSibling2");
     std::fs::create_dir_all(&free2).unwrap();
-    for (cmd, start) in [
-        ("cd ../FreeSibling && touch \"$PWD/ok.txt\"", proj.as_path()),
-        ("echo '$OLDPWD'", free.as_path()),
+    let mut free_old_env = BTreeMap::new();
+    free_old_env.insert("OLDPWD".into(), free_s.clone());
+    for (cmd, start, e) in [
+        ("cd ../FreeSibling && touch \"$PWD/ok.txt\"", proj.as_path(), &empty_base),
+        ("echo '$OLDPWD'", free.as_path(), &empty_base),
+        ("cd - && touch \"$PWD/ok.txt\"", free2.as_path(), &free_old_env),
+        ("touch \"$OLDPWD/ok.txt\"", free2.as_path(), &free_old_env),
         (
             "pushd ../FreeSibling && pushd ../FreeSibling2 && popd && cd - && touch \"$PWD/ok.txt\"",
             proj.as_path(),
+            &empty_base,
         ),
         (
             "cd FreeSibling && cd ../FreeSibling2 && cd - && touch \"$PWD/ok.txt\"",
             work.as_path(),
+            &empty_base,
         ),
     ] {
-        assert!(
-            eval_posix(cmd, start, &empty_base).is_none(),
-            "expected allow: {cmd}"
-        );
+        assert!(eval_posix(cmd, start, e).is_none(), "expected allow: {cmd}");
     }
     let cd_ret = eval_posix(
         "cd ../FreeSibling && cd - && touch \"$PWD/leak.txt\"",
@@ -449,7 +453,7 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
     )
     .expect("cd - back into proj must be blocked");
     assert!(
-        cd_ret.contains("CreativeToolsHub") || cd_ret.contains("Projektschutz"),
+        cd_ret.contains("CreativeToolsHub") && cd_ret.contains("im geschützten Projekt"),
         "{cd_ret}"
     );
     for (cmd, start) in [

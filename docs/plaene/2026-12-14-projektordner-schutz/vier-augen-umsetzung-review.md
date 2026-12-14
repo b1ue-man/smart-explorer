@@ -154,3 +154,16 @@ Maßstab: Freigegebener Tor-1-Plan (`plan.md` Rev. 4), `vier-augen-plan-review.m
 
 ### P2 – Testtiefe
 - **R7-05 (`R6-04` Fixture) · Echter `cd -`-Rückkehrbeweis & relative POSIX-Pfade auf Windows:** `path_id_tests.rs` startet in `proj`, prüft `cd ../FreeSibling && touch "$PWD/ok.txt"` als erlaubte Kontrolle, prüft die Rückkehr `cd -` mit spezifischem Ablehnungsgrund und nutzt für alle 3-Ordner-Fälle relative Vorwärtsschrägstrich-Pfade (auch auf Windows ohne Backslash-Verlust im POSIX-Lexer).
+
+---
+
+## Runde 8 (Stand `589258b3`, 2026-12-14)
+
+**Urteil:** `NACHBESSERN` (**0 P0**, 2 P1, 1 P2; statisch bestätigt: `R7-01`, produktives `R7-03`, `R7-04`).
+
+### P1 – konkrete Restliste
+- **R8-01 (`R7-02` Zielbindung) · Vorab-Basislinie + Durchreichung bis zum finalen handle-gebundenen Rename:** `guarded_backend_ops.rs` erfasst `Absent` oder die Blattidentität (`observe_dst_leaf`) bereits **vor** `io::copy`, prüft nach `io::copy` frisch dagegen (Abbruch bei Neuentstehung/Verschwinden/Ersatz), verwendet für ursprünglich fehlende Ziele strikt `replace = false` (`no_replace`) und reicht `expected_dst_id` durch `rename_checked_with_expected` bis unmittelbar vor `from.rename(...)` nach allen Policy- und Elternprüfungen durch. `mcp_protect_worker_extra.rs` ergänzt `MutateOnReadBackend` für Änderungen **während** `io::copy` (5c Neuentstehung -> `AlreadyExists`, 5d Ersatz -> `Interrupted` + `"ersetzt"`, Ziel unverändert, Stage & Pin bereinigt).
+- **R8-02 (`R7-03` Testisolation) · Kein Erben von Prozess-`OLDPWD` in `path_id_tests.rs`:** `eval_posix` nutzt `evaluate_shell_with_env(..., Some(&empty_base), e, ..., None, None)` statt `evaluate_shell`, sodass Fehlfälle unabhängig vom CI-Runner-Environment isoliert sind; explizite Gegenprobe mit gesetztem freiem `OLDPWD` (`cd -` und `$OLDPWD` erlaubt) ergänzt.
+
+### P2 – Testtiefe
+- **R8-03 (`R7-05`) · Konkreter Projektbezug UND direkter Schutzgrund:** `path_id_tests.rs` verlangt für die `cd -`-Rückkehr nach `proj` sowohl `"CreativeToolsHub"` als auch `"im geschützten Projekt"` (schließt generische Unklarheitsmeldungen aus).

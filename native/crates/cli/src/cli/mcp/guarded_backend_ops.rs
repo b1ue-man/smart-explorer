@@ -8,11 +8,39 @@ use std::path::Path;
 
 use super::pins::{descend_retained, parent_prefix_of};
 use super::GuardedBackend;
+use crate::local_access::ConfinedDirectory;
 use crate::project::{AccessReach, Change};
 use crate::vfs::{BackendHandle, ConfinedLocalBackend, VfsResult};
 
+fn observe_dst_leaf(
+    dir: &ConfinedDirectory,
+    name: &OsStr,
+) -> VfsResult<Option<(std::fs::File, String)>> {
+    match dir.entry(name) {
+        Ok(f) => match ConfinedLocalBackend::entry_identity(&f)? {
+            Some(id) => Ok(Some((f, id))),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Smart Explorer Projektschutz: Kopierziel ist keine reguläre Datei.",
+            )),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 impl GuardedBackend {
     pub(super) fn rename_checked(&self, src: &str, dst: &str, replace: bool) -> VfsResult<()> {
+        self.rename_checked_with_expected(src, dst, replace, None)
+    }
+
+    fn rename_checked_with_expected(
+        &self,
+        src: &str,
+        dst: &str,
+        replace: bool,
+        expected_dst_id: Option<&str>,
+    ) -> VfsResult<()> {
         self.check_mutation(&[
             (src, Change::Tree, AccessReach::Tree),
             (dst, Change::Entry, AccessReach::Entry),
@@ -48,6 +76,25 @@ impl GuardedBackend {
             (src, Change::Tree, AccessReach::Tree),
             (dst, Change::Entry, AccessReach::Entry),
         ])?;
+        if let Some(expected_id) = expected_dst_id {
+            match observe_dst_leaf(&to, OsStr::new(dn))? {
+                Some((live, live_id)) => {
+                    drop(live);
+                    if live_id != expected_id {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "Smart Explorer Projektschutz: Zieldatei wurde während des Kopiervorgangs ersetzt – bitte neu planen.",
+                        ));
+                    }
+                }
+                None => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Smart Explorer Projektschutz: Zieldatei ist während des Kopiervorgangs verschwunden – bitte neu planen.",
+                    ));
+                }
+            }
+        }
         from.rename(OsStr::new(sn), &to, OsStr::new(dn), replace)?;
         self.release_stage_pin(src);
         Ok(())
@@ -115,6 +162,12 @@ impl GuardedBackend {
             let mut stage_file =
                 dst_dir.open_file(OsStr::new(stage_name), true, true, false, true)?;
             created = true;
+            // Record baseline destination leaf state BEFORE copying bytes (R8-01).
+            let initial_dst_id =
+                observe_dst_leaf(&dst_dir, OsStr::new(dst_name))?.map(|(f, id)| {
+                    drop(f);
+                    id
+                });
             let (n, src_perms) = if let Some(src_anc) = self.anchor_for(src) {
                 let (src_parent, _) = parent_prefix_of(src)?;
                 let Some(src_name) = Path::new(src).file_name() else {
@@ -134,59 +187,49 @@ impl GuardedBackend {
                 let copied = io::copy(&mut opened.reader, &mut stage_file)?;
                 (copied, opened.perms)
             };
-            // Probe destination leaf freshly right before applying permissions (R7-02).
-            let dst_existing = match dst_dir.entry(OsStr::new(dst_name)) {
-                Ok(f) => Some(f),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e),
-            };
-            let dst_expected_id = match dst_existing.as_ref() {
-                Some(f) => match ConfinedLocalBackend::entry_identity(f)? {
-                    Some(id) => Some(id),
-                    None => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "Smart Explorer Projektschutz: Kopierziel ist keine reguläre Datei.",
-                        ));
-                    }
-                },
-                None => None,
-            };
+            // Re-probe destination leaf freshly right before permissions and reject
+            // any concurrent creation, disappearance, or replacement (R7-02, R8-01).
+            let post_dst = observe_dst_leaf(&dst_dir, OsStr::new(dst_name))?;
+            match (&initial_dst_id, &post_dst) {
+                (None, Some(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "Smart Explorer Projektschutz: Zieldatei ist während des Kopiervorgangs neu entstanden – bitte neu planen.",
+                    ));
+                }
+                (Some(_), None) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Smart Explorer Projektschutz: Zieldatei ist während des Kopiervorgangs verschwunden – bitte neu planen.",
+                    ));
+                }
+                (Some(init), Some((_, post))) if init != post => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Smart Explorer Projektschutz: Zieldatei wurde während des Kopiervorgangs ersetzt – bitte neu planen.",
+                    ));
+                }
+                _ => {}
+            }
             if let Some(perms) = src_perms {
                 ConfinedLocalBackend::apply_opened_permissions(
                     perms,
                     &stage_file,
-                    dst_existing.as_ref(),
+                    post_dst.as_ref().map(|(f, _)| f),
                 )?;
             }
             stage_file.flush()?;
             drop(stage_file);
-            drop(dst_existing);
+            drop(post_dst);
             before_promote();
-            match dst_expected_id {
-                None => self.promote_checked(&stage, dst, None, false, false)?,
-                Some(expected_id) => {
-                    let live = match dst_dir.entry(OsStr::new(dst_name)) {
-                        Ok(f) => f,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::Interrupted,
-                                "Smart Explorer Projektschutz: Zieldatei ist während des Kopiervorgangs verschwunden – bitte neu planen.",
-                            ));
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    let live_id = ConfinedLocalBackend::entry_identity(&live)?;
-                    drop(live);
-                    if live_id.as_deref() != Some(expected_id.as_str()) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Interrupted,
-                            "Smart Explorer Projektschutz: Zieldatei wurde während des Kopiervorgangs ersetzt – bitte neu planen.",
-                        ));
-                    }
-                    self.promote_checked(&stage, dst, None, true, false)?;
-                }
-            }
+            // Originally absent targets strictly use no-replace; existing targets
+            // pass `expected_dst_id` all the way to the final handle-bound rename (R8-01).
+            self.rename_checked_with_expected(
+                &stage,
+                dst,
+                initial_dst_id.is_some(),
+                initial_dst_id.as_deref(),
+            )?;
             Ok(n)
         })();
         if res.is_err() {

@@ -10,20 +10,32 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::super::guarded_backend::GuardedBackend;
 use super::super::project_guard::ProjectGuard;
 use super::super::targets::Targets;
 use crate::project::Change;
 use crate::vfs::{
-    Backend, BackendExtensions, BackendHandle, LocalBackend, Scheme, VfsMeta, VfsResult,
+    Backend, BackendExtensions, BackendHandle, LocalBackend, OpenedReadSource, Scheme, VfsMeta,
+    VfsResult,
 };
 
+struct OnFirstRead<R> {
+    inner: R,
+    on_read: Option<Box<dyn FnOnce() + Send>>,
+}
+impl<R: Read> Read for OnFirstRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(f) = self.on_read.take() {
+            f();
+        }
+        self.inner.read(buf)
+    }
+}
 struct PartialFailReader {
     partial_sent: Arc<AtomicBool>,
 }
-
 impl Read for PartialFailReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if !self.partial_sent.swap(true, Ordering::SeqCst) {
@@ -38,14 +50,18 @@ impl Read for PartialFailReader {
         ))
     }
 }
-
-struct MidFailBackend {
-    inner: LocalBackend,
-    reads_opened: Arc<AtomicUsize>,
-    partial_sent: Arc<AtomicBool>,
+enum MockReadMode {
+    FailMid {
+        reads_opened: Arc<AtomicUsize>,
+        partial_sent: Arc<AtomicBool>,
+    },
+    Hooked(Mutex<Option<Box<dyn FnOnce() + Send>>>),
 }
-
-impl Backend for MidFailBackend {
+struct MockLocalBackend {
+    inner: LocalBackend,
+    mode: MockReadMode,
+}
+impl Backend for MockLocalBackend {
     fn scheme(&self) -> Scheme {
         Scheme::Local
     }
@@ -67,11 +83,38 @@ impl Backend for MidFailBackend {
     fn stat(&self, path: &str) -> VfsResult<VfsMeta> {
         self.inner.stat(path)
     }
-    fn open_read(&self, _path: &str) -> VfsResult<Box<dyn Read + Send>> {
-        self.reads_opened.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(PartialFailReader {
-            partial_sent: self.partial_sent.clone(),
-        }))
+    fn open_read(&self, path: &str) -> VfsResult<Box<dyn Read + Send>> {
+        match &self.mode {
+            MockReadMode::FailMid {
+                reads_opened,
+                partial_sent,
+            } => {
+                reads_opened.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(PartialFailReader {
+                    partial_sent: partial_sent.clone(),
+                }))
+            }
+            MockReadMode::Hooked(_) => self.inner.open_read(path),
+        }
+    }
+    fn open_read_with_perms(&self, path: &str) -> VfsResult<OpenedReadSource> {
+        match &self.mode {
+            MockReadMode::FailMid { .. } => Ok(OpenedReadSource {
+                reader: self.open_read(path)?,
+                perms: None,
+            }),
+            MockReadMode::Hooked(hook) => {
+                let opened = self.inner.open_read_with_perms(path)?;
+                let on_read = hook.lock().unwrap().take();
+                Ok(OpenedReadSource {
+                    reader: Box::new(OnFirstRead {
+                        inner: opened.reader,
+                        on_read,
+                    }),
+                    perms: opened.perms,
+                })
+            }
+        }
     }
     fn open_write(&self, path: &str) -> VfsResult<Box<dyn Write + Send>> {
         self.inner.open_write(path)
@@ -276,10 +319,12 @@ pub(super) fn run_guarded_contract_checks(targets: &Targets, guard: &ProjectGuar
     let b_mid = guard.bind_local(&r_mid, Change::Tree).unwrap().unwrap();
     let reads_opened = Arc::new(AtomicUsize::new(0));
     let partial_sent = Arc::new(AtomicBool::new(false));
-    let mock_fb: BackendHandle = Arc::new(MidFailBackend {
+    let mock_fb: BackendHandle = Arc::new(MockLocalBackend {
         inner: LocalBackend::new(&r_mid.path),
-        reads_opened: reads_opened.clone(),
-        partial_sent: partial_sent.clone(),
+        mode: MockReadMode::FailMid {
+            reads_opened: reads_opened.clone(),
+            partial_sent: partial_sent.clone(),
+        },
     });
     let g_mid = GuardedBackend::wrap(mock_fb, guard.fresh(), vec![b_mid], None).unwrap();
     let outside_src = vfs_path(&free.join("outside_stream.bin"));
@@ -377,6 +422,64 @@ pub(super) fn run_guarded_contract_checks(targets: &Targets, guard: &ProjectGuar
     assert!(leaf_stages.is_empty(), "leftover stage: {leaf_stages:?}");
     std::fs::rename(&leaf_sub, &leaf_sub_old).unwrap();
     std::fs::create_dir_all(&leaf_sub).unwrap();
+    // 5c & 5d (R8-01): Destination appearing OR replaced DURING `io::copy` read (between
+    // initial pre-copy baseline and post-copy probe) must ALSO abort cleanly!
+    let mid_leaf = free.join("leaf_during_read");
+    let mid_leaf_sub = mid_leaf.join("sub");
+    let mid_leaf_old = mid_leaf.join("sub_old");
+    std::fs::create_dir_all(&mid_leaf_sub).unwrap();
+    let r_ml = targets.resolve(&mid_leaf_sub.to_string_lossy()).unwrap();
+    let b_ml = guard.bind_local(&r_ml, Change::Tree).unwrap().unwrap();
+    let hook_fb = Arc::new(MockLocalBackend {
+        inner: LocalBackend::new(&r_ml.path),
+        mode: MockReadMode::Hooked(Mutex::new(None)),
+    });
+    let set_hook = |f: Box<dyn FnOnce() + Send>| {
+        if let MockReadMode::Hooked(ref m) = hook_fb.mode {
+            *m.lock().unwrap() = Some(f);
+        }
+    };
+    let g_ml = GuardedBackend::wrap(hook_fb.clone(), guard.fresh(), vec![b_ml], None).unwrap();
+    let during_new = mid_leaf_sub.join("during_new.txt");
+    let dn_clone = during_new.clone();
+    set_hook(Box::new(move || {
+        std::fs::write(&dn_clone, "created-during-read").unwrap();
+    }));
+    let err_new = g_ml
+        .copy_file(&vfs_path(&leaf_src), &vfs_path(&during_new))
+        .unwrap_err();
+    assert_eq!(err_new.kind(), io::ErrorKind::AlreadyExists, "{err_new}");
+    assert_eq!(
+        std::fs::read_to_string(&during_new).unwrap(),
+        "created-during-read"
+    );
+    let during_rep = mid_leaf_sub.join("during_rep.txt");
+    let during_kept = mid_leaf_sub.join("during_rep_old.txt");
+    std::fs::write(&during_rep, "orig-during").unwrap();
+    let (dr_c, dk_c) = (during_rep.clone(), during_kept.clone());
+    set_hook(Box::new(move || {
+        std::fs::rename(&dr_c, &dk_c).unwrap();
+        std::fs::write(&dr_c, "replaced-during-read").unwrap();
+    }));
+    let err_rep = g_ml
+        .copy_file(&vfs_path(&leaf_src), &vfs_path(&during_rep))
+        .unwrap_err();
+    assert_eq!(err_rep.kind(), io::ErrorKind::Interrupted, "{err_rep}");
+    assert!(err_rep.to_string().contains("ersetzt"), "{err_rep}");
+    assert_eq!(
+        std::fs::read_to_string(&during_rep).unwrap(),
+        "replaced-during-read"
+    );
+    assert!(std::fs::read_dir(&mid_leaf_sub)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .all(|e| !e.file_name().to_string_lossy().contains(".se-copy-")));
+    std::fs::rename(&mid_leaf_sub, &mid_leaf_old).unwrap();
+    std::fs::create_dir_all(&mid_leaf_sub).unwrap();
+    g_ml.open_write(&vfs_path(&mid_leaf_sub.join("ok.txt")))
+        .unwrap()
+        .write_all(b"pin-clear")
+        .unwrap();
     let mut leaf_ok = g_leaf
         .open_write(&vfs_path(&leaf_sub.join("ok.txt")))
         .unwrap();
