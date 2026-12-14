@@ -132,18 +132,27 @@ pub(crate) fn move_with_folders(
 }
 
 /// The MCP `move`; a pure change of case as in [`move_path`].
-pub(super) fn move_observed_with_folders(
+pub(super) fn move_observed_with_folders_guarded(
     src: &Target,
     dst: &Target,
     recursive: bool,
     force: bool,
     observer: &super::tree_observer::TreeObserver,
     folders: crate::transfer::FolderConflict,
+    before_source_remove: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<TreeOutcome, String> {
     if let Some(outcome) = case_renamed(src, dst, recursive, observer)? {
         return Ok(outcome);
     }
-    moving::move_observed_with_folders(src, dst, recursive, force, observer, folders)
+    moving::move_observed_with_folders_guarded(
+        src,
+        dst,
+        recursive,
+        force,
+        observer,
+        folders,
+        before_source_remove,
+    )
 }
 
 fn case_renamed(

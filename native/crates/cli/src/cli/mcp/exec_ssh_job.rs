@@ -65,6 +65,7 @@ pub(super) fn start(
     let job = session
         .jobs
         .create(JobKind::Exec, summary, &["stdout", "stderr"])?;
+    job.set_scope(super::shell_protect::JobScope::Remote);
     job.set_control(Arc::new(SshControl(control.clone())));
     feed(&control, None, &request)?;
     let timed_out = arm_timeout(&job, &control, request.timeout_seconds)?;
@@ -84,6 +85,7 @@ fn start_elevated(
     let job = session
         .jobs
         .create(JobKind::Exec, request.summary(), &["stdout", "stderr"])?;
+    job.set_scope(super::shell_protect::JobScope::Remote);
     job.set_control(Arc::new(WaitingForSudo));
     let targets = session.targets.clone();
     spawn_worker(job.clone(), move |job| {

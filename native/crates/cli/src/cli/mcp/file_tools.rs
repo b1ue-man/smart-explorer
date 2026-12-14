@@ -272,11 +272,14 @@ pub(super) fn mkdir(
 ) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Entry)?;
-    project.check(&target, Change::Entry)?;
+    let binding = project.bind_local(&target, Change::Entry)?;
     let existed = target
         .backend
         .try_exists(&target.path)
         .map_err(|error| session.targets.io_error(&target, error))?;
+    if let Some(bound) = binding.as_ref() {
+        bound.reverify(project)?;
+    }
     target
         .backend
         .mkdir_all(&target.path)
@@ -294,7 +297,7 @@ pub(super) fn remove(
 ) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Tree)?;
-    project.check(&target, Change::Tree)?;
+    let binding = project.bind_local(&target, Change::Tree)?;
     let allow_root = args.flag("allow_root")?;
     // Paths below a kept connection carry no root mark of their own; the
     // resolution marks filesystem and connection roots and the working root.
@@ -303,6 +306,9 @@ pub(super) fn remove(
             "refusing to remove {}: it is a filesystem root, a saved connection's configured root or the working root; pass allow_root: true to remove it",
             target.spec
         ));
+    }
+    if let Some(bound) = binding.as_ref() {
+        bound.reverify(project)?;
     }
     // The tool call is the explicit request `se rm` needs `--force` for.
     crate::cli::ops::remove(&target, args.flag("recursive")?, true, allow_root)

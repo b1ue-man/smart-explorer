@@ -99,9 +99,10 @@ pub use self::os::signed_io::{open as open_signed, seal, ProjectKeys, StaticKeys
 pub use self::os::path_id;
 pub use self::os::platform::{current_os_account, fold_case, system_protected_path};
 pub use self::os::protect::{
-    check_control_plane, check_direct_access, check_view_authorization, control_planes,
-    evaluate_shell, load_snapshot, load_snapshot_with, load_system_protection, parse_system_bytes,
-    LocalProtection, ProtectionSnapshot, SystemProtection,
+    check_control_plane, check_control_plane_for, check_direct_access, check_view_authorization,
+    control_planes, evaluate_shell, evaluate_shell_in_view, load_snapshot, load_snapshot_with,
+    load_system_protection, parse_system_bytes, LocalProtection, ProtectionSnapshot,
+    SystemProtection,
 };
 pub use self::os::protect_registry::{
     apply_doc_mutation, entry_for_record, mutate_system_registry, set_local_protection,

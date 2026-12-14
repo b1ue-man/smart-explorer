@@ -132,6 +132,7 @@ pub(super) fn start(session: &Session, request: ExecRequest) -> Result<Arc<Job>,
     let job = session
         .jobs
         .create(JobKind::Exec, summary, &["stdout", "stderr"])?;
+    job.set_scope(super::shell_protect::JobScope::Remote);
     // Every new notice wakes the waiters of `job_status`.
     let watched = job.clone();
     let watch = ExecNoticeWatch::start(remote.exec_id.clone(), move |_| watched.changed());

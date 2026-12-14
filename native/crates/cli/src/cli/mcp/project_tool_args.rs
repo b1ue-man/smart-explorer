@@ -39,7 +39,7 @@ const WITHOUT_PROJECT: &[&str] = &["list", "create", "join", "cleanup"];
 
 /// What one call of `project` asks for.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Action {
+pub(in crate::cli::mcp) enum Action {
     List,
     Status {
         project: String,

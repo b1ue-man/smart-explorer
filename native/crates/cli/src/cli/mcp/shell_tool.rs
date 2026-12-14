@@ -36,7 +36,7 @@ use crate::cli::shell_session::TargetSpec;
 use crate::creds::Protocol;
 use crate::elevate::ElevatedSpec;
 
-pub(super) const DESCRIPTION: &str = "Runs a command through Smart Explorer instead of your own terminal. Without a working root it runs on this device (Linux: the login shell from $SHELL, else /bin/sh; Windows: PowerShell 7 when installed, else Windows PowerShell 5.1, which has no `&&`/`||`: write `a; if ($?) { b }`; `shell` picks cmd or sh). With a working root (`root`) it runs where the root is, in the root's folder (a relative `cwd` is below it): a local folder on this device, an SSH remote over its SSH login (remote login shell), a Share peer on that device (in the root's Share folder; PowerShell on Windows peers). FTP, WebDAV, SMB, Google Drive and vault roots have no shell. Commands run with Smart Explorer's rights; `elevated: true` asks the user for administrator or root rights (UAC on Windows, polkit on Linux, sudo on SSH remotes with a locally asked password, the peer's own dialog on Share peers): one dialog per command, one per elevated `session`. While the dialog is open the job's progress says `waiting_for_elevation`. Mask list placeholders in `command`, `argv`, `cwd`, `env` and `stdin` are restored before the command runs; its output comes back masked. Commands that run se's own mask administration (`se masks`, `se elevated`, `se hook`) are refused; while a mask list guards a folder, so are commands that name se's own data or the agent hosts' configuration. The result has exit_code, signal, cli_exit_code (124 timeout, 130 cancelled, 126 elevation declined, 125 not started), `shell` and `elevation`. stdout/stderr are kept completely and paged; job_input sends input, job_cancel ends the whole process tree. Long or open-ended commands: `background: true` (as you would run them in the background in your own shell); Claude Code tells you when they end. With `session` (a name) the command runs in a persistent shell that keeps its working directory, environment and state (see `exec`); `sessions` lists them.";
+pub(super) const DESCRIPTION: &str = "Runs a command through Smart Explorer instead of your own terminal. Without a working root it runs on this device (Linux: the login shell from $SHELL, else /bin/sh; Windows: PowerShell 7 when installed, else Windows PowerShell 5.1, which has no `&&`/`||`: write `a; if ($?) { b }`; `shell` picks cmd or sh). With a working root (`root`) it runs where the root is, in the root's folder (a relative `cwd` is below it): a local folder on this device, an SSH remote over its SSH login (remote login shell), a Share peer on that device (in the root's Share folder; PowerShell on Windows peers). FTP, WebDAV, SMB, Google Drive and vault roots have no shell. Commands run with Smart Explorer's rights; `elevated: true` asks the user for administrator or root rights (UAC on Windows, polkit on Linux, sudo on SSH remotes with a locally asked password, the peer's own dialog on Share peers): one dialog per command, one per elevated `session`. While the dialog is open the job's progress says `waiting_for_elevation`. Mask list placeholders in `command`, `argv`, `cwd`, `env` and `stdin` are restored before the command runs; its output comes back masked. Commands that run se's own administration (`se masks`, `se project protect`, `se elevated`, `se hook`) are refused; protected projects (`ghost-only`/`strict`) block direct local shell access outside an open Ghost view (`project view_ghost`) and block control-plane changes while active. The result has exit_code, signal, cli_exit_code (124 timeout, 130 cancelled, 126 elevation declined, 125 not started), `shell` and `elevation`. stdout/stderr are kept completely and paged; job_input sends input, job_cancel ends the whole process tree. Long or open-ended commands: `background: true`; with `session` (a name) the command runs in a persistent shell (see `exec`; `sessions` lists them).";
 
 const WAIT: &str = "Seconds to wait for completion before returning a job_id (default 30). Keep it below your client's tool timeout (Codex: 60 s by default).";
 const MAX_BYTES: &str = "Payload budget of this answer in bytes: default and largest 45000 under Claude Code (it moves larger answers into a file), default 20000 elsewhere.";
@@ -105,6 +105,30 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     if let Some(reason) = guard::refusal(&set, &texts) {
         return Err(reason);
     }
+    if matches!(place, Place::Local { .. }) {
+        let binding = session.targets.view.get();
+        let exempt_ghost = binding.as_ref().and_then(|b| {
+            b.view.is_ghost().then(|| {
+                crate::project::path_id::plain_path(&crate::project::path_id::resolve_best_effort(
+                    Path::new(&b.view.project().root),
+                ))
+                .to_string_lossy()
+                .into_owned()
+            })
+        });
+        let exempt_work = binding.as_ref().map(|b| b.view.path().to_path_buf());
+        let snapshot = crate::project::load_snapshot();
+        super::shell_protect::check_local_command(
+            &snapshot,
+            &command,
+            shell,
+            local_cwd.as_deref(),
+            &env,
+            stdin.as_deref(),
+            exempt_ghost.as_deref(),
+            exempt_work.as_deref(),
+        )?;
+    }
     let mut request = ExecRequest {
         selector: String::new(),
         command,
@@ -164,9 +188,18 @@ fn local_command(
         cwd,
         env: request.env,
     };
+    let mut scope = super::shell_protect::JobScope::LocalPlain;
+    let view_gen = session.targets.view.generation_u64();
     if let Some(binding) = session.targets.view.get() {
         if binding.view.is_ghost() {
             spec = binding.view.command(spec).map_err(|e| e.to_string())?;
+            scope = super::shell_protect::JobScope::GhostSandbox {
+                view_generation: view_gen,
+            };
+        } else {
+            scope = super::shell_protect::JobScope::SnapshotView {
+                view_generation: view_gen,
+            };
         }
     }
     super::shell_tool_local::start(
@@ -179,6 +212,7 @@ fn local_command(
             keep_stdin_open: request.keep_stdin_open,
             timeout_seconds: request.timeout_seconds,
             summary,
+            scope,
         },
         guard,
     )

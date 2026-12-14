@@ -125,10 +125,17 @@ pub(super) fn input_tool(session: &Session, args: &Args<'_>) -> Result<CallToolR
         return Err(format!("job {} has already ended", job.id));
     }
     let data = args.opt_string("data")?.unwrap_or_default();
+    let eof = args.flag("eof")?;
+    super::shell_protect::check_job_input(
+        &crate::project::load_snapshot(),
+        job.scope(),
+        session.targets.view.generation_u64(),
+        &data,
+        eof,
+    )?;
     if !data.is_empty() {
         control.stdin(data.as_bytes())?;
     }
-    let eof = args.flag("eof")?;
     if eof {
         control.eof()?;
     }

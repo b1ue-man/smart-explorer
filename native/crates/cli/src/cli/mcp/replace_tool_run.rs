@@ -233,6 +233,55 @@ fn record(
     Some((stream, json_line(&value)))
 }
 
+/// Pre-checks and captures `ConfinedDirectory`-bound parent identities for a
+/// non-dry-run `replace` call (`Choice::All` = `Tree`, `Files`/`Hits` =
+/// concrete files under `target`; plan R2-C).
+pub(super) fn check_and_bind_replace(
+    project: &crate::cli::mcp::project_guard::ProjectGuard,
+    target: &Resolved,
+    choice: &Choice,
+) -> Result<Vec<crate::cli::mcp::project_guard::LocalBinding>, String> {
+    use crate::project::{AccessReach, Change};
+    let mut out = Vec::new();
+    match choice {
+        Choice::All => {
+            if let Some(bound) = project.bind_local(target, Change::Tree)? {
+                out.push(bound);
+            }
+        }
+        Choice::Files(files) => {
+            if let Some(bound) = project.bind_local(target, Change::Entry)? {
+                out.push(bound);
+            }
+            if target.backend.is_local() && !target.in_agent_view {
+                for rel in files {
+                    let p = std::path::Path::new(&target.path).join(rel);
+                    out.push(project.bind_local_path(&p, Change::Entry, AccessReach::Entry)?);
+                }
+            }
+        }
+        Choice::Hits(hits) => {
+            if let Some(bound) = project.bind_local(target, Change::Entry)? {
+                out.push(bound);
+            }
+            if target.backend.is_local() && !target.in_agent_view {
+                let mut seen = std::collections::BTreeSet::new();
+                for hit in hits {
+                    if seen.insert(hit.rel.as_str()) {
+                        let p = std::path::Path::new(&target.path).join(&hit.rel);
+                        out.push(project.bind_local_path(
+                            &p,
+                            Change::Entry,
+                            AccessReach::Entry,
+                        )?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The run of `request` over `target`; the originals go into `journal`, or
 /// the user's journal when it is `None`.
 pub(super) fn replace(

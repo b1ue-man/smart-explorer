@@ -4,6 +4,7 @@
 //! what the other participants did there, for `sessions` → activity. Terminal
 //! sessions of `se shell` are listed with their kind but never joined: what
 //! an agent typed there would reach the program the user is running.
+use super::shell_protect::{PortExecState, PortOrigin};
 use super::targets::Targets;
 use crate::cli::shell_session::{
     self, Activity, OpenOptions, SessionClient, SessionKind, TargetSpec,
@@ -11,6 +12,7 @@ use crate::cli::shell_session::{
 use crate::creds::SavedConnection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,9 +24,9 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) struct Port {
     pub(super) client: SessionClient,
-    /// This server opened the session (closing ends it).
     pub(super) owned: bool,
-    /// Remote identity of an own session, to refuse a different `target`.
+    pub(super) origin: PortOrigin,
+    pub(super) exec_lock: Mutex<PortExecState>,
     target_key: Option<String>,
     log: Arc<Mutex<ActivityLog>>,
     _operation: Arc<Mutex<Option<crate::mcp_launcher::OperationGuard>>>,
@@ -41,6 +43,7 @@ type Slot = Arc<Mutex<Option<Arc<Port>>>>;
 #[derive(Default)]
 pub(super) struct ShellRegistry {
     slots: Mutex<BTreeMap<String, Slot>>,
+    next_generation: AtomicU64,
 }
 
 impl ShellRegistry {
@@ -86,11 +89,24 @@ impl ShellRegistry {
                 name: name.to_string(),
                 owner: owner_label(),
                 attachable,
-                cwd,
+                cwd: cwd.clone(),
                 env: BTreeMap::new(),
             },
         )?;
-        let port = Arc::new(Port::new(client, true, Some(spec.key()))?);
+        let key = spec.key();
+        let initial_cwd = client.info().cwd.or(cwd);
+        let origin = if key == "local" || key.starts_with("local ") {
+            let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
+            PortOrigin::LocalOwned {
+                generation,
+                attachable,
+            }
+        } else {
+            PortOrigin::RemoteOwned {
+                target_key: key.clone(),
+            }
+        };
+        let port = Arc::new(Port::new(client, true, Some(key), origin, initial_cwd, false)?);
         *current = Some(port.clone());
         Ok(port)
     }
@@ -136,7 +152,7 @@ impl ShellRegistry {
             ));
         }
         let client = SessionClient::attach(&entry, &owner_label())?;
-        let port = Arc::new(Port::new(client, false, None)?);
+        let port = Arc::new(Port::new(client, false, None, PortOrigin::AttachedExternal, None, true)?);
         *current = Some(port.clone());
         Ok(port)
     }
@@ -269,7 +285,14 @@ impl Port {
             .is_some_and(|key| key.ends_with(" elevated"))
     }
 
-    fn new(client: SessionClient, owned: bool, target_key: Option<String>) -> Result<Self, String> {
+    fn new(
+        client: SessionClient,
+        owned: bool,
+        target_key: Option<String>,
+        origin: PortOrigin,
+        verified_cwd: Option<String>,
+        env_tainted: bool,
+    ) -> Result<Self, String> {
         let operation = Arc::new(Mutex::new(crate::mcp_launcher::continuation_operation()?));
         let active = operation.clone();
         let log = Arc::new(Mutex::new(ActivityLog::default()));
@@ -301,6 +324,11 @@ impl Port {
             _operation: operation,
             client,
             owned,
+            origin,
+            exec_lock: Mutex::new(PortExecState {
+                verified_cwd,
+                env_tainted,
+            }),
             target_key,
             log,
         })

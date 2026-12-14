@@ -113,9 +113,13 @@ pub(super) fn undo_guarded(
     let resolve = |location: &str| -> crate::vfs::VfsResult<crate::vfs::BackendHandle> {
         let target: Resolved = targets.resolve(location).map_err(std::io::Error::other)?;
         guard(masks, &target, Reach::Tree).map_err(std::io::Error::other)?;
-        project
-            .check(&target, Change::Tree)
+        let binding = project
+            .fresh()
+            .bind_local(&target, Change::Tree)
             .map_err(std::io::Error::other)?;
+        if let Some(bound) = binding {
+            bound.reverify(project).map_err(std::io::Error::other)?;
+        }
         Ok(target.backend.clone())
     };
     match with(journal, |journal| journal.undo(id, &resolve)) {

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::jobs::{spawn_worker, Job, JobControl, JobEnd, JobKind, JobStatus};
 use super::session::Session;
+use super::shell_protect::JobScope;
 use crate::elevate::{ElevateError, ElevatedEvent, ElevatedExit, ElevatedInput, ElevatedSpec};
 use crate::masks::IntegrityGuard;
 
@@ -26,6 +27,7 @@ pub(super) struct LocalRun {
     pub(super) keep_stdin_open: bool,
     pub(super) timeout_seconds: Option<u64>,
     pub(super) summary: String,
+    pub(super) scope: JobScope,
 }
 
 #[derive(Default)]
@@ -100,6 +102,7 @@ pub(super) fn start(
     let job = session
         .jobs
         .create(JobKind::Shell, run.summary.clone(), &["stdout", "stderr"])?;
+    job.set_scope(run.scope);
     let control = Arc::new(LocalControl {
         waiting: AtomicBool::new(run.elevated),
         ..LocalControl::default()

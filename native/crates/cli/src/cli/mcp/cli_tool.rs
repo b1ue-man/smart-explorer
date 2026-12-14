@@ -46,6 +46,12 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         return Err(refusal);
     }
     let stdin = args.opt_string("stdin")?;
+    super::project_action_guard::check_se_cli_args(
+        &crate::project::ProjectStore::open_default(),
+        &crate::project::load_snapshot(),
+        &arguments,
+        stdin.as_deref(),
+    )?;
     let pairing = arguments.get(0).is_some_and(|v| v == "share")
         && arguments.get(1).is_some_and(|v| v == "discover")
         && arguments.get(2).is_some_and(|v| v == "pair");

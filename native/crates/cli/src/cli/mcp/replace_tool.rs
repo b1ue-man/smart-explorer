@@ -38,7 +38,6 @@ use crate::agent_proto::{
     ContentQuery, HitRef, ReplaceEvent, ReplaceProgram, ReplaceRequest, ReplaceSelection,
     ReplaceTargets,
 };
-use crate::project::Change;
 use crate::vfs::ReplaceSummary;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -288,15 +287,17 @@ pub(super) fn start(
     let masks = session.masks.set()?;
     let (call, ranges_ignored) = call(args, !masks.is_empty())?;
     let targets = session.targets.clone();
+    let mut bindings = Vec::new();
     let target = match &call {
-        Call::Replace { dry_run, .. } => {
+        Call::Replace {
+            dry_run, choice, ..
+        } => {
             let target = session
                 .targets
                 .resolve(&super::file_tools::target_spec(args)?)?;
             guard(&masks, &target, Reach::Tree)?;
-            // A preview changes nothing.
             if !*dry_run {
-                project.check(&target, Change::Tree)?;
+                bindings = run::check_and_bind_replace(project, &target, choice)?;
             }
             Some(target)
         }
@@ -327,8 +328,9 @@ pub(super) fn start(
         replacements: Arc::default(),
     });
     job.set_control(control.clone());
-    // `undo` resolves its places in the job, after the call answered.
+    // `undo` and `replace` re-verify protection & parent identities in the worker.
     let undo_project = project.fresh();
+    let worker_project = project.fresh();
     spawn_worker(job.clone(), move |job| match (call, target) {
         (Call::History, _) => journal::history(None),
         (Call::Undo(id), _) => journal::undo_guarded(&id, &targets, &masks, &undo_project, None),
@@ -348,6 +350,17 @@ pub(super) fn start(
             },
             Some(target),
         ) => {
+            if !dry_run {
+                for bound in &bindings {
+                    if let Err(error) = bound.reverify(&worker_project) {
+                        return JobEnd {
+                            status: JobStatus::Failed,
+                            result: json!({ "root": target.path, "target": target.spec }),
+                            error: Some(error),
+                        };
+                    }
+                }
+            }
             let request = ReplaceRequest {
                 query,
                 replacement,

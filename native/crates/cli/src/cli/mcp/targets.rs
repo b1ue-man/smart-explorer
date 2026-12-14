@@ -50,6 +50,10 @@ pub(super) struct Resolved {
     protected: bool,
     /// The absolute spelling of the target.
     pub(super) spec: String,
+    /// True only when resolved through an active bound Ghost/Snapshot view.
+    pub(super) in_agent_view: bool,
+    /// Work directory of that bound view (exempt only from `<AD>/agent-views`).
+    pub(super) view_work_dir: Option<std::path::PathBuf>,
 }
 
 impl std::ops::Deref for Resolved {
@@ -103,6 +107,8 @@ impl Targets {
                 spec: path.clone(),
                 target: Target::with_backend_keys(binding.backend.clone(), path, key.clone(), key),
                 kept: Kept::Fresh,
+                in_agent_view: true,
+                view_work_dir: Some(binding.view.path().to_path_buf()),
             });
         }
         match root_path::place(spec, self.root())? {
@@ -196,6 +202,8 @@ impl Targets {
             kept: Kept::Tab(base),
             protected,
             spec,
+            in_agent_view: false,
+            view_work_dir: None,
         })
     }
 
@@ -216,6 +224,8 @@ impl Targets {
                     kept: Kept::Tab(base),
                     protected: false,
                     spec: spec.to_string(),
+                    in_agent_view: false,
+                    view_work_dir: None,
                 });
             }
         }
@@ -238,6 +248,8 @@ impl Targets {
             target,
             kept,
             spec: spec.to_string(),
+            in_agent_view: false,
+            view_work_dir: None,
         })
     }
 

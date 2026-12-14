@@ -15,9 +15,10 @@ use crate::project::core::types::{ProjectProtection, ProjectRecord};
 use crate::project::os::platform;
 
 pub use super::protect_control::{
-    check_control_plane, check_direct_access, check_view_authorization, control_planes,
+    check_control_plane, check_control_plane_for, check_direct_access, check_view_authorization,
+    control_planes,
 };
-pub use super::protect_shell::evaluate_shell;
+pub use super::protect_shell::{evaluate_shell, evaluate_shell_in_view};
 
 /// State of the system-wide trusted `protected-projects.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +62,32 @@ impl ProtectionSnapshot {
     pub fn blocks_host_reads(&self) -> bool {
         self.unreadable_reason().is_some()
             || self.areas.iter().any(|a| a.mode.blocks_host_read())
+    }
+
+    /// Highest effective protection level among all active areas (or `Off`).
+    pub fn max_effective_level(&self) -> ProjectProtection {
+        self.areas
+            .iter()
+            .map(|a| a.mode)
+            .max()
+            .unwrap_or(ProjectProtection::Off)
+    }
+
+    /// Highest effective protection level overlapping `root` (or `Off`).
+    pub fn effective_mode_for_root(&self, root: &Path) -> ProjectProtection {
+        let raw = root.to_string_lossy();
+        let forms = match path_id::resolve_path(&raw, None, false) {
+            path_id::ResolveOutcome::Resolved(r) => r.forms(),
+            path_id::ResolveOutcome::Unresolved { lexical, .. } => vec![
+                path_id::plain_path(&lexical).to_string_lossy().into_owned(),
+                path_id::plain_path(root).to_string_lossy().into_owned(),
+            ],
+        };
+        self.matching_areas(&forms, AccessReach::Entry, None)
+            .into_iter()
+            .map(|a| a.mode)
+            .max()
+            .unwrap_or(ProjectProtection::Off)
     }
 
     /// Combined fail-closed error text when either system registry or local store

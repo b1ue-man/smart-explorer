@@ -28,13 +28,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 #[path = "project_tool_args.rs"]
-mod project_tool_args;
+pub(super) mod project_tool_args;
 #[cfg(test)]
 #[path = "project_tool_tests.rs"]
 mod tests;
 
 pub(super) const DESCRIPTION: &str = "\
-Project Sync: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal. \
+Project Sync & Projektschutz: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal (bei geschützten Projekten mit `ghost-only`/`strict` nur über geöffnete Ghost-/Agentensicht und `view_merge`, kein direkter Schreibzugriff). \
 Je Sitzung: Kopie `view_open`/`view_resume` (Shell relativ, keine Sandbox) oder Linux-Git \
 `view_ghost` (neu ohne view_id, sonst fortsetzen). `view_status`, `view_merge` (resolutions), \
 `view_close` trennt, `view_list`, `view_discard` verwirft. Kein Ersatz für start/submit. \
@@ -53,8 +53,7 @@ des Aufrufs erst `status` lesen, nicht wiederholen. Eine Sitzung, die an einem l
 schreibt, endet erst nach `submit` oder \
 `wait`. Schreiben ohne Auftrag in einen Arbeitsordner wird ausgeführt, trägt aber einen \
 Unterbrechungshinweis: ohne Auftrag nur zum Lösen von Konflikten. Lesen ist immer frei; \
-Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht, auch nicht auf einem anderen Gerät \
-während dessen Auftrags: dort mit ihnen nichts in Arbeitsordnern ändern.";
+geschützte Projekte (`se project protect` / `protect-system`) sperren direkte Host- und lokale Shell-Änderungen außerhalb einer Ghost-Sicht.";
 
 /// What `wait` tells the agent besides the question (C6: the stop hook
 /// lets this session stop once).
@@ -68,10 +67,13 @@ pub(super) fn properties() -> Value {
 /// call; `start`, `submit` and `resolve` end their waits then (C4, C5).
 pub(super) fn project(args: &Args<'_>, cancel: &AtomicBool) -> Result<CallToolResult, String> {
     let action = project_tool_args::parse(args)?;
+    let store = ProjectStore::open_default();
+    let snapshot = crate::project::load_snapshot();
+    super::project_action_guard::check_project_tool_action(&store, &snapshot, &action)?;
     if names_local_places(&action) {
         // The active lists read now, as the session's layer reads them.
         let masks = MaskLayer::open().set()?;
-        guard_places(&masks, &ProjectStore::open_default(), &action)?;
+        guard_places(&masks, &store, &action)?;
     }
     run(action, cancel).map(response::ok)
 }

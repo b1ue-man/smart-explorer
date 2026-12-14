@@ -61,6 +61,8 @@ mod masks_tool;
 mod os;
 #[path = "mcp/patch_tool.rs"]
 mod patch_tool;
+#[path = "mcp/project_action_guard.rs"]
+mod project_action_guard;
 #[path = "mcp/project_guard.rs"]
 mod project_guard;
 #[path = "mcp/project_tool.rs"]
@@ -89,6 +91,8 @@ mod server;
 mod session;
 #[path = "mcp/sessions_tool.rs"]
 mod sessions_tool;
+#[path = "mcp/shell_protect.rs"]
+mod shell_protect;
 #[path = "mcp/shell_registry.rs"]
 mod shell_registry;
 #[path = "mcp/shell_tool.rs"]

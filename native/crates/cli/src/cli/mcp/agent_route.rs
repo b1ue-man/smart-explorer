@@ -109,6 +109,10 @@ impl Slot {
         Generation(self.generation.load(Ordering::Acquire))
     }
 
+    pub(super) fn generation_u64(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     // Publish only after the transition, still under the exclusive permit.
     fn changed(&self) {
         if self.generation.fetch_add(1, Ordering::Release) == u64::MAX {

@@ -106,52 +106,10 @@ fn command_words(command: &ExecCommand) -> Vec<String> {
     }
 }
 
-/// A call of se's administration: `se` (any path, `.exe`) followed, after
-/// options, by `masks` (but `list`, `status`, `--help`), `elevated`, `hook`
-/// or `plugin uninstall`.
+/// Delegates to the single central `se_admin_refusal` classifier in Engine
+/// (`project/core/shell_scan.rs`, plan T1-15 / R2-F).
 fn administration(words: &[String]) -> Option<String> {
-    for (at, word) in words.iter().enumerate() {
-        let program = word.rsplit(['/', '\\']).next().unwrap_or(word);
-        // Windows names are case-insensitive: `SE.EXE` is se as well.
-        let program = match program.len().checked_sub(4) {
-            Some(cut)
-                if program.is_char_boundary(cut) && program[cut..].eq_ignore_ascii_case(".exe") =>
-            {
-                &program[..cut]
-            }
-            _ => program,
-        };
-        if !program.eq_ignore_ascii_case("se") {
-            continue;
-        }
-        let rest: Vec<&str> = words[at + 1..]
-            .iter()
-            .map(String::as_str)
-            .filter(|word| !word.starts_with('-') || *word == "--help")
-            .take(2)
-            .collect();
-        match rest.as_slice() {
-            ["masks", "list" | "status" | "--help", ..] | ["masks", "--help"] => {}
-            ["masks", ..] => {
-                return Some(
-                    "`se masks` is for the user at a terminal or in the desktop app; use the `masks` tool to list lists and add lists, entries and guarded folders".into(),
-                )
-            }
-            ["elevated", ..] => {
-                return Some(
-                    "`se elevated` is an internal helper of se; give `elevated: true` to run a command with administrator or root rights".into(),
-                )
-            }
-            ["hook", ..] => return Some("`se hook` is the agent host's hook, not a command".into()),
-            ["plugin", "uninstall" | "retire-installation"] => {
-                return Some(
-                    "removing the agent plugin is for the user; run `se plugin uninstall` in a terminal".into(),
-                )
-            }
-            _ => {}
-        }
-    }
-    None
+    crate::project::se_admin_refusal(words, false, true)
 }
 
 /// The guard to check after a command on this device: `Ok(None)` when there

@@ -3,12 +3,12 @@
 use super::agent_route::Binding;
 use super::args::Args;
 use super::mask_layer_guard::{guard_path, Reach};
-use super::project_guard::ProjectGuard;
+use super::project_guard::{MergeAuthority, ProjectGuard};
 use super::response;
 use super::session::Session;
 use crate::project::{
     agent::{self, View},
-    Change, ProjectStore,
+    ProjectStore,
 };
 use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
@@ -84,6 +84,9 @@ pub(super) fn run(
             agent::discard(&record, &id, cancel).map_err(error)?;
             return Ok(response::ok(json!({"discarded":id})));
         }
+        // Account-, ID- and root-binding pre-check (plan R2-A): refuse opening
+        // or resuming a view for a conflicting or foreign-account protected root.
+        guard.check_view_open(&record.id, root)?;
         let view = if action == "view_ghost" && args.value("view_id").is_none() {
             View::create_ghost(record, cancel).map_err(error)?
         } else if action == "view_open" {
@@ -119,9 +122,18 @@ pub(super) fn run(
             serde_json::from_value(value.clone()).map_err(|e| format!("resolutions: {e}"))?
         }
     };
+    let auth = publish.then(|| MergeAuthority {
+        project_id: view.project().id.clone(),
+        project_root: Path::new(&view.project().root).to_path_buf(),
+        view_id: view.id().to_owned(),
+        is_ghost: view.is_ghost(),
+    });
     let authorize = |path: &Path| {
+        let Some(auth) = auth.as_ref() else {
+            return Err("view_status besitzt keine Schreibberechtigung".into());
+        };
         guard_path(&set, &path.to_string_lossy(), path, Reach::Entry)?;
-        guard.check_local(path, Change::Entry)
+        guard.check_local_for_merge(path, auth)
     };
     let report = view
         .reconcile(choices, detail.as_deref(), publish, authorize, cancel)

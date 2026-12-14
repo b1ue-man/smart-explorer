@@ -13,6 +13,7 @@
 use super::mask_layer::MaskLayer;
 use super::mask_layer_stream::Stream;
 pub(super) use super::mask_layer_stream::StreamMode;
+use super::shell_protect::JobScope;
 use super::spool::Spool;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -120,9 +121,23 @@ pub(super) struct Job {
     masks: Option<Arc<MaskLayer>>,
     /// The hook mark of the call that left this job running (`call_mark.rs`).
     pub(super) mark: Mutex<Option<super::call_mark::CallMark>>,
+    scope: Mutex<JobScope>,
 }
 
 impl Job {
+    pub(super) fn set_scope(&self, scope: JobScope) {
+        if let Ok(mut slot) = self.scope.lock() {
+            *slot = scope;
+        }
+    }
+
+    pub(super) fn scope(&self) -> JobScope {
+        self.scope
+            .lock()
+            .map(|slot| *slot)
+            .unwrap_or(JobScope::LocalUnverified)
+    }
+
     pub(super) fn set_control(&self, control: Arc<dyn JobControl>) {
         let cancel = self.cancel_requested.load(Ordering::SeqCst);
         if let Ok(mut slot) = self.control.lock() {
@@ -364,6 +379,7 @@ impl JobRegistry {
             streams,
             masks: self.masks.clone(),
             mark: Mutex::new(None),
+            scope: Mutex::new(JobScope::LocalUnverified),
         });
         self.jobs
             .lock()

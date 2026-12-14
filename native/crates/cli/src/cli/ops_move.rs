@@ -72,7 +72,28 @@ pub(in crate::cli) fn move_observed_with_folders(
     observer: &TreeObserver,
     folders: crate::transfer::FolderConflict,
 ) -> Result<TreeOutcome, String> {
-    move_observed_in_job(src, dst, recursive, force, observer, Some(folders), None)
+    move_observed_in_job_guarded(src, dst, recursive, force, observer, Some(folders), None, None)
+}
+
+pub(in crate::cli) fn move_observed_with_folders_guarded(
+    src: &Target,
+    dst: &Target,
+    recursive: bool,
+    force: bool,
+    observer: &TreeObserver,
+    folders: crate::transfer::FolderConflict,
+    before_source_remove: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<TreeOutcome, String> {
+    move_observed_in_job_guarded(
+        src,
+        dst,
+        recursive,
+        force,
+        observer,
+        Some(folders),
+        None,
+        before_source_remove,
+    )
 }
 
 pub(in crate::cli) fn move_observed_in_job(
@@ -83,6 +104,20 @@ pub(in crate::cli) fn move_observed_in_job(
     observer: &TreeObserver,
     folders: Option<crate::transfer::FolderConflict>,
     resume: Option<&str>,
+) -> Result<TreeOutcome, String> {
+    move_observed_in_job_guarded(src, dst, recursive, force, observer, folders, resume, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn move_observed_in_job_guarded(
+    src: &Target,
+    dst: &Target,
+    recursive: bool,
+    force: bool,
+    observer: &TreeObserver,
+    folders: Option<crate::transfer::FolderConflict>,
+    resume: Option<&str>,
+    before_source_remove: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<TreeOutcome, String> {
     let resolved_dst = resolve_destination(dst)?;
     let dst = resolved_dst.as_ref().unwrap_or(dst);
@@ -198,6 +233,9 @@ pub(in crate::cli) fn move_observed_in_job(
     }
     let receipt = copy_entry_with(&*src.backend, &src.path, &*dst.backend, dst_path, &request)?;
     observer.check()?;
+    if let Some(check) = before_source_remove {
+        check()?;
+    }
     observer.set_phase(TreePhase::RemovingSource);
     let kept = remove_copied_source_verified(&*src.backend, &*dst.backend, &receipt, observer)?;
     observer.set_phase(TreePhase::Done);

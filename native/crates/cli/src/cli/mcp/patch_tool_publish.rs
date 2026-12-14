@@ -6,6 +6,7 @@
 //! pipeline re-validates that state right before it publishes. A deletion
 //! checks the etag right before the file is removed.
 use super::super::file_tools::etag;
+use super::super::project_guard::{LocalBinding, ProjectGuard};
 use crate::cli::link_paths::resolve_destination;
 use crate::cli::private_file::PrivateFile;
 use crate::cli::target::Target;
@@ -31,9 +32,33 @@ fn changed(path: &str) -> String {
 /// Publishes `bytes` at `target` if it is still in the state `expect`;
 /// returns the new etag. Links in the existing part of a local path lead
 /// where they point.
+#[cfg(test)]
 pub(super) fn publish(target: &Target, bytes: &[u8], expect: &Expect) -> Result<String, String> {
+    publish_guarded(target, bytes, expect, None, &ProjectGuard::new(None))
+}
+
+/// Guarded variant of [`publish`] that enforces [`ProjectGuard`] and optional
+/// parent-directory [`LocalBinding`] re-verification before moving the staged
+/// file into place.
+pub(super) fn publish_guarded(
+    target: &Target,
+    bytes: &[u8],
+    expect: &Expect,
+    binding: Option<&LocalBinding>,
+    project: &ProjectGuard,
+) -> Result<String, String> {
     let resolved = resolve_destination(target)?;
     let destination = resolved.as_ref().unwrap_or(target);
+    let resolved_binding = if resolved.is_some() && binding.is_some() {
+        Some(project.bind_local_path(
+            std::path::Path::new(&destination.path),
+            crate::project::Change::Entry,
+            crate::project::AccessReach::Entry,
+        )?)
+    } else {
+        None
+    };
+    let active_binding = resolved_binding.as_ref().or(binding);
     let (source, mut file) = PrivateFile::create("smart-explorer-mcp-patch-")?;
     file.write_all(bytes)
         .and_then(|()| file.flush())
@@ -41,6 +66,9 @@ pub(super) fn publish(target: &Target, bytes: &[u8], expect: &Expect) -> Result<
     drop(file);
     let refused = RefCell::new(None::<String>);
     let check = |state: &DestinationState| -> Result<(), String> {
+        if let Some(bound) = active_binding {
+            bound.reverify(project)?;
+        }
         let ok = match (state, expect) {
             (DestinationState::Directory(_), _) => {
                 return Err(format!("{} is a directory", target.path))
@@ -78,7 +106,15 @@ pub(super) fn publish(target: &Target, bytes: &[u8], expect: &Expect) -> Result<
 }
 
 /// Removes the file at `target` if it still has the etag `expected`.
-pub(super) fn remove(target: &Target, expected: &str) -> Result<(), String> {
+pub(super) fn remove(
+    target: &Target,
+    expected: &str,
+    binding: Option<&LocalBinding>,
+    project: &ProjectGuard,
+) -> Result<(), String> {
+    if let Some(bound) = binding {
+        bound.reverify(project)?;
+    }
     let meta = target
         .backend
         .stat(&target.path)

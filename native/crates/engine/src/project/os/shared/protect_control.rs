@@ -76,6 +76,19 @@ fn env_path(name: &str) -> Option<PathBuf> {
 /// (system registry + dir, `<AD>/projects`, `<AD>/agent-views`, SE installation,
 /// host managed dirs, profile overrides, or workspace hook-config tails).
 pub fn check_control_plane(target: &Path, reach: AccessReach) -> Result<(), String> {
+    check_control_plane_for(target, reach, None)
+}
+
+/// Like [`check_control_plane`], but when `exempt_view_work_dir` is `Some(dir)`
+/// and EVERY resolved form of `target` lies strictly inside `dir` (the caller's
+/// own authorized isolated Ghost/Snapshot work folder inside `<AD>/agent-views`),
+/// skips only the `<AD>/agent-views` parent rule while still enforcing all
+/// other control planes and workspace hook-config tails.
+pub fn check_control_plane_for(
+    target: &Path,
+    reach: AccessReach,
+    exempt_view_work_dir: Option<&Path>,
+) -> Result<(), String> {
     let outcome = path_id::resolve_absolute(target);
     let forms = match &outcome {
         ResolveOutcome::Resolved(r) => r.forms(),
@@ -87,7 +100,17 @@ pub fn check_control_plane(target: &Path, reach: AccessReach) -> Result<(), Stri
         }
     };
     let fold = platform::fold_case();
+    let in_own_view = exempt_view_work_dir.is_some_and(|dir| {
+        let dir_canon = path_id::plain_path(&path_id::resolve_best_effort(dir))
+            .to_string_lossy()
+            .into_owned();
+        !forms.is_empty() && forms.iter().all(|f| lexical_within(f, &dir_canon, fold))
+    });
+    let agent_views_dir = crate::support_dirs::app_data_dir().join("agent-views");
     for cp in control_planes() {
+        if in_own_view && cp == agent_views_dir {
+            continue;
+        }
         let cp_resolved = path_id::plain_path(&path_id::resolve_best_effort(&cp))
             .to_string_lossy()
             .into_owned();

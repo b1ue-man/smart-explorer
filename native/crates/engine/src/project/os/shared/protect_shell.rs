@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::path_id::{self, ResolveOutcome};
-use super::protect::{check_control_plane, control_planes, refusal_text, same_root, ProtectionSnapshot};
+use super::protect::{
+    check_control_plane_for, control_planes, refusal_text, same_root, ProtectionSnapshot,
+};
 use crate::project::core::protect::{has_glob_meta, AccessReach};
 use crate::project::core::shell_scan::{
     extract_script_path_tokens, scan_shell, se_admin_refusal, CandidateKind, ShellInput,
@@ -26,6 +28,29 @@ pub fn evaluate_shell(
     min_mode: ProjectProtection,
     mcp_context: bool,
     exempt_ghost_root: Option<&str>,
+) -> (Option<String>, bool) {
+    evaluate_shell_in_view(
+        snapshot,
+        input,
+        base_dirs,
+        extra_env,
+        min_mode,
+        mcp_context,
+        exempt_ghost_root,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_shell_in_view(
+    snapshot: &ProtectionSnapshot,
+    input: ShellInput<'_>,
+    base_dirs: &[PathBuf],
+    extra_env: &BTreeMap<String, String>,
+    min_mode: ProjectProtection,
+    mcp_context: bool,
+    exempt_ghost_root: Option<&str>,
+    exempt_view_work_dir: Option<&Path>,
 ) -> (Option<String>, bool) {
     let mut vars = inherited_path_vars();
     for (k, v) in extra_env {
@@ -71,9 +96,15 @@ pub fn evaluate_shell(
         );
     }
     for dir in base_dirs {
-        if let Some(reason) =
-            check_shell_target(snapshot, dir, AccessReach::Entry, min_mode, false, exempt_ghost_root)
-        {
+        if let Some(reason) = check_shell_target(
+            snapshot,
+            dir,
+            AccessReach::Entry,
+            min_mode,
+            false,
+            exempt_ghost_root,
+            exempt_view_work_dir,
+        ) {
             return (Some(reason), report.env_taints_session);
         }
     }
@@ -102,6 +133,7 @@ pub fn evaluate_shell(
                     min_mode,
                     false,
                     exempt_ghost_root,
+                    exempt_view_work_dir,
                 ) {
                     return (Some(reason), report.env_taints_session);
                 }
@@ -132,6 +164,7 @@ pub fn evaluate_shell(
                         min_mode,
                         false,
                         exempt_ghost_root,
+                        exempt_view_work_dir,
                     ) {
                         return (Some(reason), report.env_taints_session);
                     }
@@ -146,6 +179,7 @@ pub fn evaluate_shell(
                     min_mode,
                     false,
                     exempt_ghost_root,
+                    exempt_view_work_dir,
                 ) {
                     return (Some(reason), report.env_taints_session);
                 }
@@ -167,6 +201,7 @@ pub fn evaluate_shell(
             min_mode,
             is_read,
             exempt_ghost_root,
+            exempt_view_work_dir,
         ) {
             return (Some(reason), report.env_taints_session);
         }
@@ -174,6 +209,7 @@ pub fn evaluate_shell(
     (None, report.env_taints_session)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_candidate_path(
     snapshot: &ProtectionSnapshot,
     base_dirs: &[String],
@@ -182,6 +218,7 @@ fn check_candidate_path(
     min_mode: ProjectProtection,
     is_read: bool,
     exempt_ghost_root: Option<&str>,
+    exempt_view_work_dir: Option<&Path>,
 ) -> Option<String> {
     if has_glob_meta(raw) {
         return check_glob_candidate(
@@ -203,11 +240,15 @@ fn check_candidate_path(
         match path_id::resolve_path(raw, base.as_deref(), true) {
             ResolveOutcome::Resolved(resolved) => {
                 if !is_read {
-                    if let Err(reason) = check_control_plane(&resolved.canonical, reach) {
+                    if let Err(reason) =
+                        check_control_plane_for(&resolved.canonical, reach, exempt_view_work_dir)
+                    {
                         return Some(reason);
                     }
                     if let Some(dangling) = &resolved.dangling_target {
-                        if let Err(reason) = check_control_plane(dangling, reach) {
+                        if let Err(reason) =
+                            check_control_plane_for(dangling, reach, exempt_view_work_dir)
+                        {
                             return Some(reason);
                         }
                     }
@@ -302,9 +343,10 @@ fn check_shell_target(
     min_mode: ProjectProtection,
     is_read: bool,
     exempt_ghost_root: Option<&str>,
+    exempt_view_work_dir: Option<&Path>,
 ) -> Option<String> {
     if !is_read {
-        if let Err(reason) = check_control_plane(target, reach) {
+        if let Err(reason) = check_control_plane_for(target, reach, exempt_view_work_dir) {
             return Some(reason);
         }
     }

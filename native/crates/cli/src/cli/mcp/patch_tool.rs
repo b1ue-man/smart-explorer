@@ -17,7 +17,7 @@
 //! computed (`project_guard.rs`), so a refusal changes nothing at all.
 use super::args::Args;
 use super::mask_layer_guard::{guard, Reach};
-use super::project_guard::ProjectGuard;
+use super::project_guard::{LocalBinding, ProjectGuard};
 use super::response;
 use super::session::Session;
 use super::targets::{Resolved, Targets};
@@ -76,6 +76,8 @@ struct File {
     original: Option<String>,
     /// Content after the hunks so far (`None`: absent).
     current: Option<Vec<u8>>,
+    /// Handle-bound parent directory identity + policy target (plan R2-C).
+    binding: Option<LocalBinding>,
 }
 
 struct Plan<'s> {
@@ -94,7 +96,7 @@ impl Plan<'_> {
         let spec = spelling(&self.base, named);
         let target = self.targets.resolve(&spec)?;
         guard(self.masks, &target, Reach::Entry)?;
-        self.project.check(&target, change)?;
+        let binding = self.project.bind_local(&target, change)?;
         let key = (target.backend.state_identity(), target.path.clone());
         if let Some(index) = self.files.iter().position(|file| {
             (
@@ -102,6 +104,9 @@ impl Plan<'_> {
                 file.target.path.clone(),
             ) == key
         }) {
+            if change == Change::Tree && binding.is_some() {
+                self.files[index].binding = binding;
+            }
             return Ok(index);
         }
         let (original, current) = match target.backend.stat(&target.path) {
@@ -136,6 +141,7 @@ impl Plan<'_> {
             target,
             original,
             current,
+            binding,
         });
         Ok(self.files.len() - 1)
     }
@@ -273,9 +279,17 @@ pub(super) fn apply_guarded(
             None => Expect::Missing,
         };
         let outcome = match (&file.current, &expect) {
-            (Some(bytes), _) => patch_tool_publish::publish(&file.target, bytes, &expect).map(Some),
+            (Some(bytes), _) => patch_tool_publish::publish_guarded(
+                &file.target,
+                bytes,
+                &expect,
+                file.binding.as_ref(),
+                project,
+            )
+            .map(Some),
             (None, Expect::Etag(etag)) => {
-                patch_tool_publish::remove(&file.target, etag).map(|()| None)
+                patch_tool_publish::remove(&file.target, etag, file.binding.as_ref(), project)
+                    .map(|()| None)
             }
             (None, Expect::Missing) => Ok(None),
         };

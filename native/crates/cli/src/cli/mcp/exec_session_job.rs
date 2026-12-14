@@ -8,6 +8,7 @@
 use super::exec_tool::ExecRequest;
 use super::jobs::{spawn_worker, Job, JobControl, JobEnd, JobKind, JobStatus};
 use super::session::Session;
+use super::shell_protect::{self, JobScope, PortOrigin};
 use super::shell_registry::{Opening, Port, ShellRegistry};
 use super::targets::Targets;
 use crate::cli::shell_session::TargetSpec;
@@ -117,10 +118,32 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
     if let Some(refused) = shell_refusal(request.shell, dialect) {
         return failed(refused);
     }
+    let scope = match &port.origin {
+        PortOrigin::RemoteOwned { .. } => JobScope::Remote,
+        PortOrigin::LocalOwned { .. } | PortOrigin::AttachedExternal => JobScope::LocalPlain,
+    };
+    job.set_scope(scope);
+    let mut exec_state = match port.exec_lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let snapshot = crate::project::load_snapshot();
+    let env_taints = match shell_protect::check_port_command_locked(
+        &snapshot,
+        &port.origin,
+        &exec_state,
+        dialect,
+        &request.command,
+        request.cwd.as_deref(),
+        &request.env,
+        request.stdin.as_deref(),
+    ) {
+        Ok(taints) => taints,
+        Err(reason) => return failed(reason),
+    };
     let command = match &request.command {
         ExecCommand::Shell { command } => command.clone(),
         ExecCommand::Argv { program, args } => argv_command(dialect, program, args),
-        // MCP arguments never produce a login shell: it needs a terminal.
         ExecCommand::Login => {
             return failed("an interactive login shell needs a terminal".into());
         }
@@ -136,7 +159,6 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
     });
     job.set_control(Arc::new(SessionControl(port.clone())));
     if job.cancel_requested() {
-        // The cancel reached the session through `set_control` and ended it.
         let cancelled = CommandOutcome {
             status: OutcomeStatus::Cancelled,
             exit_code: None,
@@ -144,6 +166,7 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
             session_ended: true,
             message: Some("cancelled before the command started".into()),
         };
+        shell_protect::update_port_after_command(&mut exec_state, &cancelled, true);
         return job_end(&cancelled, name, false, None, shell.as_deref());
     }
     let submitted = port.client.submit(
@@ -156,6 +179,8 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
         sink.clone(),
     );
     if let Err(error) = submitted {
+        exec_state.env_tainted = true;
+        exec_state.verified_cwd = None;
         return failed(error);
     }
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -174,6 +199,8 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
             });
     }
     let (outcome, spool_error) = sink.wait();
+    shell_protect::update_port_after_command(&mut exec_state, &outcome, env_taints);
+    drop(exec_state);
     job_end(
         &outcome,
         name,

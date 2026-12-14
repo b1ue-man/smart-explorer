@@ -8,7 +8,7 @@
 use super::args::Args;
 use super::file_tools::{etag, read_range, target_spec};
 use super::mask_layer_guard::{check, Reach};
-use super::project_guard::ProjectGuard;
+use super::project_guard::{LocalBinding, ProjectGuard};
 use super::response;
 use super::session::Session;
 use crate::cli::link_paths::resolve_destination;
@@ -31,7 +31,7 @@ pub(super) fn write(
 ) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Entry)?;
-    project.check(&target, Change::Entry)?;
+    let binding = project.bind_local(&target, Change::Entry)?;
     let content = args
         .opt_string("content")?
         .ok_or_else(|| "missing required argument `content`".to_string())?;
@@ -54,6 +54,8 @@ pub(super) fn write(
         &bytes,
         args.flag("overwrite")?,
         args.opt_string("if_match")?.as_deref(),
+        binding.as_ref(),
+        project,
     )
     .inspect_err(|_| session.targets.after_failure(&target))
 }
@@ -65,7 +67,7 @@ pub(super) fn edit(
 ) -> Result<CallToolResult, String> {
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Entry)?;
-    project.check(&target, Change::Entry)?;
+    let binding = project.bind_local(&target, Change::Entry)?;
     let edits = parse_edits(args.value("edits"))?;
     let meta = target
         .backend
@@ -120,7 +122,14 @@ pub(super) fn edit(
         replacements += count;
     }
     // Bound to the state just read, so a concurrent change is never lost.
-    let result = publish(&target, text.as_bytes(), true, Some(&current))
+    let result = publish(
+        &target,
+        text.as_bytes(),
+        true,
+        Some(&current),
+        binding.as_ref(),
+        project,
+    )
         .inspect_err(|_| session.targets.after_failure(&target))?;
     if result.is_error == Some(true) {
         return Ok(result);
@@ -182,9 +191,21 @@ fn publish(
     bytes: &[u8],
     overwrite: bool,
     if_match: Option<&str>,
+    binding: Option<&LocalBinding>,
+    project: &ProjectGuard,
 ) -> Result<CallToolResult, String> {
     let resolved = resolve_destination(target)?;
     let destination = resolved.as_ref().unwrap_or(target);
+    let resolved_binding = if resolved.is_some() && binding.is_some() {
+        Some(project.bind_local_path(
+            std::path::Path::new(&destination.path),
+            Change::Entry,
+            crate::project::AccessReach::Entry,
+        )?)
+    } else {
+        None
+    };
+    let active_binding = resolved_binding.as_ref().or(binding);
     let (source, mut file) = PrivateFile::create("smart-explorer-mcp-write-")?;
     file.write_all(bytes)
         .and_then(|()| file.flush())
@@ -193,6 +214,9 @@ fn publish(
     let refused_etag = RefCell::new(None::<String>);
     let created = RefCell::new(false);
     let check = |state: &DestinationState| -> Result<(), String> {
+        if let Some(bound) = active_binding {
+            bound.reverify(project)?;
+        }
         match (state, if_match) {
             (DestinationState::Directory(_), _) => Err(format!("{} is a directory", target.path)),
             (DestinationState::Missing, Some(_)) => Err(format!(
