@@ -27,8 +27,8 @@ use std::io;
 use super::super::negotiate::CodecKind;
 use super::super::wire::invalid;
 use super::bits::{
-    annex_b_units, hevc_type, obus, rbsp, Bits, HEVC_IDR_N_LP, HEVC_IDR_W_RADL, HEVC_PPS, HEVC_SPS,
-    HEVC_VPS, OBU_FRAME, OBU_FRAME_HEADER, OBU_SEQUENCE_HEADER,
+    annex_b_units, hevc_type, obus, rbsp, Bits, HEVC_IRAP_FIRST, HEVC_IRAP_LAST, HEVC_PPS,
+    HEVC_SPS, HEVC_VPS, OBU_FRAME, OBU_FRAME_HEADER, OBU_SEQUENCE_HEADER,
 };
 use super::FrameSize;
 
@@ -265,7 +265,7 @@ pub fn video_keyframe(codec: CodecKind, data: &[u8]) -> bool {
             .any(|unit| unit.first().is_some_and(|byte| byte & 31 == 5)),
         CodecKind::Hevc => annex_b_units(data)
             .iter()
-            .any(|unit| matches!(hevc_type(unit), Some(HEVC_IDR_W_RADL | HEVC_IDR_N_LP))),
+            .any(|unit| matches!(hevc_type(unit), Some(HEVC_IRAP_FIRST..=HEVC_IRAP_LAST))),
         CodecKind::Av1 => obus(data).is_ok_and(|units| {
             units
                 .iter()

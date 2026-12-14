@@ -23,6 +23,8 @@ impl Channel {
             // Retire old queued storage atomically with its epoch. A producer
             // cannot enqueue an old-epoch owner between clear and rebinding.
             state.1.pictures.clear();
+            state.1.waiting_keyframe = false;
+            state.1.dropped_pictures = 0;
             state.1.active_epoch = message
                 .get("epoch")
                 .and_then(Value::as_u64)
@@ -142,6 +144,11 @@ impl Channel {
         lock(&self.state).1.pictures.clear();
     }
 
+    /// Number of queued/delta pictures dropped since the last call.
+    pub fn take_dropped_pictures(&self) -> u64 {
+        std::mem::take(&mut lock(&self.state).1.dropped_pictures)
+    }
+
     /// The next picture that `accept` takes, waiting at most `timeout`;
     /// pictures it refuses are dropped. `Err` with the reason once ended.
     pub fn next_picture(
@@ -209,12 +216,6 @@ impl Channel {
             return PUSH_INVALID;
         };
         let epoch = flags >> EPOCH_SHIFT;
-        if flags & (FLAG_STILL | FLAG_CAPTURED_VIDEO | FLAG_KEYFRAME) != 0
-            && epoch != 0
-            && state.1.active_epoch.is_some_and(|active| active != epoch)
-        {
-            return PUSH_OK;
-        }
         if flags & 0x8 != 0 {
             if data.len() > 4096 {
                 return PUSH_INVALID;
@@ -242,6 +243,9 @@ impl Channel {
             self.changed.notify_all();
             return PUSH_OK;
         }
+        if epoch != 0 && state.1.active_epoch.is_some_and(|active| active != epoch) {
+            return PUSH_OK;
+        }
         let queued_bytes: usize = state.1.pictures.iter().map(|p| p.data.len()).sum();
         let raw = flags & (FLAG_STILL | FLAG_CAPTURED_VIDEO) != 0;
         let overflow = if raw {
@@ -249,28 +253,44 @@ impl Channel {
         } else {
             queued_bytes.saturating_add(data.len()) > 16 * 1024 * 1024
         };
+        let mut woke_control = false;
         if state.1.pictures.len() >= MAX_QUEUED || overflow {
+            let evicted = state.1.pictures.len() as u64;
             state.1.pictures.clear();
-            state.1.waiting_keyframe = true;
-            if state.1.control.len() < MAX_CONTROL {
-                state
-                    .1
-                    .control
-                    .push_back(json!({"op":"keyframe"}).to_string());
+            if flags & FLAG_STILL == 0 {
+                state.1.dropped_pictures = state.1.dropped_pictures.saturating_add(evicted);
+                if flags & FLAG_KEYFRAME == 0 {
+                    let was_waiting = state.1.waiting_keyframe;
+                    state.1.waiting_keyframe = true;
+                    if !was_waiting && state.1.control.len() < MAX_CONTROL {
+                        state
+                            .1
+                            .control
+                            .push_back(json!({"op":"keyframe"}).to_string());
+                        woke_control = true;
+                    }
+                }
             }
         }
-        if flags & FLAG_STILL == 0 {
-            if flags & FLAG_KEYFRAME != 0 {
-                state.1.waiting_keyframe = false;
-            } else if state.1.waiting_keyframe {
-                return PUSH_OK;
+        if flags & FLAG_STILL == 0 && flags & FLAG_KEYFRAME == 0 && state.1.waiting_keyframe {
+            state.1.dropped_pictures = state.1.dropped_pictures.saturating_add(1);
+            if woke_control {
+                drop(state);
+                self.changed.notify_all();
             }
+            return PUSH_OK;
         }
         // Queue eviction and grant validation happen under this lock, BEFORE
         // the replacement copy. Producer + queued + consumer remain three J.
         let Ok(data) = AdmittedBytes::copy(&grant, CaptureOwner::Transport, data) else {
+            if flags & FLAG_STILL == 0 {
+                state.1.waiting_keyframe = true;
+            }
             return PUSH_INVALID;
         };
+        if flags & FLAG_STILL == 0 && flags & FLAG_KEYFRAME != 0 {
+            state.1.waiting_keyframe = false;
+        }
         let picture = Picture { data, flags };
         state.1.pictures.push_back(picture);
         self.changed.notify_all();

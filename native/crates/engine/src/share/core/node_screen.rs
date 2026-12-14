@@ -373,10 +373,13 @@ impl ShareIrohNode {
         let stored = context.authority.stored_names(&principal).0;
         let device_name = shown_name(stored.as_deref().unwrap_or(&principal.device_name));
         self.ensure_screen_expiry();
-        // A visible session (encoder, capture, input) stays counted until it
-        // ends; a metadata-only one (device feed, lists, icons) may be closed
-        // by a low-power sweep once quiet, like an idle file connection.
-        let _session = (!client.metadata_only).then_some(_handshake);
+        // A visible session (encoder, capture, input) holds a real stream guard
+        // (keeping the CPU awake and the low-power sweep away) until it ends;
+        // acquire it before dropping `_handshake` so `open_streams` never dips
+        // to zero. A metadata-only connection (device feed, lists, icons) drops
+        // `_handshake` and remains closeable by a low-power sweep once quiet.
+        let _session = (!client.metadata_only).then(|| self.incoming_stream_started(&activity));
+        drop(_handshake);
         let idle = connection.clone();
         let viewer = ProvenViewer {
             connection,

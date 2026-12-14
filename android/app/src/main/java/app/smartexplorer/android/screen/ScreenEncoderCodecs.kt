@@ -71,11 +71,52 @@ internal object ScreenEncoderCodecs {
     /** The HEVC NAL unit types of [unit] (H.265 7.3.1.2: `(header >> 1) & 63`). */
     fun hevcTypes(unit: ByteBuffer): List<Int> = nalHeaders(unit).map { (it shr 1) and 63 }
 
+    const val H264_AUD = 9
+    /** HEVC IRAP NAL unit types (H.265 Table 7-1: BLA_W_LP 16..=CRA_NUT 21). */
+    const val HEVC_IRAP_FIRST = 16
+    const val HEVC_IRAP_LAST = 21
     const val HEVC_IDR_W_RADL = 19
     const val HEVC_IDR_N_LP = 20
     const val HEVC_VPS = 32
     const val HEVC_SPS = 33
     const val HEVC_PPS = 34
+    const val HEVC_AUD = 35
+
+    /** Start-code offsets (relative to [unit]'s position) and first NAL header byte for Annex B. */
+    private fun annexBStarts(unit: ByteBuffer): List<Pair<Int, Int>> {
+        val base = unit.position()
+        val end = unit.limit()
+        val found = ArrayList<Pair<Int, Int>>()
+        var index = base
+        while (index + 3 < end) {
+            if (unit.get(index) == 0.toByte() && unit.get(index + 1) == 0.toByte()) {
+                if (unit.get(index + 2) == 1.toByte()) {
+                    found.add((index - base) to (unit.get(index + 3).toInt() and 255))
+                    index += 3
+                    continue
+                } else if (index + 4 < end && unit.get(index + 2) == 0.toByte() && unit.get(index + 3) == 1.toByte()) {
+                    found.add((index - base) to (unit.get(index + 4).toInt() and 255))
+                    index += 4
+                    continue
+                }
+            }
+            index++
+        }
+        return found
+    }
+
+    /** Byte offset behind a leading Access Unit Delimiter (H.264 type 9, HEVC type 35), or 0 without one. */
+    fun annexBAfterAud(codec: String, unit: ByteBuffer): Int {
+        val starts = annexBStarts(unit)
+        val first = starts.firstOrNull() ?: return 0
+        val isAud = when (codec) {
+            H264 -> (first.second and 31) == H264_AUD
+            HEVC -> ((first.second shr 1) and 63) == HEVC_AUD
+            else -> false
+        }
+        if (!isAud) return 0
+        return starts.getOrNull(1)?.first ?: unit.remaining()
+    }
 
     /** Whether [unit] holds all three HEVC parameter sets. */
     fun hevcHasParameterSets(unit: ByteBuffer): Boolean {
@@ -155,10 +196,10 @@ internal object ScreenEncoderCodecs {
 
     // --- one key access unit -------------------------------------------------------------------------------------
 
-    /** Whether [unit] is a key frame of [codec]: H.264 holds an IDR slice, HEVC an IDR picture, AV1 a `KEY_FRAME` OBU. */
+    /** Whether [unit] is a key frame of [codec]: H.264 holds an IDR slice, HEVC an IRAP picture (BLA/IDR/CRA), AV1 a `KEY_FRAME` OBU. */
     fun isKeyUnit(codec: String, unit: ByteBuffer): Boolean = when (codec) {
         H264 -> nalHeaders(unit).any { it and 31 == 5 }
-        HEVC -> hevcTypes(unit).any { it == HEVC_IDR_W_RADL || it == HEVC_IDR_N_LP }
+        HEVC -> hevcTypes(unit).any { it in HEVC_IRAP_FIRST..HEVC_IRAP_LAST }
         AV1 -> av1IsKeyUnit(unit)
         else -> false
     }
@@ -178,12 +219,13 @@ internal object ScreenEncoderCodecs {
 
     /**
      * Where the stored parameter sets go into a key access unit [unit]: the byte offset, or `null` when the unit
-     * has them already. H.264 gets them in front always (as before BK7b), HEVC when the unit lacks any of VPS, SPS
-     * and PPS, AV1 right behind the temporal delimiter when it lacks the sequence header.
+     * has them already. H.264 and HEVC splice behind any leading Access Unit Delimiter (H.264 7.4.1.2.3 / H.265 7.4.2.4.4),
+     * AV1 right behind the temporal delimiter when it lacks the sequence header.
      */
     fun configOffset(codec: String, unit: ByteBuffer): Int? = when (codec) {
-        HEVC -> if (hevcHasParameterSets(unit)) null else 0
+        HEVC -> if (hevcHasParameterSets(unit)) null else annexBAfterAud(HEVC, unit)
         AV1 -> if (av1HasSequenceHeader(unit)) null else av1AfterTemporalDelimiter(unit)
+        H264 -> annexBAfterAud(H264, unit)
         else -> 0
     }
 }

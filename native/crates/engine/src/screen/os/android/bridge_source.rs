@@ -21,7 +21,7 @@ use crate::screen::core::frame_budget::FrameLimits;
 use crate::screen::core::gop_stream::now_us;
 use crate::screen::core::host_backend::{ScreenEncoder, ScreenSource, SourceFrame};
 use crate::screen::core::host_stage::{
-    HostStage, StageEncoder, StageError, StageFrame, StageRequest,
+    HostStage, StageEncoder, StageError, StageFrame, StageRequest, StreamReport,
 };
 use crate::screen::core::negotiate::CodecKind;
 use crate::screen::core::pixel_convert::FrameSize;
@@ -41,6 +41,10 @@ pub const STILL_INTERVAL: Duration = Duration::from_millis(333);
 const STILL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Wait for a key frame (the first one starts MediaCodec).
 const KEY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Wait for a mid-stream key frame before falling back to short non-blocking polls.
+const KEY_RETRY_WAIT: Duration = Duration::from_millis(600);
+/// Minimum spacing between repeated keyframe nudges while waiting on a static screen.
+const KEYFRAME_NUDGE_INTERVAL: Duration = Duration::from_millis(500);
 /// Wait for the app while it prepares or asks its user, per frame.
 const START_POLL: Duration = Duration::from_millis(200);
 /// A bit rate rise smaller than this share is not sent to the app (a fall always is).
@@ -74,6 +78,13 @@ pub struct BridgeSource {
     /// The bit rate the app's encoder refused (Codex 3/16); `None` while the
     /// last one sent runs.
     refused_bps: Option<u64>,
+    /// True after a live-surface keyframe request timed out on a static screen;
+    /// subsequent polls use short `frame_wait` timeouts and throttled nudges.
+    pending_keyframe: bool,
+    /// Last time a keyframe request or fresh `configure` was sent to the app.
+    last_keyframe_nudge: Option<Instant>,
+    /// Measured handoff/encode time and channel overflow drops of the last `produce`.
+    last_report: Option<StreamReport>,
 }
 
 impl BridgeSource {
@@ -96,6 +107,9 @@ impl BridgeSource {
             limits,
             floor_noticed: false,
             refused_bps: None,
+            pending_keyframe: false,
+            last_keyframe_nudge: None,
+            last_report: None,
         }
     }
 
@@ -166,6 +180,8 @@ impl ScreenSource for BridgeSource {
         self.epoch = None;
         self.hybrid = None;
         self.tiles = None;
+        self.pending_keyframe = false;
+        self.last_keyframe_nudge = None;
         self.activity_request = self
             .activity_request
             .checked_add(1)
@@ -271,6 +287,10 @@ impl HostStage for BridgeSource {
             }
             CodecKind::H264 | CodecKind::Hevc | CodecKind::Av1 => self.h264_frame(request, encoder),
         }
+    }
+
+    fn take_stream_report(&mut self) -> Option<StreamReport> {
+        self.last_report.take()
     }
 
     /// Review 2026-11-19: what the app's encoder could not do as asked while

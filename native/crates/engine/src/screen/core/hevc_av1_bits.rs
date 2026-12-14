@@ -15,9 +15,9 @@ use super::super::wire::invalid;
 pub(super) const HEVC_VPS: u8 = 32;
 pub(super) const HEVC_SPS: u8 = 33;
 pub(super) const HEVC_PPS: u8 = 34;
-/// HEVC `IDR_W_RADL` and `IDR_N_LP` (Table 7-1): a picture group starts here.
-pub(super) const HEVC_IDR_W_RADL: u8 = 19;
-pub(super) const HEVC_IDR_N_LP: u8 = 20;
+/// HEVC IRAP pictures (`BLA_W_LP` 16 ..= `CRA_NUT` 21, H.265 Table 7-1): a picture group starts here.
+pub(super) const HEVC_IRAP_FIRST: u8 = 16;
+pub(super) const HEVC_IRAP_LAST: u8 = 21;
 /// AV1 `obu_type` values (AV1 6.2.2, Table "obu_type").
 pub(super) const OBU_SEQUENCE_HEADER: u8 = 1;
 pub(super) const OBU_FRAME_HEADER: u8 = 3;

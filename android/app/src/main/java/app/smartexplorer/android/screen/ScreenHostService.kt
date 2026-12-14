@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -31,6 +33,8 @@ import kotlinx.coroutines.launch
  */
 class ScreenHostService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -80,18 +84,63 @@ class ScreenHostService : Service() {
             stopIfIdle()
             return
         }
+        acquireStreamingLocks()
         ScreenHostControl.attachProjection(applicationContext, session, projection) { stopIfIdle() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireStreamingLocks() {
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "$TAG:screen-wifi")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) wifiLock?.acquire()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Low-Latency-WLAN-Lock nicht aktivierbar: ${e.message}")
+        }
+        try {
+            if (cpuWakeLock == null) {
+                val pm = applicationContext.getSystemService(PowerManager::class.java)
+                cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG:screen-cpu")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (cpuWakeLock?.isHeld == false) cpuWakeLock?.acquire()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "CPU-WakeLock nicht aktivierbar: ${e.message}")
+        }
+    }
+
+    private fun releaseStreamingLocks() {
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Low-Latency-WLAN-Lock-Freigabe fehlgeschlagen: ${e.message}")
+        }
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "CPU-WakeLock-Freigabe fehlgeschlagen: ${e.message}")
+        }
     }
 
     private fun stopIfIdle() {
         if (ScreenHostControl.projectionCount() == 0) {
+            releaseStreamingLocks()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
     override fun onDestroy() {
-        ScreenHostControl.releaseProjections()
+        try {
+            ScreenHostControl.releaseProjections()
+        } finally {
+            releaseStreamingLocks()
+        }
         super.onDestroy()
     }
 

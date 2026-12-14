@@ -106,6 +106,8 @@ struct Queues {
     control: VecDeque<String>,
     pictures: VecDeque<Picture>,
     waiting_keyframe: bool,
+    /// Video pictures evicted or dropped while waiting for a fresh key frame.
+    dropped_pictures: u64,
     encoder_failure: Option<String>,
     active_epoch: Option<u32>,
     /// The lowest bit rate the encoder of `active_epoch` runs at (the app's

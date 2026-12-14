@@ -43,6 +43,8 @@ impl BridgeSource {
         if self.epoch != Some(request.encoder_epoch) {
             self.hybrid = None;
             self.tiles = None;
+            self.pending_keyframe = false;
+            self.last_keyframe_nudge = None;
             if projected {
                 self.channel.clear_pictures();
                 self.channel.send(json!({"op":"configure","codec":"tiles","hybrid":true,
@@ -72,6 +74,7 @@ impl BridgeSource {
             return Ok(StageFrame::Unchanged { source_size });
         }
         let size = request.size;
+        let work_started = Instant::now();
         let image = if image.size() == size {
             image
         } else {
@@ -113,6 +116,15 @@ impl BridgeSource {
         let frame = tiles.encode_captured(&image, request);
         self.tiles = Some((request.encoder_epoch, generation, tiles));
         let frame = frame.map_err(encoder_failed)?;
+        let encode_us = u64::try_from(work_started.elapsed().as_micros())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        self.last_report = Some(StreamReport {
+            frame_id: Some(request.frame_id),
+            capture_us: 0,
+            encode_us,
+            dropped_before_encode: self.channel.take_dropped_pictures(),
+        });
         if frame.records.is_empty() {
             return Ok(StageFrame::Unchanged { source_size });
         }
@@ -148,9 +160,18 @@ impl BridgeSource {
             self.epoch = Some(request.encoder_epoch);
             self.bitrate = request.target_bps;
             self.refused_bps = None;
+            self.pending_keyframe = false;
+            self.last_keyframe_nudge = Some(Instant::now());
         } else {
-            if request.keyframe {
+            let need_nudge = request.keyframe || self.pending_keyframe;
+            if need_nudge
+                && (!self.pending_keyframe
+                    || self
+                        .last_keyframe_nudge
+                        .is_none_or(|t| t.elapsed() >= KEYFRAME_NUDGE_INTERVAL))
+            {
                 self.channel.send(json!({"op": "keyframe"}));
+                self.last_keyframe_nudge = Some(Instant::now());
             }
             // A lower target always goes out: it may be the viewer's „Höchste Datenrate“, a hard
             // ceiling the encoder must not stay above. Only a rise waits for a 10 % step.
@@ -178,9 +199,11 @@ impl BridgeSource {
                 .send(json!({"op":"capture","frameId":request.frame_id}));
         }
         let epoch = u32::try_from(request.encoder_epoch & 0xFFFF).unwrap_or(0);
-        let want_key = fresh || request.keyframe;
-        let timeout = if want_key || hybrid {
+        let want_key = fresh || request.keyframe || self.pending_keyframe;
+        let timeout = if hybrid || fresh {
             KEY_TIMEOUT
+        } else if request.keyframe && !self.pending_keyframe {
+            KEY_RETRY_WAIT
         } else {
             frame_wait(request.fps)
         };
@@ -215,6 +238,7 @@ impl BridgeSource {
                 if width > 0 && height > 0 && reported != source_size {
                     self.size = reported;
                     self.reported = Some(reported);
+                    self.pending_keyframe = false;
                     return Ok(StageFrame::Unchanged {
                         source_size: reported,
                     });
@@ -229,11 +253,13 @@ impl BridgeSource {
         };
         match picture {
             Some(picture) if hybrid && picture.flags & 0x10 != 0 => {
+                let work_started = Instant::now();
                 let fail = |error| StageError::new(ScreenErrorCode::EncoderFailed, error);
                 let state = self.hybrid.as_mut().ok_or_else(|| {
                     fail(io::Error::other("unchanged Android capture without base"))
                 })?;
                 let frame = state.2.repeat_external(request).map_err(fail)?;
+                self.record_report(request.frame_id, work_started);
                 if frame.records.is_empty() {
                     Ok(StageFrame::Unchanged { source_size })
                 } else {
@@ -247,6 +273,7 @@ impl BridgeSource {
                 }
             }
             Some(picture) if hybrid => {
+                let work_started = Instant::now();
                 let fail = |error| StageError::new(ScreenErrorCode::EncoderFailed, error);
                 let data = picture.data.as_slice();
                 let grant = picture.data.grant().map_err(fail)?;
@@ -333,6 +360,10 @@ impl BridgeSource {
                         },
                     )
                     .map_err(fail)?;
+                if picture.keyframe() {
+                    self.pending_keyframe = false;
+                }
+                self.record_report(request.frame_id, work_started);
                 if frame.records.is_empty() {
                     return Ok(StageFrame::Unchanged { source_size });
                 }
@@ -345,21 +376,55 @@ impl BridgeSource {
                 })
             }
             Some(picture) => {
+                let work_started = Instant::now();
                 let keyframe = picture.keyframe();
+                if keyframe {
+                    self.pending_keyframe = false;
+                }
+                let records = CapturedRecords::one(picture.data)
+                    .map_err(|e| StageError::new(ScreenErrorCode::EncoderFailed, e))?;
+                // Exclude VSYNC/idle wait inside `next_picture` so `EncodeTiming`
+                // reflects real bridge handoff instead of a static screen pause.
+                self.record_report(request.frame_id, work_started);
                 Ok(StageFrame::Encoded {
                     keyframe,
-                    records: CapturedRecords::one(picture.data)
-                        .map_err(|e| StageError::new(ScreenErrorCode::EncoderFailed, e))?,
+                    records,
                     capture_ts_us: now_us(),
                     encoder,
                     source_size,
                 })
             }
-            None if want_key => Err(StageError::new(
+            None if want_key && hybrid => Err(StageError::new(
                 ScreenErrorCode::EncoderFailed,
                 io::Error::new(io::ErrorKind::TimedOut, "no key frame from MediaCodec"),
             )),
-            None => Ok(StageFrame::Unchanged { source_size }),
+            None => {
+                if want_key {
+                    self.pending_keyframe = true;
+                }
+                let dropped = self.channel.take_dropped_pictures();
+                if dropped > 0 {
+                    self.last_report = Some(StreamReport {
+                        frame_id: None,
+                        capture_us: 0,
+                        encode_us: 0,
+                        dropped_before_encode: dropped,
+                    });
+                }
+                Ok(StageFrame::Unchanged { source_size })
+            }
         }
+    }
+
+    fn record_report(&mut self, frame_id: u64, work_started: Instant) {
+        let encode_us = u64::try_from(work_started.elapsed().as_micros())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        self.last_report = Some(StreamReport {
+            frame_id: Some(frame_id),
+            capture_us: 0,
+            encode_us,
+            dropped_before_encode: self.channel.take_dropped_pictures(),
+        });
     }
 }

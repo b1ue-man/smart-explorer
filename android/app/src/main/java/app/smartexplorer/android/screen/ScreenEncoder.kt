@@ -69,6 +69,7 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
     private var lastCapturePts=0L
     private fun nextCapturePts(): Long = maxOf(System.nanoTime()/1000,Math.addExact(lastCapturePts,1)).also {lastCapturePts=it}
     private var waitingKeyframe = true
+    private var lastSyncRequestNs = 0L
     private lateinit var bitrateRange: android.util.Range<Int>
     private var codecConfig: ScreenCaptureBuffer? = null
     private var joined: ScreenCaptureBuffer? = null
@@ -155,7 +156,12 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
             }
             if (Thread.currentThread() !== drain) drain.join(DRAIN_JOIN_MS)
         }
-        check(!drain.isAlive) {"MediaCodec-Ausgabethread hat nicht angehalten; Bildbesitz bleibt bis Threadende bestehen"}
+        if (drain.isAlive) {
+            // Never call codec.release() concurrently from this thread: the drain thread owns
+            // finishResources() in its finally block, and encoderToken was already cleared so
+            // any late sink.push() call is safely rejected.
+            Log.w(TAG, "MediaCodec-Ausgabethread ($name) läuft nach Stopp-Wartezeit weiter; Freigabe erfolgt beim Threadende")
+        }
     }
 
     @Synchronized private fun finishResources() {
@@ -236,7 +242,18 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
             if(codecConfig==null) validateHeaders(unit)
         }
         if(config.hybrid) admission.output(info.presentationTimeUs,pending.peek(info.presentationTimeUs)?.frameId)
-        if (waitingKeyframe && !key) {pending.take(info.presentationTimeUs)?.close();throw IllegalStateException("MediaCodec lieferte kein IDR für die erste Capturereferenz")}
+        if (waitingKeyframe && !key) {
+            if (config.hybrid) {
+                pending.take(info.presentationTimeUs)?.close()
+                throw IllegalStateException("MediaCodec lieferte kein IDR für die erste Capturereferenz")
+            }
+            val nowNs = System.nanoTime()
+            if (nowNs - lastSyncRequestNs >= SYNC_RETRY_NS) {
+                lastSyncRequestNs = nowNs
+                requestKeyFrame()
+            }
+            return
+        }
         if (key) { waitingKeyframe = false; forceKeyframe=false }
         val stored = codecConfig
         val unit = buffer.duplicate().apply {limit(info.offset+info.size);position(info.offset)}
@@ -342,7 +359,21 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
     }
 
     private fun push(data: ByteBuffer, offset: Int, length: Int, pts: Long, key: Boolean) {
-        if (!this.config.hybrid) { sink.push(data,offset,length,pts,key); return }
+        if (!this.config.hybrid) {
+            when (sink.push(data, offset, length, pts, key)) {
+                PUSH_OK -> Unit
+                PUSH_UNKNOWN -> running = false
+                else -> {
+                    waitingKeyframe = true
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastSyncRequestNs >= SYNC_RETRY_NS) {
+                        lastSyncRequestNs = nowNs
+                        requestKeyFrame()
+                    }
+                }
+            }
+            return
+        }
         val capture=pending.take(pts) ?: error("Videoframe ohne passende Capturereferenz")
         try {
             val total=Math.addExact(Math.addExact(20,capture.pixels.capacity),length)
@@ -361,7 +392,10 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
         private const val MAX_ACCESS_UNIT = 16 * 1024 * 1024
         private const val DEQUEUE_TIMEOUT_US = 100_000L
         private const val DRAIN_JOIN_MS = 1_000L
-        private const val REPEAT_AFTER_US = 500_000L
+        private const val REPEAT_AFTER_US = 200_000L
+        private const val SYNC_RETRY_NS = 200_000_000L
+        private const val PUSH_OK = 0
+        private const val PUSH_UNKNOWN = -1
 
         /** The encoders of [codec], hardware first; HEVC and AV1 only the hardware ones (`isHardwareAccelerated`, API 29). */
         private fun encoders(codec: String = ScreenEncoderCodecs.H264): List<MediaCodecInfo> {
@@ -444,7 +478,15 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, ScreenCodecLatency.keyframeIntervalS(tier, KEYFRAME_INTERVAL_S))
                         setInteger(MediaFormat.KEY_PROFILE, profile)
                         setInteger(MediaFormat.KEY_LEVEL, level)
-                        if(config.hybrid) ScreenCodecLatency.requestEncoder(this)
+                        if(config.hybrid) {
+                            ScreenCodecLatency.requestEncoder(this)
+                        } else {
+                            // Live Surface streams must never emit B-frames (desktop decoders run in
+                            // zero-reorder low-delay mode) and must cap 90/120 Hz display feeds to
+                            // the negotiated encoder frame rate before GraphicBufferSource queues up.
+                            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                            if (realtime) setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, config.fps.toFloat())
+                        }
                         if (modern) {
                             // B-26 hints, each only where the codec (FEATURE_IntraRefresh) or the platform (API 26) has it.
                             ScreenCodecLatency.intraRefreshPeriod(config.fps, Build.VERSION.SDK_INT,
@@ -457,6 +499,9 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
                         setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
                         if(!config.hybrid) setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_AFTER_US)
                     }
+                    if (!config.hybrid && !realtime && !caps.isFormatSupported(format)) {
+                        format.removeKey(MediaFormat.KEY_MAX_B_FRAMES)
+                    }
                     if (!caps.isFormatSupported(format)) { refusals += "${info.name}: Format abgelehnt (Hinweise=$tier)"; continue }
                     try {
                         val candidate = construction.ownProducer(MediaCodec.createByCodecName(info.name))
@@ -464,8 +509,12 @@ internal class ScreenEncoder(private val config: EncoderConfig, private val budg
                         if(config.hybrid) ScreenCodecLatency.encoderFormat(info.name,candidate.outputFormat)
                         if(realtime) {
                             val accepted=candidate.inputFormat
-                            require(accepted.containsKey(MediaFormat.KEY_PRIORITY) && accepted.getInteger(MediaFormat.KEY_PRIORITY)==0
-                                && accepted.containsKey(MediaFormat.KEY_OPERATING_RATE)) { "Echtzeithinweise nicht bestätigt" }
+                            val priorityOk = !accepted.containsKey(MediaFormat.KEY_PRIORITY) ||
+                                accepted.getInteger(MediaFormat.KEY_PRIORITY) == 0
+                            require(priorityOk) { "Echtzeithinweise abgelehnt (priority)" }
+                            if (!accepted.containsKey(MediaFormat.KEY_PRIORITY) || !accepted.containsKey(MediaFormat.KEY_OPERATING_RATE)) {
+                                Log.i(TAG, "Kodierer ${info.name}: Echtzeithinweise akzeptiert ohne inputFormat-Echo (Hinweise=$tier)")
+                            }
                         }
                         Log.i(TAG, "Kodierer ${info.name} ($codecName): ${config.width}x${config.height}@${config.fps}, Profil=$profile Level=$level Modus=$mode Hinweise=$tier")
                         return Triple(candidate,info,acceptedBitrate)
