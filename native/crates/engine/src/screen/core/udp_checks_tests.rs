@@ -112,3 +112,103 @@ fn udp_task_checks_drop_a_pair_without_consent_and_start_over() {
     assert!(host.tick(slow + CHECK_FAST_US).is_empty());
     assert_eq!(host.tick(slow + CHECK_SLOW_US).len(), 2);
 }
+
+#[test]
+fn udp_task_checks_prefer_and_upgrade_to_lan_candidate() {
+    assert!(
+        candidate_rank("192.168.1.20".parse().unwrap())
+            < candidate_rank("100.64.0.1".parse().unwrap())
+    );
+    assert!(
+        candidate_rank("100.64.0.1".parse().unwrap())
+            < candidate_rank("203.0.113.9".parse().unwrap())
+    );
+    assert!(
+        candidate_rank("203.0.113.9".parse().unwrap())
+            < candidate_rank("2001:db8::1".parse().unwrap())
+    );
+
+    let host_addr = addr("192.168.1.10:4000");
+    let lan_viewer = addr("192.168.1.20:5000");
+    let public_viewer = addr("203.0.113.9:5000");
+    let mut host = Checks::new(
+        Arc::new(Envelope::new(&KEY, 7, Side::Host).unwrap()),
+        vec![lan_viewer, public_viewer],
+        300,
+        0,
+    );
+    let mut viewer = Checks::new(
+        Arc::new(Envelope::new(&KEY, 7, Side::Viewer).unwrap()),
+        vec![host_addr],
+        400,
+        0,
+    );
+    let sent = host.tick(0);
+    let (pub_check, _) = sent
+        .iter()
+        .find(|(_, to)| *to == public_viewer)
+        .cloned()
+        .unwrap();
+    let (lan_check, _) = sent
+        .iter()
+        .find(|(_, to)| *to == lan_viewer)
+        .cloned()
+        .unwrap();
+
+    // Public candidate answers first: selected immediately.
+    let Incoming::Reply {
+        packet: pub_ans, ..
+    } = viewer.on_packet(&pub_check, host_addr, 5)
+    else {
+        panic!("public check answered");
+    };
+    host.on_packet(&pub_ans, public_viewer, 10);
+    assert_eq!(host.selected(), Some(public_viewer));
+    assert_eq!(host.take_change(), Some(Some(public_viewer)));
+
+    // Pending LAN check answers right after: upgrades monotonically to LAN.
+    let Incoming::Reply {
+        packet: lan_ans, ..
+    } = viewer.on_packet(&lan_check, host_addr, 12)
+    else {
+        panic!("lan check answered");
+    };
+    host.on_packet(&lan_ans, lan_viewer, 15);
+    assert_eq!(host.selected(), Some(lan_viewer));
+    assert_eq!(host.take_change(), Some(Some(lan_viewer)));
+
+    // A later public answer never downgrades away from LAN.
+    let mut second_pub = Checks::new(
+        Arc::new(Envelope::new(&KEY, 7, Side::Host).unwrap()),
+        vec![lan_viewer, public_viewer],
+        500,
+        0,
+    );
+    let sent2 = second_pub.tick(0);
+    let (lan2, _) = sent2
+        .iter()
+        .find(|(_, to)| *to == lan_viewer)
+        .cloned()
+        .unwrap();
+    let (pub2, _) = sent2
+        .iter()
+        .find(|(_, to)| *to == public_viewer)
+        .cloned()
+        .unwrap();
+    let Incoming::Reply {
+        packet: lan2_ans, ..
+    } = viewer.on_packet(&lan2, host_addr, 20)
+    else {
+        panic!("lan2 answered");
+    };
+    let Incoming::Reply {
+        packet: pub2_ans, ..
+    } = viewer.on_packet(&pub2, host_addr, 21)
+    else {
+        panic!("pub2 answered");
+    };
+    second_pub.on_packet(&lan2_ans, lan_viewer, 25);
+    assert_eq!(second_pub.selected(), Some(lan_viewer));
+    second_pub.on_packet(&pub2_ans, public_viewer, 30);
+    assert_eq!(second_pub.selected(), Some(lan_viewer));
+}

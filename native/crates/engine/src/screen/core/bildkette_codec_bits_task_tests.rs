@@ -133,6 +133,23 @@ fn bildkette_task_codec_hevc_marks_and_sps_check() {
     idr.extend(nal(34, &[0xc1, 0x72]));
     idr.extend(nal(19, &[0xaf, 0x00, 0x10]));
     assert!(video_keyframe(CodecKind::Hevc, &idr));
+    // HEVC IRAP pictures (BLA 16..18, IDR 19..20, CRA 21) all start a random-access GOP.
+    assert!(video_keyframe(
+        CodecKind::Hevc,
+        &nal(16, &[0xaf, 0x00, 0x10])
+    ));
+    assert!(video_keyframe(
+        CodecKind::Hevc,
+        &nal(20, &[0xaf, 0x00, 0x10])
+    ));
+    assert!(video_keyframe(
+        CodecKind::Hevc,
+        &nal(21, &[0xaf, 0x00, 0x10])
+    ));
+    assert!(!video_keyframe(
+        CodecKind::Hevc,
+        &nal(22, &[0xaf, 0x00, 0x10])
+    ));
     assert!(!video_keyframe(CodecKind::Hevc, &nal(1, &[0x02, 0x80])));
     let sets = video_parameter_sets(CodecKind::Hevc, &idr).unwrap();
     assert_eq!(sets.windows(4).filter(|w| *w == [0, 0, 0, 1]).count(), 3);

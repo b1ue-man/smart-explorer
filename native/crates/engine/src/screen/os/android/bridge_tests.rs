@@ -372,5 +372,97 @@ fn batches_capture_task_android_wide_native_still_scales_once_without_false_resi
     }
 }
 
+#[test]
+fn screen_task_android_overflow_wakes_immediately_and_static_screen_keeps_codec() {
+    let _guard = fresh();
+    register_app("off");
+    let (prepared, admission) = prepare();
+    let id = channels::channels()[0].id;
+    ready(id, true);
+    let mut source = activate(prepared, &admission, CodecKind::H264);
+    let grant = source.capture_grant().unwrap();
+    // Initial keyframe establishes epoch 2.
+    let copy = grant.clone();
+    let initial = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            push(id, &copy, b"\0\0\0\x01key", epoch_flags(2) | FLAG_KEYFRAME),
+            channels::PUSH_OK
+        );
+    });
+    let stage = source.host_stage().unwrap();
+    assert!(matches!(
+        stage.produce(&request(CodecKind::H264, 2, true)).unwrap(),
+        StageFrame::Encoded { keyframe: true, .. }
+    ));
+    initial.join().unwrap();
+    let report = stage.take_stream_report().expect("stream report present");
+    assert!(report.encode_us >= 1, "encode_us must stay non-zero");
+    let _ = drain(id);
+
+    // RC-8: stale-epoch delta frames are dropped before queueing and never trigger overflow.
+    for _ in 0..16 {
+        assert_eq!(
+            push(id, &grant, b"stale", epoch_flags(1)),
+            channels::PUSH_OK
+        );
+    }
+    assert!(
+        drain(id).is_empty(),
+        "stale deltas must not request keyframes"
+    );
+
+    // RC-2: overflow wakes control reader immediately (not after 1000 ms) and deduplicates keyframe ops.
+    let waiter = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let message = channels::control(id, Duration::from_secs(2));
+        (message, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(30));
+    for _ in 0..12 {
+        assert_eq!(
+            push(id, &grant, b"delta", epoch_flags(2)),
+            channels::PUSH_OK
+        );
+    }
+    let (woke_msg, woke_in) = waiter.join().unwrap();
+    assert!(
+        woke_msg
+            .as_deref()
+            .is_some_and(|m| m.contains("\"keyframe\"")),
+        "expected immediate keyframe control, got {woke_msg:?}"
+    );
+    assert!(
+        woke_in < Duration::from_millis(400),
+        "overflow wakeup stalled for {woke_in:?}"
+    );
+    assert!(
+        drain(id).is_empty(),
+        "overflow must not queue duplicate keyframe controls"
+    );
+
+    // RC-1: static screen keyframe timeout returns Unchanged (never fatal EncoderFailed)
+    // and recovers cleanly once a keyframe later arrives.
+    assert!(matches!(
+        stage.produce(&request(CodecKind::H264, 2, true)).unwrap(),
+        StageFrame::Unchanged { .. }
+    ));
+    let drop_report = stage.take_stream_report().expect("drop report present");
+    assert!(drop_report.dropped_before_encode > 0);
+    assert_eq!(
+        push(
+            id,
+            &grant,
+            b"\0\0\0\x01key2",
+            epoch_flags(2) | FLAG_KEYFRAME
+        ),
+        channels::PUSH_OK
+    );
+    assert!(matches!(
+        stage.produce(&request(CodecKind::H264, 2, true)).unwrap(),
+        StageFrame::Encoded { keyframe: true, .. }
+    ));
+}
+
 #[path = "bridge_codec_task_tests.rs"]
 mod bridge_codec_task_tests;

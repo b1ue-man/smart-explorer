@@ -289,4 +289,23 @@ fn review1119_task_pictures_follow_what_the_viewer_shows() {
     assert!(unread.viewer_behind(1_000_000 + VIEWER_LAG_US + 1));
     unread.on_ack(1, 2);
     assert!(!unread.viewer_behind(1_000_000 + VIEWER_LAG_US + 1));
+    // Datagram mode: stale unacked frames are evicted before `viewer_behind`,
+    // whereas reliable QUIC streams keep their unread backlog intact.
+    let mut dgram = Pacer::default();
+    dgram.set_datagrams(true);
+    dgram.set_timing(10_000, 16_667);
+    dgram.on_presented(1, 1_000_000);
+    dgram.on_frame_sent(waiting);
+    let stale_now = 1_000_000 + super::STALE_STREAM_US + 1;
+    dgram.on_presented(1, stale_now);
+    assert!(dgram.viewer_behind(stale_now));
+    dgram.forget_stale_if_datagrams(stale_now, 10_000_000);
+    assert!(!dgram.viewer_behind(stale_now));
+    let mut stream = Pacer::default();
+    stream.set_datagrams(false);
+    stream.set_timing(10_000, 16_667);
+    stream.on_presented(1, stale_now);
+    stream.on_frame_sent(waiting);
+    stream.forget_stale_if_datagrams(stale_now, 10_000_000);
+    assert!(stream.viewer_behind(stale_now));
 }

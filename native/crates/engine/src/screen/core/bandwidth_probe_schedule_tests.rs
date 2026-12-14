@@ -87,6 +87,39 @@ fn probe_task_schedule_opening_route_remeasure_and_periodic() {
     let mut fresh = ProbeSchedule::default();
     fresh.request();
     assert_eq!(fresh.due(&facts(0)), Some((1, ProbeReason::Remeasure)));
+    // Opening probe deferral during temporary RelayStart (up to 3 s, unless manual/measured).
+    use super::super::host::should_defer_opening_probe;
+    use std::time::Duration;
+    assert!(should_defer_opening_probe(
+        true,
+        false,
+        false,
+        Duration::from_secs(1)
+    ));
+    assert!(!should_defer_opening_probe(
+        false,
+        false,
+        false,
+        Duration::from_secs(1)
+    ));
+    assert!(!should_defer_opening_probe(
+        true,
+        true,
+        false,
+        Duration::from_secs(1)
+    ));
+    assert!(!should_defer_opening_probe(
+        true,
+        false,
+        true,
+        Duration::from_secs(1)
+    ));
+    assert!(!should_defer_opening_probe(
+        true,
+        false,
+        false,
+        Duration::from_secs(3)
+    ));
 }
 
 /// When the line no longer carries the measured rate: under „Echtzeit“

@@ -159,13 +159,21 @@ class BildketteCodecAndroidTest {
         assertTrue(ScreenEncoderCodecs.hevcHasParameterSets(all))
         assertEquals(listOf(32, 33, 34, 19), ScreenEncoderCodecs.hevcTypes(all))
         assertTrue(ScreenEncoderCodecs.isKeyUnit("hevc", all))
+        // HEVC IRAP pictures (BLA 16..18, IDR 19..20, CRA 21) are accepted; reserved 22 and delta 1 are not.
+        assertTrue(ScreenEncoderCodecs.isKeyUnit("hevc", bytes(*hevcNal(16))))
+        assertTrue(ScreenEncoderCodecs.isKeyUnit("hevc", bytes(*hevcNal(20))))
+        assertTrue(ScreenEncoderCodecs.isKeyUnit("hevc", bytes(*hevcNal(21))))
+        assertFalse(ScreenEncoderCodecs.isKeyUnit("hevc", bytes(*hevcNal(22))))
         assertFalse(ScreenEncoderCodecs.isKeyUnit("hevc", bytes(*delta)))
-        // An IDR without the sets gets the stored ones in front; a unit that has them gets nothing.
+        // An IDR without the sets gets the stored ones in front (or behind a leading AUD); a unit that has them gets nothing.
         assertEquals(0, ScreenEncoderCodecs.configOffset("hevc", bytes(*idr)))
+        val hevcAud = hevcNal(35)
+        assertEquals(hevcAud.size, ScreenEncoderCodecs.configOffset("hevc", bytes(*(hevcAud + idr))))
         assertNull(ScreenEncoderCodecs.configOffset("hevc", all))
         assertFalse(ScreenEncoderCodecs.hasParameterSets("hevc", bytes(*(vps + sps + idr))))
-        // H.264 keeps its rule: the stored SPS and PPS always in front.
+        // H.264 keeps its rule: the stored SPS and PPS go in front, or right behind a leading AUD (type 9).
         assertEquals(0, ScreenEncoderCodecs.configOffset("h264", bytes(0, 0, 0, 1, 0x65, 1)))
+        assertEquals(6, ScreenEncoderCodecs.configOffset("h264", bytes(0, 0, 0, 1, 0x09, 0xF0, 0, 0, 0, 1, 0x65, 1)))
         assertTrue(ScreenEncoderCodecs.isKeyUnit("h264", bytes(0, 0, 0, 1, 0x65, 1)))
     }
 
