@@ -39,7 +39,10 @@ impl ScanBudget {
     pub fn charge_command(&mut self) -> Result<(), String> {
         self.commands = self.commands.saturating_add(1);
         if self.commands > MAX_COMMANDS {
-            return Err("Shell-Befehl überschreitet das Analysebudget (zu viele Befehle).".into());
+            return Err(
+                "Shell-Befehl überschreitet das Analysebudget (shell_command_budget_exceeded)."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -47,7 +50,10 @@ impl ScanBudget {
     pub fn charge_var(&mut self) -> Result<(), String> {
         self.vars = self.vars.saturating_add(1);
         if self.vars > MAX_VARS {
-            return Err("Shell-Befehl überschreitet das Variablen-Analysebudget.".into());
+            return Err(
+                "Shell-Befehl überschreitet das Variablen-Analysebudget (shell_var_budget_exceeded)."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -56,7 +62,7 @@ impl ScanBudget {
         self.expanded_bytes = self.expanded_bytes.saturating_add(bytes);
         if self.expanded_bytes > MAX_EXPANDED_BYTES {
             return Err(
-                "Shell-Befehl überschreitet das Expansions-Größenbudget (zu große Variablenwerte)."
+                "Shell-Befehl überschreitet das Expansions-Größenbudget (shell_expansion_budget_exceeded)."
                     .into(),
             );
         }

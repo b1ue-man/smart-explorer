@@ -337,17 +337,21 @@ pub fn set_local_protection(
     }
     fresh.protection = new_mode;
     store.save_locked(&fresh)?;
-    let reread = store.read_record(project_id).map_err(|e| {
-        format!(
-            "unverified_after_write: lokaler Projekteintrag nach dem Schreiben nicht lesbar ({e})."
-        )
-    })?;
-    let verified = reread.protection == new_mode
-        && reread.id == fresh.id
-        && same_root(&reread.root, &fresh.root, platform::fold_case());
-    Ok(LocalMutationOutcome {
-        previous_mode: old_mode,
-        record: reread,
-        verified,
-    })
+    match store.read_record(project_id) {
+        Ok(reread) => {
+            let verified = reread.protection == new_mode
+                && reread.id == fresh.id
+                && same_root(&reread.root, &fresh.root, platform::fold_case());
+            Ok(LocalMutationOutcome {
+                previous_mode: old_mode,
+                record: reread,
+                verified,
+            })
+        }
+        Err(_) => Ok(LocalMutationOutcome {
+            previous_mode: old_mode,
+            record: fresh,
+            verified: false,
+        }),
+    }
 }

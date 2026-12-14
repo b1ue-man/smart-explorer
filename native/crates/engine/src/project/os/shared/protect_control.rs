@@ -12,7 +12,8 @@ use super::agent;
 use super::path_id::{self, ResolveOutcome};
 use super::protect::{refusal_text, same_root, ProtectionSnapshot};
 use crate::project::core::protect::{
-    lexical_overlaps, lexical_within, AccessKind, AccessReach, EXTRA_HOOK_CONFIG_TAILS,
+    lexical_overlaps, lexical_within, AccessKind, AccessReach, ProtectedArea,
+    EXTRA_HOOK_CONFIG_TAILS,
 };
 use crate::project::core::types::ProjectProtection;
 use crate::project::os::platform;
@@ -362,27 +363,45 @@ pub fn check_direct_access(
             return Ok(());
         }
     };
-    for area in snapshot.matching_areas(&forms, reach, None) {
+    if let Some(reason) = check_matching_areas(
+        snapshot.matching_areas(&forms, reach, None),
+        &target.display().to_string(),
+        min_mode,
+        access,
+    ) {
+        return Err(reason);
+    }
+    Ok(())
+}
+
+/// Shared conflict-before-mode decision used across direct file access, normal
+/// shell path candidates, shell targets, and glob matches (Tor 2 R3-03).
+pub(in crate::project::os) fn check_matching_areas<'a>(
+    areas: impl IntoIterator<Item = &'a ProtectedArea>,
+    display_target: &str,
+    min_mode: ProjectProtection,
+    access: AccessKind,
+) -> Option<String> {
+    let is_write = access == AccessKind::Write;
+    for area in areas {
         if let Some(conflict) = &area.binding_conflict {
             if is_write || area.mode.blocks_host_read() {
-                return Err(format!(
-                    "Smart Explorer Projektschutz: widersprüchliche Projektbindung für `{}` ({conflict}) – Zugriff auf `{}` verweigert.",
-                    area.name,
-                    target.display()
+                return Some(format!(
+                    "Smart Explorer Projektschutz: widersprüchliche Projektbindung für `{}` ({conflict}) – Zugriff auf `{display_target}` verweigert.",
+                    area.name
                 ));
             }
         }
         if !is_write {
             if area.mode.blocks_host_read() {
-                return Err(format!(
-                    "Smart Explorer Projektschutz (`strict`): Lesezugriff auf `{}` im geschützten Projekt `{}` ist außerhalb von Smart Explorer / offener Sicht verweigert.",
-                    target.display(),
+                return Some(format!(
+                    "Smart Explorer Projektschutz (`strict`): Lesezugriff auf `{display_target}` im geschützten Projekt `{}` ist außerhalb von Smart Explorer / offener Sicht verweigert.",
                     area.name
                 ));
             }
         } else if area.mode >= min_mode {
-            return Err(refusal_text(area, &target.display().to_string(), min_mode));
+            return Some(refusal_text(area, display_target, min_mode));
         }
     }
-    Ok(())
+    None
 }

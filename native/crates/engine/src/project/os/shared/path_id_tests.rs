@@ -235,7 +235,7 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         );
     }
 
-    // Strict mode blocks recursive read over parent `/arbeit`, GhostOnly allows `ls /arbeit`.
+    // Strict mode blocks recursive read over parent `/arbeit`, allows plain non-recursive `ls` (Plan:192, R3-07)!
     let (strict_rg, _) = evaluate_shell(
         &strict_snap,
         ShellInput::Command {
@@ -249,6 +249,58 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         None,
     );
     assert!(strict_rg.is_some());
+    let (strict_ls_implicit, _) = evaluate_shell(
+        &strict_snap,
+        ShellInput::Command {
+            text: "ls",
+            dialect: ShellDialect::Posix,
+        },
+        &[work.clone()],
+        &env,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+    );
+    assert!(
+        strict_ls_implicit.is_none(),
+        "plain `ls` in parent of Strict project must remain allowed: {strict_ls_implicit:?}"
+    );
+    let (strict_ls_rec, _) = evaluate_shell(
+        &strict_snap,
+        ShellInput::Command {
+            text: "ls -R",
+            dialect: ShellDialect::Posix,
+        },
+        &[work.clone()],
+        &env,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+    );
+    assert!(
+        strict_ls_rec.is_some(),
+        "implicit recursive `ls -R` in parent of Strict project must be blocked"
+    );
+
+    // Relative `GIT_DIR` in env resolves against effective base dir and blocks (R3-08)!
+    let mut rel_git = BTreeMap::new();
+    rel_git.insert("GIT_DIR".into(), "../Demo".into());
+    let (rel_git_res, _) = evaluate_shell(
+        &snap,
+        ShellInput::Command {
+            text: "git status",
+            dialect: ShellDialect::Posix,
+        },
+        &[free.clone()],
+        &rel_git,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+    );
+    assert!(
+        rel_git_res.is_some(),
+        "relative GIT_DIR=../Demo pointing to protected project must block"
+    );
 
     // Counterexamples allowed in GhostOnly!
     for allowed in [

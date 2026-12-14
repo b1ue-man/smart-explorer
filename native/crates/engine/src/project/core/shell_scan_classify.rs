@@ -111,8 +111,12 @@ pub(super) fn classify_command_args(
 /// Binds effective `cmd_dirs` for implicitly cwd-sensitive commands (`git`,
 /// `cargo`, `npm`, `make`, unknown mutators) without blocking `cd /free && ...`
 /// started inside a protected folder (Plan:185-187, Tor 2 R2-8).
+/// Emits an implicit `"."` candidate at effective `cmd_dirs` for commands that
+/// operate on the active working directory without explicit path arguments
+/// (preserving recursive `ReadTree` reach vs non-recursive `ReadEntry`; Tor 2 R3-07).
 pub(super) fn emit_implicit_cwd_candidate(
     prog: &str,
+    args: &[String],
     has_new_cands: bool,
     cmd_dirs: Vec<String>,
     report: &mut ScanReport,
@@ -154,10 +158,15 @@ pub(super) fn emit_implicit_cwd_candidate(
             | "tree"
     );
     if pure_read && !has_new_cands {
+        let inferred = default_arg_kind(prog, args);
+        let kind = match inferred {
+            CandidateKind::ReadTree | CandidateKind::WriteTree => inferred,
+            _ => CandidateKind::ReadEntry,
+        };
         report.candidates.push(PathCandidate {
             base_dirs: cmd_dirs,
             raw: ".".into(),
-            kind: CandidateKind::ReadEntry,
+            kind,
         });
     } else if !pure_read
         && (!has_new_cands

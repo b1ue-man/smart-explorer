@@ -68,6 +68,9 @@ impl PortExecState {
                 elevated: false, ..
             } if verified_cwd.is_some() => {
                 let mut env = inherited_path_vars();
+                if let Some(cwd) = &verified_cwd {
+                    env.insert("PWD".into(), cwd.clone());
+                }
                 for (k, v) in open_env {
                     env.insert(k.clone(), v.clone());
                 }
@@ -263,6 +266,9 @@ pub(super) fn update_port_after_command(
         match &outcome.cwd {
             Some(cwd) if !cwd.trim().is_empty() => {
                 state.verified_cwd = Some(cwd.clone());
+                if let Some(verified) = state.verified_env.as_mut() {
+                    verified.insert("PWD".into(), cwd.clone());
+                }
                 if !applied_env.is_empty() {
                     if outcome.exit_code != Some(0) {
                         state.env_tainted = true;

@@ -1,18 +1,10 @@
 //! Real handle-bound worker integration tests for `GuardedBackend`,
-//! `LocalBinding::ensure_descend_to`, `KeepBoth`/Rename/Move, `update_copy`,
-//! and `replace_tool::journal::undo_guarded` (Tor 2 T2-02, T2-03, T2-17).
-use super::exec_session_job::finished_stays_true_after_wait;
-use super::shell_protect::{
-    check_job_input, check_local_command, check_port_command_locked, update_port_after_command,
-    JobScope, PortExecState, PortOrigin,
-};
-use super::shell_registry::{Opening, ShellRegistry};
-use super::shell_tool_shells::{session_shell, LocalHost};
-use crate::cli::shell_session::{CommandOutcome, Dialect, OutcomeStatus, TargetSpec};
-use crate::elevate::ElevatedSpec;
-use crate::project::load_snapshot_with;
-use crate::share::ExecCommand;
-use std::collections::BTreeMap;
+//! `LocalBinding::ensure_descend_to`, nested subdir swap detection across
+//! stage -> publish, `KeepBoth`/Rename/Move, `update_copy`, and
+//! `replace_tool::journal::undo_guarded` (Tor 2 T2-02, T2-03, R3-01, R3-02).
+#[path = "mcp_protect_port_tests.rs"]
+mod port_tests;
+
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -296,185 +288,44 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
         std::fs::read_to_string(repl_dir.join("note.txt")).unwrap(),
         "new-token\n"
     );
-}
 
-#[test]
-fn project_protect_task_mcp_shell_port_binding_and_job_input() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ProjectStore::at(dir.path().join("projects"));
-    let work = dir.path().join("arbeit");
-    let proj = work.join("Demo");
-    let free = work.join("Frei");
-    std::fs::create_dir_all(&proj).unwrap();
-    std::fs::create_dir_all(&free).unwrap();
-
-    store
-        .save(&record(ID_1, "Demo", &proj, ProjectProtection::GhostOnly))
+    // 6. Nested subdir swap with UNCHANGED root anchor (`Choice::All` replace flow, R3-02):
+    //    stage writes into `nested_root/sub/a.txt.tmp` -> attacker replaces `sub` while
+    //    `nested_root` stays unchanged -> `promote_staged` MUST fail with subdir swap error!
+    let nested_root = free.join("nested_root");
+    let nested_sub = nested_root.join("sub");
+    let nested_sub_old = nested_root.join("sub_old");
+    std::fs::create_dir_all(&nested_sub).unwrap();
+    std::fs::write(nested_sub.join("a.txt"), "orig\n").unwrap();
+    let r_nested_root = targets.resolve(&nested_root.to_string_lossy()).unwrap();
+    let bind_nested_root = g_undo
+        .bind_local(&r_nested_root, Change::Tree)
+        .unwrap()
         .unwrap();
-    let snap = load_snapshot_with(&store, SystemProtection::Absent);
-    let env = BTreeMap::new();
-    let free_s = path_id::plain_path(&free).to_string_lossy().into_owned();
-    let proj_s = path_id::plain_path(&proj)
+    let guarded_nested = g_undo
+        .guard_target(&r_nested_root, vec![bind_nested_root], None)
+        .unwrap();
+    let stage_p = path_id::plain_path(&nested_sub.join("a.txt.se-tmp"))
         .to_string_lossy()
-        .replace('\\', "/");
-
-    let sh = |cmd: &str| ExecCommand::Shell {
-        command: cmd.into(),
-    };
-    let port_check = |origin: &PortOrigin, st: &PortExecState, cmd: &str, req_cwd: Option<&str>| {
-        check_port_command_locked(
-            &snap,
-            origin,
-            st,
-            Dialect::Posix,
-            &sh(cmd),
-            req_cwd,
-            &env,
-            None,
-        )
-    };
-    assert!(check_local_command(
-        &snap,
-        &sh(&format!("touch {proj_s}/bad.txt")),
-        None,
-        Some(&free_s),
-        &env,
-        None,
-        None,
-        None
-    )
-    .is_err());
-    assert!(check_local_command(
-        &snap,
-        &sh("echo ok > good.txt"),
-        None,
-        Some(&free_s),
-        &env,
-        None,
-        None,
-        None
-    )
-    .is_ok());
-
-    // Port-bound checks via real `ShellRegistry::get_or_open_with` + `PortExecState::for_opened` (R2-10, R2-13)!
-    let local_private = PortOrigin::for_opened("local", 1, false);
-    let local_elevated = PortOrigin::for_opened("local elevated", 2, false);
-    let local_attachable = PortOrigin::for_opened("local", 3, true);
-    let remote = PortOrigin::for_opened("ssh:prod", 4, false);
-
-    // Real local shell opened through `ShellRegistry::get_or_open_with` captures marker-verified CWD!
-    let (shell_cmd, real_dialect) = session_shell(&LocalHost::detect(), None).unwrap();
-    let registry = ShellRegistry::default();
-    let port = registry
-        .get_or_open_with(
-            "pp-port-test",
-            Some(Opening::Spec(TargetSpec::Local {
-                label: "this device".into(),
-                start: ElevatedSpec {
-                    command: shell_cmd,
-                    cwd: None,
-                    env: BTreeMap::new(),
-                },
-                dialect: real_dialect,
-                elevated: false,
-            })),
-            false,
-            Some(free_s.clone()),
-            &Targets::default(),
-        )
-        .unwrap();
-    {
-        let mut st = port.exec_lock.lock().unwrap();
-        assert!(st.verified_cwd.is_some(), "real open must verify cwd");
-        assert!(
-            st.verified_env.is_some(),
-            "real local open must seed verified_env"
-        );
-        assert!(!st.env_tainted);
-        assert!(port_check(&port.origin, &st, "echo ok", None).is_ok());
-        // Export `P=<protected>` in command 1 -> recorded in `verified_env` -> blocks command 2!
-        let mut exported = BTreeMap::new();
-        exported.insert("P".into(), proj_s.clone());
-        let ok_out = CommandOutcome {
-            status: OutcomeStatus::Completed,
-            exit_code: Some(0),
-            cwd: st.verified_cwd.clone(),
-            session_ended: false,
-            message: None,
-        };
-        update_port_after_command(&mut st, &ok_out, false, &exported);
-        let leak_err = port_check(&port.origin, &st, "touch $P/leak.txt", None).unwrap_err();
-        assert!(leak_err.contains("Projektschutz"), "{leak_err}");
-    }
-    let _ = registry.close("pp-port-test");
-
-    // `for_opened` with `initial_cwd: None` or `elevated` NEVER marks env/cwd verified!
-    let no_cwd_state = PortExecState::for_opened(&local_private, None, &BTreeMap::new());
-    assert!(no_cwd_state.verified_cwd.is_none() && no_cwd_state.verified_env.is_none());
-    let no_cwd_err =
-        port_check(&local_private, &no_cwd_state, "echo hi", Some(&free_s)).unwrap_err();
-    assert!(no_cwd_err.contains("Projektschutz"), "{no_cwd_err}");
-
-    let elev_state =
-        PortExecState::for_opened(&local_elevated, Some(free_s.clone()), &BTreeMap::new());
-    assert!(elev_state.verified_env.is_none() && elev_state.env_tainted);
-    assert!(port_check(&local_elevated, &elev_state, "echo hi", None).is_err());
-
-    let mut git_open_env = BTreeMap::new();
-    git_open_env.insert("GIT_DIR".into(), proj_s);
-    let git_env_state =
-        PortExecState::for_opened(&local_private, Some(free_s.clone()), &git_open_env);
-    let git_err = port_check(&local_private, &git_env_state, "git status", None).unwrap_err();
-    assert!(git_err.contains("Projektschutz"), "{git_err}");
-
-    let clean_state = PortExecState::for_opened(&local_private, Some(free_s), &BTreeMap::new());
-    assert!(port_check(&remote, &clean_state, "rm -rf /tmp/x", None).is_ok());
-    assert!(port_check(&PortOrigin::AttachedExternal, &clean_state, "echo hi", None).is_err());
-    assert!(port_check(&local_attachable, &clean_state, "echo hi", None).is_err());
-    assert!(port_check(&local_private, &clean_state, "touch x", Some("../Demo")).is_err());
-
-    let mut state = clean_state;
-    let failed_outcome = CommandOutcome {
-        status: OutcomeStatus::Failed,
-        exit_code: Some(1),
-        cwd: None,
-        session_ended: false,
-        message: Some("err".into()),
-    };
-    update_port_after_command(&mut state, &failed_outcome, false, &BTreeMap::new());
-    assert!(state.env_tainted);
-    assert!(port_check(&local_private, &state, "echo hi", None).is_err());
-
-    // `JobSink` permanent completion flag stays `true` after `wait()` (Tor 2 T2-10)!
-    assert!(finished_stays_true_after_wait());
-
-    // `job_input` scope checks:
-    assert!(check_job_input(&snap, JobScope::LocalUnverified, 5, "", true).is_ok());
-    assert!(check_job_input(&snap, JobScope::Remote, 5, "ls\n", false).is_ok());
-    assert!(check_job_input(
-        &snap,
-        JobScope::GhostSandbox { view_generation: 5 },
-        5,
-        "ok\n",
-        false
-    )
-    .is_ok());
-    assert!(check_job_input(
-        &snap,
-        JobScope::GhostSandbox { view_generation: 4 },
-        5,
-        "stale\n",
-        false
-    )
-    .is_err());
-    assert!(check_job_input(&snap, JobScope::LocalPlain, 5, "bad\n", false).is_err());
-    assert!(check_job_input(
-        &snap,
-        JobScope::SnapshotView { view_generation: 5 },
-        5,
-        "bad\n",
-        false
-    )
-    .is_err());
-    assert!(check_job_input(&snap, JobScope::LocalUnverified, 5, "bad\n", false).is_err());
+        .into_owned();
+    let final_p = path_id::plain_path(&nested_sub.join("a.txt"))
+        .to_string_lossy()
+        .into_owned();
+    let mut stage_w = guarded_nested.backend.open_write_new(&stage_p).unwrap();
+    stage_w.write_all(b"updated\n").unwrap();
+    drop(stage_w);
+    // Swap `sub` without touching `nested_root` (the bound anchor stays identical!).
+    std::fs::rename(&nested_sub, &nested_sub_old).unwrap();
+    std::fs::create_dir_all(&nested_sub).unwrap();
+    std::fs::write(nested_sub.join("a.txt.se-tmp"), "decoy\n").unwrap();
+    let swap_err = guarded_nested
+        .backend
+        .promote_staged(&stage_p, &final_p)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        swap_err.contains("Unterordner") && swap_err.contains("ausgetauscht"),
+        "nested subdir swap between stage and publish must be refused, got: {swap_err}"
+    );
+    assert!(!nested_sub.join("a.txt").exists());
 }

@@ -269,6 +269,26 @@ fn project_protect_task_binding_conflict_and_view_authorization() {
     )
     .unwrap_err();
     assert!(drift_err.contains("widersprüchliche"), "{drift_err}");
+    // Same drifted `SeOnly` conflict MUST ALSO block ordinary shell candidates at MCP threshold `GhostOnly` (R3-03)!
+    let (shell_drift, _) = crate::project::os::protect_shell::evaluate_shell_with_env(
+        &snap_drift,
+        crate::project::core::shell_scan::ShellInput::Command {
+            text: "touch file.txt",
+            dialect: crate::project::core::shell_scan::ShellDialect::Posix,
+        },
+        std::slice::from_ref(&drifted),
+        None,
+        &std::collections::BTreeMap::new(),
+        ProjectProtection::GhostOnly,
+        true,
+        None,
+        None,
+    );
+    let shell_drift_err = shell_drift.expect("drifted SeOnly conflict must block shell write");
+    assert!(
+        shell_drift_err.contains("widersprüchliche"),
+        "{shell_drift_err}"
+    );
 
     let resumed = View::resume(&off_rec, &vid).unwrap();
     let snap_live = load_snapshot_with(&default_store, SystemProtection::Absent);
@@ -320,12 +340,22 @@ fn project_protect_task_control_planes_and_view_work_dir_exemption() {
         );
     }
 
-    // Globs against control planes (including dynamic intermediate wildcards) blocked (Tor 2 T2-07/R2-7)!
+    // Globs against control planes (including dynamic intermediate wildcards) blocked,
+    // while free siblings under `.claude/skills` and `.gemini/antigravity-cli/brain` stay allowed (R3-11)!
     assert!(check_control_plane_glob("/tmp/repo/.agents/hook*", AccessReach::Entry, None).is_err());
     assert!(check_control_plane_glob("/tmp/repo/*/hooks.json", AccessReach::Entry, None).is_err());
     assert!(check_control_plane_glob("/tmp/repo/*/.agents/*", AccessReach::Entry, None).is_err());
     assert!(check_control_plane_glob("/tmp/repo/.claude*", AccessReach::Entry, None).is_err());
     assert!(check_control_plane_glob("/tmp/free/*.txt", AccessReach::Entry, None).is_ok());
+    assert!(
+        check_control_plane_glob("/tmp/u/.claude/skills/*.md", AccessReach::Entry, None).is_ok()
+    );
+    assert!(check_control_plane_glob(
+        "/tmp/u/.gemini/antigravity-cli/brain/*.md",
+        AccessReach::Entry,
+        None
+    )
+    .is_ok());
 
     // Own bound view work dir exempts ONLY `smart_explorer-views/<id>`, NEVER `<AD>/agent-views` (T2-04)!
     assert!(check_control_plane_for(

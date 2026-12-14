@@ -58,28 +58,29 @@ fn glob_static_dir(pattern: &str, fold: bool) -> Option<String> {
 
 fn check_workspace_hook_glob(pattern: &str, reach: AccessReach, fold: bool) -> Result<(), String> {
     let unified = norm_sep(pattern, fold);
-    let cmp_pat = if fold {
-        unified.to_lowercase()
-    } else {
-        unified.clone()
-    };
-    // Dynamic intermediate wildcard patterns (e.g. `/ws/*/hooks.json`, `/ws/*/.agents/*`,
-    // `/ws/.claude*`) caught directly without relying only on static anchors (Tor 2 R2-7).
+    let pat_segs: Vec<&str> = unified
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    // Component-wise glob intersection against full hook tails & reach (Tor 2 R3-11):
+    // catches `/ws/*/hooks.json`, `/ws/*/.agents/*`, `/ws/.claude*`, `/ws/**/*.json`
+    // while preserving free siblings like `.claude/skills/*.md` and `.gemini/antigravity-cli/brain/*.md`.
     for tail in all_hook_tails() {
-        let tail_cmp = if fold {
-            tail.to_lowercase()
-        } else {
-            tail.to_string()
-        };
-        let leaf = tail_cmp.rsplit('/').next().unwrap_or(&tail_cmp);
-        let first_dir = tail_cmp.split('/').next().unwrap_or(&tail_cmp);
-        let mentions_dir = cmp_pat.contains(&format!("/{first_dir}"))
-            || cmp_pat.contains(&format!("/{first_dir}/"));
-        let mentions_leaf = cmp_pat.ends_with(&format!("/{leaf}"));
-        if mentions_dir || mentions_leaf {
+        let tail_segs: Vec<&str> = tail.split('/').filter(|s| !s.is_empty()).collect();
+        if pattern_hits_tail(&pat_segs, &tail_segs, fold) {
             return Err(format!(
                 "Smart Explorer Projektschutz: Muster `{pattern}` berührt Agenten-Konfigurationspfad `{tail}`."
             ));
+        }
+        if reach == AccessReach::Tree {
+            for prefix in tail_dir_prefixes(tail) {
+                let dir_segs: Vec<&str> = prefix.split('/').filter(|s| !s.is_empty()).collect();
+                if pattern_hits_tail(&pat_segs, &dir_segs, fold) {
+                    return Err(format!(
+                        "Smart Explorer Projektschutz: Muster `{pattern}` erfasst Agenten-Konfigurationsordner `{prefix}`."
+                    ));
+                }
+            }
         }
     }
     let Some(static_dir) = glob_static_dir(pattern, fold) else {
@@ -177,7 +178,7 @@ pub(in crate::project::os) fn resolve_glob_forms(
         ResolveOutcome::Resolved(res) => {
             for f in res.forms() {
                 let norm = norm_sep(&f, fold);
-                let cand = format!("{}{rest}", norm.trim_end_matches('/'));
+                let cand = join_glob_prefix(&norm, rest, fold);
                 if !forms.contains(&cand) {
                     forms.push(cand);
                 }
@@ -186,4 +187,83 @@ pub(in crate::project::os) fn resolve_glob_forms(
         }
         ResolveOutcome::Unresolved { reason, .. } => Err(reason),
     }
+}
+
+fn join_glob_prefix(norm: &str, rest: &str, fold: bool) -> String {
+    let is_drive_root = fold
+        && norm.len() == 3
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+        && norm.as_bytes()[1] == b':'
+        && norm.ends_with('/');
+    if norm == "/" || is_drive_root {
+        format!("{norm}{}", rest.trim_start_matches('/'))
+    } else {
+        format!("{}{rest}", norm.trim_end_matches('/'))
+    }
+}
+
+fn pattern_hits_tail(pat_segs: &[&str], target_segs: &[&str], fold: bool) -> bool {
+    if pat_segs.is_empty() || target_segs.is_empty() {
+        return false;
+    }
+    if pat_segs.contains(&"**") {
+        return segs_match_suffix_globstar(pat_segs, target_segs, fold);
+    }
+    let n = target_segs.len();
+    if pat_segs.len() < n {
+        return false;
+    }
+    let slice = &pat_segs[pat_segs.len() - n..];
+    if n == 1 && is_generic_wildcard(slice[0]) {
+        return false;
+    }
+    if slice.iter().all(|s| is_generic_wildcard(s)) {
+        return false;
+    }
+    slice
+        .iter()
+        .zip(target_segs.iter())
+        .all(|(p, t)| seg_glob_match(p, t, fold))
+}
+
+fn is_generic_wildcard(seg: &str) -> bool {
+    !seg.starts_with('.') && seg.chars().all(|c| matches!(c, '*' | '?'))
+}
+
+fn segs_match_suffix_globstar(pat: &[&str], target: &[&str], fold: bool) -> bool {
+    // Allow any prefix before `target` when `**` can consume directory levels.
+    let m = pat.len();
+    let n = target.len();
+    let mut dp = vec![vec![false; n + 1]; m + 1];
+    dp[0][0] = true;
+    for i in 1..=m {
+        if pat[i - 1] == "**" {
+            for j in 0..=n {
+                dp[i][j] = dp[i - 1][j] || (j > 0 && dp[i][j - 1]);
+            }
+        } else {
+            for j in 1..=n {
+                if dp[i - 1][j - 1] && seg_glob_match(pat[i - 1], target[j - 1], fold) {
+                    dp[i][j] = true;
+                }
+            }
+        }
+        // Any prefix segment before matching `target[0]` can represent an ancestor workspace dir.
+        if !dp[i][0] {
+            dp[i][0] = true;
+        }
+    }
+    dp[m][n]
+}
+
+fn seg_glob_match(pat: &str, text: &str, fold: bool) -> bool {
+    let (p, t) = if fold {
+        (pat.to_lowercase(), text.to_lowercase())
+    } else {
+        (pat.to_string(), text.to_string())
+    };
+    globset::GlobBuilder::new(&p)
+        .literal_separator(true)
+        .build()
+        .map_or(true, |g| g.compile_matcher().is_match(&t))
 }

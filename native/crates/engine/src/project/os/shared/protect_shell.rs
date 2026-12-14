@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use super::path_id::{self, ResolveOutcome};
 use super::protect::{
-    check_control_plane_for, check_control_plane_glob, control_planes, refusal_text, same_root,
+    check_control_plane_for, check_control_plane_glob, control_planes, same_root,
     ProtectionSnapshot,
 };
-use super::protect_control::resolve_glob_forms;
+use super::protect_control::{check_matching_areas, resolve_glob_forms};
 use crate::project::core::protect::{has_glob_meta, AccessKind, AccessReach};
 use crate::project::core::shell_scan::{
     extract_script_path_tokens, scan_shell, se_admin_refusal, CandidateKind, ShellInput,
@@ -79,17 +79,20 @@ pub fn evaluate_shell_with_env(
     exempt_ghost_root: Option<&str>,
     exempt_view_work_dir: Option<&Path>,
 ) -> (Option<String>, bool) {
-    let mut vars = match base_env {
-        Some(env) => env.clone(),
-        None => inherited_path_vars(),
-    };
-    for (k, v) in extra_env {
-        vars.insert(k.clone(), v.clone());
-    }
     let dir_strings: Vec<String> = base_dirs
         .iter()
         .map(|p| path_id::plain_path(p).to_string_lossy().into_owned())
         .collect();
+    let mut vars = match base_env {
+        Some(env) => env.clone(),
+        None => inherited_path_vars(),
+    };
+    if base_env.is_none() && dir_strings.len() == 1 {
+        vars.insert("PWD".to_string(), dir_strings[0].clone());
+    }
+    for (k, v) in extra_env {
+        vars.insert(k.clone(), v.clone());
+    }
     let report = scan_shell(input, &dir_strings, &vars);
 
     for words in &report.command_words {
@@ -127,47 +130,51 @@ pub fn evaluate_shell_with_env(
     }
     let cp_paths = control_planes();
     let prot_paths = snapshot.protected_root_paths();
-    let env_check = |k: &str, v: &str| -> Option<String> {
-        if let Some(hit) = crate::masks::refers_to_any_path(v, &cp_paths) {
-            return Some(format!(
-                "Smart Explorer Projektschutz: Umgebungsvariable `{k}` verweist auf geschützte Steuerdatei `{}`.",
-                hit.display()
-            ));
+    let env_check = |k: &str, v: &str, is_extra: bool| -> Option<String> {
+        let upper = k.to_ascii_uppercase();
+        let is_git_or_cd = matches!(
+            upper.as_str(),
+            "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR" | "GIT_INDEX_FILE" | "CDPATH"
+        );
+        if is_extra || is_git_or_cd || upper == "PWD" {
+            if let Some(hit) = crate::masks::refers_to_any_path(v, &cp_paths) {
+                return Some(format!(
+                    "Smart Explorer Projektschutz: Umgebungsvariable `{k}` verweist auf geschützte Steuerdatei `{}`.",
+                    hit.display()
+                ));
+            }
         }
-        if matches!(
-            k.to_ascii_uppercase().as_str(),
-            "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR" | "GIT_INDEX_FILE" | "PWD" | "CDPATH"
-        ) {
-            let p = Path::new(v);
-            if p.is_absolute() {
-                return check_shell_target(
+        if is_git_or_cd || (is_extra && upper == "PWD") {
+            let entries: Vec<&str> = if upper == "CDPATH" {
+                let sep = if platform::fold_case() { ';' } else { ':' };
+                v.split(sep).filter(|s| !s.trim().is_empty()).collect()
+            } else if v.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![v]
+            };
+            for raw_val in entries {
+                if let Some(reason) = check_candidate_path(
                     snapshot,
-                    p,
+                    &dir_strings,
+                    raw_val,
                     AccessReach::Entry,
                     min_mode,
                     AccessKind::Write,
                     exempt_ghost_root,
                     exempt_view_work_dir,
-                );
+                ) {
+                    return Some(reason);
+                }
             }
         }
         None
     };
-    for (k, v) in extra_env {
-        if let Some(reason) = env_check(k, v) {
+    // Check effective environment ONCE after overrides (covers base_env=None, Some, and extra_env; R3-08).
+    for (k, v) in &vars {
+        let is_extra = extra_env.contains_key(k);
+        if let Some(reason) = env_check(k, v, is_extra) {
             return (Some(reason), report.env_taints_session);
-        }
-    }
-    if let Some(port_env) = base_env {
-        for (k, v) in port_env {
-            if matches!(
-                k.to_ascii_uppercase().as_str(),
-                "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR" | "GIT_INDEX_FILE" | "CDPATH"
-            ) {
-                if let Some(reason) = env_check(k, v) {
-                    return (Some(reason), report.env_taints_session);
-                }
-            }
         }
     }
 
@@ -295,17 +302,13 @@ fn check_candidate_path(
                         }
                     }
                 }
-                for area in snapshot.matching_areas(&forms, reach, exempt_ghost_root) {
-                    if !is_write {
-                        if area.mode.blocks_host_read() {
-                            return Some(format!(
-                                "Smart Explorer Projektschutz (`strict`): Lese-/Suchzugriff auf `{raw}` im geschützten Projekt `{}` ist verweigert.",
-                                area.name
-                            ));
-                        }
-                    } else if area.mode >= min_mode {
-                        return Some(refusal_text(area, raw, min_mode));
-                    }
+                if let Some(reason) = check_matching_areas(
+                    snapshot.matching_areas(&forms, reach, exempt_ghost_root),
+                    raw,
+                    min_mode,
+                    access,
+                ) {
+                    return Some(reason);
                 }
             }
             ResolveOutcome::Unresolved { reason, .. } => {
@@ -366,25 +369,13 @@ fn check_glob_candidate(
                     return Some(reason);
                 }
             }
-            for area in snapshot.matching_glob(&pat, reach, exempt_ghost_root) {
-                if let Some(conflict) = &area.binding_conflict {
-                    if is_write || area.mode.blocks_host_read() {
-                        return Some(format!(
-                            "Smart Explorer Projektschutz: widersprüchliche Projektbindung für `{}` ({conflict}) – Suchmuster `{raw}` verweigert.",
-                            area.name
-                        ));
-                    }
-                }
-                if !is_write {
-                    if area.mode.blocks_host_read() {
-                        return Some(format!(
-                            "Smart Explorer Projektschutz (`strict`): Suchmuster `{raw}` erfasst geschütztes Projekt `{}`.",
-                            area.name
-                        ));
-                    }
-                } else if area.mode >= min_mode {
-                    return Some(refusal_text(area, raw, min_mode));
-                }
+            if let Some(reason) = check_matching_areas(
+                snapshot.matching_glob(&pat, reach, exempt_ghost_root),
+                raw,
+                min_mode,
+                access,
+            ) {
+                return Some(reason);
             }
         }
     }
@@ -415,29 +406,12 @@ fn check_shell_target(
             ));
         }
     };
-    for area in snapshot.matching_areas(&forms, reach, exempt_ghost_root) {
-        if let Some(conflict) = &area.binding_conflict {
-            if is_write || area.mode.blocks_host_read() {
-                return Some(format!(
-                    "Smart Explorer Projektschutz: widersprüchliche Projektbindung für `{}` ({conflict}) – Zugriff auf `{}` verweigert.",
-                    area.name,
-                    target.display()
-                ));
-            }
-        }
-        if !is_write {
-            if area.mode.blocks_host_read() {
-                return Some(format!(
-                    "Smart Explorer Projektschutz (`strict`): Lesezugriff auf `{}` im geschützten Projekt `{}` ist verweigert.",
-                    target.display(),
-                    area.name
-                ));
-            }
-        } else if area.mode >= min_mode {
-            return Some(refusal_text(area, &target.display().to_string(), min_mode));
-        }
-    }
-    None
+    check_matching_areas(
+        snapshot.matching_areas(&forms, reach, exempt_ghost_root),
+        &target.display().to_string(),
+        min_mode,
+        access,
+    )
 }
 
 /// Snapshot of path-relevant environment variables of the current process.

@@ -1,33 +1,37 @@
 //! Unified multi-anchor handle-bound mutating `Backend` + `BackendExtensions`
 //! wrapper for `se mcp` file, patch, transfer, move, update, replace and undo
-//! operations (Tor 2 T2-02, T2-03, R2-2, R2-7).
+//! operations (Tor 2 T2-02, T2-03, R2-2, R2-7, R3-01, R3-02).
 //!
 //! Guarantees:
-//! - Retains ONE confined anchor per `LocalBinding` (sorted longest-prefix-first),
-//!   so multi-directory `replace` / cross-folder `move` / symlink-resolved writes
-//!   always execute through the matching retained `ConfinedDirectory` handle.
-//! - Refuses any local mutation outside all retained anchors (zero silent
-//!   fallback to an unbound local backend); real remotes (`!is_local()`) never
-//!   enter local `ConfinedDirectory` APIs.
-//! - Cross-folder local renames descend step-by-step from BOTH retained anchor
-//!   handles (no unbound `open_root`), re-verify policy & identities, and call
-//!   `ConfinedDirectory::rename`.
+//! - Retains ONE confined anchor per `LocalBinding` (sorted longest-prefix-first).
+//! - Pins every concrete nested parent directory `(ConfinedDirectory, identity)`
+//!   on first touch and re-verifies its live OS identity across multi-step
+//!   Stage -> Publish / Rename flows so swapping an intermediate subdirectory
+//!   under an unchanged root anchor is caught immediately (`R3-02`).
+//! - Executes ALL local mutations exclusively through retained/pinned
+//!   `ConfinedDirectory` / `ConfinedLocalBackend` handles while protection is
+//!   active — zero silent fallback to an unbound local backend, including for
+//!   `copy_file`, `promote_staged*`, `put_batch`, `apply_dedupe_plan`, and
+//!   unconfinable volumes (`R3-01`). Real remotes (`!is_local()`) stay on
+//!   `self.fallback`.
 #[path = "guarded_backend_ext.rs"]
 mod ext;
 
 use super::agent_route::Binding;
 use super::project_guard::{LocalBinding, ProjectGuard};
+use crate::local_access::ConfinedDirectory;
 use crate::project::{check_control_plane_for, AccessReach, Change};
 use crate::vfs::{
     Backend, BackendExtensions, BackendHandle, BatchGet, BatchLimits, BatchPut, BatchPutOutcome,
     BatchSink, ConfinedLocalBackend, DedupeCandidate, DeleteDisposition, MountPathCapabilities,
     RootConfinement, Scheme, StagedWriteCapabilities, VfsMeta, VfsResult,
 };
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub(super) type ReadStream = Box<dyn Read + Send>;
 pub(super) type WriteStream = Box<dyn Write + Send>;
@@ -41,6 +45,7 @@ pub(super) struct AnchoredDir {
 
 pub(super) struct GuardedBackend {
     pub(super) anchors: Vec<AnchoredDir>,
+    pub(super) pinned_parents: Arc<Mutex<BTreeMap<String, (ConfinedDirectory, String)>>>,
     pub(super) fallback: BackendHandle,
     pub(super) guard: Arc<ProjectGuard>,
     pub(super) bindings: Vec<LocalBinding>,
@@ -77,6 +82,7 @@ impl GuardedBackend {
         }
         Ok(Arc::new(Self {
             anchors,
+            pinned_parents: Arc::new(Mutex::new(BTreeMap::new())),
             fallback,
             guard: Arc::new(guard),
             bindings,
@@ -96,15 +102,16 @@ impl GuardedBackend {
             .unwrap_or(&self.fallback)
     }
 
-    /// Resolves the authorized backend for a mutating operation on `path`:
-    /// - View or remote backends execute on `self.fallback` (already confined or remote).
-    /// - Local non-view mutations REQUIRE a matching retained anchor (fail-closed!).
-    ///   If `ConfinedLocalBackend` is supported on that volume, returns its confined
-    ///   handle; if the filesystem genuinely does not support confinement (`None`),
-    ///   returns `self.fallback` ONLY after re-verifying the retained anchor binding.
-    pub(super) fn mutate_backend_for(&self, path: &str) -> VfsResult<&BackendHandle> {
+    /// Resolves a handle-bound mutating backend for `path` (Tor 2 R3-01/R3-02):
+    /// - View or remote backends execute on `self.fallback`.
+    /// - Local non-view mutations pin the exact concrete parent directory via
+    ///   step-by-step descent from the retained anchor and wrap that pinned
+    ///   `ConfinedDirectory` directly in `ConfinedLocalBackend`.
+    /// - When the volume does not support root confinement (`Ok(None)`),
+    ///   refuses fail-closed whenever protection is enforcing/unreadable.
+    pub(super) fn mutate_backend_for(&self, path: &str) -> VfsResult<BackendHandle> {
         if self.view_binding.is_some() || !self.fallback.is_local() {
-            return Ok(&self.fallback);
+            return Ok(self.fallback.clone());
         }
         let Some(anchor) = self.anchor_for(path) else {
             return Err(io::Error::new(
@@ -114,48 +121,55 @@ impl GuardedBackend {
                 ),
             ));
         };
-        if let Some(confined) = &anchor.confined {
-            return Ok(confined);
+        let (pinned_dir, pinned_prefix) = self.pin_and_open_parent(anchor, path)?;
+        match ConfinedLocalBackend::from_confined(pinned_dir, &pinned_prefix)? {
+            Some(confined) => Ok(Arc::new(confined)),
+            None => self.unconfinable_fallback(anchor, path),
         }
+    }
+
+    /// Like [`mutate_backend_for`], allowing `mkdir_all` when intermediate
+    /// parents do not exist yet by using the retained anchor's confined handle
+    /// after pinning the deepest existing ancestor.
+    pub(super) fn mutate_backend_for_mkdir_all(&self, path: &str) -> VfsResult<BackendHandle> {
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return Ok(self.fallback.clone());
+        }
+        let Some(anchor) = self.anchor_for(path) else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Smart Explorer Projektschutz: Pfad `{path}` liegt außerhalb aller vorgebundenen Elternverzeichnisse."
+                ),
+            ));
+        };
+        let _ = self.pin_deepest_existing_ancestor(anchor, path)?;
+        match &anchor.confined {
+            Some(confined) => Ok(confined.clone()),
+            None => self.unconfinable_fallback(anchor, path),
+        }
+    }
+
+    pub(super) fn unconfinable_fallback(
+        &self,
+        anchor: &AnchoredDir,
+        path: &str,
+    ) -> VfsResult<BackendHandle> {
         let fresh = self.guard.fresh();
+        let snap = fresh.snapshot();
+        if snap.is_enforcing() || snap.unreadable_reason().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Smart Explorer Projektschutz: Dateisystem für `{path}` unterstützt keine handle-gebundene Eingrenzung – ungebundene lokale Mutation verweigert."
+                ),
+            ));
+        }
         anchor
             .binding
             .reverify(&fresh)
             .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        Ok(&self.fallback)
-    }
-
-    pub(super) fn mutate_backend_for_pair(&self, a: &str, b: &str) -> VfsResult<&BackendHandle> {
-        if self.view_binding.is_some() || !self.fallback.is_local() {
-            return Ok(&self.fallback);
-        }
-        let Some(anc_a) = self.anchor_for(a) else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("Smart Explorer Projektschutz: Pfad `{a}` liegt außerhalb vorgebundener Elternverzeichnisse."),
-            ));
-        };
-        let Some(anc_b) = self.anchor_for(b) else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("Smart Explorer Projektschutz: Pfad `{b}` liegt außerhalb vorgebundener Elternverzeichnisse."),
-            ));
-        };
-        if anc_a.prefix == anc_b.prefix {
-            if let Some(confined) = &anc_a.confined {
-                return Ok(confined);
-            }
-        }
-        let fresh = self.guard.fresh();
-        anc_a
-            .binding
-            .reverify(&fresh)
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        anc_b
-            .binding
-            .reverify(&fresh)
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
-        Ok(&self.fallback)
+        Ok(self.fallback.clone())
     }
 
     pub(super) fn check_mutation(&self, targets: &[(&str, Change, AccessReach)]) -> VfsResult<()> {
@@ -214,32 +228,15 @@ impl GuardedBackend {
                 format!("Smart Explorer Projektschutz: Ziel `{dst}` liegt außerhalb vorgebundener Elternverzeichnisse."),
             ));
         };
-        if src_anc.prefix == dst_anc.prefix {
-            if let Some(confined) = &src_anc.confined {
-                return if replace {
-                    confined.rename(src, dst)
-                } else {
-                    confined.rename_no_replace(src, dst)
-                };
-            }
-        }
-        // Cross-anchor local rename: descend relative to BOTH retained anchor
-        // handles (never opening unbound paths), re-verify, then `rename`.
-        let src_os = Path::new(src);
-        let dst_os = Path::new(dst);
-        let (Some(sp), Some(sn), Some(dp), Some(dn)) = (
-            src_os.parent(),
-            src_os.file_name(),
-            dst_os.parent(),
-            dst_os.file_name(),
-        ) else {
+        let (Some(sn), Some(dn)) = (Path::new(src).file_name(), Path::new(dst).file_name()) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Smart Explorer Projektschutz: Umbenennung ohne Elternverzeichnis abgelehnt.",
+                "Smart Explorer Projektschutz: Umbenennung ohne Dateinamen abgelehnt.",
             ));
         };
-        let from = ext::descend_retained(&src_anc.binding, sp)?;
-        let to = ext::descend_retained(&dst_anc.binding, dp)?;
+        // Pin & verify BOTH concrete parent directories relative to their retained anchors (R3-01/R3-02).
+        let (from, _) = self.pin_and_open_parent(src_anc, src)?;
+        let (to, _) = self.pin_and_open_parent(dst_anc, dst)?;
         self.check_mutation(&[
             (src, Change::Tree, AccessReach::Tree),
             (dst, Change::Entry, AccessReach::Entry),
@@ -323,8 +320,18 @@ impl Backend for GuardedBackend {
         cancel: &AtomicBool,
     ) -> VfsResult<Option<u64>> {
         self.check_mutation(&[(stage, Change::Entry, AccessReach::Entry)])?;
-        self.mutate_backend_for_pair(src, stage)?
-            .server_copy_to_stage(src, stage, size, cancel)
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return self.fallback.server_copy_to_stage(src, stage, size, cancel);
+        }
+        // Local cross-anchor copy falls back cleanly to handle-bound staged read+write.
+        if let (Some(a), Some(b)) = (self.anchor_for(src), self.anchor_for(stage)) {
+            if a.prefix == b.prefix {
+                if let Some(confined) = &a.confined {
+                    return confined.server_copy_to_stage(src, stage, size, cancel);
+                }
+            }
+        }
+        Ok(None)
     }
     fn open_write_fresh(&self, path: &str, size: u64) -> VfsResult<Option<WriteStream>> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
@@ -332,7 +339,15 @@ impl Backend for GuardedBackend {
     }
     fn copy_file(&self, src: &str, dst: &str) -> VfsResult<u64> {
         self.check_mutation(&[(dst, Change::Entry, AccessReach::Entry)])?;
-        self.mutate_backend_for_pair(src, dst)?.copy_file(src, dst)
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return self.fallback.copy_file(src, dst);
+        }
+        let dst_backend = self.mutate_backend_for(dst)?;
+        let mut reader = self.read_backend_for(src).open_read(src)?;
+        let mut writer = dst_backend.open_write(dst)?;
+        let n = io::copy(&mut reader, &mut writer)?;
+        writer.flush()?;
+        Ok(n)
     }
     fn rename(&self, src: &str, dst: &str) -> VfsResult<()> {
         self.rename_checked(src, dst, true)
@@ -341,12 +356,7 @@ impl Backend for GuardedBackend {
         self.rename_checked(src, dst, false)
     }
     fn promote_staged(&self, staged: &str, destination: &str) -> VfsResult<()> {
-        self.check_mutation(&[
-            (staged, Change::Entry, AccessReach::Entry),
-            (destination, Change::Entry, AccessReach::Entry),
-        ])?;
-        self.mutate_backend_for_pair(staged, destination)?
-            .promote_staged(staged, destination)
+        self.promote_checked(staged, destination, None, true, false)
     }
     fn promote_staged_to_id(
         &self,
@@ -354,28 +364,13 @@ impl Backend for GuardedBackend {
         destination: &str,
         id: Option<&str>,
     ) -> VfsResult<()> {
-        self.check_mutation(&[
-            (staged, Change::Entry, AccessReach::Entry),
-            (destination, Change::Entry, AccessReach::Entry),
-        ])?;
-        self.mutate_backend_for_pair(staged, destination)?
-            .promote_staged_to_id(staged, destination, id)
+        self.promote_checked(staged, destination, id, true, false)
     }
     fn promote_staged_no_replace(&self, staged: &str, destination: &str) -> VfsResult<()> {
-        self.check_mutation(&[
-            (staged, Change::Entry, AccessReach::Entry),
-            (destination, Change::Entry, AccessReach::Entry),
-        ])?;
-        self.mutate_backend_for_pair(staged, destination)?
-            .promote_staged_no_replace(staged, destination)
+        self.promote_checked(staged, destination, None, false, false)
     }
     fn promote_copy_stage(&self, staged: &str, destination: &str) -> VfsResult<()> {
-        self.check_mutation(&[
-            (staged, Change::Entry, AccessReach::Entry),
-            (destination, Change::Entry, AccessReach::Entry),
-        ])?;
-        self.mutate_backend_for_pair(staged, destination)?
-            .promote_copy_stage(staged, destination)
+        self.promote_checked(staged, destination, None, true, true)
     }
     fn remove_file(&self, path: &str) -> VfsResult<()> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
@@ -391,7 +386,7 @@ impl Backend for GuardedBackend {
     }
     fn mkdir_all(&self, path: &str) -> VfsResult<()> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
-        self.mutate_backend_for(path)?.mkdir_all(path)
+        self.mutate_backend_for_mkdir_all(path)?.mkdir_all(path)
     }
     fn create_dir(&self, path: &str) -> VfsResult<()> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
@@ -431,7 +426,7 @@ impl Backend for GuardedBackend {
     }
     fn put_tree(&self, src: &Path, root: &str) -> VfsResult<u64> {
         self.check_mutation(&[(root, Change::Tree, AccessReach::Tree)])?;
-        self.mutate_backend_for(root)?.put_tree(src, root)
+        self.mutate_backend_for_mkdir_all(root)?.put_tree(src, root)
     }
     fn batch_limits(&self, dir: &str) -> Option<BatchLimits> {
         self.read_backend_for(dir).batch_limits(dir)
@@ -441,32 +436,12 @@ impl Backend for GuardedBackend {
         entries: &[BatchPut],
         data: &mut dyn Read,
     ) -> VfsResult<Vec<BatchPutOutcome>> {
-        let targets: Vec<(&str, Change, AccessReach)> = entries
-            .iter()
-            .map(|e| (e.path.as_str(), Change::Entry, AccessReach::Entry))
-            .collect();
-        self.check_mutation(&targets)?;
-        let mut backend: Option<&BackendHandle> = None;
-        for e in entries {
-            let b = self.mutate_backend_for(&e.path)?;
-            if backend.is_none() {
-                backend = Some(b);
-            }
-        }
-        backend.unwrap_or(&self.fallback).put_batch(entries, data)
+        self.put_batch_checked(entries, data)
     }
     fn get_batch(&self, items: &[BatchGet], sink: &mut dyn BatchSink) -> VfsResult<()> {
         self.fallback.get_batch(items, sink)
     }
     fn apply_dedupe_plan(&self, plan: &[DedupeCandidate]) -> VfsResult<usize> {
-        let targets: Vec<(&str, Change, AccessReach)> = plan
-            .iter()
-            .map(|item| (item.path.as_str(), Change::Entry, AccessReach::Entry))
-            .collect();
-        self.check_mutation(&targets)?;
-        for item in plan {
-            let _ = self.mutate_backend_for(&item.path)?;
-        }
-        self.fallback.apply_dedupe_plan(plan)
+        self.apply_dedupe_checked(plan)
     }
 }

@@ -90,12 +90,18 @@ fn project_protect_task_cli_protect_status_per_host_and_gaps() {
         project_id: Some(ID_1.into()),
         owner_account: Some(my_acct),
     }]);
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other_se = other_dir.join(if cfg!(windows) { "se.exe" } else { "se" });
+    std::fs::write(&other_se, b"different-binary").unwrap();
+    let other_se_cmd = format!("\"{}\" hook claude", other_se.display());
     for spoofed in [
         "/bin/true",
         "echo se hook claude",
         "se hook claude; id",
         "sh -c 'se hook claude'",
         "[ -x '/usr/bin/se' ] || exit 0; exec '/tmp/evil' hook claude",
+        other_se_cmd.as_str(),
     ] {
         let doc = json!({
             "hooks": {

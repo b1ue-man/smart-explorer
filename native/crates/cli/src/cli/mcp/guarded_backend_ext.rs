@@ -34,6 +34,7 @@ impl BackendExtensions for GuardedBackend {
         }
         Ok(Some(Arc::new(Self {
             anchors,
+            pinned_parents: self.pinned_parents.clone(),
             fallback: confined,
             guard: self.guard.clone(),
             bindings: self.bindings.clone(),
@@ -77,11 +78,35 @@ impl BackendExtensions for GuardedBackend {
             (destination, Change::Entry, AccessReach::Entry),
             (retained, Change::Entry, AccessReach::Entry),
         ])?;
-        self.mutate_backend_for_pair(staged, destination)?
-            .extensions()
-            .map_or(Ok(false), |e| {
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return self.fallback.extensions().map_or(Ok(false), |e| {
                 e.replace_staged_reversible(staged, destination, retained)
-            })
+            });
+        }
+        let b_staged = self.mutate_backend_for(staged)?;
+        let _ = self.mutate_backend_for(destination)?;
+        let _ = self.mutate_backend_for(retained)?;
+        let p_s = anchor_prefix(
+            Path::new(staged)
+                .parent()
+                .unwrap_or_else(|| Path::new(staged)),
+        );
+        let p_d = anchor_prefix(
+            Path::new(destination)
+                .parent()
+                .unwrap_or_else(|| Path::new(destination)),
+        );
+        let p_r = anchor_prefix(
+            Path::new(retained)
+                .parent()
+                .unwrap_or_else(|| Path::new(retained)),
+        );
+        if p_s != p_d || p_s != p_r {
+            return Ok(false);
+        }
+        b_staged.extensions().map_or(Ok(false), |e| {
+            e.replace_staged_reversible(staged, destination, retained)
+        })
     }
     fn list_dir_tolerant(&self, path: &str) -> VfsResult<VfsListing> {
         self.read_backend_for(path).extensions().map_or_else(
@@ -225,6 +250,203 @@ pub(super) fn descend_retained(
         }
     }
     Ok(cur)
+}
+
+impl GuardedBackend {
+    /// Descends from retained `anchor` to the concrete immediate parent of
+    /// `path`, pins `(ConfinedDirectory, identity)` on first touch, and
+    /// verifies unchanged identity on every subsequent touch (Tor 2 R3-02).
+    pub(super) fn pin_and_open_parent(
+        &self,
+        anchor: &AnchoredDir,
+        path: &str,
+    ) -> VfsResult<(crate::local_access::ConfinedDirectory, String)> {
+        let p = std::path::Path::new(path);
+        let parent_dir = p.parent().unwrap_or(p);
+        let dir = descend_retained(&anchor.binding, parent_dir)?;
+        let live_id = dir.identity()?;
+        let key = anchor_prefix(parent_dir);
+        let mut pins = self
+            .pinned_parents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((pinned_handle, pinned_id)) = pins.get(&key) {
+            let held_id = pinned_handle.identity()?;
+            if &live_id != pinned_id || &held_id != pinned_id {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Smart Explorer Projektschutz: Unterordner `{}` wurde zwischen Schritt und Veröffentlichung ausgetauscht.",
+                        parent_dir.display()
+                    ),
+                ));
+            }
+            return Ok((pinned_handle.clone(), key));
+        }
+        pins.insert(key.clone(), (dir.clone(), live_id));
+        Ok((dir, key))
+    }
+
+    /// Pins the deepest existing ancestor of `path` beneath `anchor` (used for
+    /// `mkdir_all` / `put_tree` before missing subfolders are created).
+    pub(super) fn pin_deepest_existing_ancestor(
+        &self,
+        anchor: &AnchoredDir,
+        path: &str,
+    ) -> VfsResult<(crate::local_access::ConfinedDirectory, String)> {
+        let mut cur = std::path::Path::new(path);
+        while cur != anchor.binding.parent_path.as_path() {
+            if let Ok(dir) = descend_retained(&anchor.binding, cur) {
+                let live_id = dir.identity()?;
+                let key = anchor_prefix(cur);
+                let mut pins = self
+                    .pinned_parents
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some((pinned_handle, pinned_id)) = pins.get(&key) {
+                    let held_id = pinned_handle.identity()?;
+                    if &live_id != pinned_id || &held_id != pinned_id {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!(
+                                "Smart Explorer Projektschutz: Unterordner `{}` wurde während des Vorgangs ausgetauscht.",
+                                cur.display()
+                            ),
+                        ));
+                    }
+                    return Ok((pinned_handle.clone(), key));
+                }
+                pins.insert(key.clone(), (dir.clone(), live_id));
+                return Ok((dir, key));
+            }
+            match cur.parent() {
+                Some(parent) if parent != cur => cur = parent,
+                _ => break,
+            }
+        }
+        Ok((anchor.binding.parent_handle.clone(), anchor.prefix.clone()))
+    }
+
+    pub(super) fn promote_checked(
+        &self,
+        staged: &str,
+        destination: &str,
+        id: Option<&str>,
+        replace: bool,
+        copy_stage: bool,
+    ) -> VfsResult<()> {
+        self.check_mutation(&[
+            (staged, Change::Entry, AccessReach::Entry),
+            (destination, Change::Entry, AccessReach::Entry),
+        ])?;
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return if copy_stage {
+                self.fallback.promote_copy_stage(staged, destination)
+            } else if !replace {
+                self.fallback.promote_staged_no_replace(staged, destination)
+            } else if id.is_some() {
+                self.fallback.promote_staged_to_id(staged, destination, id)
+            } else {
+                self.fallback.promote_staged(staged, destination)
+            };
+        }
+        // Local promote is a handle-bound rename across verified pinned parents (R3-01/R3-02).
+        self.rename_checked(staged, destination, replace)
+    }
+
+    pub(super) fn put_batch_checked(
+        &self,
+        entries: &[crate::vfs::BatchPut],
+        data: &mut dyn std::io::Read,
+    ) -> VfsResult<Vec<crate::vfs::BatchPutOutcome>> {
+        let targets: Vec<(&str, Change, AccessReach)> = entries
+            .iter()
+            .map(|e| (e.path.as_str(), Change::Entry, AccessReach::Entry))
+            .collect();
+        self.check_mutation(&targets)?;
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return self.fallback.put_batch(entries, data);
+        }
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Every entry must be pinned & belong to a single confined anchor; otherwise
+        // return Unsupported so the caller uses handle-bound per-file writes (R3-01).
+        let mut common_prefix: Option<String> = None;
+        let mut common_backend: Option<crate::vfs::BackendHandle> = None;
+        for entry in entries {
+            let b = self.mutate_backend_for(&entry.path)?;
+            let parent_key = anchor_prefix(
+                std::path::Path::new(&entry.path)
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new(&entry.path)),
+            );
+            match &common_prefix {
+                None => {
+                    common_prefix = Some(parent_key);
+                    common_backend = Some(b);
+                }
+                Some(prev) if prev == &parent_key => {}
+                Some(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Smart Explorer Projektschutz: Batch über verschiedene Elternordner nutzt Einzel-Handles.",
+                    ));
+                }
+            }
+        }
+        common_backend
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "empty batch"))?
+            .put_batch(entries, data)
+    }
+
+    pub(super) fn apply_dedupe_checked(
+        &self,
+        plan: &[crate::vfs::DedupeCandidate],
+    ) -> VfsResult<usize> {
+        let targets: Vec<(&str, Change, AccessReach)> = plan
+            .iter()
+            .map(|item| (item.path.as_str(), Change::Entry, AccessReach::Entry))
+            .collect();
+        self.check_mutation(&targets)?;
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return self.fallback.apply_dedupe_plan(plan);
+        }
+        if plan.is_empty() {
+            return Ok(0);
+        }
+        let mut common_anchor: Option<String> = None;
+        let mut confined_handle: Option<crate::vfs::BackendHandle> = None;
+        for item in plan {
+            let _ = self.mutate_backend_for(&item.path)?;
+            let Some(anc) = self.anchor_for(&item.path) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Smart Explorer Projektschutz: Dedupe-Ziel außerhalb gebundener Anker.",
+                ));
+            };
+            match &common_anchor {
+                None => {
+                    common_anchor = Some(anc.prefix.clone());
+                    confined_handle = anc.confined.clone();
+                }
+                Some(prev) if prev == &anc.prefix => {}
+                Some(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Smart Explorer Projektschutz: Dedupe über verschiedene Anker nicht erlaubt.",
+                    ));
+                }
+            }
+        }
+        match confined_handle {
+            Some(confined) => confined.apply_dedupe_plan(plan),
+            None => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Smart Explorer Projektschutz: Dedupe benötigt handle-gebundene Eingrenzung.",
+            )),
+        }
+    }
 }
 
 pub(super) fn anchor_prefix(path: &std::path::Path) -> String {

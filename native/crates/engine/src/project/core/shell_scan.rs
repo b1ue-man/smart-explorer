@@ -321,7 +321,7 @@ fn analyze_cmd(
             raw: target.clone(),
             kind: CandidateKind::WorkingDir,
         });
-        let next = advance_dirs(shell_dirs, &target);
+        let next = advance_dirs(shell_dirs, &target, dialect);
         if next.len() > MAX_DIRS {
             report.uncertain = Some("Zu viele Zielverzeichnisse nach cd.".into());
             return;
@@ -338,7 +338,7 @@ fn analyze_cmd(
                 raw: target.clone(),
                 kind: CandidateKind::WorkingDir,
             });
-            let next = advance_dirs(shell_dirs, target);
+            let next = advance_dirs(shell_dirs, target, dialect);
             if next.len() > MAX_DIRS {
                 report.uncertain = Some("Zu viele Zielverzeichnisse nach pushd.".into());
                 return;
@@ -400,7 +400,7 @@ fn analyze_cmd(
             raw: strip_file_url(dir_arg),
             kind,
         });
-        let next = advance_dirs(&cmd_dirs, dir_arg);
+        let next = advance_dirs(&cmd_dirs, dir_arg, dialect);
         if next.len() > MAX_DIRS {
             report.uncertain = Some("Zu viele Zielverzeichnisse nach -C.".into());
             return;
@@ -432,30 +432,35 @@ fn analyze_cmd(
     classify_command_args(&prog, args, &arg_skip, &cmd_dirs, report);
     classify::emit_implicit_cwd_candidate(
         &prog,
+        args,
         report.candidates.len() > before_cands,
         cmd_dirs,
         report,
     );
 }
 
-fn advance_dirs(current: &[String], target: &str) -> Vec<String> {
+fn advance_dirs(current: &[String], target: &str, dialect: ShellDialect) -> Vec<String> {
     if target.is_empty() || target == "-" {
         return current.to_vec();
     }
-    let abs = target.starts_with(['/', '\\'])
+    let win = dialect != ShellDialect::Posix;
+    let abs = target.starts_with('/')
         || target.starts_with('~')
-        || (target.as_bytes().len() >= 2 && target.as_bytes()[1] == b':');
+        || (win
+            && (target.starts_with('\\')
+                || (target.as_bytes().len() >= 2 && target.as_bytes()[1] == b':')));
     if abs {
         return vec![target.to_string()];
     }
     let mut next = Vec::with_capacity(current.len());
     for base in current {
-        let sep = if base.contains('\\') && !base.contains('/') {
-            '\\'
+        let (sep, b) = if win && base.contains('\\') && !base.contains('/') {
+            ('\\', base.trim_end_matches(['/', '\\']))
+        } else if win {
+            ('/', base.trim_end_matches(['/', '\\']))
         } else {
-            '/'
+            ('/', base.trim_end_matches('/'))
         };
-        let b = base.trim_end_matches(['/', '\\']);
         let joined = if b.is_empty() {
             format!("{sep}{target}")
         } else {

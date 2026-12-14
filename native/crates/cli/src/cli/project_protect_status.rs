@@ -282,7 +282,11 @@ fn inspect_hook_program(executable: &Path) -> HookProgramReport {
     }
 }
 
-fn has_se_claude_group(groups: &[Value], expected_command: Option<&str>) -> bool {
+fn has_se_claude_group(
+    groups: &[Value],
+    hook_program: &Path,
+    expected_command: Option<&str>,
+) -> bool {
     groups.iter().any(|group| {
         if group.get("matcher").and_then(Value::as_str) != Some("*") {
             return false;
@@ -298,7 +302,8 @@ fn has_se_claude_group(groups: &[Value], expected_command: Option<&str>) -> bool
                     let Some(cmd) = h.get("command").and_then(Value::as_str) else {
                         return false;
                     };
-                    hook_check::is_se_claude_command(cmd, expected_command)
+                    let shell = h.get("shell").and_then(Value::as_str);
+                    hook_check::is_se_claude_handler(cmd, shell, hook_program, expected_command)
                 })
             })
     })
@@ -319,13 +324,13 @@ fn inspect_claude(hooks_json: &Path, managed_dropin: &Path, hook_program: &Path)
                 let has_skill = hooks
                     .and_then(|h| h.get("PreSkillShellCommand"))
                     .and_then(Value::as_array)
-                    .is_some_and(|a| has_se_claude_group(a, expected_cmd.as_deref()));
+                    .is_some_and(|a| has_se_claude_group(a, hook_program, expected_cmd.as_deref()));
                 let state = if hooks == Some(&expected) {
                     "current"
                 } else if hooks
                     .and_then(|h| h.get("PreToolUse"))
                     .and_then(Value::as_array)
-                    .is_some_and(|a| has_se_claude_group(a, expected_cmd.as_deref()))
+                    .is_some_and(|a| has_se_claude_group(a, hook_program, expected_cmd.as_deref()))
                 {
                     "outdated"
                 } else {
@@ -345,7 +350,7 @@ fn inspect_claude(hooks_json: &Path, managed_dropin: &Path, hook_program: &Path)
                     .get("hooks")
                     .and_then(|h| h.get("PreToolUse"))
                     .and_then(Value::as_array)
-                    .is_some_and(|a| has_se_claude_group(a, expected_cmd.as_deref()));
+                    .is_some_and(|a| has_se_claude_group(a, hook_program, expected_cmd.as_deref()));
                 let skill_off = doc.get("disableSkillShellExecution") == Some(&Value::Bool(true));
                 (if pre { "present" } else { "incomplete" }, pre, skill_off)
             }

@@ -304,18 +304,24 @@ fn merge_areas(local: &LocalProtection, system: &SystemProtection) -> Vec<Protec
 
     if let SystemProtection::Active(entries) = system {
         for entry in entries {
-            let live_exists = Path::new(&entry.root).symlink_metadata().is_ok();
             let live_canon =
                 path_id::plain_path(&path_id::resolve_best_effort(Path::new(&entry.root)))
                     .to_string_lossy()
                     .into_owned();
-            let stored_canon_mismatch = entry.canonical_root.as_deref().and_then(|stored| {
-                (live_exists && !same_root(stored, &live_canon, fold)).then(|| {
-                    format!(
-                        "gespeicherter kanonischer Systempfad `{stored}` weicht vom aktuellen Ordner `{live_canon}` ab"
-                    )
-                })
-            });
+            let stored_canon_mismatch = match Path::new(&entry.root).symlink_metadata() {
+                Ok(_) => entry.canonical_root.as_deref().and_then(|stored| {
+                    (!same_root(stored, &live_canon, fold)).then(|| {
+                        format!(
+                            "gespeicherter kanonischer Systempfad `{stored}` weicht vom aktuellen Ordner `{live_canon}` ab"
+                        )
+                    })
+                }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => Some(format!(
+                    "aktueller Pfad `{}` nicht prüfbar ({e})",
+                    entry.root
+                )),
+            };
             let canon = entry
                 .canonical_root
                 .clone()

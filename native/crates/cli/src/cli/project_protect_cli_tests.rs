@@ -247,6 +247,23 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
     assert_eq!(unread_after.system_mode.as_deref(), Some("unreadable"));
     assert_eq!(unread_after.effective_mode, "unknown");
 
+    // 5b2. Even WITHOUT `--system`, an unreadable system registry NEVER reports `ok` (R3-09)!
+    let no_sys_unread = run_protect_with(
+        &store,
+        "Demo",
+        "strict",
+        false,
+        None,
+        &|| SystemProtection::Unreadable("tampered without --system".into()),
+        &|_, _| unreachable!(),
+        &|_| Err("no tty".into()),
+    )
+    .unwrap();
+    assert_eq!(no_sys_unread.status, "unverified_after_write");
+    assert_eq!(no_sys_unread.system_verified, Some(false));
+    assert_eq!(no_sys_unread.system_mode.as_deref(), Some("unreadable"));
+    assert_eq!(no_sys_unread.effective_mode, "unknown");
+
     // 5c. Atomic `members::create_with_protection` persists initial protection directly (R2-1)!
     struct StubKeys;
     impl crate::project::ProjectKeys for StubKeys {
@@ -286,17 +303,7 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
     );
 
     // 6. Local weakening without `--system` while system stays stronger warns clearly!
-    run_protect_with(
-        &store,
-        "Demo",
-        "strict",
-        false,
-        None,
-        &|| SystemProtection::Absent,
-        &|_, _| unreachable!(),
-        &|_| Err("no tty".into()),
-    )
-    .unwrap();
+    //    (Demo is already Strict locally from 5b2 above.)
     let warned = run_protect_with(
         &store,
         "Demo",

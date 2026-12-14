@@ -356,6 +356,22 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
     )
     .unwrap_err();
     assert!(strict_cat_err.contains("strict"), "{strict_cat_err}");
+    // `se ls` without `-R` on parent of Strict project ALLOWED (`Entry`), with `-R` BLOCKED (`Tree`, R3-07)!
+    assert!(check_se_cli_args(
+        &strict_store,
+        &strict_snap,
+        &args(&["ls", &work.to_string_lossy()]),
+        None
+    )
+    .is_ok());
+    let strict_ls_rec = check_se_cli_args(
+        &strict_store,
+        &strict_snap,
+        &args(&["ls", "-R", &work.to_string_lossy()]),
+        None,
+    )
+    .unwrap_err();
+    assert!(strict_ls_rec.contains("strict"), "{strict_ls_rec}");
 
     // At `SeOnly`, MCP threshold is `GhostOnly` (Plan:42/161/177, R2-9):
     // `se exec` / `se shell` on `SeOnly` project ALLOWED, while control-plane `--env`/`--cwd` & `--attach` BLOCKED!
@@ -392,6 +408,15 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
         None
     )
     .is_err());
+    // At `SeOnly`, raw `se replace --undo` lacks bound journal guard -> refused (R3-04)!
+    let se_undo_err = check_se_cli_args(
+        &se_store,
+        &se_snap,
+        &args(&["replace", "--undo", "run-1"]),
+        None,
+    )
+    .unwrap_err();
+    assert!(se_undo_err.contains("Handle-Guard"), "{se_undo_err}");
     let cp_dir = crate::support_dirs::app_data_dir()
         .join("projects")
         .to_string_lossy()

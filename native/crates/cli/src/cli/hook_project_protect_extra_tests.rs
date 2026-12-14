@@ -359,10 +359,10 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
         })
         .unwrap();
     let snap_life = load_snapshot_with(&life_store, SystemProtection::Absent);
-    let run_life = |ev: &Value| {
+    let run_ev = |host: HookHost, ev: &Value| {
         let bytes = serde_json::to_vec(ev).unwrap();
         eval_hook(
-            HookHost::Claude,
+            host,
             &Ok(bytes.len()),
             &bytes,
             &|| snap_life.clone(),
@@ -386,23 +386,21 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
         )
     };
     let start_input = json!({"action": "start", "project": "CreativeToolsHub"});
-    let _ = run_life(&json!({
-        "hook_event_name": "PreToolUse",
-        "session_id": "sess-life",
-        "tool_name": "mcp__plugin_smart-explorer_se__project",
-        "tool_input": start_input,
-        "cwd": free.to_string_lossy(),
-    }));
-    let _ = run_life(&json!({
-        "hook_event_name": "PostToolUse",
-        "session_id": "sess-life",
-        "tool_name": "mcp__plugin_smart-explorer_se__project",
-        "tool_input": start_input,
-        "cwd": free.to_string_lossy(),
-    }));
+    for kind in ["PreToolUse", "PostToolUse"] {
+        let _ = run_ev(
+            HookHost::Claude,
+            &json!({
+                "hook_event_name": kind,
+                "session_id": "sess-life",
+                "tool_name": "mcp__plugin_smart-explorer_se__project",
+                "tool_input": start_input,
+                "cwd": free.to_string_lossy(),
+            }),
+        );
+    }
     let stop_ev = json!({"hook_event_name": "Stop", "session_id": "sess-life"});
     assert_eq!(
-        run_life(&stop_ev)
+        run_ev(HookHost::Claude, &stop_ev)
             .stdout
             .as_ref()
             .and_then(|v| v.get("decision")),
@@ -415,14 +413,74 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
             Ok(())
         })
         .unwrap();
-    assert_eq!(run_life(&stop_ev).stdout, None, "Stop in Idle must release");
+    assert_eq!(
+        run_ev(HookHost::Claude, &stop_ev).stdout,
+        None,
+        "Stop in Idle must release"
+    );
     let (_, wp_after) = write_payload(HookHost::Claude, &proj.join("src/a.rs"), &free);
     assert_eq!(
-        run_life(&wp_after)
+        run_ev(HookHost::Claude, &wp_after)
             .stdout
             .as_ref()
             .and_then(|v| v.pointer("/hookSpecificOutput/permissionDecision")),
         Some(&json!("deny")),
         "Direct write after order returns to Idle must remain blocked under GhostOnly"
+    );
+
+    // Real AGY PostToolUse + Stop/wait lifecycle: active order emits `continue`, continuationActive emits `allow` (R3-12)!
+    life_store
+        .update_work(ID_1, |w| {
+            w.state = WorkState::Active {
+                seq: 8,
+                goal: "g2".into(),
+                reason: "r2".into(),
+                since_ms: 2,
+            };
+            Ok(())
+        })
+        .unwrap();
+    let run_agy = |ev: &Value| run_ev(HookHost::Agy, ev);
+    let agy_wait_args = json!({"action": "wait", "project": "CreativeToolsHub"});
+    let _ = run_agy(&json!({
+        "hookEventName": "PreToolUse",
+        "conversationId": "conv-agy-life",
+        "toolCall": {"id": "tc-w1", "name": "mcp_se_project", "args": agy_wait_args},
+        "cwd": free.to_string_lossy(),
+    }));
+    let _ = run_agy(&json!({
+        "hookEventName": "PostToolUse",
+        "conversationId": "conv-agy-life",
+        "toolCall": {"id": "tc-w1", "name": "mcp_se_project", "args": agy_wait_args},
+        "cwd": free.to_string_lossy(),
+    }));
+    let agy_stop_hold = run_agy(&json!({
+        "hookEventName": "Stop",
+        "conversationId": "conv-agy-life",
+        "terminationReason": "end_turn",
+        "continuationActive": false,
+    }));
+    assert_eq!(
+        agy_stop_hold
+            .stdout
+            .as_ref()
+            .and_then(|v| v.get("decision")),
+        Some(&json!("continue")),
+        "AGY Stop during active order must emit continue: {:?}",
+        agy_stop_hold.stdout
+    );
+    let agy_stop_cont = run_agy(&json!({
+        "hookEventName": "Stop",
+        "conversationId": "conv-agy-life",
+        "terminationReason": "end_turn",
+        "continuationActive": true,
+    }));
+    assert_eq!(
+        agy_stop_cont
+            .stdout
+            .as_ref()
+            .and_then(|v| v.get("decision")),
+        Some(&json!("allow")),
+        "AGY Stop with continuationActive=true must emit allow"
     );
 }

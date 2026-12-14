@@ -368,7 +368,14 @@ fn check_se_read_subcommand(
     }
     let (target, reach) = match sub {
         "ls" => match parse_typed::<CliLsParse>(sub, tail)? {
-            Some(a) => (a.target, AccessReach::Tree),
+            Some(a) => (
+                a.target,
+                if a.recursive {
+                    AccessReach::Tree
+                } else {
+                    AccessReach::Entry
+                },
+            ),
             None => return Ok(()),
         },
         "stat" | "cat" => match parse_typed::<CliPathParse>(sub, tail)? {
@@ -447,8 +454,7 @@ fn check_cli_target(
 }
 
 fn requires_bound_guard(snapshot: &ProtectionSnapshot) -> bool {
-    snapshot.unreadable_reason().is_some()
-        || snapshot.max_effective_level() >= ProjectProtection::GhostOnly
+    snapshot.is_enforcing() || snapshot.unreadable_reason().is_some()
 }
 
 fn resolve_base_dirs(cwd: Option<&str>) -> Result<Vec<PathBuf>, String> {

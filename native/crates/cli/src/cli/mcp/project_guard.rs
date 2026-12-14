@@ -264,18 +264,32 @@ impl ProjectGuard {
     ) -> Result<(), String> {
         if auth.view_generation != current_generation {
             return Err(
-                "Smart Explorer Projektschutz: Sicht-Generation hat sich geändert – Übergabe abgebrochen."
+                "Smart Explorer Projektschutz: Sichtwechsel / Sicht-Generation hat sich geändert – Übergabe abgebrochen."
                     .into(),
             );
         }
         let view = &auth.binding.view;
-        if view.id() != auth.view_id
-            || view.is_ghost() != auth.is_ghost
-            || view.project().id != auth.project_id
-            || view.original_identity() != auth.original_identity
-        {
+        if view.id() != auth.view_id {
             return Err(
-                "Smart Explorer Projektschutz: Sichtbindung stimmt nicht mehr mit der Übergabe-Autorisierung überein."
+                "Smart Explorer Projektschutz: Sichtbindung verletzt (`view_id` stimmt nicht überein)."
+                    .into(),
+            );
+        }
+        if view.is_ghost() != auth.is_ghost {
+            return Err(
+                "Smart Explorer Projektschutz: Sichtbindung verletzt (Ghost-Status stimmt nicht überein)."
+                    .into(),
+            );
+        }
+        if view.project().id != auth.project_id {
+            return Err(
+                "Smart Explorer Projektschutz: Sichtbindung verletzt (Projekt-ID stimmt nicht überein)."
+                    .into(),
+            );
+        }
+        if view.original_identity() != auth.original_identity {
+            return Err(
+                "Smart Explorer Projektschutz: Sichtbindung verletzt (Original-Identität stimmt nicht überein)."
                     .into(),
             );
         }
@@ -326,16 +340,7 @@ impl ProjectGuard {
 
     #[cfg(test)]
     fn check_view(&self, local: &Path, change: Change) {
-        let running = self.running(local);
-        if !running.is_empty() {
-            self.add_running(running);
-            return;
-        }
-        if let Ok(Some(decision)) = write_check_local_in(&self.store, local, change) {
-            if let (true, Some(hint)) = (decision.allowed, decision.hint) {
-                self.add_hint(hint);
-            }
-        }
+        let _ = self.check_local_reach(local, change, reach_of(change));
     }
 
     fn running(&self, path: &Path) -> Vec<String> {

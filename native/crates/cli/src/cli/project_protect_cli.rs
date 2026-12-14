@@ -95,6 +95,7 @@ pub(in crate::cli) fn run_protect_with(
         .then(|| entry_for_record(&record, mode))
         .transpose()?;
 
+    let mut initial_sys_unreadable: Option<String> = None;
     let existing_sys = match read_system() {
         SystemProtection::Absent => None,
         SystemProtection::Active(entries) => find_entry_by_root(&entries, &record.root).cloned(),
@@ -104,6 +105,7 @@ pub(in crate::cli) fn run_protect_with(
                     "System-Schutzliste nicht vertrauenswürdig/unlesbar ({reason}) – Abbruch ohne Änderung."
                 ));
             }
+            initial_sys_unreadable = Some(reason);
             None
         }
     };
@@ -240,14 +242,20 @@ pub(in crate::cli) fn run_protect_with(
         }
     }
 
-    // Always re-read live local & system states so status/modes/verification never lie (T2-12, R2-11).
+    // Always re-read live local & system states so status/modes/verification never lie (T2-12, R2-11, R3-09).
     let (final_local_mode, final_local_label) = match store.read_record(&record.id) {
         Ok(fresh_rec) => {
-            if local_updated && fresh_rec.protection != mode {
+            let fresh_entry = (fresh_rec.protection != ProjectProtection::Off)
+                .then(|| entry_for_record(&fresh_rec, fresh_rec.protection))
+                .transpose()
+                .ok()
+                .flatten();
+            let binding_ok = fresh_rec.protection == mode && fresh_entry == new_local_entry;
+            if local_updated && !binding_ok {
                 local_verified = Some(false);
                 if error_msg.is_none() {
                     error_msg = Some(
-                        "unverified_after_write: Lokale Projektkonfiguration weicht beim Rücklesen vom Zielmodus ab."
+                        "unverified_after_write: Lokale Projektkonfiguration (Modus/Bindung) weicht beim Rücklesen vom Zielzustand ab."
                             .into(),
                     );
                 }
@@ -267,46 +275,42 @@ pub(in crate::cli) fn run_protect_with(
             (None, "unreadable".into())
         }
     };
-    if need_system_call || error_msg.is_some() {
-        match read_system() {
-            SystemProtection::Active(entries) => {
-                let found = find_entry_by_root(&entries, &record.root);
-                final_sys_mode = found.map(|e| e.mode);
-                final_sys_label = found.map(|e| e.mode.label().into());
-                if need_system_call && system_updated && found != sys_action.target_binding() {
-                    system_verified = Some(false);
-                    if error_msg.is_none() {
-                        error_msg = Some(
-                            "unverified_after_write: System-Schutzliste (Modus/Bindung) weicht beim Rücklesen vom Zielzustand ab."
-                                .into(),
-                        );
-                    }
+    match read_system() {
+        SystemProtection::Active(entries) => {
+            let found = find_entry_by_root(&entries, &record.root);
+            final_sys_mode = found.map(|e| e.mode);
+            final_sys_label = found.map(|e| e.mode.label().into());
+            if need_system_call && system_updated && found != sys_action.target_binding() {
+                system_verified = Some(false);
+                if error_msg.is_none() {
+                    error_msg = Some(
+                        "unverified_after_write: System-Schutzliste (Modus/Bindung) weicht beim Rücklesen vom Zielzustand ab."
+                            .into(),
+                    );
                 }
             }
-            SystemProtection::Absent => {
-                final_sys_mode = None;
-                final_sys_label = None;
-                if need_system_call && system_updated && sys_action.target_binding().is_some() {
-                    system_verified = Some(false);
-                    if error_msg.is_none() {
-                        error_msg = Some(
-                            "unverified_after_write: System-Schutzliste fehlt beim Rücklesen."
-                                .into(),
-                        );
-                    }
+        }
+        SystemProtection::Absent => {
+            final_sys_mode = None;
+            final_sys_label = None;
+            if need_system_call && system_updated && sys_action.target_binding().is_some() {
+                system_verified = Some(false);
+                if error_msg.is_none() {
+                    error_msg = Some(
+                        "unverified_after_write: System-Schutzliste fehlt beim Rücklesen.".into(),
+                    );
                 }
             }
-            SystemProtection::Unreadable(reason) => {
-                final_sys_mode = None;
-                final_sys_label = Some("unreadable".into());
-                if need_system_call {
-                    system_verified = Some(false);
-                    if error_msg.is_none() || system_updated {
-                        error_msg = Some(format!(
-                            "unverified_after_write: System-Schutzliste beim Rücklesen unlesbar ({reason})."
-                        ));
-                    }
-                }
+        }
+        SystemProtection::Unreadable(reason) => {
+            let detail = initial_sys_unreadable.unwrap_or(reason);
+            final_sys_mode = None;
+            final_sys_label = Some("unreadable".into());
+            system_verified = Some(false);
+            if error_msg.is_none() || system_updated {
+                error_msg = Some(format!(
+                    "unverified_after_write: System-Schutzliste unlesbar ({detail})."
+                ));
             }
         }
     }

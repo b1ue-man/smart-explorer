@@ -1,59 +1,118 @@
-//! Strict structural verification of Claude Code hook commands for
-//! `se project protect-status` (split out to avoid substring spoofing,
-//! Tor 2 R2-12).
+//! Strict structural and identity-bound verification of Claude Code hook
+//! commands for `se project protect-status` (Tor 2 R2-12, R3-10).
+use std::path::Path;
 
-/// Validates that a Claude Code hook command is either the exact expected
-/// handler or a structurally equivalent `se hook claude` wrapper/invocation
-/// (rejecting spoofed substrings and injected metacharacters).
-pub(super) fn is_se_claude_command(cmd: &str, expected: Option<&str>) -> bool {
+use crate::project::{fold_case, path_id};
+
+/// Validates that a Claude Code hook handler runs the exact trusted
+/// `hook_program` (matching interpreter + canonical executable identity;
+/// bare `se` on `$PATH` or a same-basename binary at another location is
+/// rejected so readiness never misreports an untrusted/stale binary).
+pub(super) fn is_se_claude_handler(
+    cmd: &str,
+    shell_field: Option<&str>,
+    trusted_program: &Path,
+    expected: Option<&str>,
+) -> bool {
     let trimmed = cmd.trim();
     if trimmed.is_empty() || trimmed.contains(['\0', '\n', '\r']) {
         return false;
     }
     if expected.is_some_and(|exp| trimmed == exp.trim()) {
-        return true;
-    }
-    if let Some(rest) = trimmed.strip_prefix("[ -x ") {
-        if let Some((q1, tail)) = rest.split_once(" ] || exit 0; exec ") {
-            if let Some(q2) = tail.strip_suffix(" hook claude") {
-                return q1 == q2 && unquote_sh_single(q1).is_some_and(|p| is_se_bin_name(&p));
-            }
+        if cfg!(windows) {
+            return shell_field.is_some_and(|s| s.eq_ignore_ascii_case("powershell"));
         }
+        return shell_field.is_none()
+            || shell_field
+                .is_some_and(|s| s.eq_ignore_ascii_case("sh") || s.eq_ignore_ascii_case("bash"));
     }
-    if let Some(rest) = trimmed.strip_prefix("if (Test-Path -LiteralPath ") {
-        if let Some((q1, tail)) = rest.split_once(" -PathType Leaf) { & ") {
-            if let Some(q2) =
+    let extracted = if !cfg!(windows) {
+        if let Some(rest) = trimmed.strip_prefix("[ -x ") {
+            rest.split_once(" ] || exit 0; exec ")
+                .and_then(|(q1, tail)| tail.strip_suffix(" hook claude").map(|q2| (q1, q2)))
+                .filter(|(q1, q2)| q1 == q2)
+                .and_then(|(q1, _)| unquote_sh_single(q1))
+        } else {
+            extract_plain_invocation(trimmed)
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("if (Test-Path -LiteralPath ") {
+        if !shell_field.is_some_and(|s| s.eq_ignore_ascii_case("powershell")) {
+            return false;
+        }
+        rest.split_once(" -PathType Leaf) { & ")
+            .and_then(|(q1, tail)| {
                 tail.strip_suffix(" hook claude; exit $LASTEXITCODE } else { exit 0 }")
-            {
-                return q1 == q2 && unquote_ps_single(q1).is_some_and(|p| is_se_bin_name(&p));
-            }
-        }
-    }
+                    .map(|q2| (q1, q2))
+            })
+            .filter(|(q1, q2)| q1 == q2)
+            .and_then(|(q1, _)| unquote_ps_single(q1))
+    } else {
+        extract_plain_invocation(trimmed)
+    };
+    let Some(prog_str) = extracted else {
+        return false;
+    };
+    same_executable_identity(Path::new(&prog_str), trusted_program)
+}
+
+fn extract_plain_invocation(trimmed: &str) -> Option<String> {
     if trimmed
         .chars()
         .any(|c| matches!(c, ';' | '&' | '|' | '<' | '>' | '`' | '$'))
     {
-        return false;
+        return None;
     }
-    let Some(tokens) = split_plain_tokens(trimmed) else {
-        return false;
-    };
+    let tokens = split_plain_tokens(trimmed)?;
     let slice = match tokens.as_slice() {
         [prog, flag, rest @ ..]
-            if base_name_lower(prog).is_some_and(|b| b == "cmd" || b == "cmd.exe")
+            if cfg!(windows)
+                && base_name_lower(prog).is_some_and(|b| b == "cmd" || b == "cmd.exe")
                 && flag.eq_ignore_ascii_case("/c") =>
         {
             rest
         }
         other => other,
     };
-    matches!(
-        slice,
+    match slice {
         [prog, sub, host]
-            if is_se_bin_name(prog)
-                && sub.eq_ignore_ascii_case("hook")
-                && host.eq_ignore_ascii_case("claude")
-    )
+            if sub.eq_ignore_ascii_case("hook") && host.eq_ignore_ascii_case("claude") =>
+        {
+            Some(prog.clone())
+        }
+        _ => None,
+    }
+}
+
+fn same_executable_identity(candidate: &Path, trusted: &Path) -> bool {
+    if !candidate.is_absolute() || !trusted.is_absolute() {
+        return false;
+    }
+    let Ok(cand_meta) = std::fs::metadata(candidate) else {
+        return false;
+    };
+    let Ok(trust_meta) = std::fs::metadata(trusted) else {
+        return false;
+    };
+    if !cand_meta.is_file() || !trust_meta.is_file() {
+        return false;
+    }
+    let Ok(cand_canon) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let Ok(trust_canon) = std::fs::canonicalize(trusted) else {
+        return false;
+    };
+    let c = path_id::plain_path(&cand_canon)
+        .to_string_lossy()
+        .into_owned();
+    let t = path_id::plain_path(&trust_canon)
+        .to_string_lossy()
+        .into_owned();
+    if fold_case() {
+        c.eq_ignore_ascii_case(&t)
+    } else {
+        c == t
+    }
 }
 
 fn unquote_sh_single(q: &str) -> Option<String> {
@@ -119,8 +178,4 @@ fn split_plain_tokens(input: &str) -> Option<Vec<String>> {
 fn base_name_lower(prog: &str) -> Option<String> {
     let name = prog.rsplit(['/', '\\']).next().filter(|s| !s.is_empty())?;
     Some(name.to_ascii_lowercase())
-}
-
-fn is_se_bin_name(prog: &str) -> bool {
-    base_name_lower(prog).is_some_and(|b| b == "se" || b == "se.exe")
 }
