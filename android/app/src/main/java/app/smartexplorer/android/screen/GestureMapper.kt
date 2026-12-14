@@ -78,7 +78,7 @@ internal class GestureMapper(private val width: () -> Int, private val height: (
                         pressed = mutableListOf(x to y)
                         pressedAt = now
                     } else {
-                        pressed?.let { add(PhoneAction.Stroke(it, duration(now - pressedAt))) }
+                        pressed?.let { add(PhoneAction.Stroke(normalizePoints(it), duration(now - pressedAt))) }
                         pressed = null
                     }
                     // The mouse's back button is Android's Back, as with a mouse on the phone itself (Codex 9/14).
@@ -103,19 +103,27 @@ internal class GestureMapper(private val width: () -> Int, private val height: (
                     wheelRestY -= dy
                     if (dx != 0) {
                         // Right is positive (C5): the content moves left, so the finger does; an eighth of the width per notch.
+                        val maxX = (width() - 1).coerceAtLeast(0).toFloat()
+                        val maxY = (height() - 1).coerceAtLeast(0).toFloat()
                         val distance = width() / 8f * dx / 120f
-                        val (fromX, fromY) = if (positioned) x to y else (width() - 1).coerceAtLeast(0) / 2f to (height() - 1).coerceAtLeast(0) / 2f
-                        val endX = (fromX - distance).coerceIn(0f, (width() - 1).coerceAtLeast(0).toFloat())
-                        add(PhoneAction.Stroke(listOf(fromX to fromY, endX to fromY), 150))
+                        val (fromX, fromY) = if (positioned) x to y else maxX / 2f to maxY / 2f
+                        scrollAxis(fromX, -distance, maxX)?.let { (startX, endX) ->
+                            val yClamped = fromY.coerceIn(0f, maxY)
+                            add(PhoneAction.Stroke(listOf(startX to yClamped, endX to yClamped), 150))
+                        }
                     }
                     if (dy != 0) {
                         // One notch scrolls an eighth of the display; up moves the content down.
+                        val maxX = (width() - 1).coerceAtLeast(0).toFloat()
+                        val maxY = (height() - 1).coerceAtLeast(0).toFloat()
                         val distance = height() / 8f * dy / 120f
                         // Without a position (`se screen input --scroll`) a stroke from the top edge would pull down the
                         // notification shade: it starts in the middle of the display instead.
-                        val (fromX, fromY) = if (positioned) x to y else (width() - 1).coerceAtLeast(0) / 2f to (height() - 1).coerceAtLeast(0) / 2f
-                        val endY = (fromY + distance).coerceIn(0f, (height() - 1).coerceAtLeast(0).toFloat())
-                        add(PhoneAction.Stroke(listOf(fromX to fromY, fromX to endY), 150))
+                        val (fromX, fromY) = if (positioned) x to y else maxX / 2f to maxY / 2f
+                        scrollAxis(fromY, distance, maxY)?.let { (startY, endY) ->
+                            val xClamped = fromX.coerceIn(0f, maxX)
+                            add(PhoneAction.Stroke(listOf(xClamped to startY, xClamped to endY), 150))
+                        }
                     }
                 }
                 "touch" -> {
@@ -130,7 +138,7 @@ internal class GestureMapper(private val width: () -> Int, private val height: (
                         "end" -> {
                             touches.remove(id)?.let { (path, since) ->
                                 path.add(point)
-                                group.add(PhoneAction.Stroke(path, duration(now - since), (since - groupStart).coerceIn(0L, MAX_STROKE_MS)))
+                                group.add(PhoneAction.Stroke(normalizePoints(path), duration(now - since), (since - groupStart).coerceIn(0L, MAX_STROKE_MS)))
                             }
                             if (touches.isEmpty()) flushGroup(this)
                         }
@@ -152,6 +160,48 @@ internal class GestureMapper(private val width: () -> Int, private val height: (
 
     private fun duration(ms: Long): Long = ms.coerceIn(MIN_STROKE_MS, MAX_STROKE_MS)
 
+    /**
+     * Deduplicates consecutive identical points and collapses tiny pointer micro-jitter within
+     * [TAP_SLOP_PX] to a single stationary tap point so Android Views/Compose reliably register
+     * clicks instead of cancelling micro-drags.
+     */
+    private fun normalizePoints(points: List<Pair<Float, Float>>): List<Pair<Float, Float>> {
+        if (points.size <= 1) return points
+        val dedup = ArrayList<Pair<Float, Float>>(points.size)
+        for (pt in points) {
+            if (dedup.isEmpty() || dedup.last() != pt) dedup.add(pt)
+        }
+        if (dedup.size <= 1) return dedup
+        val (ox, oy) = dedup[0]
+        val slopSq = TAP_SLOP_PX * TAP_SLOP_PX
+        val stationary = dedup.all { (px, py) ->
+            val dx = px - ox
+            val dy = py - oy
+            dx * dx + dy * dy <= slopSq
+        }
+        return if (stationary) listOf(dedup[0]) else dedup
+    }
+
+    /**
+     * Computes an in-bounds `(start, end)` segment along one axis for a wheel scroll. When [pos]
+     * sits on the screen edge and scrolling pushes out of bounds, the segment shifts inward so the
+     * full stroke length is preserved instead of collapsing into a stationary edge tap.
+     */
+    private fun scrollAxis(pos: Float, delta: Float, maxCoord: Float): Pair<Float, Float>? {
+        if (maxCoord <= 0f || delta == 0f) return null
+        val dist = delta.coerceIn(-maxCoord, maxCoord)
+        var start = pos.coerceIn(0f, maxCoord)
+        var end = start + dist
+        if (end < 0f) {
+            end = 0f
+            start = (-dist).coerceIn(0f, maxCoord)
+        } else if (end > maxCoord) {
+            end = maxCoord
+            start = (maxCoord - dist).coerceIn(0f, maxCoord)
+        }
+        return if (start == end) null else start to end
+    }
+
     private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 
     private fun JsonObject.int(key: String): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: 0
@@ -161,8 +211,11 @@ internal class GestureMapper(private val width: () -> Int, private val height: (
     companion object {
         /** One wheel notch in the core's units (C5: 1/120). */
         private const val NOTCH = 120
-        const val MIN_STROKE_MS = 1L
+        /** Minimum gesture duration so Android Views/Compose/WebViews register laptop touchpad clicks reliably. */
+        const val MIN_STROKE_MS = 40L
         const val MAX_STROKE_MS = 10_000L
+        /** Maximum pointer jitter collapsed into a stationary tap (pixels). */
+        private const val TAP_SLOP_PX = 4f
         /** Strokes of one gesture: `GestureDescription.getMaxStrokeCount()` is at least 10. */
         const val MAX_STROKES = 10
 

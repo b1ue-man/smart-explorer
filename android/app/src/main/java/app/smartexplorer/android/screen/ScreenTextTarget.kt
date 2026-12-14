@@ -26,3 +26,31 @@ internal fun hidesContent(
     val empty = showingHint || (password && platformField && text.isNullOrEmpty() && selectionStart < 0)
     return !empty
 }
+
+/**
+ * Computes `(updatedText, newCursor)` for Backspace (`forward = false`) or Delete (`forward = true`)
+ * on a visible field with normalized selection `[start, end]`, using Unicode code-point steps so
+ * surrogate pairs (emoji) are never split. Returns `null` when the cursor is already at the edge
+ * with no selection (clean no-op).
+ */
+internal fun deleteTextEdit(
+    current: String,
+    start: Int,
+    end: Int,
+    forward: Boolean,
+): Pair<String, Int>? {
+    val from = start.coerceIn(0, current.length)
+    val to = end.coerceIn(from, current.length)
+    if (from != to) {
+        return (current.substring(0, from) + current.substring(to)) to from
+    }
+    return if (!forward) {
+        if (from == 0) return null
+        val prev = Character.offsetByCodePoints(current, from, -1)
+        (current.substring(0, prev) + current.substring(from)) to prev
+    } else {
+        if (to == current.length) return null
+        val next = Character.offsetByCodePoints(current, to, 1)
+        (current.substring(0, to) + current.substring(next)) to to
+    }
+}

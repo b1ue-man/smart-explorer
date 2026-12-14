@@ -66,10 +66,10 @@ const BLOCK_WAIT: Duration = Duration::from_millis(1500);
 /// accessibility service (`AccessLink.INPUT_CONNECT_WAIT_MS`, 1 s; the host
 /// leaves the rest of the batch after it) and per stroke its duration plus
 /// the grace for Android's answer (`ScreenHostControl.STROKE_GRACE_MS`,
-/// 500 ms); the largest input of this command, a scroll, makes two strokes of
+/// 1000 ms); the largest input of this command, a scroll, makes two strokes of
 /// 150 ms (`GestureMapper`). Before, a refusal after 1.5 s was reported as
 /// `sent`.
-const ANDROID_ANSWER: Duration = Duration::from_millis(1000 + 2 * (150 + 500));
+const ANDROID_ANSWER: Duration = Duration::from_millis(1000 + 2 * (150 + 1000));
 
 /// How long the answer to a sent input is waited for on a host of
 /// `platform`.

@@ -85,7 +85,7 @@ fn screen_task_cli_input_android_refusal_is_waited_for() {
     // with `ScreenHostControl.STROKE_GRACE_MS` each, then the way back.
     assert_eq!(
         answer_wait(HostPlatform::Android),
-        BLOCK_WAIT + Duration::from_millis(1000 + 2 * (150 + 500))
+        BLOCK_WAIT + Duration::from_millis(1000 + 2 * (150 + 1000))
     );
 }
 

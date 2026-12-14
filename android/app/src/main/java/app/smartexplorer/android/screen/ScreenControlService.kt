@@ -73,6 +73,8 @@ class ScreenControlService : AccessibilityService() {
      * reported cursor gets it at the end as before. Answers one of the `TEXT_*` values.
      */
     fun appendText(text: String): Int {
+        val cleaned = text.filterNot { it == '\u0008' || it == '\u007f' }
+        if (cleaned.isEmpty()) return TEXT_DONE
         val node = focusedInput() ?: return TEXT_NO_FIELD
         // The node may come from the service's cache of window content; text and selection are read fresh, so a
         // quick second input builds on the first one (round 10, B7). A node that no longer exists is no field.
@@ -90,14 +92,14 @@ class ScreenControlService : AccessibilityService() {
         val end = if (valid) maxOf(from, to) else current.length
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                current.substring(0, start) + text + current.substring(end))
+                current.substring(0, start) + cleaned + current.substring(end))
         }
         // The field refused the text (read-only, or a view that takes no `ACTION_SET_TEXT`): its own reason (round 11,
         // M3). A node that vanished meanwhile is no field, so the viewer hears „no focused field“ (round 12, S8).
         if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
             return if (node.refresh()) TEXT_REFUSED else TEXT_NO_FIELD
         }
-        val cursor = start + text.length
+        val cursor = start + cleaned.length
         node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
@@ -105,33 +107,83 @@ class ScreenControlService : AccessibilityService() {
         return TEXT_DONE
     }
 
-    /** „Enter“ in the focused input field (`ACTION_IME_ENTER`, API 30). */
-    fun imeEnter(): Boolean {
-        val node = focusedInput() ?: return false
-        return node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+    /**
+     * Deletes the selection or one code point before (`forward = false`, Backspace) or after
+     * (`forward = true`, Delete) the cursor in the focused editable field while preserving
+     * [hidesContent] protection on passwords/opaque fields.
+     */
+    fun deleteText(forward: Boolean): Int {
+        val node = focusedInput() ?: return TEXT_NO_FIELD
+        if (!node.refresh()) return TEXT_NO_FIELD
+        if (hidesContent(node.isPassword, node.text, node.isShowingHintText, node.textSelectionStart, node.className)) {
+            return TEXT_HIDDEN
+        }
+        val hidden = node.isPassword || node.text == null
+        val current = if (node.isShowingHintText || hidden) "" else node.text?.toString().orEmpty()
+        val (from, to) = node.textSelectionStart to node.textSelectionEnd
+        val valid = from in 0..current.length && to in 0..current.length
+        val start = if (valid) minOf(from, to) else current.length
+        val end = if (valid) maxOf(from, to) else current.length
+        val edit = deleteTextEdit(current, start, end, forward) ?: return TEXT_DONE
+        val (updated, cursor) = edit
+        val arguments = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
+        }
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
+            return if (node.refresh()) TEXT_REFUSED else TEXT_NO_FIELD
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
+        })
+        return TEXT_DONE
     }
 
     /**
-     * The input field that has the focus. `findFocus(FOCUS_INPUT)` asks the focused view's node
-     * provider, and a Compose view answers it with its own node until its accessibility state
-     * caught up with the focus (`AccessibilityInteractionController` then falls back to the view,
-     * which takes no text). Then the window is searched for the focused editable node; without one
-     * the answer of `findFocus` stays.
+     * „Enter“ in the focused input field (`ACTION_IME_ENTER`, API 30), falling back to inserting
+     * `"\n"` in multi-line or non-IME-enter editors.
+     */
+    fun submitEnter(): Int {
+        val node = focusedInput() ?: return TEXT_NO_FIELD
+        if (!node.refresh()) return TEXT_NO_FIELD
+        val imeEnterId = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+        val supportsImeEnter = node.actionList.any { it.id == imeEnterId }
+        if (node.performAction(imeEnterId)) return TEXT_DONE
+        if (node.isMultiLine || !supportsImeEnter) return appendText("\n")
+        return if (node.refresh()) TEXT_REFUSED else TEXT_NO_FIELD
+    }
+
+    /**
+     * The editable input field that has input focus. Searches `rootInActiveWindow` first, then
+     * visible application windows (focused first) sharing one bounded BFS budget, and never
+     * returns a non-editable fallback node.
      */
     private fun focusedInput(): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val found = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (found != null && found.isEditable) return found
-        val pending = ArrayDeque<AccessibilityNodeInfo>()
-        pending.add(root)
-        var visited = 0
-        while (pending.isNotEmpty() && visited < MAX_FOCUS_SEARCH_NODES) {
-            val node = pending.removeAt(0)
-            visited++
-            if (node.isFocused && node.isEditable) return node
-            for (index in 0 until node.childCount) node.getChild(index)?.let { pending.add(it) }
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        rootInActiveWindow?.let { roots.add(it) }
+        val activeWindowId = roots.firstOrNull()?.windowId
+        windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id != activeWindowId }
+            .sortedByDescending { it.isFocused }
+            .mapNotNull { it.root }
+            .forEach { roots.add(it) }
+        for (root in roots) {
+            val found = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (found != null && found.isEditable) return found
         }
-        return found
+        var visited = 0
+        for (root in roots) {
+            if (visited >= MAX_FOCUS_SEARCH_NODES) break
+            val pending = ArrayDeque<AccessibilityNodeInfo>()
+            pending.add(root)
+            while (pending.isNotEmpty() && visited < MAX_FOCUS_SEARCH_NODES) {
+                val node = pending.removeAt(0)
+                visited++
+                if (node.isFocused && node.isEditable) return node
+                for (index in 0 until node.childCount) node.getChild(index)?.let { pending.add(it) }
+            }
+        }
+        return null
     }
 
     /**
@@ -172,7 +224,8 @@ class ScreenControlService : AccessibilityService() {
         .distinctBy { it.first }
 
     companion object {
-        /** The answers of [appendText]: typed, no field to type into, a field whose content is hidden. */
+        /** The answers of [appendText]/[deleteText]/[submitEnter]. */
+        const val TEXT_SERVICE_OFF = -1
         const val TEXT_NO_FIELD = 0
         const val TEXT_DONE = 1
         const val TEXT_HIDDEN = 2
@@ -192,9 +245,17 @@ class ScreenControlService : AccessibilityService() {
          * entry in full or in the short form `<package>/.<rest>` ([GestureAvailability.listed]); the
          * main process has no service object of its own to fall back on (it runs in `:access`).
          */
+        internal fun enabledFromSettings(
+            accessibilityEnabled: Int,
+            enabledServices: String?,
+            packageName: String,
+        ): Boolean = accessibilityEnabled == 1 &&
+            GestureAvailability.listed(enabledServices, packageName, ScreenControlService::class.java.name)
+
         fun enabled(context: Context): Boolean {
+            val on = Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
             val list = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            return GestureAvailability.listed(list, context.packageName, ScreenControlService::class.java.name)
+            return enabledFromSettings(on, list, context.packageName)
         }
 
         /**

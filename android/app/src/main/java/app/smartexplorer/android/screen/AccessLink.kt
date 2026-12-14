@@ -41,21 +41,31 @@ internal object AccessLink {
      * `ANDROID_ANSWER`).
      */
     const val INPUT_CONNECT_WAIT_MS = 1_000L
+    /** Rebind stuck pending bindings only after this duration so slow `:access` cold starts are not livelocked. */
+    private const val STUCK_BIND_MS = 5_000L
 
     private val lock = java.lang.Object()
     private var holders = 0
     private var bound = false
+    private var bindStartedAt = 0L
     private var app: Context? = null
     private var remote: IBinder? = null
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            synchronized(lock) { remote = service; lock.notifyAll() }
+            synchronized(lock) {
+                remote = service
+                bindStartedAt = 0L
+                lock.notifyAll()
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             // `:access` ended; the binding stays and Android connects again when it restarts.
-            synchronized(lock) { remote = null }
+            synchronized(lock) {
+                remote = null
+                if (bound) bindStartedAt = SystemClock.uptimeMillis()
+            }
         }
 
         override fun onBindingDied(name: ComponentName?) {
@@ -92,7 +102,8 @@ internal object AccessLink {
     }
 
     /** Whether the service runs now (switched on and connected by the system). */
-    fun running(): Boolean = call(AccessProtocol.PING) { _, reply -> reply.readInt() == 1 } ?: false
+    fun running(connectWaitMs: Long = CONNECT_WAIT_MS): Boolean =
+        call(AccessProtocol.PING, connectWaitMs = connectWaitMs) { _, reply -> reply.readInt() == 1 } ?: false
 
     /** A global action (`GLOBAL_ACTION_*`); `false` when the service does not run or Android refused it. */
     fun global(action: Int): Boolean = call(AccessProtocol.GLOBAL, { it.writeInt(action) }) { _, reply -> reply.readInt() == 1 } ?: false
@@ -117,7 +128,11 @@ internal object AccessLink {
         when (action) {
             is PhoneAction.Stroke -> {
                 val points = action.points.take(AccessProtocol.MAX_POINTS)
-                val callback = callback { data -> done(data.readInt() == 1) }
+                val callback = callback { data ->
+                    val code = data.readInt()
+                    if (code == AccessProtocol.RESULT_SERVICE_OFF) unreachable()
+                    done(code == AccessProtocol.RESULT_OK)
+                }
                 val sent = call(AccessProtocol.GESTURE, { data ->
                     data.writeStrongBinder(callback)
                     data.writeLong(action.durationMs)
@@ -130,7 +145,11 @@ internal object AccessLink {
                 // Points shared among the strokes: the parcel stays within one stroke's bound.
                 val strokes = action.strokes.take(GestureMapper.MAX_STROKES)
                 val each = (AccessProtocol.MAX_POINTS / strokes.size.coerceAtLeast(1)).coerceAtLeast(1)
-                val callback = callback { data -> done(data.readInt() == 1) }
+                val callback = callback { data ->
+                    val code = data.readInt()
+                    if (code == AccessProtocol.RESULT_SERVICE_OFF) unreachable()
+                    done(code == AccessProtocol.RESULT_OK)
+                }
                 val sent = call(AccessProtocol.MULTI_GESTURE, { data ->
                     data.writeStrongBinder(callback)
                     data.writeInt(strokes.size)
@@ -146,15 +165,15 @@ internal object AccessLink {
             }
             is PhoneAction.Text -> {
                 val result = call(AccessProtocol.TEXT, { it.writeString(action.text) }, INPUT_CONNECT_WAIT_MS) { _, reply -> reply.readInt() }
-                if (result == null) unreachable()
+                if (result == null || result == ScreenControlService.TEXT_SERVICE_OFF) unreachable()
                 if (result == ScreenControlService.TEXT_HIDDEN) refusal("secret")
                 if (result == ScreenControlService.TEXT_REFUSED) refusal("field")
                 done(result == ScreenControlService.TEXT_DONE)
             }
             is PhoneAction.Global -> {
-                val result = call(AccessProtocol.GLOBAL, { it.writeInt(action.action) }, INPUT_CONNECT_WAIT_MS) { _, reply -> reply.readInt() == 1 }
-                if (result == null) unreachable()
-                done(result == true)
+                val result = call(AccessProtocol.GLOBAL, { it.writeInt(action.action) }, INPUT_CONNECT_WAIT_MS) { _, reply -> reply.readInt() }
+                if (result == null || result == -1) unreachable()
+                done(result == 1)
             }
             is PhoneAction.Refused -> done(false)
         }
@@ -274,7 +293,10 @@ internal object AccessLink {
     private fun binder(connectWaitMs: Long = CONNECT_WAIT_MS): IBinder? {
         synchronized(lock) {
             val context = app ?: return null
-            if (holders == 0 || !ScreenControlService.enabled(context)) return null
+            if (holders == 0 || !ScreenControlService.enabled(context)) {
+                unbindLocked()
+                return null
+            }
             if (!bound) bindLocked(context)
             if (Looper.myLooper() == Looper.getMainLooper()) return remote
             val deadline = SystemClock.uptimeMillis() + connectWaitMs
@@ -288,11 +310,15 @@ internal object AccessLink {
                     break
                 }
             }
+            if (bound && remote == null && bindStartedAt > 0L && SystemClock.uptimeMillis() - bindStartedAt >= STUCK_BIND_MS) {
+                unbindLocked()
+            }
             return remote
         }
     }
 
     private fun bindLocked(context: Context) {
+        bindStartedAt = SystemClock.uptimeMillis()
         bound = try {
             context.bindService(Intent(context, AccessLinkService::class.java), connection, Context.BIND_AUTO_CREATE)
         } catch (e: SecurityException) {
@@ -306,6 +332,7 @@ internal object AccessLink {
         val context = app
         if (bound && context != null) unbindQuietly(context)
         bound = false
+        bindStartedAt = 0L
         remote = null
     }
 

@@ -28,8 +28,13 @@ class AccessLinkService : Service() {
                     val duration = data.readLong()
                     val count = data.readInt().coerceIn(0, AccessProtocol.MAX_POINTS)
                     val points = List(count) { data.readFloat() to data.readFloat() }
-                    if (service == null || points.isEmpty()) answer(callback, false)
-                    else service.gesture(GestureMapper.gestureOf(PhoneAction.Stroke(points, duration))) { answer(callback, it) }
+                    when {
+                        service == null -> answer(callback, AccessProtocol.RESULT_SERVICE_OFF)
+                        points.isEmpty() -> answer(callback, AccessProtocol.RESULT_FAILED)
+                        else -> service.gesture(GestureMapper.gestureOf(PhoneAction.Stroke(points, duration))) {
+                            answer(callback, if (it) AccessProtocol.RESULT_OK else AccessProtocol.RESULT_FAILED)
+                        }
+                    }
                 }
                 AccessProtocol.MULTI_GESTURE -> {
                     val callback = data.readStrongBinder()
@@ -40,21 +45,34 @@ class AccessLinkService : Service() {
                         val points = data.readInt().coerceIn(0, AccessProtocol.MAX_POINTS)
                         PhoneAction.Stroke(List(points) { data.readFloat() to data.readFloat() }, duration, start)
                     }.filter { it.points.isNotEmpty() }
-                    if (service == null || strokes.isEmpty()) answer(callback, false)
-                    else service.gesture(GestureMapper.gestureOf(strokes)) { answer(callback, it) }
+                    when {
+                        service == null -> answer(callback, AccessProtocol.RESULT_SERVICE_OFF)
+                        strokes.isEmpty() -> answer(callback, AccessProtocol.RESULT_FAILED)
+                        else -> service.gesture(GestureMapper.gestureOf(strokes)) {
+                            answer(callback, if (it) AccessProtocol.RESULT_OK else AccessProtocol.RESULT_FAILED)
+                        }
+                    }
                 }
                 AccessProtocol.TEXT -> {
                     val text = data.readString()
                     val result = when {
-                        service == null || text == null -> ScreenControlService.TEXT_NO_FIELD
-                        text == "\n" -> if (service.imeEnter()) ScreenControlService.TEXT_DONE else ScreenControlService.TEXT_NO_FIELD
+                        service == null -> ScreenControlService.TEXT_SERVICE_OFF
+                        text == null -> ScreenControlService.TEXT_NO_FIELD
+                        text == "\n" -> service.submitEnter()
+                        text == "\u0008" -> service.deleteText(forward = false)
+                        text == "\u007f" -> service.deleteText(forward = true)
                         else -> service.appendText(text)
                     }
                     reply?.writeInt(result)
                 }
                 AccessProtocol.GLOBAL -> {
                     val action = data.readInt()
-                    reply?.writeInt(if (service?.performGlobalAction(action) == true) 1 else 0)
+                    val result = when {
+                        service == null -> -1
+                        service.performGlobalAction(action) -> 1
+                        else -> 0
+                    }
+                    reply?.writeInt(result)
                 }
                 AccessProtocol.WINDOWS -> {
                     val apps = service?.windowApps().orEmpty().take(AccessProtocol.MAX_WINDOWS)
@@ -72,11 +90,11 @@ class AccessLinkService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
-    private fun answer(callback: IBinder?, done: Boolean) {
+    private fun answer(callback: IBinder?, result: Int) {
         callback ?: return
         val parcel = Parcel.obtain()
         try {
-            parcel.writeInt(if (done) 1 else 0)
+            parcel.writeInt(result)
             callback.transact(AccessProtocol.RESULT, parcel, null, IBinder.FLAG_ONEWAY)
         } catch (e: RemoteException) {
             // The main process went away; nobody waits for the result.
@@ -132,6 +150,9 @@ internal object AccessProtocol {
 
     /** The answer to a callback (gesture end, still). */
     const val RESULT = IBinder.FIRST_CALL_TRANSACTION
+    const val RESULT_FAILED = 0
+    const val RESULT_OK = 1
+    const val RESULT_SERVICE_OFF = 2
 
     /**
      * Points of one stroke across the link: 4096 points are 32 KiB, an eighth of the 256 KiB binder

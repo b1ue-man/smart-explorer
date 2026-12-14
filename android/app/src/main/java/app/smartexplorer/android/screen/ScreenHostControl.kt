@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import app.smartexplorer.android.api.ScreenApi
 import app.smartexplorer.android.api.ScreenHostSession
@@ -65,7 +66,9 @@ internal object ScreenHostControl {
 
     /** A consent activity started from the device's question claims the session in this time. */
     private const val CLAIM_GRACE_MS = 700L
-    private const val STROKE_GRACE_MS = 500L
+    private const val STROKE_GRACE_MS = 1_000L
+    private const val ACCESS_LIVE_ATTEMPTS = 3
+    private const val ACCESS_LIVE_RETRY_MS = 400L
 
     private class HostSession(val start: ScreenHostStart) {
         val lock = Any()
@@ -112,11 +115,17 @@ internal object ScreenHostControl {
     private val pendingConsent = ConcurrentHashMap<Long, ScreenHostStart>()
     private val claimed: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private lateinit var app: Context
+    @Volatile
+    private var displayContext: Context? = null
+    @Volatile
+    private var cachedDisplaySize: Pair<Int, Int>? = null
     private var input: Thread? = null
 
     fun start(context: Context) {
         if (!started.compareAndSet(false, true)) return
         app = context.applicationContext
+        displayContext = createDisplayContext(app)
+        cachedDisplaySize = refreshDisplaySize()
         scope.launch {
             Core.events.collect { event ->
                 when (event) {
@@ -127,32 +136,74 @@ internal object ScreenHostControl {
             }
         }
         // The accessibility service runs in `:access` and does not call this process: switching it
-        // on or off changes the system setting, which the core learns from here at once.
+        // on or off changes the system settings, which the core learns from here at once.
         try {
+            val observer = object : ContentObserver(null) {
+                override fun onChange(selfChange: Boolean) { scope.launch { reportPrereqs() } }
+            }
             app.contentResolver.registerContentObserver(
-                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false,
-                object : ContentObserver(null) {
-                    override fun onChange(selfChange: Boolean) { scope.launch { reportPrereqs() } }
-                },
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false, observer,
+            )
+            app.contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED), false, observer,
             )
         } catch (e: RuntimeException) {
             Log.w(TAG, "Bedienungshilfe-Einstellung wird nicht beobachtet: ${e.javaClass.simpleName}")
+        }
+        try {
+            val manager = app.getSystemService(DisplayManager::class.java)
+            manager?.registerDisplayListener(
+                object : DisplayManager.DisplayListener {
+                    override fun onDisplayAdded(displayId: Int) = Unit
+                    override fun onDisplayRemoved(displayId: Int) = Unit
+                    override fun onDisplayChanged(displayId: Int) {
+                        if (displayId != Display.DEFAULT_DISPLAY) return
+                        val previous = cachedDisplaySize
+                        val current = refreshDisplaySize()
+                        if (current != previous) scope.launch { reportPrereqs() }
+                    }
+                },
+                Handler(Looper.getMainLooper()),
+            )
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Display-Wechsel wird nicht beobachtet: ${e.javaClass.simpleName}")
         }
         scope.launch { reportPrereqs() }
     }
 
     /**
-     * Off the main thread: the window list waits for the link to `:access` ([AccessLink]), which a
-     * call on the main thread cannot (it delivers the connection), and would report no window.
+     * Off the main thread: verifies `:access` liveness (catching post-update zombie states where
+     * the setting still names the service while Android has not bound it) and refreshes display
+     * dimensions and app list.
      */
     suspend fun reportPrereqs(): Unit = withContext(Dispatchers.Default) {
         try {
+            val configured = ScreenControlService.state(app)
+            val accessibility = if (configured == "on") {
+                AccessLink.acquire(app)
+                val alive = try {
+                    var ok = false
+                    for (attempt in 0 until ACCESS_LIVE_ATTEMPTS) {
+                        if (AccessLink.running(AccessLink.INPUT_CONNECT_WAIT_MS)) {
+                            ok = true
+                            break
+                        }
+                        if (attempt + 1 < ACCESS_LIVE_ATTEMPTS) delay(ACCESS_LIVE_RETRY_MS)
+                    }
+                    ok
+                } finally {
+                    AccessLink.release()
+                }
+                if (alive) "on" else "off"
+            } else {
+                configured
+            }
             ScreenApi.prereqs(
-                accessibility = ScreenControlService.state(app),
+                accessibility = accessibility,
                 usageAccess = RunningApps.usageAccess(app),
                 // App windows in the system dialog: Android 14 QPR2; API 35 is the safe floor.
                 appWindowCapture = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM,
-                display = displaySize(),
+                display = refreshDisplaySize(),
                 encoders = ScreenEncoder.offers(),
                 apps = RunningApps.list(app),
             )
@@ -161,10 +212,26 @@ internal object ScreenHostControl {
         }
     }
 
-    private fun displaySize(): Pair<Int, Int> {
-        val bounds = app.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
-        return bounds.width() to bounds.height()
+    private fun createDisplayContext(context: Context): Context? = try {
+        val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (display != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION, null)
+        } else {
+            null
+        }
+    } catch (e: RuntimeException) {
+        null
     }
+
+    private fun refreshDisplaySize(): Pair<Int, Int> {
+        val wm = (displayContext ?: app).getSystemService(WindowManager::class.java)
+        val bounds = wm.maximumWindowMetrics.bounds
+        val size = bounds.width() to bounds.height()
+        cachedDisplaySize = size
+        return size
+    }
+
+    private fun displaySize(): Pair<Int, Int> = cachedDisplaySize ?: refreshDisplaySize()
 
     fun requestedSource(session: Long): String? = sessions[session]?.start?.source
 
@@ -180,6 +247,7 @@ internal object ScreenHostControl {
         // Held until [teardown]: stills and input reach the accessibility service through it.
         AccessLink.acquire(app)
         sessions[start.session] = session
+        scope.launch { reportPrereqs() }
         thread(name = "screen-control-${start.session}", isDaemon = true) { controlLoop(session) }
         ensureInput()
         try {
@@ -727,7 +795,7 @@ internal object ScreenHostControl {
                     }
                     // The switched-on service did not answer within `AccessLink.INPUT_CONNECT_WAIT_MS`: the rest of the
                     // batch would wait as long again each, so it is left and the refusal goes out at once (round 12, S9).
-                    if (reason.get() == "timeout") break
+                    if (refused == "timeout") break
                 }
                 // Every performed batch of a session is reported finished, a refused one with its kind (round 12
                 // rest: the viewer's input receipts wait for it), on this thread so a later report never overtakes an
