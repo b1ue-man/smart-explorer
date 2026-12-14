@@ -16,7 +16,7 @@ use classify::{
     nested_shell_body, skip_wrappers, strip_file_url,
 };
 use flow::{
-    advance_dirs, dedup_dirs, handle_dir_builtin, merge_old_dirs, sync_pwd_for_dialect, DirState,
+    advance_dirs, dedup_dirs, handle_dir_builtin, sync_pwd_for_dialect, BranchMerger, DirState,
 };
 use parse::{
     expand_cmd, parse_raw_commands, raw_cmd_mentions_oldpwd, raw_cmd_mentions_pwd, ScanBudget,
@@ -172,22 +172,27 @@ fn scan_command_text(
             return;
         }
         if raw_cmd_mentions_oldpwd(raw_cmd, dialect)
-            && (state.old_dirs_uncertain || state.old_dirs.as_ref().is_some_and(|v| v.len() > 1))
+            && (state.old_dirs_uncertain || !state.old_dirs.as_ref().is_some_and(|v| v.len() == 1))
         {
-            report.uncertain =
-                Some("Mehrdeutiges OLDPWD kann nicht sicher statisch geprüft werden.".into());
+            report.uncertain = Some(
+                "OLDPWD ist nicht eindeutig mit einem aktuellen Vorgängerverzeichnis belegt."
+                    .into(),
+            );
             return;
         }
-        let single_old = state
-            .old_dirs
-            .as_ref()
-            .filter(|v| v.len() == 1)
-            .map(|v| v[0].as_str());
-        // Expand variables per command using live `dirs` for POSIX `PWD` / PowerShell `$PWD` (R5-05, R6-04).
+        let single_old = (!state.old_dirs_uncertain)
+            .then(|| {
+                state
+                    .old_dirs
+                    .as_ref()
+                    .filter(|v| v.len() == 1)
+                    .map(|v| v[0].as_str())
+            })
+            .flatten();
+        // Expand variables per command using live `dirs` for POSIX `PWD` / PowerShell `$PWD` (R5-05, R6-04, R7-04).
         if state.dirs.len() > 1 && raw_cmd_mentions_pwd(raw_cmd, dialect) {
             let start_dirs = state.dirs.clone();
-            let mut merged_dirs = Vec::new();
-            let mut merged_old: Option<Option<Vec<String>>> = None;
+            let mut merger = BranchMerger::new(&state);
             for d in &start_dirs {
                 let mut branch_env = env_vars.clone();
                 let mut branch_ps = ps_vars.clone();
@@ -225,27 +230,11 @@ fn scan_command_text(
                     budget,
                     report,
                 );
-                for nd in branch_state.dirs {
-                    if !merged_dirs.contains(&nd) {
-                        merged_dirs.push(nd);
-                    }
-                }
-                merged_old = Some(match merged_old {
-                    None => branch_state.old_dirs,
-                    Some(acc) => merge_old_dirs(&acc, &branch_state.old_dirs),
-                });
-                if merged_dirs.len() > MAX_DIRS {
-                    report.uncertain =
-                        Some("Zu viele mögliche Arbeitsverzeichnisse im Shell-Befehl.".into());
+                if !merger.absorb(branch_state, report) {
                     return;
                 }
             }
-            if !merged_dirs.is_empty() {
-                state.dirs = merged_dirs;
-            }
-            if let Some(mo) = merged_old {
-                state.old_dirs = mo;
-            }
+            merger.apply_to(&mut state);
         } else {
             let single_pwd = (state.dirs.len() == 1).then(|| state.dirs[0].as_str());
             sync_pwd_for_dialect(dialect, single_pwd, single_old, &mut env_vars, &mut ps_vars);
@@ -265,6 +254,9 @@ fn scan_command_text(
                 ps_vars = saved_ps;
                 state.prev_dirs = state.dirs.clone();
                 state.prev_old_dirs = state.old_dirs.clone();
+                state.prev_old_uncertain = state.old_dirs_uncertain;
+                state.prev_dir_stack = state.dir_stack.clone();
+                state.prev_dir_stack_uncertain = state.dir_stack_uncertain;
             }
         }
     }

@@ -391,37 +391,7 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         "relative GIT_DIR into unprotected sibling must be allowed: {rel_free_res:?}"
     );
 
-    // Counterexamples allowed in GhostOnly!
-    for allowed in [
-        format!("echo ok > {free_s}/note.txt"),
-        format!("ls {work_s}"),
-        "df -h /".to_string(),
-        "adb devices".to_string(),
-        format!("git commit -m \"ref {proj_s} safely\""),
-    ] {
-        let (reason, _) = evaluate_shell(
-            &snap,
-            ShellInput::Command {
-                text: &allowed,
-                dialect: ShellDialect::Posix,
-            },
-            &[free.clone()],
-            &env,
-            ProjectProtection::SeOnly,
-            false,
-            None,
-        );
-        assert!(
-            reason.is_none(),
-            "expected allow for `{allowed}`, got {reason:?}"
-        );
-    }
-
-    // R6-04: POSIX `cd -` return between two real temp directories + subsequent `$PWD` resolution!
-    let free2 = work.join("FreeSibling2");
-    std::fs::create_dir_all(&free2).unwrap();
-    let free2_s = free2.to_string_lossy().into_owned();
-    let eval_cd = |text: &str, start: &Path, e: &BTreeMap<String, String>| {
+    let eval_posix = |text: &str, start: &Path, e: &BTreeMap<String, String>| {
         evaluate_shell(
             &snap,
             ShellInput::Command {
@@ -436,20 +406,66 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         )
         .0
     };
-    let leak_cmd = format!("cd {proj_s} && cd {free_s} && cd - && touch \"$PWD/leak.txt\"");
+    // Counterexamples allowed in GhostOnly!
+    for allowed in [
+        format!("echo ok > {free_s}/note.txt"),
+        format!("ls {work_s}"),
+        "df -h /".to_string(),
+        "adb devices".to_string(),
+        format!("git commit -m \"ref {proj_s} safely\""),
+    ] {
+        let reason = eval_posix(&allowed, &free, &env);
+        assert!(
+            reason.is_none(),
+            "expected allow for `{allowed}`, got {reason:?}"
+        );
+    }
+
+    // R6-04 / R7-04 / R7-05: POSIX `cd -`, `OLDPWD`, and `pushd`/`popd` across 3 real temp
+    // directories using relative forward-slash paths (safe on both Linux & Windows)!
+    let free2 = work.join("FreeSibling2");
+    std::fs::create_dir_all(&free2).unwrap();
+    for (cmd, start) in [
+        ("cd ../FreeSibling && touch \"$PWD/ok.txt\"", proj.as_path()),
+        ("echo '$OLDPWD'", free.as_path()),
+        (
+            "pushd ../FreeSibling && pushd ../FreeSibling2 && popd && cd - && touch \"$PWD/ok.txt\"",
+            proj.as_path(),
+        ),
+        (
+            "cd FreeSibling && cd ../FreeSibling2 && cd - && touch \"$PWD/ok.txt\"",
+            work.as_path(),
+        ),
+    ] {
+        assert!(
+            eval_posix(cmd, start, &empty_base).is_none(),
+            "expected allow: {cmd}"
+        );
+    }
+    let cd_ret = eval_posix(
+        "cd ../FreeSibling && cd - && touch \"$PWD/leak.txt\"",
+        &proj,
+        &empty_base,
+    )
+    .expect("cd - back into proj must be blocked");
     assert!(
-        eval_cd(&leak_cmd, &free2, &env).is_some(),
-        "cd - back to proj must block"
+        cd_ret.contains("CreativeToolsHub") || cd_ret.contains("Projektschutz"),
+        "{cd_ret}"
     );
-    assert!(
-        eval_cd("cd - && touch \"$PWD/leak.txt\"", &free, &BTreeMap::new()).is_some(),
-        "cd - without OLDPWD must fail closed"
-    );
-    let ok_cmd = format!("cd {free_s} && cd {free2_s} && cd - && touch \"$PWD/ok.txt\"");
-    assert!(
-        eval_cd(&ok_cmd, &work, &env).is_none(),
-        "cd - between two free dirs must allow"
-    );
+    for (cmd, start) in [
+        ("cd - && touch \"$PWD/leak.txt\"", free.as_path()),
+        ("touch \"$OLDPWD/leak.txt\"", free.as_path()),
+        (
+            "pushd ../FreeSibling && popd && touch \"$PWD/leak.txt\"",
+            proj.as_path(),
+        ),
+        ("popd && touch ok.txt", free.as_path()),
+    ] {
+        assert!(
+            eval_posix(cmd, start, &empty_base).is_some(),
+            "expected block: {cmd}"
+        );
+    }
 
     // Symlink `L` as `cwd`/`workdir` MUST be caught via `path_id`!
     #[cfg(unix)]
@@ -457,19 +473,7 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         use std::os::unix::fs::symlink;
         let link = work.join("L");
         symlink(&proj, &link).unwrap();
-        let (reason, _) = evaluate_shell(
-            &snap,
-            ShellInput::Command {
-                text: "touch leaked.txt",
-                dialect: ShellDialect::Posix,
-            },
-            &[link.clone()],
-            &env,
-            ProjectProtection::SeOnly,
-            false,
-            None,
-        );
-        assert!(reason.is_some());
+        assert!(eval_posix("touch leaked.txt", &link, &env).is_some());
 
         let best = path_id::resolve_best_effort(&link.join("src/a.rs"));
         let expected = path_id::resolve_best_effort(&proj.join("src/a.rs"));

@@ -442,6 +442,7 @@ pub fn inherited_path_vars() -> BTreeMap<String, String> {
         "PROGRAMDATA",
         "PROGRAMFILES",
         "PWD",
+        "OLDPWD",
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",

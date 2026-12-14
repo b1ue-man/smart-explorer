@@ -3,7 +3,7 @@
 use super::confined_local_platform as platform;
 use super::{
     promote_staged_with, unique_staging_path, Backend, BackendExtensions, OmissionReason,
-    RootConfinement, Scheme, StagedWriteCapabilities, VfsMeta, VfsResult,
+    OpenedFilePerms, RootConfinement, Scheme, StagedWriteCapabilities, VfsMeta, VfsResult,
 };
 use crate::local_access::{ConfinedDirectory, EntryError};
 use std::{
@@ -49,31 +49,29 @@ impl ConfinedLocalBackend {
             Err(error) => Err(error),
         }
     }
-    /// Copies platform-native file permissions from `source` to `stage`
-    /// (intersecting with existing `destination` mode on Unix and preserving
-    /// readonly attributes on Windows), reusing the confined backend's own
-    /// platform adapter without path reopening.
-    pub fn copy_permissions(
-        source: &File,
-        stage: &File,
-        destination: Option<&File>,
-    ) -> io::Result<()> {
-        platform::copy_permissions(source, stage, destination)
+    /// Captures platform-native permissions directly from an already-opened
+    /// source file handle (never re-opened by path; Tor 2 R7-01).
+    pub fn opened_permissions(source: &File) -> io::Result<OpenedFilePerms> {
+        let meta = source.metadata()?;
+        Ok(OpenedFilePerms {
+            unix_mode: super::local_platform::unix_mode(&meta),
+            readonly: meta.permissions().readonly(),
+        })
     }
-    /// Opens a local regular source file (following final links like
-    /// `LocalBackend::copy_file`) and copies its platform-native permissions
-    /// onto `stage` through the same platform adapter without expanding any
-    /// write anchor (Tor 2 R6-03).
-    pub fn copy_permissions_from_local(
-        source_vfs_path: &str,
+    /// Applies permissions captured from the opened source object onto `stage`
+    /// (intersecting with live `destination` mode on Unix and preserving
+    /// `readonly` on Windows; Tor 2 R7-01).
+    pub fn apply_opened_permissions(
+        perms: OpenedFilePerms,
         stage: &File,
         destination: Option<&File>,
     ) -> io::Result<()> {
-        let source = crate::local_access::open_regular(
-            &super::local_platform::to_os(source_vfs_path),
-            crate::local_access::FinalLink::Follow,
-        )?;
-        platform::copy_permissions(&source, stage, destination)
+        platform::apply_opened_permissions(perms, stage, destination)
+    }
+    /// Stable regular-file identity computed directly from an already-opened
+    /// entry handle without reopening by path (Tor 2 R7-02).
+    pub fn entry_identity(file: &File) -> io::Result<Option<String>> {
+        super::local_file_identity::handle_identity(file)
     }
     pub(super) fn from_held(held: ConfinedDirectory, root: &str) -> Self {
         let original = super::LocalBackend::new(root);

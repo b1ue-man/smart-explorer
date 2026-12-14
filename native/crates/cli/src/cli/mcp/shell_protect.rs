@@ -71,14 +71,18 @@ impl PortExecState {
                 elevated: false, ..
             } if verified_cwd.is_some() => {
                 let mut env = inherited_path_vars();
-                let pwd_override =
-                    is_posix && open_env.keys().any(|k| k.eq_ignore_ascii_case("PWD"));
+                let pwd_override = is_posix
+                    && open_env
+                        .keys()
+                        .any(|k| k.eq_ignore_ascii_case("PWD") || k.eq_ignore_ascii_case("OLDPWD"));
                 for (k, v) in open_env {
                     env.insert(k.clone(), v.clone());
                 }
                 // Only POSIX maintains process `$PWD` from `cd`; PowerShell `Set-Location`
                 // updates `$PWD` (modeled in `scan_shell`), NOT `$env:PWD` (R5-05).
+                // Invalidate inherited `OLDPWD` on POSIX ports so stale parent history is never trusted (R7-03).
                 if is_posix {
+                    env.remove("OLDPWD");
                     if let Some(cwd) = &verified_cwd {
                         env.insert("PWD".into(), cwd.clone());
                     }
@@ -231,9 +235,13 @@ pub(super) fn check_port_command_locked(
                             .into(),
                     );
                 }
-                if dialect == Dialect::Posix && env.keys().any(|k| k.eq_ignore_ascii_case("PWD")) {
+                if dialect == Dialect::Posix
+                    && env
+                        .keys()
+                        .any(|k| k.eq_ignore_ascii_case("PWD") || k.eq_ignore_ascii_case("OLDPWD"))
+                {
                     return Err(
-                        "Smart Explorer Projektschutz: explizites Überschreiben von `PWD` in einer persistenten lokalen Shell-Sitzung ist bei aktivem Projektschutz verweigert."
+                        "Smart Explorer Projektschutz: explizites Überschreiben von `PWD`/`OLDPWD` in einer persistenten lokalen Shell-Sitzung ist bei aktivem Projektschutz verweigert."
                             .into(),
                     );
                 }
@@ -247,6 +255,7 @@ pub(super) fn check_port_command_locked(
             };
             let mut call_base_env = state.verified_env.clone().unwrap_or_default();
             if dialect == Dialect::Posix {
+                call_base_env.remove("OLDPWD");
                 if let Some(eff_cwd) = base_dirs.first() {
                     call_base_env.insert(
                         "PWD".into(),
@@ -296,7 +305,11 @@ pub(super) fn update_port_after_command(
             Some(cwd) if !cwd.trim().is_empty() => {
                 state.verified_cwd = Some(cwd.clone());
                 let is_posix = state.dialect == Some(Dialect::Posix);
-                if is_posix && applied_env.keys().any(|k| k.eq_ignore_ascii_case("PWD")) {
+                if is_posix
+                    && applied_env
+                        .keys()
+                        .any(|k| k.eq_ignore_ascii_case("PWD") || k.eq_ignore_ascii_case("OLDPWD"))
+                {
                     state.env_tainted = true;
                     state.verified_env = None;
                 } else if !applied_env.is_empty() {
@@ -309,6 +322,7 @@ pub(super) fn update_port_after_command(
                         }
                         if is_posix {
                             verified.insert("PWD".into(), cwd.clone());
+                            verified.remove("OLDPWD");
                         }
                         if verified.len() > MAX_VERIFIED_PORT_ENV {
                             state.env_tainted = true;
@@ -318,6 +332,7 @@ pub(super) fn update_port_after_command(
                 } else if is_posix {
                     if let Some(verified) = state.verified_env.as_mut() {
                         verified.insert("PWD".into(), cwd.clone());
+                        verified.remove("OLDPWD");
                     }
                 }
             }

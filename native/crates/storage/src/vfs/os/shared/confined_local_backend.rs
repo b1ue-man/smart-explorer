@@ -75,6 +75,15 @@ impl Backend for ConfinedLocalBackend {
         let file = self.file(path, false, false, false)?;
         crate::source_media::guard_file_reader(file.file.try_clone()?, file)
     }
+    fn open_read_with_perms(&self, path: &str) -> VfsResult<crate::vfs::OpenedReadSource> {
+        let file = self.file(path, false, false, false)?;
+        let perms = ConfinedLocalBackend::opened_permissions(&file.file)?;
+        let reader = crate::source_media::guard_file_reader(file.file.try_clone()?, file)?;
+        Ok(crate::vfs::OpenedReadSource {
+            reader,
+            perms: Some(perms),
+        })
+    }
     fn open_read_at(
         &self,
         path: &str,

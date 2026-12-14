@@ -7,7 +7,10 @@ use super::fs_profile::FlushModel;
 use super::local_dirs::{ensure_plain_component, FolderGuard};
 use super::local_platform;
 use super::local_stage::DurableFile;
-use super::{Backend, OmissionReason, Scheme, VfsListing, VfsMeta, VfsOmission, VfsResult};
+use super::{
+    Backend, OmissionReason, OpenedFilePerms, OpenedReadSource, Scheme, VfsListing, VfsMeta,
+    VfsOmission, VfsResult,
+};
 use crate::local_access::{EntryError, EntryKind, FinalLink, LocalEntry};
 #[path = "local_optical.rs"]
 mod optical;
@@ -222,6 +225,19 @@ impl Backend for LocalBackend {
     /// streamed; a link to a file is followed (Explorer semantics).
     fn open_read(&self, path: &str) -> VfsResult<Box<dyn Read + Send>> {
         crate::source_media::guard_reader(&local_platform::to_os(path), || self.open_regular(path))
+    }
+    fn open_read_with_perms(&self, path: &str) -> VfsResult<OpenedReadSource> {
+        let mut perms = None;
+        let reader = crate::source_media::guard_reader(&local_platform::to_os(path), || {
+            let file = self.open_regular(path)?;
+            let meta = file.metadata()?;
+            perms = Some(OpenedFilePerms {
+                unix_mode: local_platform::unix_mode(&meta),
+                readonly: meta.permissions().readonly(),
+            });
+            Ok(file)
+        })?;
+        Ok(OpenedReadSource { reader, perms })
     }
     fn open_write(&self, path: &str) -> VfsResult<Box<dyn Write + Send>> {
         let path = local_platform::to_os(path);

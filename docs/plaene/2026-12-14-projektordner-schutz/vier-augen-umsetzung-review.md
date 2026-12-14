@@ -139,3 +139,18 @@ Maßstab: Freigegebener Tor-1-Plan (`plan.md` Rev. 4), `vier-augen-plan-review.m
 ### P2 – Testtiefe
 - **R6-05 (`R5-01` Fixture) · Unmittelbarer Pin-Erhalt von `s1` nach Duplikat-Ablehnung:** `mcp_protect_worker_extra.rs` prüft `bereits aktiv reserviert` (`AlreadyExists`) und verifiziert den Pin-Erhalt von `s1` unmittelbar per Ordner-Tausch ohne zweite Registrierung; der Zweistufenfall läuft getrennt davon.
 - **R6-06 (`R5-07` Fixture) · Echter 4-Zeichen-Mehrdeutigkeitstest für Share-Peers:** `mcp_protect_tests.rs` nutzt `WorkLaptop` + `WorkDesk` und prüft für `Work` explizit die Fehlermeldung `peer selector is ambiguous`.
+
+---
+
+## Runde 7 (Stand `1797fc50`, 2026-12-14)
+
+**Urteil:** `NACHBESSERN` (**0 P0**, 4 P1, 1 P2; statisch bestätigt: `R6-01`, `R6-02`, `R6-05`, `R6-06`).
+
+### P1 – konkrete Restliste
+- **R7-01 (`R6-03`) · Genau ein offenes Quellobjekt für Daten und Plattformrechte:** OS-freies `OpenedFilePerms` + `OpenedReadSource` + `Backend::open_read_with_perms` (`vfs/core/core.rs`), Single-Open-Umsetzung in `LocalBackend` (mit `guard_reader` + `open_regular`) und `ConfinedLocalBackend`, einheitliches `apply_opened_permissions` in `linux_os`/`windows`/`shared` `confined_local.rs`; `guarded_backend_ops.rs` liest Quelle und Rechte ohne zweite Pfadöffnung vom selben Objekt (Medien-Guard und generischer Test-Reader `MidFailBackend` bleiben erhalten).
+- **R7-02 (`R6-03`) · Frische Blattziel-Prüfung, Identitäts-Recheck & No-Replace bei fehlendem Ziel:** `guarded_backend_ops.rs::copy_file_checked_inner` ermittelt `dst_dir.entry` unmittelbar nach `io::copy` vor der Rechteübernahme, verifiziert die Blattidentität (`ConfinedLocalBackend::entry_identity`) unmittelbar vor `promote_checked` (Abbruch mit `Interrupted` bei Ersatz/Verschwinden) und nutzt `replace = false` (`no_replace`), wenn das Ziel zuvor fehlte; deterministische Tests bei unverändertem Elternordner in `mcp_protect_worker_extra.rs`.
+- **R7-03 (`R6-04`) · Strikte `OLDPWD`-Belegung & Port-Invalidierung:** `shell_scan.rs` verlangt für jede expandierbare `$OLDPWD`-Referenz genau einen belegten Vorgänger (`uncertain` bei Fehlen oder Mehrdeutigkeit; literales `'$OLDPWD'` bleibt erlaubt); `protect_shell.rs::inherited_path_vars` erfasst `OLDPWD`, `shell_protect.rs` invalidiert veraltetes `OLDPWD` auf POSIX-Ports bei Öffnen, Befehlsende und `request_cwd` und verbietet explizite `OLDPWD`-Overrides; getrennte Tests in `shell_scan_tests.rs`, `path_id_tests.rs` und `mcp_protect_port_tests.rs`.
+- **R7-04 (`R6-04`) · Einheitlicher Zustandswechsel für `pushd`/`popd` & Stack-Merge bei verzweigtem `PWD`:** `shell_scan_flow.rs::DirState::transition_dirs` aktualisiert den POSIX-Vorgänger bei `cd`, `cd -`, `pushd` und `popd`; `BranchMerger` + `merge_dir_stacks` erhalten kompatible Verzeichnisstapel über verzweigtes `PWD` und melden inkompatible Alternativen bzw. leeres `popd` als `uncertain`; Tests mit 3 Ordnern in `shell_scan_tests.rs` und `path_id_tests.rs`.
+
+### P2 – Testtiefe
+- **R7-05 (`R6-04` Fixture) · Echter `cd -`-Rückkehrbeweis & relative POSIX-Pfade auf Windows:** `path_id_tests.rs` startet in `proj`, prüft `cd ../FreeSibling && touch "$PWD/ok.txt"` als erlaubte Kontrolle, prüft die Rückkehr `cd -` mit spezifischem Ablehnungsgrund und nutzt für alle 3-Ordner-Fälle relative Vorwärtsschrägstrich-Pfade (auch auf Windows ohne Backslash-Verlust im POSIX-Lexer).

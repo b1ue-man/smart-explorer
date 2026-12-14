@@ -25,7 +25,7 @@ use crate::project::{check_control_plane_for, AccessReach, Change};
 use crate::vfs::{
     Backend, BackendExtensions, BackendHandle, BatchGet, BatchLimits, BatchPut, BatchPutOutcome,
     BatchSink, ConfinedLocalBackend, DedupeCandidate, DeleteDisposition, MountPathCapabilities,
-    RootConfinement, Scheme, StagedWriteCapabilities, VfsMeta, VfsResult,
+    OpenedReadSource, RootConfinement, Scheme, StagedWriteCapabilities, VfsMeta, VfsResult,
 };
 use pins::{anchor_prefix, prefix_matches, same_parent_key, PinMap, StageReservation};
 use std::collections::BTreeMap;
@@ -60,6 +60,15 @@ impl GuardedBackend {
         bindings: Vec<LocalBinding>,
         view_binding: Option<Arc<Binding>>,
     ) -> Result<BackendHandle, String> {
+        Self::wrap_arc(fallback, guard, bindings, view_binding).map(|g| g as BackendHandle)
+    }
+
+    pub(super) fn wrap_arc(
+        fallback: BackendHandle,
+        guard: ProjectGuard,
+        bindings: Vec<LocalBinding>,
+        view_binding: Option<Arc<Binding>>,
+    ) -> Result<Arc<Self>, String> {
         let mut anchors = Vec::new();
         if view_binding.is_none() && fallback.is_local() {
             for bound in &bindings {
@@ -284,6 +293,9 @@ impl Backend for GuardedBackend {
     }
     fn open_read(&self, path: &str) -> VfsResult<ReadStream> {
         self.read_backend_for(path).open_read(path)
+    }
+    fn open_read_with_perms(&self, path: &str) -> VfsResult<OpenedReadSource> {
+        self.read_backend_for(path).open_read_with_perms(path)
     }
     fn open_read_id(&self, path: &str, id: Option<&str>) -> VfsResult<ReadStream> {
         self.read_backend_for(path).open_read_id(path, id)

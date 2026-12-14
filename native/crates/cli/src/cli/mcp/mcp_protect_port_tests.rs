@@ -353,6 +353,38 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
         Some("../Demo")
     )
     .is_err());
+    // R7-03: stale `OLDPWD` is invalidated on POSIX ports; expandable `$OLDPWD` without a
+    // tracked same-command `cd` fails closed, while literal `'$OLDPWD'` stays allowed, and
+    // explicit `OLDPWD` in `request.env` is refused!
+    assert!(port_check(
+        &local_private,
+        &clean_state,
+        Dialect::Posix,
+        "touch \"$OLDPWD/a\"",
+        None
+    )
+    .is_err());
+    assert!(port_check(
+        &local_private,
+        &clean_state,
+        Dialect::Posix,
+        "echo '$OLDPWD'",
+        None
+    )
+    .is_ok());
+    let mut oldpwd_override = BTreeMap::new();
+    oldpwd_override.insert("OLDPWD".into(), free.to_string_lossy().into_owned());
+    assert!(check_port_command_locked(
+        &snap,
+        &local_private,
+        &clean_state,
+        Dialect::Posix,
+        &sh("echo hi"),
+        None,
+        &oldpwd_override,
+        None,
+    )
+    .is_err());
 
     let mut state = clean_state;
     let failed_outcome = CommandOutcome {

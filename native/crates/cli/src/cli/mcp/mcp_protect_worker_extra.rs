@@ -314,4 +314,71 @@ pub(super) fn run_guarded_contract_checks(targets: &Targets, guard: &ProjectGuar
         std::fs::read_to_string(mid_sub.join("ok.txt")).unwrap(),
         "ok"
     );
+
+    // 5. R7-02: Destination leaf appearing or replaced inside an UNCHANGED parent directory
+    //    between post-copy probe and promote must abort (`AlreadyExists` via `no_replace` for
+    //    absent target, `Interrupted` on leaf identity mismatch for existing target), leave the
+    //    concurrent target intact, clean up `.se-copy-*`, and release the pin!
+    let leaf_root = free.join("leaf_race_root");
+    let leaf_sub = leaf_root.join("sub");
+    let leaf_sub_old = leaf_root.join("sub_old");
+    std::fs::create_dir_all(&leaf_sub).unwrap();
+    let leaf_src = free.join("leaf_outside_src.txt");
+    std::fs::write(&leaf_src, b"new-copy-bytes").unwrap();
+    let r_leaf = targets.resolve(&leaf_sub.to_string_lossy()).unwrap();
+    let b_leaf = guard.bind_local(&r_leaf, Change::Tree).unwrap().unwrap();
+    let g_leaf = GuardedBackend::wrap_arc(
+        Arc::new(LocalBackend::new(&r_leaf.path)),
+        guard.fresh(),
+        vec![b_leaf],
+        None,
+    )
+    .unwrap();
+    // 5a. Originally absent destination appears before promote -> `no_replace` rejects!
+    let dst_appeared = leaf_sub.join("appeared.txt");
+    let appear_err = g_leaf
+        .copy_file_with_pre_promote_hook(&vfs_path(&leaf_src), &vfs_path(&dst_appeared), || {
+            std::fs::write(&dst_appeared, "concurrent-new").unwrap();
+        })
+        .unwrap_err();
+    assert_eq!(
+        appear_err.kind(),
+        io::ErrorKind::AlreadyExists,
+        "concurrently created destination must fail via no-replace, got: {appear_err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dst_appeared).unwrap(),
+        "concurrent-new"
+    );
+    // 5b. Existing destination replaced with a new inode/file index inside unchanged parent!
+    let dst_replaced = leaf_sub.join("existing.txt");
+    let dst_kept_old = leaf_sub.join("existing_kept_old.txt");
+    std::fs::write(&dst_replaced, "orig-leaf").unwrap();
+    let replace_err = g_leaf
+        .copy_file_with_pre_promote_hook(&vfs_path(&leaf_src), &vfs_path(&dst_replaced), || {
+            std::fs::rename(&dst_replaced, &dst_kept_old).unwrap();
+            std::fs::write(&dst_replaced, "concurrent-replaced").unwrap();
+        })
+        .unwrap_err();
+    assert_eq!(replace_err.kind(), io::ErrorKind::Interrupted);
+    assert!(
+        replace_err.to_string().contains("ersetzt"),
+        "replaced leaf must report replacement, got: {replace_err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dst_replaced).unwrap(),
+        "concurrent-replaced"
+    );
+    let leaf_stages: Vec<_> = std::fs::read_dir(&leaf_sub)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".se-copy-"))
+        .collect();
+    assert!(leaf_stages.is_empty(), "leftover stage: {leaf_stages:?}");
+    std::fs::rename(&leaf_sub, &leaf_sub_old).unwrap();
+    std::fs::create_dir_all(&leaf_sub).unwrap();
+    let mut leaf_ok = g_leaf
+        .open_write(&vfs_path(&leaf_sub.join("ok.txt")))
+        .unwrap();
+    leaf_ok.write_all(b"pin-clear").unwrap();
 }

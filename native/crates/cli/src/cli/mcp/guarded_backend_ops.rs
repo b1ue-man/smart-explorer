@@ -54,13 +54,33 @@ impl GuardedBackend {
     }
 
     pub(super) fn copy_file_checked(&self, src: &str, dst: &str) -> VfsResult<u64> {
+        self.copy_file_checked_inner(src, dst, || {})
+    }
+
+    #[cfg(test)]
+    pub(in crate::cli::mcp) fn copy_file_with_pre_promote_hook(
+        &self,
+        src: &str,
+        dst: &str,
+        before_promote: impl FnOnce(),
+    ) -> VfsResult<u64> {
+        self.copy_file_checked_inner(src, dst, before_promote)
+    }
+
+    fn copy_file_checked_inner(
+        &self,
+        src: &str,
+        dst: &str,
+        before_promote: impl FnOnce(),
+    ) -> VfsResult<u64> {
         self.check_mutation(&[(dst, Change::Entry, AccessReach::Entry)])?;
         if self.view_binding.is_some() || !self.fallback.is_local() {
             return self.fallback.copy_file(src, dst);
         }
-        // Exclusive sibling stage inside pinned concrete parent, platform-native
-        // permission copy (Unix mode intersection + Windows readonly), flush,
-        // fresh protection check, atomic promote, and cleanup on error (R4-02, R5-03).
+        // Exclusive sibling stage inside pinned concrete parent; single-open
+        // source for bytes + platform permissions (R7-01); fresh post-copy
+        // destination leaf probe, identity recheck before replace, and
+        // no-replace promotion when destination was absent (R7-02).
         let Some(dst_anc) = self.anchor_for(dst) else {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -95,12 +115,7 @@ impl GuardedBackend {
             let mut stage_file =
                 dst_dir.open_file(OsStr::new(stage_name), true, true, false, true)?;
             created = true;
-            let dst_existing = match dst_dir.entry(OsStr::new(dst_name)) {
-                Ok(f) => Some(f),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e),
-            };
-            let n = if let Some(src_anc) = self.anchor_for(src) {
+            let (n, src_perms) = if let Some(src_anc) = self.anchor_for(src) {
                 let (src_parent, _) = parent_prefix_of(src)?;
                 let Some(src_name) = Path::new(src).file_name() else {
                     return Err(io::Error::new(
@@ -112,26 +127,66 @@ impl GuardedBackend {
                 let mut src_file =
                     src_dir.open_file(OsStr::new(src_name), false, false, false, false)?;
                 let copied = io::copy(&mut src_file, &mut stage_file)?;
-                ConfinedLocalBackend::copy_permissions(
-                    &src_file,
-                    &stage_file,
-                    dst_existing.as_ref(),
-                )?;
-                copied
+                let perms = ConfinedLocalBackend::opened_permissions(&src_file)?;
+                (copied, Some(perms))
             } else {
-                let src_backend = self.read_backend_for(src);
-                let mut reader = src_backend.open_read(src)?;
-                let copied = io::copy(&mut reader, &mut stage_file)?;
-                ConfinedLocalBackend::copy_permissions_from_local(
-                    src,
+                let mut opened = self.read_backend_for(src).open_read_with_perms(src)?;
+                let copied = io::copy(&mut opened.reader, &mut stage_file)?;
+                (copied, opened.perms)
+            };
+            // Probe destination leaf freshly right before applying permissions (R7-02).
+            let dst_existing = match dst_dir.entry(OsStr::new(dst_name)) {
+                Ok(f) => Some(f),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            let dst_expected_id = match dst_existing.as_ref() {
+                Some(f) => match ConfinedLocalBackend::entry_identity(f)? {
+                    Some(id) => Some(id),
+                    None => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Smart Explorer Projektschutz: Kopierziel ist keine reguläre Datei.",
+                        ));
+                    }
+                },
+                None => None,
+            };
+            if let Some(perms) = src_perms {
+                ConfinedLocalBackend::apply_opened_permissions(
+                    perms,
                     &stage_file,
                     dst_existing.as_ref(),
                 )?;
-                copied
-            };
+            }
             stage_file.flush()?;
             drop(stage_file);
-            self.promote_checked(&stage, dst, None, true, false)?;
+            drop(dst_existing);
+            before_promote();
+            match dst_expected_id {
+                None => self.promote_checked(&stage, dst, None, false, false)?,
+                Some(expected_id) => {
+                    let live = match dst_dir.entry(OsStr::new(dst_name)) {
+                        Ok(f) => f,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::Interrupted,
+                                "Smart Explorer Projektschutz: Zieldatei ist während des Kopiervorgangs verschwunden – bitte neu planen.",
+                            ));
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    let live_id = ConfinedLocalBackend::entry_identity(&live)?;
+                    drop(live);
+                    if live_id.as_deref() != Some(expected_id.as_str()) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "Smart Explorer Projektschutz: Zieldatei wurde während des Kopiervorgangs ersetzt – bitte neu planen.",
+                        ));
+                    }
+                    self.promote_checked(&stage, dst, None, true, false)?;
+                }
+            }
             Ok(n)
         })();
         if res.is_err() {

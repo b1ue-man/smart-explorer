@@ -17,6 +17,21 @@ pub type ReadStream = Box<dyn Read + Send>;
 /// A byte sink a backend hands out for writing.
 pub type WriteStream = Box<dyn Write + Send>;
 
+/// Platform-neutral permissions captured directly from the opened source file
+/// object (never re-opened by path; Tor 2 R7-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedFilePerms {
+    pub unix_mode: Option<u32>,
+    pub readonly: bool,
+}
+
+/// One opened read stream paired with optional permissions observed on that
+/// exact same opened file handle.
+pub struct OpenedReadSource {
+    pub reader: ReadStream,
+    pub perms: Option<OpenedFilePerms>,
+}
+
 /// The storage interface. One implementation per protocol. `Send + Sync` so a
 /// single handle can be shared across rayon workers / scan + copy threads.
 pub trait Backend: Send + Sync {
@@ -193,6 +208,15 @@ pub trait Backend: Send + Sync {
     /// between backends are the caller's job.
     fn copy_file(&self, src: &str, dst: &str) -> VfsResult<u64> {
         super::copy_transfer::copy_file(self, src, dst)
+    }
+
+    /// Opens `path` once and returns its stream plus permissions captured from
+    /// that exact opened file object (default delegates to `open_read`).
+    fn open_read_with_perms(&self, path: &str) -> VfsResult<OpenedReadSource> {
+        Ok(OpenedReadSource {
+            reader: self.open_read(path)?,
+            perms: None,
+        })
     }
 
     fn rename(&self, src: &str, dst: &str) -> VfsResult<()>;

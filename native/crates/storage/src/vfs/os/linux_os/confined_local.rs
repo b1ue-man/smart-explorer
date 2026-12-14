@@ -115,10 +115,26 @@ pub(super) fn copy_permissions(
     stage: &File,
     destination: Option<&File>,
 ) -> io::Result<()> {
-    let mut bits = source.metadata()?.permissions().mode() & 0o777;
+    let meta = source.metadata()?;
+    let perms = super::OpenedFilePerms {
+        unix_mode: Some(meta.permissions().mode()),
+        readonly: meta.permissions().readonly(),
+    };
+    apply_opened_permissions(perms, stage, destination)
+}
+pub(super) fn apply_opened_permissions(
+    perms: super::OpenedFilePerms,
+    stage: &File,
+    destination: Option<&File>,
+) -> io::Result<()> {
+    let Some(mode) = perms.unix_mode else {
+        return Ok(());
+    };
+    let mut bits = mode & 0o777;
     if let Some(destination) = destination {
-        if destination.metadata()?.is_file() {
-            bits &= destination.metadata()?.permissions().mode();
+        let meta = destination.metadata()?;
+        if meta.is_file() {
+            bits &= meta.permissions().mode();
         }
     }
     match set_mode(stage, bits) {

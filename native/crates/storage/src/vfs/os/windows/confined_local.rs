@@ -101,9 +101,22 @@ pub(super) fn confirm_namespace(directory: &ConfinedDirectory) -> io::Result<boo
 pub(super) fn copy_permissions(
     source: &File,
     stage: &File,
+    destination: Option<&File>,
+) -> io::Result<()> {
+    let perms = super::OpenedFilePerms {
+        unix_mode: None,
+        readonly: source.metadata()?.permissions().readonly(),
+    };
+    apply_opened_permissions(perms, stage, destination)
+}
+pub(super) fn apply_opened_permissions(
+    perms: super::OpenedFilePerms,
+    stage: &File,
     _destination: Option<&File>,
 ) -> io::Result<()> {
-    stage.set_permissions(source.metadata()?.permissions())
+    let mut target = stage.metadata()?.permissions();
+    target.set_readonly(perms.readonly);
+    stage.set_permissions(target)
 }
 pub(super) fn copy(
     source: &mut File,

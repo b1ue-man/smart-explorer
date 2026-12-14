@@ -230,7 +230,8 @@ pub use self::copy_transfer::copy_between;
 pub use self::core::{
     congestion_error, congestion_of, Backend, BackendHandle, BatchGet, BatchLimits, BatchPut,
     BatchPutOutcome, BatchSink, ChangeKind, Congestion, DedupeCandidate, DeleteDisposition,
-    HashHit, Scheme, SearchHit, VfsChange, VfsChangeBatch, VfsMeta, VfsResult,
+    HashHit, OpenedFilePerms, OpenedReadSource, Scheme, SearchHit, VfsChange, VfsChangeBatch,
+    VfsMeta, VfsResult,
 };
 pub use self::delete::validate_child_name;
 pub use self::delete::{
