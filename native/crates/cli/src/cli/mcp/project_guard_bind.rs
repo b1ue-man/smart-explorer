@@ -32,6 +32,26 @@ impl Clone for LocalBinding {
 }
 
 impl LocalBinding {
+    /// Constructs a binding directly from an already-descended, verified
+    /// [`ConfinedDirectory`] handle and its OS identity (used by
+    /// `GuardedBackend::confined_local_root`; Tor 2 R5-02).
+    pub(in crate::cli::mcp) fn from_retained(
+        parent_path: PathBuf,
+        parent_handle: ConfinedDirectory,
+        parent_identity: String,
+        change: Change,
+        reach: AccessReach,
+    ) -> Self {
+        Self {
+            path: parent_path.clone(),
+            change,
+            reach,
+            parent_path,
+            parent_identity,
+            parent_handle,
+        }
+    }
+
     /// Captures the deepest existing ancestor directory via `ConfinedDirectory`
     /// and records its OS identity.
     pub(in crate::cli::mcp) fn capture(

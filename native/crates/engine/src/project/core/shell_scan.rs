@@ -4,6 +4,8 @@
 mod admin;
 #[path = "shell_scan_classify.rs"]
 mod classify;
+#[path = "shell_scan_flow.rs"]
+mod flow;
 #[path = "shell_scan_parse.rs"]
 mod parse;
 
@@ -13,7 +15,10 @@ use classify::{
     classify_command_args, embedded_script_body, is_archive_extract, looks_path_like,
     nested_shell_body, skip_wrappers, strip_file_url,
 };
-use parse::{parse_commands, ScanBudget, Separator, SimpleCmd};
+use flow::{advance_dirs, dedup_dirs, handle_dir_builtin, sync_pwd_for_dialect};
+use parse::{
+    expand_cmd, parse_raw_commands, raw_cmd_mentions_pwd, ScanBudget, Separator, SimpleCmd,
+};
 pub use parse::{ShellDialect, MAX_DIRS, MAX_NESTING};
 use std::collections::BTreeMap;
 
@@ -143,25 +148,37 @@ fn scan_command_text(
             Some("Verschachtelte Shell-Aufrufe überschreiten die Analysetiefe.".into());
         return;
     }
-    let commands = match parse_commands(text, dialect, vars, budget) {
+    let raw_commands = match parse_raw_commands(text, dialect, budget) {
         Ok(cmds) => cmds,
         Err(reason) => {
             report.uncertain = Some(reason);
             return;
         }
     };
-    let mut subshell_saves: Vec<(Vec<String>, Vec<Vec<String>>)> = Vec::new();
+    let mut env_vars = vars.clone();
+    let mut ps_vars = BTreeMap::new();
+    let mut subshell_saves: Vec<(
+        Vec<String>,
+        Vec<Vec<String>>,
+        BTreeMap<String, String>,
+        BTreeMap<String, String>,
+    )> = Vec::new();
     let mut dir_stack: Vec<Vec<String>> = Vec::new();
     let mut prev_dirs = dirs.clone();
 
-    for cmd in &commands {
+    for raw_cmd in &raw_commands {
         if report.uncertain.is_some() {
             return;
         }
-        for _ in 0..cmd.open_subshells {
-            subshell_saves.push((dirs.clone(), dir_stack.clone()));
+        for _ in 0..raw_cmd.open_subshells {
+            subshell_saves.push((
+                dirs.clone(),
+                dir_stack.clone(),
+                env_vars.clone(),
+                ps_vars.clone(),
+            ));
         }
-        match cmd.sep {
+        match raw_cmd.sep {
             Separator::Start | Separator::And => {}
             Separator::Or => *dirs = prev_dirs.clone(),
             Separator::Seq => {
@@ -182,21 +199,84 @@ fn scan_command_text(
             }
         }
         prev_dirs = dirs.clone();
-        analyze_cmd(
-            cmd,
-            dialect,
-            dirs,
-            &mut prev_dirs,
-            &mut dir_stack,
-            vars,
-            depth,
-            budget,
-            report,
-        );
-        for _ in 0..cmd.close_subshells {
-            if let Some((saved_dirs, saved_stack)) = subshell_saves.pop() {
+        // Expand variables per command using live `dirs` for POSIX `PWD` / PowerShell `$PWD` (R5-05).
+        if dirs.len() > 1 && raw_cmd_mentions_pwd(raw_cmd, dialect) {
+            let start_dirs = dirs.clone();
+            let mut merged_dirs = Vec::new();
+            for d in &start_dirs {
+                let mut branch_env = env_vars.clone();
+                let mut branch_ps = ps_vars.clone();
+                sync_pwd_for_dialect(dialect, Some(d), &mut branch_env, &mut branch_ps);
+                let cmd =
+                    match expand_cmd(raw_cmd, dialect, &mut branch_env, &mut branch_ps, budget) {
+                        Ok(c) => c,
+                        Err(reason) => {
+                            report.uncertain = Some(reason);
+                            return;
+                        }
+                    };
+                let mut branch_dirs = vec![d.clone()];
+                let mut branch_prev = branch_dirs.clone();
+                if !cmd.assignments.is_empty() {
+                    report.uncertain = Some(
+                        "Variablenzuweisung mit mehrdeutigem PWD kann nicht sicher statisch geprüft werden."
+                            .into(),
+                    );
+                    return;
+                }
+                analyze_cmd(
+                    &cmd,
+                    dialect,
+                    &mut branch_dirs,
+                    &mut branch_prev,
+                    &mut dir_stack.clone(),
+                    &branch_env,
+                    depth,
+                    budget,
+                    report,
+                );
+                for nd in branch_dirs {
+                    if !merged_dirs.contains(&nd) {
+                        merged_dirs.push(nd);
+                    }
+                }
+                if merged_dirs.len() > MAX_DIRS {
+                    report.uncertain =
+                        Some("Zu viele mögliche Arbeitsverzeichnisse im Shell-Befehl.".into());
+                    return;
+                }
+            }
+            if !merged_dirs.is_empty() {
+                *dirs = merged_dirs;
+            }
+        } else {
+            let single_pwd = (dirs.len() == 1).then(|| dirs[0].as_str());
+            sync_pwd_for_dialect(dialect, single_pwd, &mut env_vars, &mut ps_vars);
+            let cmd = match expand_cmd(raw_cmd, dialect, &mut env_vars, &mut ps_vars, budget) {
+                Ok(c) => c,
+                Err(reason) => {
+                    report.uncertain = Some(reason);
+                    return;
+                }
+            };
+            analyze_cmd(
+                &cmd,
+                dialect,
+                dirs,
+                &mut prev_dirs,
+                &mut dir_stack,
+                &env_vars,
+                depth,
+                budget,
+                report,
+            );
+        }
+        for _ in 0..raw_cmd.close_subshells {
+            if let Some((saved_dirs, saved_stack, saved_env, saved_ps)) = subshell_saves.pop() {
                 *dirs = saved_dirs;
                 dir_stack = saved_stack;
+                env_vars = saved_env;
+                ps_vars = saved_ps;
                 prev_dirs = dirs.clone();
             }
         }
@@ -310,57 +390,19 @@ fn analyze_cmd(
     ) {
         report.env_taints_session = true;
     }
-    if matches!(prog.as_str(), "cd" | "chdir" | "set-location" | "sl") {
-        let target = args
-            .iter()
-            .find(|a| !a.starts_with('-') || a.as_str() == "-")
-            .cloned()
-            .unwrap_or_else(|| "~".into());
-        report.candidates.push(PathCandidate {
-            base_dirs: shell_dirs.clone(),
-            raw: target.clone(),
-            kind: CandidateKind::WorkingDir,
-        });
-        let next = advance_dirs(shell_dirs, &target, dialect);
-        if next.len() > MAX_DIRS {
-            report.uncertain = Some("Zu viele Zielverzeichnisse nach cd.".into());
-            return;
-        }
-        *prev_dirs = shell_dirs.clone();
-        *shell_dirs = next;
-        return;
-    }
-    if matches!(prog.as_str(), "pushd" | "push-location") {
-        dir_stack.push(shell_dirs.clone());
-        if let Some(target) = args.iter().find(|a| !a.starts_with('-')) {
-            report.candidates.push(PathCandidate {
-                base_dirs: shell_dirs.clone(),
-                raw: target.clone(),
-                kind: CandidateKind::WorkingDir,
-            });
-            let next = advance_dirs(shell_dirs, target, dialect);
-            if next.len() > MAX_DIRS {
-                report.uncertain = Some("Zu viele Zielverzeichnisse nach pushd.".into());
-                return;
-            }
-            *prev_dirs = shell_dirs.clone();
-            *shell_dirs = next;
-        }
-        return;
-    }
-    if matches!(prog.as_str(), "popd" | "pop-location") {
-        if let Some(restored) = dir_stack.pop() {
-            *prev_dirs = shell_dirs.clone();
-            *shell_dirs = restored;
-        }
+    if handle_dir_builtin(
+        &prog, args, dialect, shell_dirs, prev_dirs, dir_stack, report,
+    ) {
         return;
     }
 
     let mut cmd_dirs = shell_dirs.clone();
     let mut arg_skip = vec![false; args.len()];
+    // Search tools use `-C` for context lines, NOT chdir (Tor 2 R5-04).
+    let is_search_tool = matches!(prog.as_str(), "rg" | "grep" | "egrep" | "fgrep" | "ag");
     let mut local_dir_flags = Vec::new();
     let mut i = 0;
-    while i < args.len() {
+    while !is_search_tool && i < args.len() {
         let a = &args[i];
         if let Some(val) = a
             .strip_prefix("--chdir=")
@@ -437,48 +479,4 @@ fn analyze_cmd(
         cmd_dirs,
         report,
     );
-}
-
-fn advance_dirs(current: &[String], target: &str, dialect: ShellDialect) -> Vec<String> {
-    if target.is_empty() || target == "-" {
-        return current.to_vec();
-    }
-    let win = dialect != ShellDialect::Posix;
-    let abs = target.starts_with('/')
-        || target.starts_with('~')
-        || (win
-            && (target.starts_with('\\')
-                || (target.as_bytes().len() >= 2 && target.as_bytes()[1] == b':')));
-    if abs {
-        return vec![target.to_string()];
-    }
-    let mut next = Vec::with_capacity(current.len());
-    for base in current {
-        let (sep, b) = if win && base.contains('\\') && !base.contains('/') {
-            ('\\', base.trim_end_matches(['/', '\\']))
-        } else if win {
-            ('/', base.trim_end_matches(['/', '\\']))
-        } else {
-            ('/', base.trim_end_matches('/'))
-        };
-        let joined = if b.is_empty() {
-            format!("{sep}{target}")
-        } else {
-            format!("{b}{sep}{target}")
-        };
-        if !next.contains(&joined) {
-            next.push(joined);
-        }
-    }
-    next
-}
-
-fn dedup_dirs(list: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in list {
-        if !out.contains(item) {
-            out.push(item.clone());
-        }
-    }
-    out
 }

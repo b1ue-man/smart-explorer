@@ -141,16 +141,17 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
             st.verified_env.is_some(),
             "real local open must seed verified_env"
         );
-        assert_eq!(
-            st.verified_env.as_ref().and_then(|m| m.get("PWD")),
-            st.verified_cwd.as_ref(),
-            "PWD must start synced to verified_cwd"
-        );
+        if real_dialect == Dialect::Posix {
+            assert_eq!(
+                st.verified_env.as_ref().and_then(|m| m.get("PWD")),
+                st.verified_cwd.as_ref(),
+                "POSIX PWD must start synced to verified_cwd"
+            );
+        }
         assert!(!st.env_tainted);
-        // R4-05: request.cwd changing into protected `proj` MUST update effective `PWD`
-        // BEFORE evaluation, AND explicit `PWD` override in request.env MUST be refused!
+        // R4-05 + R5-05: request.cwd AND chained `cd` MUST update effective `$PWD` BEFORE eval!
         let pwd_leak_cmd = if real_dialect == Dialect::PowerShell {
-            "Set-Content $env:PWD/leak.txt hi"
+            "Set-Content \"$PWD/leak.txt\" hi"
         } else {
             "touch $PWD/leak.txt"
         };
@@ -163,21 +164,38 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
         )
         .unwrap_err();
         assert!(pwd_cwd_err.contains("Projektschutz"), "{pwd_cwd_err}");
+        let chain_pwd_cmd = if real_dialect == Dialect::PowerShell {
+            "Set-Location ../Demo; Set-Content \"$PWD/leak.txt\" hi"
+        } else {
+            "cd ../Demo && touch $PWD/leak.txt"
+        };
+        let chain_err =
+            port_check(&port.origin, &st, real_dialect, chain_pwd_cmd, None).unwrap_err();
+        assert!(chain_err.contains("Projektschutz"), "{chain_err}");
+
         let mut pwd_override_env = BTreeMap::new();
         pwd_override_env.insert("PWD".into(), free_s.clone());
-        let pwd_ov_err = check_port_command_locked(
-            &snap,
-            &port.origin,
-            &st,
-            real_dialect,
-            &sh("echo ok"),
-            None,
-            &pwd_override_env,
-            None,
-        )
-        .unwrap_err();
-        assert!(pwd_ov_err.contains("PWD"), "{pwd_ov_err}");
+        if real_dialect == Dialect::Posix {
+            let pwd_ov_err = check_port_command_locked(
+                &snap,
+                &port.origin,
+                &st,
+                real_dialect,
+                &sh("echo ok"),
+                None,
+                &pwd_override_env,
+                None,
+            )
+            .unwrap_err();
+            assert!(pwd_ov_err.contains("PWD"), "{pwd_ov_err}");
+        }
 
+        // Actually execute a real `$PWD`-using command in `free_sub` on the live port (R5-05)!
+        let real_pwd_cmd = if real_dialect == Dialect::PowerShell {
+            "Set-Content -Path \"$PWD/real_pwd.txt\" -Value ok"
+        } else {
+            "printf ok > \"$PWD/real_pwd.txt\""
+        };
         let mut exported = BTreeMap::new();
         exported.insert("P".into(), proj_s.clone());
         let taints = check_port_command_locked(
@@ -185,7 +203,7 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
             &port.origin,
             &st,
             real_dialect,
-            &sh("echo ok"),
+            &sh(real_pwd_cmd),
             Some(&free_sub_s),
             &exported,
             None,
@@ -195,7 +213,7 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
         port.client
             .submit(
                 CommandRequest {
-                    command: "echo ok".into(),
+                    command: real_pwd_cmd.into(),
                     cwd: Some(free_sub_s.clone()),
                     env: exported.clone(),
                     stdin: StdinMode::Null,
@@ -207,19 +225,39 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
         assert_eq!(live_outcome.status, OutcomeStatus::Completed);
         assert_eq!(live_outcome.exit_code, Some(0));
         assert!(live_outcome.cwd.is_some());
-        update_port_after_command(&mut st, &live_outcome, taints, &exported);
-        assert_eq!(
-            st.verified_env.as_ref().and_then(|m| m.get("PWD")),
-            st.verified_cwd.as_ref(),
-            "PWD must stay synced to marker-verified cwd after cd"
+        assert!(
+            free_sub.join("real_pwd.txt").is_file(),
+            "real port command must write via updated $PWD inside free_sub"
         );
-        // Opening or updating with an explicit PWD override MUST taint the port state (R4-05)!
-        let tainted_open =
-            PortExecState::for_opened(&port.origin, Some(free_s.clone()), &pwd_override_env);
-        assert!(tainted_open.env_tainted && tainted_open.verified_env.is_none());
-        let mut st_pwd_update = st.clone();
-        update_port_after_command(&mut st_pwd_update, &live_outcome, false, &pwd_override_env);
-        assert!(st_pwd_update.env_tainted && st_pwd_update.verified_env.is_none());
+        update_port_after_command(&mut st, &live_outcome, taints, &exported);
+        if real_dialect == Dialect::Posix {
+            assert_eq!(
+                st.verified_env.as_ref().and_then(|m| m.get("PWD")),
+                st.verified_cwd.as_ref(),
+                "POSIX PWD must stay synced to marker-verified cwd after cd"
+            );
+            let tainted_open = PortExecState::for_opened(
+                &port.origin,
+                Some(Dialect::Posix),
+                Some(free_s.clone()),
+                &pwd_override_env,
+            );
+            assert!(tainted_open.env_tainted && tainted_open.verified_env.is_none());
+            let mut st_pwd_update = st.clone();
+            update_port_after_command(&mut st_pwd_update, &live_outcome, false, &pwd_override_env);
+            assert!(st_pwd_update.env_tainted && st_pwd_update.verified_env.is_none());
+        }
+        // PowerShell port does NOT fabricate fake `$env:PWD` from `Set-Location` (R5-05)!
+        let ps_state = PortExecState::for_opened(
+            &port.origin,
+            Some(Dialect::PowerShell),
+            Some(free_sub_s.clone()),
+            &BTreeMap::new(),
+        );
+        assert_ne!(
+            ps_state.verified_env.as_ref().and_then(|m| m.get("PWD")),
+            Some(&free_sub_s)
+        );
 
         let leak_cmd = if real_dialect == Dialect::PowerShell {
             "Set-Content $env:P/leak.txt hi"
@@ -237,7 +275,8 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
     let local_attachable = PortOrigin::for_opened("local", 3, true);
     let remote = PortOrigin::for_opened("ssh:prod", 4, false);
 
-    let no_cwd_state = PortExecState::for_opened(&local_private, None, &BTreeMap::new());
+    let no_cwd_state =
+        PortExecState::for_opened(&local_private, Some(Dialect::Posix), None, &BTreeMap::new());
     assert!(no_cwd_state.verified_cwd.is_none() && no_cwd_state.verified_env.is_none());
     let no_cwd_err = port_check(
         &local_private,
@@ -249,8 +288,12 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
     .unwrap_err();
     assert!(no_cwd_err.contains("Projektschutz"), "{no_cwd_err}");
 
-    let elev_state =
-        PortExecState::for_opened(&local_elevated, Some(free_s.clone()), &BTreeMap::new());
+    let elev_state = PortExecState::for_opened(
+        &local_elevated,
+        Some(Dialect::Posix),
+        Some(free_s.clone()),
+        &BTreeMap::new(),
+    );
     assert!(elev_state.verified_env.is_none() && elev_state.env_tainted);
     assert!(port_check(
         &local_elevated,
@@ -263,8 +306,12 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
 
     let mut git_open_env = BTreeMap::new();
     git_open_env.insert("GIT_DIR".into(), proj_s);
-    let git_env_state =
-        PortExecState::for_opened(&local_private, Some(free_s.clone()), &git_open_env);
+    let git_env_state = PortExecState::for_opened(
+        &local_private,
+        Some(Dialect::Posix),
+        Some(free_s.clone()),
+        &git_open_env,
+    );
     let git_err = port_check(
         &local_private,
         &git_env_state,
@@ -275,7 +322,12 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
     .unwrap_err();
     assert!(git_err.contains("Projektschutz"), "{git_err}");
 
-    let clean_state = PortExecState::for_opened(&local_private, Some(free_s), &BTreeMap::new());
+    let clean_state = PortExecState::for_opened(
+        &local_private,
+        Some(Dialect::Posix),
+        Some(free_s),
+        &BTreeMap::new(),
+    );
     assert!(port_check(&remote, &clean_state, Dialect::Posix, "rm -rf /tmp/x", None).is_ok());
     assert!(port_check(
         &PortOrigin::AttachedExternal,

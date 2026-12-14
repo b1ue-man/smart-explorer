@@ -9,6 +9,7 @@ use crate::cli::project_cli::{ProjectArgs, ProjectCommand};
 use crate::cli::replace::ReplaceArgs;
 use crate::cli::shell::ShellArgs;
 use crate::creds::{Protocol, SavedConnection};
+use crate::share::ShareProfiles;
 use clap::{error::ErrorKind, Parser};
 
 #[derive(Parser)]
@@ -119,14 +120,14 @@ pub(super) struct CliSearchParse {
     pub(super) json: bool,
 }
 
-/// Typed classification of one CLI target/endpoint mirroring `cli::target` &
-/// `connect::resolve_endpoint_for` without opening network sockets (Tor 2 R4-08):
-/// saved `Protocol::Share` resolves to `LocalBackend`, never `PureRemote`;
-/// unknown `@...`, unsaved URLs, and `vault://` fail closed as `Unresolved`.
+/// Typed classification of one CLI target/endpoint using the EXACT same
+/// side-effect-free resolution rules as `cli::target::resolve_with` and
+/// `connect::EndpointSpec::parse` (untrimmed `@` shorthand, `\` -> `/`
+/// normalization, NO tilde/file:// rewriting; Tor 2 R4-08, R5-06, R5-07).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum EndpointClass {
     PureRemote,
-    Local(String),
+    Local { resolved: String, raw: String },
     ProjectLocator(String),
     Unresolved(String),
 }
@@ -135,87 +136,129 @@ pub(super) fn classify_endpoint(
     raw: &str,
     conns_override: Option<&[SavedConnection]>,
 ) -> EndpointClass {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return EndpointClass::Unresolved("leeres Ziel".into());
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return EndpointClass::Unresolved("leerer oder ungültiger Pfad".into());
     }
-    if crate::project::is_project_locator(trimmed) {
-        return EndpointClass::ProjectLocator(trimmed.to_string());
-    }
-    if trimmed.starts_with('@') {
-        return match resolve_saved_shorthand(trimmed, conns_override, false) {
-            Ok((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local(path),
+    // Untrimmed `@` shorthand matches `cli::target::saved_shorthand` 1:1 (R5-06).
+    if raw.starts_with('@') {
+        return match resolve_saved_shorthand(raw, conns_override, false) {
+            Ok((conn, path)) if conn.protocol == Protocol::Share => {
+                let normalized = path.replace('\\', "/");
+                EndpointClass::Local {
+                    resolved: normalized.clone(),
+                    raw: normalized,
+                }
+            }
             Ok(_) => EndpointClass::PureRemote,
             Err(why) => EndpointClass::Unresolved(why),
         };
     }
-    let normalized = trimmed.replace('\\', "/");
-    let lower = normalized.to_ascii_lowercase();
-    if crate::share::PeerOpenTarget::from_endpoint(&normalized).is_some()
-        || lower.starts_with("gdrive://")
-    {
-        return EndpointClass::PureRemote;
+    let normalized = raw.replace('\\', "/");
+    if crate::project::is_project_locator(&normalized) {
+        return EndpointClass::ProjectLocator(normalized);
     }
-    if lower.starts_with("vault://") || lower.starts_with("vault-store://") {
-        return EndpointClass::Unresolved(
+    match crate::connect::EndpointSpec::parse(&normalized) {
+        Ok(crate::connect::EndpointSpec::Drive(_) | crate::connect::EndpointSpec::Peer(_, _)) => {
+            EndpointClass::PureRemote
+        }
+        Ok(crate::connect::EndpointSpec::Project { .. }) => {
+            EndpointClass::ProjectLocator(normalized)
+        }
+        Ok(
+            crate::connect::EndpointSpec::Vault { .. }
+            | crate::connect::EndpointSpec::VaultStore { .. },
+        ) => EndpointClass::Unresolved(
             "Vault-Ziel kann lokalen Speicher berühren und ist kein reines Remote-Ziel".into(),
-        );
+        ),
+        Ok(crate::connect::EndpointSpec::Saved(url)) => {
+            let conns = match load_connections(conns_override) {
+                Ok(c) => c,
+                Err(e) => return EndpointClass::Unresolved(e),
+            };
+            match crate::connect::saved_location(&conns, &url) {
+                Some((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local {
+                    resolved: path.clone(),
+                    raw: path,
+                },
+                Some(_) => EndpointClass::PureRemote,
+                None => EndpointClass::Unresolved(format!(
+                    "Adresse `{raw}` entspricht keiner gespeicherten reinen Remote-Verbindung"
+                )),
+            }
+        }
+        Ok(crate::connect::EndpointSpec::Local(local_path)) => EndpointClass::Local {
+            resolved: local_path,
+            raw: raw.to_string(),
+        },
+        Err(why) => EndpointClass::Unresolved(why),
     }
-    if let Some(local) = strip_file_url(&normalized, &lower) {
-        return EndpointClass::Local(local);
-    }
-    if lower.contains("://") {
-        let conns = match load_connections(conns_override) {
-            Ok(c) => c,
-            Err(e) => return EndpointClass::Unresolved(e),
-        };
-        return match crate::connect::saved_location(&conns, &normalized) {
-            Some((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local(path),
-            Some(_) => EndpointClass::PureRemote,
-            None => EndpointClass::Unresolved(format!(
-                "Adresse `{trimmed}` entspricht keiner gespeicherten reinen Remote-Verbindung"
-            )),
-        };
-    }
-    EndpointClass::Local(trimmed.to_string())
 }
 
 pub(super) fn classify_exec_target(
     target: Option<&str>,
     conns_override: Option<&[SavedConnection]>,
+    profiles_override: Option<&ShareProfiles>,
 ) -> EndpointClass {
-    let Some(sel) = target.map(str::trim).filter(|s| !s.is_empty()) else {
-        return EndpointClass::Local(String::new());
+    let sel = target.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(given) = sel {
+        let normalized = given.replace('\\', "/");
+        if let Some((_, path)) = crate::share::PeerOpenTarget::from_endpoint(&normalized) {
+            return if path == "/" {
+                EndpointClass::PureRemote
+            } else {
+                EndpointClass::Unresolved(
+                    "Exec-Endpunkt darf keinen Pfad enthalten – nutze `--cwd`".into(),
+                )
+            };
+        }
+        if given.starts_with('@') {
+            return match resolve_saved_shorthand(given, conns_override, true) {
+                Ok((conn, _)) if conn.protocol == Protocol::Sftp => EndpointClass::PureRemote,
+                Ok((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local {
+                    resolved: path.clone(),
+                    raw: path,
+                },
+                Ok((conn, _)) => EndpointClass::Unresolved(format!(
+                    "gespeicherte Verbindung `{}` ({}) unterstützt keine Remote-Shell",
+                    conn.display(),
+                    conn.protocol.as_str()
+                )),
+                Err(why) => EndpointClass::Unresolved(why),
+            };
+        }
+        if normalized.to_ascii_lowercase().starts_with("sftp://") {
+            let conns = match load_connections(conns_override) {
+                Ok(c) => c,
+                Err(e) => return EndpointClass::Unresolved(e),
+            };
+            return match crate::connect::saved_location(&conns, &normalized) {
+                Some((conn, _)) if conn.protocol == Protocol::Sftp => EndpointClass::PureRemote,
+                _ => EndpointClass::Unresolved(format!(
+                    "SFTP-Ziel `{given}` ist keiner gespeicherten SFTP-Verbindung zugeordnet"
+                )),
+            };
+        }
+    }
+    // Share peer resolution shares `cli::exec::select_target_from` (Tor 2 R5-07).
+    let live_snapshot;
+    let profiles = match profiles_override {
+        Some(p) => Ok(p),
+        None => match crate::daemon::share_worker_snapshot() {
+            Ok(snap) => {
+                live_snapshot = snap;
+                Ok(&live_snapshot.profiles)
+            }
+            Err(e) => Err(e),
+        },
     };
-    let normalized = sel.replace('\\', "/");
-    if crate::share::PeerOpenTarget::from_endpoint(&normalized).is_some() {
-        return EndpointClass::PureRemote;
+    match profiles.and_then(|p| crate::cli::exec::select_target_from(p, sel)) {
+        Ok(_) => EndpointClass::PureRemote,
+        Err(why) if sel.is_some() => EndpointClass::Unresolved(why),
+        Err(_) => EndpointClass::Local {
+            resolved: String::new(),
+            raw: String::new(),
+        },
     }
-    if sel.starts_with('@') {
-        return match resolve_saved_shorthand(sel, conns_override, true) {
-            Ok((conn, _)) if conn.protocol == Protocol::Sftp => EndpointClass::PureRemote,
-            Ok((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local(path),
-            Ok((conn, _)) => EndpointClass::Unresolved(format!(
-                "gespeicherte Verbindung `{}` ({}) unterstützt keine Remote-Shell",
-                conn.display(),
-                conn.protocol.as_str()
-            )),
-            Err(why) => EndpointClass::Unresolved(why),
-        };
-    }
-    if normalized.to_ascii_lowercase().starts_with("sftp://") {
-        let conns = match load_connections(conns_override) {
-            Ok(c) => c,
-            Err(e) => return EndpointClass::Unresolved(e),
-        };
-        return match crate::connect::saved_location(&conns, &normalized) {
-            Some((conn, _)) if conn.protocol == Protocol::Sftp => EndpointClass::PureRemote,
-            _ => EndpointClass::Unresolved(format!(
-                "SFTP-Ziel `{sel}` ist keiner gespeicherten SFTP-Verbindung zugeordnet"
-            )),
-        };
-    }
-    EndpointClass::Unresolved(format!("Ziel `{sel}` ist kein belegtes reines Remote-Ziel"))
 }
 
 fn load_connections(
@@ -287,23 +330,6 @@ fn join_under(root: &str, suffix: &str) -> Result<String, String> {
         Ok(root)
     } else {
         Ok(format!("{}/{}", root.trim_end_matches('/'), suffix))
-    }
-}
-
-fn strip_file_url(normalized: &str, lower: &str) -> Option<String> {
-    if lower.starts_with("file://localhost/") {
-        Some(format!("/{}", &normalized["file://localhost/".len()..]))
-    } else if lower.starts_with("file:///") {
-        let rest = &normalized["file:///".len()..];
-        if rest.as_bytes().get(1) == Some(&b':') {
-            Some(rest.to_string())
-        } else {
-            Some(format!("/{rest}"))
-        }
-    } else if lower.starts_with("file://") {
-        Some(normalized["file://".len()..].to_string())
-    } else {
-        None
     }
 }
 
@@ -420,5 +446,18 @@ pub(super) fn default_dialect() -> crate::project::ShellDialect {
         crate::project::ShellDialect::PowerShell
     } else {
         crate::project::ShellDialect::Posix
+    }
+}
+
+/// Literal local path resolution matching `cli::target` + `LocalBackend`
+/// (NO `.trim()`, NO tilde expansion; Tor 2 R5-06).
+pub(super) fn abs_cli_local(raw: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(raw);
+    if p.is_absolute() {
+        Ok(p)
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(p))
+            .map_err(|e| format!("Aktueller Ordner nicht lesbar: {e}"))
     }
 }

@@ -11,18 +11,19 @@
 mod parse;
 
 use self::parse::{
-    classify_endpoint, classify_exec_target, default_dialect, parse_cli_project_typed,
-    parse_env_pairs, parse_typed, CliAnalyzeParse, CliExecParse, CliGrepParse, CliLsParse,
-    CliPathParse, CliRemoveParse, CliReplaceParse, CliSearchParse, CliShellParse, CliTransferParse,
-    EndpointClass,
+    abs_cli_local, classify_endpoint, classify_exec_target, default_dialect,
+    parse_cli_project_typed, parse_env_pairs, parse_typed, CliAnalyzeParse, CliExecParse,
+    CliGrepParse, CliLsParse, CliPathParse, CliRemoveParse, CliReplaceParse, CliSearchParse,
+    CliShellParse, CliTransferParse, EndpointClass,
 };
-use super::{abs_local, check_guarded, join_relative};
+use super::{check_guarded, join_relative};
 use crate::cli::mcp::shell_protect::check_local_stdin;
 use crate::creds::SavedConnection;
 use crate::project::{
     check_direct_access, evaluate_shell, parse_locator, se_admin_refusal, AccessKind, AccessReach,
     ProjectProtection, ProjectStore, ProtectionSnapshot, ShellDialect, ShellInput,
 };
+use crate::share::ShareProfiles;
 use std::path::{Path, PathBuf};
 
 /// Checks an MCP `se <arguments>` invocation (with optional `stdin`).
@@ -32,7 +33,7 @@ pub(in crate::cli::mcp) fn check_se_cli_args(
     arguments: &[String],
     stdin: Option<&str>,
 ) -> Result<(), String> {
-    check_se_cli_args_with(store, snapshot, arguments, stdin, None)
+    check_se_cli_args_with(store, snapshot, arguments, stdin, None, None)
 }
 
 pub(in crate::cli::mcp) fn check_se_cli_args_with(
@@ -41,6 +42,7 @@ pub(in crate::cli::mcp) fn check_se_cli_args_with(
     arguments: &[String],
     stdin: Option<&str>,
     conns: Option<&[SavedConnection]>,
+    profiles: Option<&ShareProfiles>,
 ) -> Result<(), String> {
     let mut words = Vec::with_capacity(arguments.len() + 1);
     words.push("se".to_string());
@@ -65,8 +67,8 @@ pub(in crate::cli::mcp) fn check_se_cli_args_with(
         return Ok(());
     }
     match sub.as_str() {
-        "shell" => check_se_shell(snapshot, tail, stdin, conns),
-        "exec" => check_se_exec(snapshot, tail, stdin, conns),
+        "shell" => check_se_shell(snapshot, tail, stdin, conns, profiles),
+        "exec" => check_se_exec(snapshot, tail, stdin, conns, profiles),
         "cp" | "get" | "put" => check_se_transfer(store, snapshot, &sub, tail, stdin, conns, false),
         "mv" => check_se_transfer(store, snapshot, "mv", tail, stdin, conns, true),
         "rm" => {
@@ -112,6 +114,7 @@ fn check_se_shell(
     tail: &[String],
     stdin: Option<&str>,
     conns: Option<&[SavedConnection]>,
+    profiles: Option<&ShareProfiles>,
 ) -> Result<(), String> {
     let Some(parsed) = parse_typed::<CliShellParse>("shell", tail)? else {
         return Ok(());
@@ -127,14 +130,14 @@ fn check_se_shell(
                 .into(),
         );
     }
-    match classify_exec_target(args.target.as_deref(), conns) {
+    match classify_exec_target(args.target.as_deref(), conns, profiles) {
         EndpointClass::PureRemote => return Ok(()),
         EndpointClass::Unresolved(why) => {
             return Err(format!(
                 "Smart Explorer Projektschutz: Ziel für `se shell` nicht als reines Remote-Ziel belegbar ({why})."
             ));
         }
-        EndpointClass::Local(_) | EndpointClass::ProjectLocator(_) => {}
+        EndpointClass::Local { .. } | EndpointClass::ProjectLocator(_) => {}
     }
     fail_if_unreadable(snapshot, "shell")?;
     if snapshot.max_effective_level() >= ProjectProtection::GhostOnly {
@@ -168,19 +171,20 @@ fn check_se_exec(
     tail: &[String],
     stdin: Option<&str>,
     conns: Option<&[SavedConnection]>,
+    profiles: Option<&ShareProfiles>,
 ) -> Result<(), String> {
     let Some(parsed) = parse_typed::<CliExecParse>("exec", tail)? else {
         return Ok(());
     };
     let args = parsed.args;
-    match classify_exec_target(args.target.as_deref(), conns) {
+    match classify_exec_target(args.target.as_deref(), conns, profiles) {
         EndpointClass::PureRemote => return Ok(()),
         EndpointClass::Unresolved(why) => {
             return Err(format!(
                 "Smart Explorer Projektschutz: Ziel für `se exec` nicht als reines Remote-Ziel belegbar ({why})."
             ));
         }
-        EndpointClass::Local(_) | EndpointClass::ProjectLocator(_) => {}
+        EndpointClass::Local { .. } | EndpointClass::ProjectLocator(_) => {}
     }
     fail_if_unreadable(snapshot, "exec")?;
     let env = parse_env_pairs(&args.env)?;
@@ -401,8 +405,8 @@ fn check_transfer_dst(
         AccessReach::Entry,
         AccessKind::Write,
     )?;
-    if let EndpointClass::Local(raw) = dst_cls {
-        if let Ok(dst_path) = abs_local(raw) {
+    if let EndpointClass::Local { resolved, .. } = dst_cls {
+        if let Ok(dst_path) = abs_cli_local(resolved) {
             if dst_path.is_dir() {
                 if let Some(name) = Path::new(src).file_name() {
                     check_direct_access(
@@ -434,9 +438,20 @@ fn check_endpoint_class(
             let path = join_relative(Path::new(&record.root), &loc.path);
             check_direct_access(snapshot, &path, reach, ProjectProtection::GhostOnly, access)
         }
-        EndpointClass::Local(raw) => {
-            let path = abs_local(raw)?;
-            check_direct_access(snapshot, &path, reach, ProjectProtection::GhostOnly, access)
+        EndpointClass::Local { resolved, raw } => {
+            let path = abs_cli_local(resolved)?;
+            check_direct_access(snapshot, &path, reach, ProjectProtection::GhostOnly, access)?;
+            if !crate::project::fold_case() && raw != resolved {
+                let literal = abs_cli_local(raw)?;
+                check_direct_access(
+                    snapshot,
+                    &literal,
+                    reach,
+                    ProjectProtection::GhostOnly,
+                    access,
+                )?;
+            }
+            Ok(())
         }
         EndpointClass::Unresolved(why) => Err(format!(
             "Smart Explorer Projektschutz: Ziel nicht eindeutig als reines Remote- oder lokales Ziel klärbar ({why})."
@@ -459,7 +474,7 @@ fn requires_bound_guard(snapshot: &ProtectionSnapshot) -> bool {
 
 fn resolve_base_dirs(cwd: Option<&str>) -> Result<Vec<PathBuf>, String> {
     match cwd {
-        Some(c) if !c.trim().is_empty() => Ok(vec![abs_local(c)?]),
+        Some(c) if !c.is_empty() => Ok(vec![abs_cli_local(c)?]),
         _ => Ok(std::env::current_dir().into_iter().collect()),
     }
 }

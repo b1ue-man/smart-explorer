@@ -4,6 +4,8 @@
 //! `replace_tool::journal::undo_guarded` (Tor 2 T2-02, T2-03, R3-01, R3-02).
 #[path = "mcp_protect_port_tests.rs"]
 mod port_tests;
+#[path = "mcp_protect_worker_extra.rs"]
+mod worker_extra;
 
 use std::io::Write;
 use std::path::Path;
@@ -417,4 +419,7 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
             .is_err());
         assert!(!proj.join("escape").exists());
     }
+
+    // 7. Contract checks for R5-01, R5-02, R5-03, and R5-09:
+    worker_extra::run_guarded_contract_checks(&targets, &g_undo, &free);
 }

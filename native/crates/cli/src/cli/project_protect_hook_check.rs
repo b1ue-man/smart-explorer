@@ -86,11 +86,7 @@ fn extract_plain_posix_invocation(trimmed: &str) -> Option<String> {
     }
     let tokens = split_plain_tokens(trimmed)?;
     match tokens.as_slice() {
-        [prog, sub, host]
-            if sub.eq_ignore_ascii_case("hook") && host.eq_ignore_ascii_case("claude") =>
-        {
-            Some(prog.clone())
-        }
+        [prog, a, b] if a == "hook" && b == "claude" => Some(prog.clone()),
         _ => None,
     }
 }
@@ -124,11 +120,7 @@ fn extract_ps_call_invocation(trimmed: &str) -> Option<String> {
     }
     let tokens = split_plain_tokens(trimmed)?;
     match tokens.as_slice() {
-        [prog, sub, host]
-            if sub.eq_ignore_ascii_case("hook") && host.eq_ignore_ascii_case("claude") =>
-        {
-            Some(prog.clone())
-        }
+        [prog, a, b] if a == "hook" && b == "claude" => Some(prog.clone()),
         _ => None,
     }
 }

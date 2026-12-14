@@ -101,7 +101,8 @@ impl ShellRegistry {
         let initial_cwd = client.info().cwd.filter(|c| !c.trim().is_empty());
         let gen = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let origin = PortOrigin::for_opened(&key, gen, attachable);
-        let state = PortExecState::for_opened(&origin, initial_cwd, &open_env);
+        let state =
+            PortExecState::for_opened(&origin, Some(client.info().dialect), initial_cwd, &open_env);
         let port = Arc::new(Port::new(client, true, Some(key), origin, state)?);
         *current = Some(port.clone());
         Ok(port)
@@ -149,7 +150,8 @@ impl ShellRegistry {
         }
         let client = SessionClient::attach(&entry, &owner_label())?;
         let origin = PortOrigin::AttachedExternal;
-        let state = PortExecState::for_opened(&origin, None, &BTreeMap::new());
+        let state =
+            PortExecState::for_opened(&origin, Some(client.info().dialect), None, &BTreeMap::new());
         let port = Arc::new(Port::new(client, false, None, origin, state)?);
         *current = Some(port.clone());
         Ok(port)

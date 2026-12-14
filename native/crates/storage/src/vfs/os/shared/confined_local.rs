@@ -49,6 +49,17 @@ impl ConfinedLocalBackend {
             Err(error) => Err(error),
         }
     }
+    /// Copies platform-native file permissions from `source` to `stage`
+    /// (intersecting with existing `destination` mode on Unix and preserving
+    /// readonly attributes on Windows), reusing the confined backend's own
+    /// platform adapter without path reopening.
+    pub fn copy_permissions(
+        source: &File,
+        stage: &File,
+        destination: Option<&File>,
+    ) -> io::Result<()> {
+        platform::copy_permissions(source, stage, destination)
+    }
     pub(super) fn from_held(held: ConfinedDirectory, root: &str) -> Self {
         let original = super::LocalBackend::new(root);
         Self {

@@ -49,6 +49,7 @@ impl PortOrigin {
 /// inherited + opened port environment and marker-verified CWD).
 #[derive(Clone, Debug)]
 pub(super) struct PortExecState {
+    pub(super) dialect: Option<Dialect>,
     pub(super) verified_cwd: Option<String>,
     pub(super) verified_env: Option<BTreeMap<String, String>>,
     pub(super) env_tainted: bool,
@@ -59,30 +60,39 @@ const MAX_VERIFIED_PORT_ENV: usize = 48;
 impl PortExecState {
     pub(super) fn for_opened(
         origin: &PortOrigin,
+        dialect: Option<Dialect>,
         initial_cwd: Option<String>,
         open_env: &BTreeMap<String, String>,
     ) -> Self {
         let verified_cwd = initial_cwd.filter(|c| !c.trim().is_empty());
+        let is_posix = dialect == Some(Dialect::Posix);
         match origin {
             PortOrigin::LocalOwned {
                 elevated: false, ..
             } if verified_cwd.is_some() => {
                 let mut env = inherited_path_vars();
-                let pwd_override = open_env.keys().any(|k| k.eq_ignore_ascii_case("PWD"));
+                let pwd_override =
+                    is_posix && open_env.keys().any(|k| k.eq_ignore_ascii_case("PWD"));
                 for (k, v) in open_env {
                     env.insert(k.clone(), v.clone());
                 }
-                if let Some(cwd) = &verified_cwd {
-                    env.insert("PWD".into(), cwd.clone());
+                // Only POSIX maintains process `$PWD` from `cd`; PowerShell `Set-Location`
+                // updates `$PWD` (modeled in `scan_shell`), NOT `$env:PWD` (R5-05).
+                if is_posix {
+                    if let Some(cwd) = &verified_cwd {
+                        env.insert("PWD".into(), cwd.clone());
+                    }
                 }
                 if pwd_override || env.len() > MAX_VERIFIED_PORT_ENV {
                     Self {
+                        dialect,
                         verified_cwd,
                         verified_env: None,
                         env_tainted: true,
                     }
                 } else {
                     Self {
+                        dialect,
                         verified_cwd,
                         verified_env: Some(env),
                         env_tainted: false,
@@ -90,16 +100,19 @@ impl PortExecState {
                 }
             }
             PortOrigin::LocalOwned { .. } => Self {
+                dialect,
                 verified_cwd,
                 verified_env: None,
                 env_tainted: true,
             },
             PortOrigin::RemoteOwned { .. } => Self {
+                dialect,
                 verified_cwd,
                 verified_env: None,
                 env_tainted: false,
             },
             PortOrigin::AttachedExternal => Self {
+                dialect,
                 verified_cwd: None,
                 verified_env: None,
                 env_tainted: true,
@@ -218,7 +231,7 @@ pub(super) fn check_port_command_locked(
                             .into(),
                     );
                 }
-                if env.keys().any(|k| k.eq_ignore_ascii_case("PWD")) {
+                if dialect == Dialect::Posix && env.keys().any(|k| k.eq_ignore_ascii_case("PWD")) {
                     return Err(
                         "Smart Explorer Projektschutz: explizites Überschreiben von `PWD` in einer persistenten lokalen Shell-Sitzung ist bei aktivem Projektschutz verweigert."
                             .into(),
@@ -233,13 +246,15 @@ pub(super) fn check_port_command_locked(
                 (None, _) => Vec::new(),
             };
             let mut call_base_env = state.verified_env.clone().unwrap_or_default();
-            if let Some(eff_cwd) = base_dirs.first() {
-                call_base_env.insert(
-                    "PWD".into(),
-                    crate::project::path_id::plain_path(eff_cwd)
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+            if dialect == Dialect::Posix {
+                if let Some(eff_cwd) = base_dirs.first() {
+                    call_base_env.insert(
+                        "PWD".into(),
+                        crate::project::path_id::plain_path(eff_cwd)
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
             }
             let (refusal, taints) = evaluate_shell_with_env(
                 snapshot,
@@ -280,7 +295,8 @@ pub(super) fn update_port_after_command(
         match &outcome.cwd {
             Some(cwd) if !cwd.trim().is_empty() => {
                 state.verified_cwd = Some(cwd.clone());
-                if applied_env.keys().any(|k| k.eq_ignore_ascii_case("PWD")) {
+                let is_posix = state.dialect == Some(Dialect::Posix);
+                if is_posix && applied_env.keys().any(|k| k.eq_ignore_ascii_case("PWD")) {
                     state.env_tainted = true;
                     state.verified_env = None;
                 } else if !applied_env.is_empty() {
@@ -291,14 +307,18 @@ pub(super) fn update_port_after_command(
                         for (k, v) in applied_env {
                             verified.insert(k.clone(), v.clone());
                         }
-                        verified.insert("PWD".into(), cwd.clone());
+                        if is_posix {
+                            verified.insert("PWD".into(), cwd.clone());
+                        }
                         if verified.len() > MAX_VERIFIED_PORT_ENV {
                             state.env_tainted = true;
                             state.verified_env = None;
                         }
                     }
-                } else if let Some(verified) = state.verified_env.as_mut() {
-                    verified.insert("PWD".into(), cwd.clone());
+                } else if is_posix {
+                    if let Some(verified) = state.verified_env.as_mut() {
+                        verified.insert("PWD".into(), cwd.clone());
+                    }
                 }
             }
             _ => {

@@ -14,6 +14,8 @@
 //!   `put_tree`, `put_batch`, `apply_dedupe_plan`, and unconfinable volumes.
 #[path = "guarded_backend_ext.rs"]
 mod ext;
+#[path = "guarded_backend_ops.rs"]
+mod ops;
 #[path = "guarded_backend_pins.rs"]
 mod pins;
 
@@ -25,7 +27,7 @@ use crate::vfs::{
     BatchSink, ConfinedLocalBackend, DedupeCandidate, DeleteDisposition, MountPathCapabilities,
     RootConfinement, Scheme, StagedWriteCapabilities, VfsMeta, VfsResult,
 };
-use pins::{anchor_prefix, prefix_matches, same_parent_key, PinMap};
+use pins::{anchor_prefix, prefix_matches, same_parent_key, PinMap, StageReservation};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -104,17 +106,6 @@ impl GuardedBackend {
     /// Resolves a handle-bound mutating backend for `path` without adding a
     /// long-lived pin (verifying against any active stage pin; Tor 2 R4-13).
     pub(super) fn mutate_backend_for(&self, path: &str) -> VfsResult<BackendHandle> {
-        self.mutate_backend_inner(path, false)
-    }
-
-    /// Resolves a handle-bound mutating backend for a staged file `stage_path`,
-    /// pinning its concrete parent directory until the stage is published,
-    /// discarded, or removed (Tor 2 R3-02, R4-01, R4-13).
-    pub(super) fn mutate_backend_for_stage(&self, stage_path: &str) -> VfsResult<BackendHandle> {
-        self.mutate_backend_inner(stage_path, true)
-    }
-
-    fn mutate_backend_inner(&self, path: &str, pin_stage: bool) -> VfsResult<BackendHandle> {
         if self.view_binding.is_some() || !self.fallback.is_local() {
             return Ok(self.fallback.clone());
         }
@@ -126,18 +117,42 @@ impl GuardedBackend {
                 ),
             ));
         };
-        let (parent_dir, parent_prefix) = if pin_stage {
-            self.pin_stage_parent(anchor, path)?
-        } else {
-            self.open_verified_parent(anchor, path)?
-        };
+        let (parent_dir, parent_prefix) = self.open_verified_parent(anchor, path)?;
         match ConfinedLocalBackend::from_confined(parent_dir, &parent_prefix)? {
             Some(confined) => Ok(Arc::new(confined)),
-            None => {
-                if pin_stage {
-                    self.release_stage_pin(path);
-                }
-                self.unconfinable_fallback(anchor, path)
+            None => self.unconfinable_fallback(anchor, path),
+        }
+    }
+
+    /// Resolves a handle-bound mutating backend for a staged file `stage_path`,
+    /// returning an owned [`StageReservation`] that rolls back ONLY this
+    /// caller's registration on `from_confined` or writer error (Tor 2 R5-01).
+    fn mutate_backend_for_stage(
+        &self,
+        stage_path: &str,
+    ) -> VfsResult<(BackendHandle, Option<StageReservation>)> {
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return Ok((self.fallback.clone(), None));
+        }
+        let Some(anchor) = self.anchor_for(stage_path) else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Smart Explorer Projektschutz: Pfad `{stage_path}` liegt außerhalb aller vorgebundenen Elternverzeichnisse."
+                ),
+            ));
+        };
+        let (parent_dir, parent_prefix, reservation) = self.pin_stage_parent(anchor, stage_path)?;
+        match ConfinedLocalBackend::from_confined(parent_dir, &parent_prefix) {
+            Ok(Some(confined)) => Ok((Arc::new(confined), Some(reservation))),
+            Ok(None) => {
+                self.rollback_stage_pin(reservation);
+                self.unconfinable_fallback(anchor, stage_path)
+                    .map(|b| (b, None))
+            }
+            Err(err) => {
+                self.rollback_stage_pin(reservation);
+                Err(err)
             }
         }
     }
@@ -225,10 +240,12 @@ impl GuardedBackend {
         open: impl FnOnce(&BackendHandle) -> VfsResult<WriteStream>,
     ) -> VfsResult<WriteStream> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
-        let backend = self.mutate_backend_for_stage(path)?;
+        let (backend, reservation) = self.mutate_backend_for_stage(path)?;
         let res = open(&backend);
         if res.is_err() {
-            self.release_stage_pin(path);
+            if let Some(r) = reservation {
+                self.rollback_stage_pin(r);
+            }
         }
         res
     }
@@ -312,19 +329,23 @@ impl Backend for GuardedBackend {
         if !same_parent_key(src, stage) {
             return Ok(None);
         }
-        let stage_backend = self.mutate_backend_for_stage(stage)?;
+        let (stage_backend, reservation) = self.mutate_backend_for_stage(stage)?;
         let res = stage_backend.server_copy_to_stage(src, stage, size, cancel);
         if !matches!(res, Ok(Some(_))) {
-            self.release_stage_pin(stage);
+            if let Some(r) = reservation {
+                self.rollback_stage_pin(r);
+            }
         }
         res
     }
     fn open_write_fresh(&self, path: &str, size: u64) -> VfsResult<Option<WriteStream>> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
-        let backend = self.mutate_backend_for_stage(path)?;
+        let (backend, reservation) = self.mutate_backend_for_stage(path)?;
         let res = backend.open_write_fresh(path, size);
         if !matches!(res, Ok(Some(_))) {
-            self.release_stage_pin(path);
+            if let Some(r) = reservation {
+                self.rollback_stage_pin(r);
+            }
         }
         res
     }

@@ -116,7 +116,7 @@ fn project_protect_task_cli_protect_status_per_host_and_gaps() {
         );
         assert_eq!(rep.status, "incomplete");
     }
-    // Right trusted program with WRONG interpreter (`shell`) MUST ALSO be rejected (R4-07)!
+    // Right trusted program with WRONG interpreter (`shell`) OR wrong casing (`HOOK Claude`, R5-08) MUST be rejected!
     let plain_right_cmd = format!("\"{}\" hook claude", exe.display());
     for wrong_shell in [
         json!("python"),
@@ -138,6 +138,33 @@ fn project_protect_task_cli_protect_status_per_host_and_gaps() {
         );
         assert_eq!(rep.status, "incomplete");
     }
+    let wrong_case_cmd = if cfg!(windows) {
+        format!("& '{}' HOOK Claude", exe.display())
+    } else {
+        format!("\"{}\" HOOK Claude", exe.display())
+    };
+    let wrong_case_doc = json!({
+        "hooks": {
+            "PreToolUse": [{"matcher": "*", "hooks": [
+                if cfg!(windows) {
+                    json!({"type": "command", "command": wrong_case_cmd, "shell": "powershell"})
+                } else {
+                    json!({"type": "command", "command": wrong_case_cmd})
+                }
+            ]}]
+        }
+    });
+    std::fs::write(
+        &claude_managed,
+        serde_json::to_vec_pretty(&wrong_case_doc).unwrap(),
+    )
+    .unwrap();
+    let wrong_case_rep = build_status_report(&store, Some(sys_ok.clone()), &paths);
+    assert_eq!(
+        wrong_case_rep.hosts["claude"]["managed_hook"]["has_pre_tool_use"], false,
+        "wrong clap casing `HOOK Claude` must be rejected"
+    );
+    assert_eq!(wrong_case_rep.status, "incomplete");
     std::fs::remove_file(&claude_managed).unwrap();
 
     // 3. Install Claude profile hook, Codex managed hook, and AGY hooks.json!

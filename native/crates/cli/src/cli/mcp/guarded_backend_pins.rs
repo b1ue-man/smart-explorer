@@ -1,45 +1,60 @@
-//! Handle-bound parent descent, pending-stage pinning, and path-prefix
-//! utilities for `GuardedBackend` (Tor 2 R2-2, R3-02, R4-01, R4-03, R4-13).
+//! Handle-bound parent descent, owned pending-stage pinning, and path-prefix
+//! utilities for `GuardedBackend` (Tor 2 R2-2, R3-02, R4-01, R4-03, R4-13, R5-01).
 //!
-//! Lifetime invariant (`R4-13`):
+//! Lifetime & ownership invariants (`R4-13`, `R5-01`):
 //! - Only directories with at least one in-flight staged file hold a pinned
 //!   `ConfinedDirectory` descriptor in `pinned_parents`.
-//! - Active pins are NEVER evicted while a stage is still pending.
-//! - As soon as the last pending stage in a directory is promoted, renamed,
-//!   replaced, discarded, or removed (or if stage creation fails), the pin is
-//!   removed and its OS directory handle is closed immediately.
-use std::collections::{BTreeMap, BTreeSet};
+//! - Duplicate active reservations for the same stage path fail immediately
+//!   with `AlreadyExists` BEFORE opening/touching the filesystem.
+//! - Every acquired reservation carries a unique token (`StageReservation`);
+//!   error rollback removes ONLY the token owned by that caller, never an
+//!   earlier active stage's pin.
+//! - Once the last pending stage in a directory is promoted, renamed, replaced,
+//!   discarded, removed, or rolled back, the OS directory handle closes at once.
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{AnchoredDir, GuardedBackend};
 use crate::local_access::ConfinedDirectory;
 use crate::vfs::VfsResult;
 
+static NEXT_STAGE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
 pub(super) struct PinEntry {
     pub(super) handle: ConfinedDirectory,
     pub(super) identity: String,
-    pub(super) pending_stages: BTreeSet<String>,
+    pub(super) pending_stages: BTreeMap<String, u64>,
 }
 
 pub(super) type PinMap = Arc<Mutex<BTreeMap<String, PinEntry>>>;
 
+/// Ownership token for one newly acquired stage-parent reservation (R5-01).
+#[derive(Debug)]
+pub(super) struct StageReservation {
+    parent_key: String,
+    stage_key: String,
+    token: u64,
+}
+
 impl GuardedBackend {
     /// Descends from retained `anchor` to the concrete immediate parent of
-    /// `stage_path`, verifies any existing pin, registers `stage_path` as an
-    /// active pending stage, and returns `(pinned_handle, exact_parent_prefix)`
-    /// (Tor 2 R3-02, R4-01, R4-13).
+    /// `stage_path`, verifies any existing pin, rejects duplicate active stage
+    /// keys with `AlreadyExists`, registers a uniquely owned reservation token,
+    /// and returns `(pinned_handle, exact_parent_prefix, reservation)` (R5-01).
     pub(super) fn pin_stage_parent(
         &self,
         anchor: &AnchoredDir,
         stage_path: &str,
-    ) -> VfsResult<(ConfinedDirectory, String)> {
+    ) -> VfsResult<(ConfinedDirectory, String, StageReservation)> {
         let (parent_exact, parent_key) = parent_prefix_of(stage_path)?;
         let dir = descend_retained(anchor, &parent_exact)?;
         let live_id = dir.identity()?;
         let stage_key = pin_key(stage_path);
+        let token = NEXT_STAGE_TOKEN.fetch_add(1, Ordering::Relaxed);
         let mut pins = self
             .pinned_parents
             .lock()
@@ -49,20 +64,61 @@ impl GuardedBackend {
             if live_id != entry.identity || held_id != entry.identity {
                 return Err(swapped_err(&parent_exact));
             }
-            entry.pending_stages.insert(stage_key);
-            return Ok((entry.handle.clone(), parent_exact));
+            if entry.pending_stages.contains_key(&stage_key) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Smart Explorer Projektschutz: Stage-Pfad `{stage_path}` ist bereits aktiv reserviert."
+                    ),
+                ));
+            }
+            entry.pending_stages.insert(stage_key.clone(), token);
+            return Ok((
+                entry.handle.clone(),
+                parent_exact,
+                StageReservation {
+                    parent_key,
+                    stage_key,
+                    token,
+                },
+            ));
         }
-        let mut pending_stages = BTreeSet::new();
-        pending_stages.insert(stage_key);
+        let mut pending_stages = BTreeMap::new();
+        pending_stages.insert(stage_key.clone(), token);
         pins.insert(
-            parent_key,
+            parent_key.clone(),
             PinEntry {
                 handle: dir.clone(),
                 identity: live_id,
                 pending_stages,
             },
         );
-        Ok((dir, parent_exact))
+        Ok((
+            dir,
+            parent_exact,
+            StageReservation {
+                parent_key,
+                stage_key,
+                token,
+            },
+        ))
+    }
+
+    /// Rolls back ONLY the specific reservation owned by the caller (never
+    /// evicting another active stage's pin; Tor 2 R5-01).
+    pub(super) fn rollback_stage_pin(&self, res: StageReservation) {
+        let mut pins = self
+            .pinned_parents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = pins.get_mut(&res.parent_key) {
+            if entry.pending_stages.get(&res.stage_key) == Some(&res.token) {
+                entry.pending_stages.remove(&res.stage_key);
+                if entry.pending_stages.is_empty() {
+                    pins.remove(&res.parent_key);
+                }
+            }
+        }
     }
 
     /// Descends from retained `anchor` to the concrete immediate parent of
@@ -129,9 +185,9 @@ impl GuardedBackend {
         Ok((cur, cur_exact))
     }
 
-    /// Releases `stage_path` from its parent's pending-stage set, closing the
-    /// pinned directory descriptor immediately once no pending stages remain
-    /// in that parent (Tor 2 R4-13).
+    /// Releases `stage_path` from its parent's pending-stage map after terminal
+    /// promotion/rename/replace/discard/remove, closing the pinned directory
+    /// handle immediately once no pending stages remain (Tor 2 R4-13).
     pub(super) fn release_stage_pin(&self, stage_path: &str) {
         let Ok((_, parent_key)) = parent_prefix_of(stage_path) else {
             return;
@@ -178,7 +234,9 @@ pub(super) fn parent_prefix_of(path: &str) -> VfsResult<(String, String)> {
         if t.len() == 2 && t.as_bytes()[1] == b':' {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("Smart Explorer Projektschutz: Laufwerkswurzel `{path}` hat keinen Elternordner."),
+                format!(
+                    "Smart Explorer Projektschutz: Laufwerkswurzel `{path}` hat keinen Elternordner."
+                ),
             ));
         }
         t

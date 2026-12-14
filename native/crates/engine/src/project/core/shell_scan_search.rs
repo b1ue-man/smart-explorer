@@ -128,10 +128,8 @@ pub(super) fn classify_search_tool(
                     }
                     break;
                 }
-                if matches!(
-                    ch,
-                    'A' | 'B' | 'C' | 'm' | 'g' | 't' | 'T' | 'E' | 'j' | 'M'
-                ) || (is_rg && ch == 'r')
+                if matches!(ch, 'A' | 'B' | 'C' | 'm' | 'g' | 't' | 'T' | 'j' | 'M')
+                    || (is_rg && matches!(ch, 'r' | 'E'))
                 {
                     if rest.is_empty() {
                         consumed_next = true;
@@ -174,7 +172,6 @@ fn is_search_value_flag(prog: &str, arg: &str) -> bool {
             | "-g"
             | "-t"
             | "-T"
-            | "-E"
             | "-j"
             | "-M"
             | "-d"
@@ -212,5 +209,5 @@ fn is_search_value_flag(prog: &str, arg: &str) -> bool {
             | "--path-separator"
             | "--pre"
             | "--pre-glob"
-    ) || (prog == "rg" && arg == "-r")
+    ) || (prog == "rg" && matches!(arg, "-r" | "-E"))
 }

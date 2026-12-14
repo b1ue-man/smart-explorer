@@ -202,13 +202,15 @@ fn project_protect_task_shell_scan_archives_inline_scripts_and_budget() {
         .iter()
         .any(|c| c.raw == "/arbeit" && c.kind == CandidateKind::ReadTree));
 
-    // `rg` / recursive `grep` without explicit root MUST emit implicit `.` ReadTree (R4-04)!
+    // `rg` / recursive `grep` without explicit root MUST emit implicit `.` ReadTree (R4-04, R5-04)!
     for implicit_tree in [
         "rg secret",
         "rg -e secret",
+        "rg -C 3 secret",
         "rg -f pats.txt",
         "rg -g '*.rs' -r repl secret",
         "grep -rn secret",
+        "grep -r -C 2 -E 'foo|bar'",
         "grep -rf pats.txt",
     ] {
         let r = scan_posix(implicit_tree, "/arbeit");
@@ -220,12 +222,63 @@ fn project_protect_task_shell_scan_archives_inline_scripts_and_budget() {
             r.candidates
         );
     }
-    let r_rg_explicit = scan_posix("rg secret /arbeit/N", "/arbeit");
-    assert!(!r_rg_explicit.candidates.iter().any(|c| c.raw == "."));
-    assert!(r_rg_explicit
+    for explicit_free in ["rg -C 3 secret /arbeit/N", "grep -r -E 'foo|bar' /arbeit/N"] {
+        let r = scan_posix(explicit_free, "/arbeit");
+        assert!(
+            !r.candidates.iter().any(|c| c.raw == "."),
+            "{:?}",
+            r.candidates
+        );
+        assert!(r
+            .candidates
+            .iter()
+            .any(|c| c.raw == "/arbeit/N" && c.kind == CandidateKind::ReadTree));
+    }
+
+    // Per-command `PWD` expansion across `cd` & PowerShell `$PWD` vs `$env:PWD` separation (R5-05)!
+    let r_cd_pwd = scan_posix("cd /arbeit/Demo && touch $PWD/bad.txt", "/arbeit/Frei");
+    assert!(
+        r_cd_pwd
+            .candidates
+            .iter()
+            .any(|c| c.raw == "/arbeit/Demo/bad.txt"),
+        "POSIX `$PWD` after `cd` must expand to new dir, got: {:?}",
+        r_cd_pwd.candidates
+    );
+    let r_ps_pwd = scan_shell(
+        ShellInput::Command {
+            text: "Set-Location C:\\Work\\Demo; Set-Content \"$PWD\\bad.txt\" hi",
+            dialect: ShellDialect::PowerShell,
+        },
+        &["C:\\Free".into()],
+        &BTreeMap::new(),
+    );
+    assert!(
+        r_ps_pwd
+            .candidates
+            .iter()
+            .any(|c| c.raw == "C:\\Work\\Demo\\bad.txt"),
+        "PowerShell `$PWD` after `Set-Location` must expand to new dir, got: {:?}",
+        r_ps_pwd.candidates
+    );
+    let mut ps_env = BTreeMap::new();
+    ps_env.insert("PWD".into(), "C:\\EnvOnly".into());
+    let r_ps_sep = scan_shell(
+        ShellInput::Command {
+            text: "Set-Content \"$env:PWD\\e.txt\" hi; Set-Content \"$PWD\\l.txt\" hi",
+            dialect: ShellDialect::PowerShell,
+        },
+        &["C:\\LocOnly".into()],
+        &ps_env,
+    );
+    assert!(r_ps_sep
         .candidates
         .iter()
-        .any(|c| c.raw == "/arbeit/N" && c.kind == CandidateKind::ReadTree));
+        .any(|c| c.raw == "C:\\EnvOnly\\e.txt"));
+    assert!(r_ps_sep
+        .candidates
+        .iter()
+        .any(|c| c.raw == "C:\\LocOnly\\l.txt"));
 
     // PowerShell dialect: Set-Location + Set-Content.
     let r_ps = scan_shell(

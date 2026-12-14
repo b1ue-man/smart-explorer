@@ -281,9 +281,15 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         strict_ls_rec.is_some(),
         "implicit recursive `ls -R` in parent of Strict project must be blocked"
     );
-    // Implicit recursive `rg secret` / `grep -r secret` in parent of Strict project MUST block,
-    // while explicit free sibling `rg secret N` MUST stay allowed (R4-04)!
-    for implicit_search in ["rg secret", "grep -r secret", "rg -f pats.txt"] {
+    // Implicit recursive `rg`/`grep` with context & regex flags in parent of Strict project MUST block,
+    // while explicit free sibling `N` MUST stay allowed (R4-04, R5-04)!
+    for implicit_search in [
+        "rg secret",
+        "rg -C 3 secret",
+        "grep -r secret",
+        "grep -r -C 2 -E 'foo|bar'",
+        "rg -f pats.txt",
+    ] {
         let (res, _) = evaluate_shell(
             &strict_snap,
             ShellInput::Command {
@@ -301,21 +307,40 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
             "implicit recursive `{implicit_search}` in parent of Strict project must be blocked"
         );
     }
-    let (explicit_free_rg, _) = evaluate_shell(
-        &strict_snap,
+    for explicit_free in ["rg -C 3 secret N", "grep -r -E 'foo|bar' N"] {
+        let (res, _) = evaluate_shell(
+            &strict_snap,
+            ShellInput::Command {
+                text: explicit_free,
+                dialect: ShellDialect::Posix,
+            },
+            &[work.clone()],
+            &env,
+            ProjectProtection::SeOnly,
+            false,
+            None,
+        );
+        assert!(
+            res.is_none(),
+            "`{explicit_free}` targeting free sibling under Strict must stay allowed: {res:?}"
+        );
+    }
+    // Per-command `$PWD` after `cd` into protected project MUST block (R5-05)!
+    let (cd_pwd_res, _) = evaluate_shell(
+        &snap,
         ShellInput::Command {
-            text: "rg secret N",
+            text: &format!("cd {proj_s} && touch $PWD/leak.txt"),
             dialect: ShellDialect::Posix,
         },
-        &[work.clone()],
+        &[free.clone()],
         &env,
         ProjectProtection::SeOnly,
         false,
         None,
     );
     assert!(
-        explicit_free_rg.is_none(),
-        "`rg secret N` targeting free sibling under Strict must stay allowed: {explicit_free_rg:?}"
+        cd_pwd_res.is_some(),
+        "`cd <proj> && touch $PWD/leak.txt` must block via per-command PWD expansion"
     );
 
     // Relative `GIT_DIR` in isolated env resolves against effective base dir and blocks

@@ -102,7 +102,20 @@ pub struct Redir {
     pub target: String,
 }
 
-/// One parsed simple command with its control-flow relation and nesting markers.
+/// One unexpanded simple command; variables (including `PWD` / PowerShell `$PWD`)
+/// are expanded per command at its exact effective working directory (Tor 2 R5-05).
+#[derive(Clone, Debug)]
+pub(super) struct RawCmd {
+    pub sep: Separator,
+    pub open_subshells: usize,
+    pub close_subshells: usize,
+    raw_words: Vec<(Vec<WordPart>, bool)>,
+    raw_redirs: Vec<(bool, Vec<WordPart>)>,
+    pub has_dynamic_sub: bool,
+    pub sub_commands: Vec<String>,
+}
+
+/// One expanded simple command ready for analysis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SimpleCmd {
     pub sep: Separator,
@@ -116,33 +129,146 @@ pub struct SimpleCmd {
     pub sub_commands: Vec<String>,
 }
 
-pub(super) fn parse_commands(
+pub(super) fn parse_raw_commands(
     input: &str,
     dialect: ShellDialect,
-    initial_vars: &BTreeMap<String, String>,
     budget: &mut ScanBudget,
-) -> Result<Vec<SimpleCmd>, String> {
+) -> Result<Vec<RawCmd>, String> {
     let tokens = tokenize(input, dialect, budget)?;
-    build_commands(tokens, dialect, initial_vars, budget)
+    build_raw_commands(tokens, budget)
 }
 
-struct CmdBuilder {
-    commands: Vec<SimpleCmd>,
-    vars: BTreeMap<String, String>,
+pub(super) fn raw_cmd_mentions_pwd(raw: &RawCmd, dialect: ShellDialect) -> bool {
+    if dialect == ShellDialect::Cmd {
+        return false;
+    }
+    let check_parts = |parts: &[WordPart]| -> bool {
+        parts.iter().any(|p| {
+            if !p.expandable {
+                return false;
+            }
+            if dialect == ShellDialect::Posix {
+                contains_var_ref(&p.text, "PWD", false, false)
+            } else {
+                contains_var_ref(&p.text, "PWD", true, true)
+            }
+        })
+    };
+    raw.raw_words.iter().any(|(parts, _)| check_parts(parts))
+        || raw.raw_redirs.iter().any(|(_, parts)| check_parts(parts))
+}
+
+fn contains_var_ref(text: &str, name: &str, ignore_case: bool, skip_ps_env: bool) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            if skip_ps_env && (text[i..].starts_with("$env:") || text[i..].starts_with("$ENV:")) {
+                i += 5;
+                continue;
+            }
+            let (cand, advance) = if bytes.get(i + 1) == Some(&b'{') {
+                if let Some(end) = text[i + 2..].find('}') {
+                    (&text[i + 2..i + 2 + end], end + 3)
+                } else {
+                    ("", 1)
+                }
+            } else {
+                let len = text[i + 1..]
+                    .bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count();
+                (&text[i + 1..i + 1 + len], len + 1)
+            };
+            let matched = if ignore_case {
+                cand.eq_ignore_ascii_case(name)
+            } else {
+                cand == name
+            };
+            if matched {
+                return true;
+            }
+            i += advance.max(1);
+            continue;
+        }
+        i += text[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+pub(super) fn expand_cmd(
+    raw: &RawCmd,
+    dialect: ShellDialect,
+    env_vars: &mut BTreeMap<String, String>,
+    ps_vars: &mut BTreeMap<String, String>,
+    budget: &mut ScanBudget,
+) -> Result<SimpleCmd, String> {
+    let mut redirs = Vec::with_capacity(raw.raw_redirs.len());
+    for (is_write, parts) in &raw.raw_redirs {
+        let target = expand_parts(parts, dialect, env_vars, ps_vars, budget)?;
+        redirs.push(Redir {
+            is_write: *is_write,
+            target,
+        });
+    }
+    let mut words: Vec<String> = Vec::with_capacity(raw.raw_words.len());
+    let mut assignments = Vec::new();
+    let mut first_word_has_sub = false;
+    for (parts, has_sub) in &raw.raw_words {
+        let expanded = expand_parts(parts, dialect, env_vars, ps_vars, budget)?;
+        if words.is_empty() {
+            if let Some((is_ps_local, k, v)) = parse_assignment(&expanded, dialect) {
+                let target_map = if is_ps_local {
+                    &mut *ps_vars
+                } else {
+                    &mut *env_vars
+                };
+                record_var(target_map, &k, &v, budget)?;
+                assignments.push((k, v));
+                continue;
+            }
+            if *has_sub {
+                first_word_has_sub = true;
+            }
+        }
+        if !words.is_empty()
+            && (words[0].eq_ignore_ascii_case("export")
+                || (dialect == ShellDialect::Cmd && words[0].eq_ignore_ascii_case("set")))
+        {
+            if let Some((_, k, v)) = parse_assignment(&expanded, dialect) {
+                record_var(env_vars, &k, &v, budget)?;
+                assignments.push((k, v));
+            }
+        }
+        words.push(expanded);
+    }
+    Ok(SimpleCmd {
+        sep: raw.sep,
+        open_subshells: raw.open_subshells,
+        close_subshells: raw.close_subshells,
+        assignments,
+        words,
+        redirs,
+        has_dynamic_sub: raw.has_dynamic_sub,
+        first_word_has_sub,
+        sub_commands: raw.sub_commands.clone(),
+    })
+}
+
+struct RawBuilder {
+    commands: Vec<RawCmd>,
     cur_sep: Separator,
     open_subshells: usize,
-    words: Vec<String>,
-    assignments: Vec<(String, String)>,
-    redirs: Vec<Redir>,
+    raw_words: Vec<(Vec<WordPart>, bool)>,
+    raw_redirs: Vec<(bool, Vec<WordPart>)>,
     has_sub: bool,
-    first_word_has_sub: bool,
     sub_commands: Vec<String>,
     pending_redir: Option<bool>,
 }
 
-impl CmdBuilder {
+impl RawBuilder {
     fn flush(&mut self, close_subshells: usize, budget: &mut ScanBudget) -> Result<(), String> {
-        if self.words.is_empty() && self.assignments.is_empty() && self.redirs.is_empty() {
+        if self.raw_words.is_empty() && self.raw_redirs.is_empty() {
             if close_subshells > 0 {
                 if let Some(last) = self.commands.last_mut() {
                     last.close_subshells += close_subshells;
@@ -151,15 +277,13 @@ impl CmdBuilder {
             return Ok(());
         }
         budget.charge_command()?;
-        self.commands.push(SimpleCmd {
+        self.commands.push(RawCmd {
             sep: self.cur_sep,
             open_subshells: std::mem::take(&mut self.open_subshells),
             close_subshells,
-            assignments: std::mem::take(&mut self.assignments),
-            words: std::mem::take(&mut self.words),
-            redirs: std::mem::take(&mut self.redirs),
+            raw_words: std::mem::take(&mut self.raw_words),
+            raw_redirs: std::mem::take(&mut self.raw_redirs),
             has_dynamic_sub: std::mem::take(&mut self.has_sub),
-            first_word_has_sub: std::mem::take(&mut self.first_word_has_sub),
             sub_commands: std::mem::take(&mut self.sub_commands),
         });
         Ok(())
@@ -169,13 +293,14 @@ impl CmdBuilder {
 fn expand_parts(
     parts: &[WordPart],
     dialect: ShellDialect,
-    vars: &BTreeMap<String, String>,
+    env_vars: &BTreeMap<String, String>,
+    ps_vars: &BTreeMap<String, String>,
     budget: &mut ScanBudget,
 ) -> Result<String, String> {
     let mut out = String::new();
     for p in parts {
         if p.expandable {
-            let chunk = expand_vars(&p.text, dialect, vars, budget)?;
+            let chunk = expand_vars(&p.text, dialect, env_vars, ps_vars, budget)?;
             out.push_str(&chunk);
         } else {
             budget.charge_expanded_bytes(p.text.len())?;
@@ -185,22 +310,14 @@ fn expand_parts(
     Ok(out)
 }
 
-fn build_commands(
-    tokens: Vec<Tok>,
-    dialect: ShellDialect,
-    initial_vars: &BTreeMap<String, String>,
-    budget: &mut ScanBudget,
-) -> Result<Vec<SimpleCmd>, String> {
-    let mut b = CmdBuilder {
+fn build_raw_commands(tokens: Vec<Tok>, budget: &mut ScanBudget) -> Result<Vec<RawCmd>, String> {
+    let mut b = RawBuilder {
         commands: Vec::new(),
-        vars: initial_vars.clone(),
         cur_sep: Separator::Start,
         open_subshells: 0,
-        words: Vec::new(),
-        assignments: Vec::new(),
-        redirs: Vec::new(),
+        raw_words: Vec::new(),
+        raw_redirs: Vec::new(),
         has_sub: false,
-        first_word_has_sub: false,
         sub_commands: Vec::new(),
         pending_redir: None,
     };
@@ -234,34 +351,11 @@ fn build_commands(
             } => {
                 b.has_sub |= has_sub;
                 b.sub_commands.extend(subs);
-                let expanded = expand_parts(&parts, dialect, &b.vars, budget)?;
                 if let Some(is_write) = b.pending_redir.take() {
-                    b.redirs.push(Redir {
-                        is_write,
-                        target: expanded,
-                    });
-                    continue;
+                    b.raw_redirs.push((is_write, parts));
+                } else {
+                    b.raw_words.push((parts, has_sub));
                 }
-                if b.words.is_empty() {
-                    if let Some((k, v)) = parse_assignment(&expanded, dialect) {
-                        record_var(&mut b.vars, &k, &v, budget)?;
-                        b.assignments.push((k, v));
-                        continue;
-                    }
-                    if has_sub {
-                        b.first_word_has_sub = true;
-                    }
-                }
-                if b.words.len() == 1
-                    && (b.words[0].eq_ignore_ascii_case("export")
-                        || (dialect == ShellDialect::Cmd && b.words[0].eq_ignore_ascii_case("set")))
-                {
-                    if let Some((k, v)) = parse_assignment(&expanded, dialect) {
-                        record_var(&mut b.vars, &k, &v, budget)?;
-                        b.assignments.push((k, v));
-                    }
-                }
-                b.words.push(expanded);
             }
         }
     }
@@ -283,20 +377,28 @@ fn record_var(
     Ok(())
 }
 
-fn parse_assignment(word: &str, dialect: ShellDialect) -> Option<(String, String)> {
+/// Returns `(is_powershell_local_var, name, value)`.
+fn parse_assignment(word: &str, dialect: ShellDialect) -> Option<(bool, String, String)> {
     let (lhs, rhs) = word.split_once('=')?;
-    let name = if dialect == ShellDialect::PowerShell {
-        lhs.strip_prefix("$env:")
-            .or_else(|| lhs.strip_prefix('$'))
-            .unwrap_or(lhs)
+    let (is_ps_local, name) = if dialect == ShellDialect::PowerShell {
+        if let Some(n) = lhs
+            .strip_prefix("$env:")
+            .or_else(|| lhs.strip_prefix("$ENV:"))
+        {
+            (false, n)
+        } else if let Some(n) = lhs.strip_prefix('$') {
+            (true, n)
+        } else {
+            return None;
+        }
     } else {
-        lhs
+        (false, lhs)
     };
     if !name.is_empty()
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !name.as_bytes()[0].is_ascii_digit()
     {
-        Some((name.to_string(), rhs.to_string()))
+        Some((is_ps_local, name.to_string(), rhs.to_string()))
     } else {
         None
     }

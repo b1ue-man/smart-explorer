@@ -1,47 +1,89 @@
-//! `BackendExtensions` and checked bulk/promote helpers for `GuardedBackend`
-//! (split from `guarded_backend.rs`; Tor 2 T2-02, T2-03, R2-2, R4-01..03, R4-13).
-use super::pins::{anchor_prefix, parent_prefix_of, same_parent_key};
+//! `BackendExtensions` implementation for `GuardedBackend` (split from
+//! `guarded_backend.rs`; Tor 2 T2-02, T2-03, R2-2, R4-01..03, R4-13, R5-01, R5-02).
+use super::pins::{anchor_prefix, descend_retained, prefix_matches, same_parent_key};
 use super::{AnchoredDir, GuardedBackend, WriteStream};
+use crate::cli::mcp::project_guard::LocalBinding;
 use crate::project::{AccessReach, Change};
 use crate::vfs::{
-    Backend, BackendExtensions, BackendHandle, StageDurability, StageFinish, VfsListing, VfsResult,
+    Backend, BackendExtensions, BackendHandle, ConfinedLocalBackend, VfsListing, VfsResult,
     VolumeIdentity,
 };
-use std::ffi::OsStr;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 impl BackendExtensions for GuardedBackend {
     fn confined_local_root(&self, root: &str) -> VfsResult<Option<BackendHandle>> {
         self.check_mutation(&[(root, Change::Entry, AccessReach::Entry)])?;
-        let base = self.mutate_backend_for(root)?;
-        let Some(ext) = base.extensions() else {
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            let Some(ext) = self.fallback.extensions() else {
+                return Ok(None);
+            };
+            let Some(confined) = ext.confined_local_root(root)? else {
+                return Ok(None);
+            };
+            return Ok(Some(Arc::new(Self {
+                anchors: Vec::new(),
+                pinned_parents: self.pinned_parents.clone(),
+                fallback: confined,
+                guard: self.guard.clone(),
+                bindings: self.bindings.clone(),
+                view_binding: self.view_binding.clone(),
+            })));
+        }
+        // Derive prefix, handle, and identity together from `root` itself and
+        // drop every wider ancestor anchor outside `root` (Tor 2 R5-02).
+        let Some(anc) = self.anchor_for(root) else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Smart Explorer Projektschutz: Wurzel `{root}` liegt außerhalb aller vorgebundenen Elternverzeichnisse."
+                ),
+            ));
+        };
+        let root_dir = descend_retained(anc, root)?;
+        let root_id = root_dir.identity()?;
+        let root_prefix = anchor_prefix(Path::new(root));
+        let Some(confined_inner) =
+            ConfinedLocalBackend::from_confined(root_dir.clone(), &root_prefix)?
+        else {
             return Ok(None);
         };
-        let Some(confined) = ext.confined_local_root(root)? else {
-            return Ok(None);
-        };
-        let mut anchors = self.anchors.clone();
-        if let Some(anc) = self.anchor_for(root) {
-            anchors.insert(
-                0,
-                AnchoredDir {
-                    prefix: anchor_prefix(Path::new(root)),
-                    binding: anc.binding.clone(),
-                    confined: Some(confined.clone()),
-                },
-            );
-            anchors.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+        let confined: BackendHandle = Arc::new(confined_inner);
+        let root_binding = LocalBinding::from_retained(
+            PathBuf::from(&root_prefix),
+            root_dir,
+            root_id,
+            anc.binding.change,
+            anc.binding.reach,
+        );
+        let mut anchors: Vec<AnchoredDir> = self
+            .anchors
+            .iter()
+            .filter(|a| prefix_matches(&root_prefix, &a.prefix) && a.prefix != root_prefix)
+            .cloned()
+            .collect();
+        anchors.push(AnchoredDir {
+            prefix: root_prefix.clone(),
+            binding: root_binding.clone(),
+            confined: Some(confined.clone()),
+        });
+        anchors.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+        let mut bindings = vec![root_binding];
+        for b in &self.bindings {
+            let bp = anchor_prefix(&b.parent_path);
+            if prefix_matches(&root_prefix, &bp) && bp != root_prefix {
+                bindings.push(b.clone());
+            }
         }
         Ok(Some(Arc::new(Self {
             anchors,
             pinned_parents: self.pinned_parents.clone(),
             fallback: confined,
             guard: self.guard.clone(),
-            bindings: self.bindings.clone(),
-            view_binding: self.view_binding.clone(),
+            bindings,
+            view_binding: None,
         })))
     }
     fn create_dir_exclusive(&self, path: &str) -> VfsResult<()> {
@@ -119,13 +161,15 @@ impl BackendExtensions for GuardedBackend {
         mtime_ms: i64,
     ) -> VfsResult<WriteStream> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
-        let backend = self.mutate_backend_for_stage(path)?;
+        let (backend, reservation) = self.mutate_backend_for_stage(path)?;
         let res = backend.extensions().map_or_else(
             || backend.open_write_copy_stage_sized(path, size),
             |e| e.open_write_copy_stage_timed(path, size, mtime_ms),
         );
         if res.is_err() {
-            self.release_stage_pin(path);
+            if let Some(r) = reservation {
+                self.rollback_stage_pin(r);
+            }
         }
         res
     }
@@ -212,215 +256,6 @@ impl BackendExtensions for GuardedBackend {
                 removed: 0,
                 error: io::Error::new(io::ErrorKind::Unsupported, "remove_tree unsupported"),
             }),
-        }
-    }
-}
-
-impl GuardedBackend {
-    pub(super) fn rename_checked(&self, src: &str, dst: &str, replace: bool) -> VfsResult<()> {
-        self.check_mutation(&[
-            (src, Change::Tree, AccessReach::Tree),
-            (dst, Change::Entry, AccessReach::Entry),
-        ])?;
-        if self.view_binding.is_some() || !self.fallback.is_local() {
-            return if replace {
-                self.fallback.rename(src, dst)
-            } else {
-                self.fallback.rename_no_replace(src, dst)
-            };
-        }
-        let Some(src_anc) = self.anchor_for(src) else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("Smart Explorer Projektschutz: Quelle `{src}` liegt außerhalb vorgebundener Elternverzeichnisse."),
-            ));
-        };
-        let Some(dst_anc) = self.anchor_for(dst) else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("Smart Explorer Projektschutz: Ziel `{dst}` liegt außerhalb vorgebundener Elternverzeichnisse."),
-            ));
-        };
-        let (Some(sn), Some(dn)) = (Path::new(src).file_name(), Path::new(dst).file_name()) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Smart Explorer Projektschutz: Umbenennung ohne Dateinamen abgelehnt.",
-            ));
-        };
-        let (from, _) = self.open_verified_parent(src_anc, src)?;
-        let (to, _) = self.open_verified_parent(dst_anc, dst)?;
-        self.check_mutation(&[
-            (src, Change::Tree, AccessReach::Tree),
-            (dst, Change::Entry, AccessReach::Entry),
-        ])?;
-        from.rename(OsStr::new(sn), &to, OsStr::new(dn), replace)?;
-        self.release_stage_pin(src);
-        Ok(())
-    }
-
-    pub(super) fn copy_file_checked(&self, src: &str, dst: &str) -> VfsResult<u64> {
-        self.check_mutation(&[(dst, Change::Entry, AccessReach::Entry)])?;
-        if self.view_binding.is_some() || !self.fallback.is_local() {
-            return self.fallback.copy_file(src, dst);
-        }
-        // Exclusive sibling stage inside pinned concrete parent, preserve source
-        // permissions, flush, fresh protection check, atomic promote, cleanup (R4-02).
-        let stage = crate::vfs::unique_staging_path(self, dst, "copy")?;
-        let dst_backend = self.mutate_backend_for_stage(&stage)?;
-        let mut created = false;
-        let res = (|| {
-            let src_backend = self.read_backend_for(src);
-            let src_mode = src_backend
-                .extensions()
-                .and_then(|e| e.unix_mode(src).ok().flatten());
-            let dst_mode = dst_backend
-                .extensions()
-                .and_then(|e| e.unix_mode(dst).ok().flatten());
-            let mut reader = src_backend.open_read(src)?;
-            let mut writer = dst_backend.open_write_new(&stage)?;
-            created = true;
-            let n = io::copy(&mut reader, &mut writer)?;
-            writer.flush()?;
-            drop(writer);
-            if let Some(mut mode) = src_mode {
-                if let Some(dm) = dst_mode {
-                    mode &= dm;
-                }
-                if let Some(ext) = dst_backend.extensions() {
-                    let _ = ext.finish_stage(
-                        &stage,
-                        StageFinish {
-                            mtime_ms: None,
-                            mode: Some(mode & 0o777),
-                            durability: StageDurability::NotRequired,
-                        },
-                    )?;
-                }
-            }
-            self.promote_checked(&stage, dst, None, true, false)?;
-            Ok(n)
-        })();
-        if res.is_err() {
-            if created {
-                let _ = dst_backend.remove_file(&stage);
-            }
-            self.release_stage_pin(&stage);
-        }
-        res
-    }
-
-    pub(super) fn promote_checked(
-        &self,
-        staged: &str,
-        destination: &str,
-        id: Option<&str>,
-        replace: bool,
-        copy_stage: bool,
-    ) -> VfsResult<()> {
-        self.check_mutation(&[
-            (staged, Change::Entry, AccessReach::Entry),
-            (destination, Change::Entry, AccessReach::Entry),
-        ])?;
-        if self.view_binding.is_some() || !self.fallback.is_local() {
-            return if copy_stage {
-                self.fallback.promote_copy_stage(staged, destination)
-            } else if !replace {
-                self.fallback.promote_staged_no_replace(staged, destination)
-            } else if id.is_some() {
-                self.fallback.promote_staged_to_id(staged, destination, id)
-            } else {
-                self.fallback.promote_staged(staged, destination)
-            };
-        }
-        // Local promote is a handle-bound rename across verified pinned parents (R3-01/R3-02).
-        self.rename_checked(staged, destination, replace)
-    }
-
-    pub(super) fn put_batch_checked(
-        &self,
-        entries: &[crate::vfs::BatchPut],
-        data: &mut dyn std::io::Read,
-    ) -> VfsResult<Vec<crate::vfs::BatchPutOutcome>> {
-        let targets: Vec<(&str, Change, AccessReach)> = entries
-            .iter()
-            .map(|e| (e.path.as_str(), Change::Entry, AccessReach::Entry))
-            .collect();
-        self.check_mutation(&targets)?;
-        if self.view_binding.is_some() || !self.fallback.is_local() {
-            return self.fallback.put_batch(entries, data);
-        }
-        if entries.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut common_parent: Option<String> = None;
-        let mut common_backend: Option<BackendHandle> = None;
-        for entry in entries {
-            let b = self.mutate_backend_for(&entry.path)?;
-            let (_, parent_key) = parent_prefix_of(&entry.path)?;
-            match &common_parent {
-                None => {
-                    common_parent = Some(parent_key);
-                    common_backend = Some(b);
-                }
-                Some(prev) if prev == &parent_key => {}
-                Some(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Smart Explorer Projektschutz: Batch über verschiedene Elternordner nutzt Einzel-Handles.",
-                    ));
-                }
-            }
-        }
-        common_backend
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "empty batch"))?
-            .put_batch(entries, data)
-    }
-
-    pub(super) fn apply_dedupe_checked(
-        &self,
-        plan: &[crate::vfs::DedupeCandidate],
-    ) -> VfsResult<usize> {
-        let targets: Vec<(&str, Change, AccessReach)> = plan
-            .iter()
-            .map(|item| (item.path.as_str(), Change::Entry, AccessReach::Entry))
-            .collect();
-        self.check_mutation(&targets)?;
-        if self.view_binding.is_some() || !self.fallback.is_local() {
-            return self.fallback.apply_dedupe_plan(plan);
-        }
-        if plan.is_empty() {
-            return Ok(0);
-        }
-        let mut common_anchor: Option<String> = None;
-        let mut confined_handle: Option<BackendHandle> = None;
-        for item in plan {
-            let _ = self.mutate_backend_for(&item.path)?;
-            let Some(anc) = self.anchor_for(&item.path) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Smart Explorer Projektschutz: Dedupe-Ziel außerhalb gebundener Anker.",
-                ));
-            };
-            match &common_anchor {
-                None => {
-                    common_anchor = Some(anc.prefix.clone());
-                    confined_handle = anc.confined.clone();
-                }
-                Some(prev) if prev == &anc.prefix => {}
-                Some(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Smart Explorer Projektschutz: Dedupe über verschiedene Anker nicht erlaubt.",
-                    ));
-                }
-            }
-        }
-        match confined_handle {
-            Some(confined) => confined.apply_dedupe_plan(plan),
-            None => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Smart Explorer Projektschutz: Dedupe benötigt handle-gebundene Eingrenzung.",
-            )),
         }
     }
 }

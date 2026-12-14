@@ -87,11 +87,22 @@ pub fn evaluate_shell_with_env(
         Some(env) => env.clone(),
         None => inherited_path_vars(),
     };
-    // Effective `cwd` sets `PWD` BEFORE command execution and `extra_env` overrides (R4-05).
-    if dir_strings.len() == 1 {
-        vars.insert("PWD".to_string(), dir_strings[0].clone());
-    } else {
-        vars.remove("PWD");
+    // Only POSIX sets process `PWD` from `cwd`; PowerShell `Set-Location` updates
+    // `$PWD` (modeled separately in `scan_shell`), NOT `$env:PWD` (R5-05).
+    let is_posix_or_argv = matches!(
+        input,
+        ShellInput::Argv { .. }
+            | ShellInput::Command {
+                dialect: crate::project::core::shell_scan::ShellDialect::Posix,
+                ..
+            }
+    );
+    if is_posix_or_argv {
+        if dir_strings.len() == 1 {
+            vars.insert("PWD".to_string(), dir_strings[0].clone());
+        } else {
+            vars.remove("PWD");
+        }
     }
     for (k, v) in extra_env {
         vars.insert(k.clone(), v.clone());

@@ -350,7 +350,16 @@ pub(super) fn select_target(
     selector: Option<&str>,
 ) -> Result<crate::share::PeerOpenTarget, String> {
     let snapshot = crate::daemon::share_worker_snapshot()?;
-    let choices = target_choices(&snapshot.profiles);
+    select_target_from(&snapshot.profiles, selector)
+}
+
+/// Pure, side-effect-free Share peer selection over a `ShareProfiles` snapshot
+/// (shared by `se exec`, `se shell`, and the MCP CLI guard; Tor 2 R5-07).
+pub(in crate::cli) fn select_target_from(
+    profiles: &crate::share::ShareProfiles,
+    selector: Option<&str>,
+) -> Result<crate::share::PeerOpenTarget, String> {
+    let choices = target_choices(profiles);
     if let Some(selector) = selector.map(str::trim).filter(|value| !value.is_empty()) {
         if let Some((target, path)) = crate::share::PeerOpenTarget::from_endpoint(selector) {
             if path != "/" {
