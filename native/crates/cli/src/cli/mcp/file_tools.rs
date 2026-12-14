@@ -277,13 +277,15 @@ pub(super) fn mkdir(
         .backend
         .try_exists(&target.path)
         .map_err(|error| session.targets.io_error(&target, error))?;
-    if let Some(bound) = binding.as_ref() {
-        bound.reverify(project)?;
+    if let Some(mut bound) = binding {
+        bound.ensure_descend_to(std::path::Path::new(&target.path), project)?;
+    } else {
+        let guarded = project.guard_target(&target, Vec::new(), target.view_binding.clone())?;
+        guarded
+            .backend
+            .mkdir_all(&guarded.path)
+            .map_err(|error| session.targets.io_error(&target, error))?;
     }
-    target
-        .backend
-        .mkdir_all(&target.path)
-        .map_err(|error| session.targets.io_error(&target, error))?;
     Ok(response::ok(json!({
         "path": target.path,
         "created": !existed,
@@ -307,11 +309,13 @@ pub(super) fn remove(
             target.spec
         ));
     }
-    if let Some(bound) = binding.as_ref() {
-        bound.reverify(project)?;
-    }
+    let guarded = project.guard_target(
+        &target,
+        binding.into_iter().collect(),
+        target.view_binding.clone(),
+    )?;
     // The tool call is the explicit request `se rm` needs `--force` for.
-    crate::cli::ops::remove(&target, args.flag("recursive")?, true, allow_root)
+    crate::cli::ops::remove(&guarded, args.flag("recursive")?, true, allow_root)
         .inspect_err(|_| session.targets.after_failure(&target))?;
     Ok(response::ok(
         json!({ "path": target.path, "removed": true }),

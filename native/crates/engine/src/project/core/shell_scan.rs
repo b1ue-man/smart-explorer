@@ -7,13 +7,13 @@ mod classify;
 #[path = "shell_scan_parse.rs"]
 mod parse;
 
-pub use admin::se_admin_refusal;
+pub use admin::{extract_script_path_tokens, se_admin_refusal};
 pub use classify::base_program;
 use classify::{
     classify_command_args, embedded_script_body, is_archive_extract, looks_path_like,
     nested_shell_body, skip_wrappers, strip_file_url,
 };
-use parse::{parse_commands, Separator, SimpleCmd};
+use parse::{parse_commands, ScanBudget, Separator, SimpleCmd};
 pub use parse::{ShellDialect, MAX_DIRS, MAX_NESTING};
 use std::collections::BTreeMap;
 
@@ -64,15 +64,32 @@ pub struct ScanReport {
 }
 
 /// Analyzes `input` starting from `base_dirs` with `vars` (inherited + call `env`).
+/// Enforces a single unified budget over `base_dirs`, `argv`, nested shells and
+/// command substitutions (Tor 2 T2-08).
 pub fn scan_shell(
     input: ShellInput<'_>,
     base_dirs: &[String],
     vars: &BTreeMap<String, String>,
 ) -> ScanReport {
     let mut report = ScanReport::default();
-    let mut dirs = dedup_bounded(base_dirs.to_vec());
+    let mut dirs = dedup_dirs(base_dirs);
+    if dirs.len() > MAX_DIRS {
+        report.uncertain = Some(
+            "Ausgangsverzeichnisse überschreiten das Analysebudget (zu viele Verzeichnisse)."
+                .into(),
+        );
+        return report;
+    }
+    let mut budget = ScanBudget::default();
     match input {
         ShellInput::Argv { program, args } => {
+            if let Err(reason) = budget
+                .charge_tokens(args.len().saturating_add(1))
+                .and_then(|()| budget.charge_command())
+            {
+                report.uncertain = Some(reason);
+                return report;
+            }
             let mut words = Vec::with_capacity(args.len() + 1);
             words.push(program.to_string());
             words.extend(args.iter().cloned());
@@ -84,21 +101,25 @@ pub fn scan_shell(
                 words,
                 redirs: Vec::new(),
                 has_dynamic_sub: false,
+                first_word_has_sub: false,
+                sub_commands: Vec::new(),
             };
             let mut dir_stack = Vec::new();
             let mut prev_dirs = dirs.clone();
             analyze_cmd(
                 &cmd,
+                ShellDialect::Posix,
                 &mut dirs,
                 &mut prev_dirs,
                 &mut dir_stack,
                 vars,
                 0,
+                &mut budget,
                 &mut report,
             );
         }
         ShellInput::Command { text, dialect } => {
-            scan_command_text(text, dialect, &mut dirs, vars, 0, &mut report);
+            scan_command_text(text, dialect, &mut dirs, vars, 0, &mut budget, &mut report);
         }
     }
     report
@@ -110,6 +131,7 @@ fn scan_command_text(
     dirs: &mut Vec<String>,
     vars: &BTreeMap<String, String>,
     depth: usize,
+    budget: &mut ScanBudget,
     report: &mut ScanReport,
 ) {
     if depth >= MAX_NESTING {
@@ -117,7 +139,7 @@ fn scan_command_text(
             Some("Verschachtelte Shell-Aufrufe überschreiten die Analysetiefe.".into());
         return;
     }
-    let commands = match parse_commands(text, dialect, vars) {
+    let commands = match parse_commands(text, dialect, vars, budget) {
         Ok(cmds) => cmds,
         Err(reason) => {
             report.uncertain = Some(reason);
@@ -158,11 +180,13 @@ fn scan_command_text(
         prev_dirs = dirs.clone();
         analyze_cmd(
             cmd,
+            dialect,
             dirs,
             &mut prev_dirs,
             &mut dir_stack,
             vars,
             depth,
+            budget,
             report,
         );
         for _ in 0..cmd.close_subshells {
@@ -175,15 +199,25 @@ fn scan_command_text(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_cmd(
     cmd: &SimpleCmd,
+    dialect: ShellDialect,
     shell_dirs: &mut Vec<String>,
     prev_dirs: &mut Vec<String>,
     dir_stack: &mut Vec<Vec<String>>,
     vars: &BTreeMap<String, String>,
     depth: usize,
+    budget: &mut ScanBudget,
     report: &mut ScanReport,
 ) {
+    for sub in &cmd.sub_commands {
+        let mut sub_dirs = shell_dirs.clone();
+        scan_command_text(sub, dialect, &mut sub_dirs, vars, depth + 1, budget, report);
+        if report.uncertain.is_some() {
+            return;
+        }
+    }
     if !cmd.assignments.is_empty() {
         report.env_taints_session = true;
         for (_, val) in &cmd.assignments {
@@ -211,17 +245,41 @@ fn analyze_cmd(
         }
     }
     if cmd.words.is_empty() {
+        if cmd.has_dynamic_sub {
+            report.uncertain = Some(
+                "Dynamische Befehls-Substitution (`$(...)`/Backticks) kann nicht sicher statisch geprüft werden.".into(),
+            );
+        }
         return;
     }
     report.command_words.push(cmd.words.clone());
 
     let prog_idx = skip_wrappers(&cmd.words);
     if prog_idx >= cmd.words.len() {
+        if cmd.has_dynamic_sub {
+            report.uncertain = Some(
+                "Dynamische Befehls-Substitution (`$(...)`/Backticks) kann nicht sicher statisch geprüft werden.".into(),
+            );
+        }
         return;
     }
     let raw_prog = &cmd.words[prog_idx];
     let prog = base_program(raw_prog);
     let args = &cmd.words[prog_idx + 1..];
+
+    if cmd.has_dynamic_sub {
+        let pure_output = cmd.assignments.is_empty()
+            && cmd.redirs.is_empty()
+            && !cmd.first_word_has_sub
+            && prog_idx == 0
+            && matches!(prog.as_str(), "echo" | "printf" | "true" | "false");
+        if !pure_output {
+            report.uncertain = Some(
+                "Dynamische Befehls-Substitution (`$(...)`/Backticks) in datei-/verzeichnisbezogenem Befehl kann nicht sicher statisch geprüft werden.".into(),
+            );
+            return;
+        }
+    }
 
     if raw_prog.contains(['/', '\\']) {
         report.candidates.push(PathCandidate {
@@ -319,9 +377,11 @@ fn analyze_cmd(
                 local_dir_flags.push(next.clone());
                 i += 1;
             }
-        } else if a.starts_with("-C") && a.len() > 2 {
-            arg_skip[i] = true;
-            local_dir_flags.push(a[2..].to_string());
+        } else if let Some(rest) = a.strip_prefix("-C") {
+            if !rest.is_empty() {
+                arg_skip[i] = true;
+                local_dir_flags.push(rest.to_string());
+            }
         }
         i += 1;
     }
@@ -346,7 +406,15 @@ fn analyze_cmd(
 
     if let Some((sub_dialect, body)) = nested_shell_body(&prog, args) {
         let mut sub_dirs = cmd_dirs.clone();
-        scan_command_text(body, sub_dialect, &mut sub_dirs, vars, depth + 1, report);
+        scan_command_text(
+            body,
+            sub_dialect,
+            &mut sub_dirs,
+            vars,
+            depth + 1,
+            budget,
+            report,
+        );
         return;
     }
     if let Some(body) = embedded_script_body(&prog, args) {
@@ -357,41 +425,6 @@ fn analyze_cmd(
         });
     }
     classify_command_args(&prog, args, &arg_skip, &cmd_dirs, report);
-}
-
-/// Extracts quoted string literals from an embedded script (e.g.
-/// `open('CreativeToolsHub/a','w')`) so relative script paths can be checked
-/// against `cmd_dirs` (plan T1-10).
-pub fn extract_script_path_tokens(script: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let chars: Vec<char> = script.chars().collect();
-    let mut i = 0;
-    while i < chars.len() && out.len() < 128 {
-        if matches!(chars[i], '\'' | '"' | '`') {
-            let quote = chars[i];
-            i += 1;
-            let mut buf = String::new();
-            while i < chars.len() && chars[i] != quote {
-                if chars[i] == '\\' && i + 1 < chars.len() {
-                    buf.push(chars[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                buf.push(chars[i]);
-                i += 1;
-            }
-            if i < chars.len() {
-                i += 1;
-            }
-            let trimmed = buf.trim();
-            if !trimmed.is_empty() && !trimmed.contains('\n') && looks_path_like(trimmed) {
-                out.push(strip_file_url(trimmed));
-            }
-        } else {
-            i += 1;
-        }
-    }
-    out
 }
 
 fn advance_dirs(current: &[String], target: &str) -> Vec<String> {
@@ -424,11 +457,11 @@ fn advance_dirs(current: &[String], target: &str) -> Vec<String> {
     next
 }
 
-fn dedup_bounded(list: Vec<String>) -> Vec<String> {
+fn dedup_dirs(list: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for item in list {
-        if !out.contains(&item) {
-            out.push(item);
+        if !out.contains(item) {
+            out.push(item.clone());
         }
     }
     out

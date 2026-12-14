@@ -103,7 +103,7 @@ pub(super) fn undo(
 /// Restores the files of run `id`; its place is opened as this session
 /// opens targets, and refused like a replacement there, also by the
 /// Project Sync write rules (`project`). The result carries their hints.
-pub(super) fn undo_guarded(
+pub(in crate::cli::mcp) fn undo_guarded(
     id: &str,
     targets: &Targets,
     masks: &MaskSet,
@@ -113,14 +113,18 @@ pub(super) fn undo_guarded(
     let resolve = |location: &str| -> crate::vfs::VfsResult<crate::vfs::BackendHandle> {
         let target: Resolved = targets.resolve(location).map_err(std::io::Error::other)?;
         guard(masks, &target, Reach::Tree).map_err(std::io::Error::other)?;
-        let binding = project
-            .fresh()
+        let fresh = project.fresh();
+        let binding = fresh
             .bind_local(&target, Change::Tree)
             .map_err(std::io::Error::other)?;
-        if let Some(bound) = binding {
-            bound.reverify(project).map_err(std::io::Error::other)?;
-        }
-        Ok(target.backend.clone())
+        let guarded = fresh
+            .guard_target(
+                &target,
+                binding.into_iter().collect(),
+                target.view_binding.clone(),
+            )
+            .map_err(std::io::Error::other)?;
+        Ok(guarded.backend)
     };
     match with(journal, |journal| journal.undo(id, &resolve)) {
         Ok(summary) => JobEnd {

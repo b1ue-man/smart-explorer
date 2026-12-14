@@ -37,6 +37,8 @@ mod file_write;
 pub(super) mod grep_records;
 #[path = "mcp/grep_tool.rs"]
 mod grep_tool;
+#[path = "mcp/guarded_backend.rs"]
+mod guarded_backend;
 #[path = "mcp/job_view.rs"]
 mod job_view;
 #[path = "mcp/jobs.rs"]
@@ -60,6 +62,9 @@ mod masks_tool;
 #[cfg(test)]
 #[path = "mcp/mcp_protect_tests.rs"]
 mod mcp_protect_tests;
+#[cfg(test)]
+#[path = "mcp/mcp_protect_worker_tests.rs"]
+mod mcp_protect_worker_tests;
 #[path = "mcp/os/mod.rs"]
 mod os;
 #[path = "mcp/patch_tool.rs"]

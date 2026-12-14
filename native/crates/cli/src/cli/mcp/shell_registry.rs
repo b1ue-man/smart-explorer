@@ -97,14 +97,8 @@ impl ShellRegistry {
         let initial_cwd = client.info().cwd.or(cwd);
         let gen = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let origin = PortOrigin::for_opened(&key, gen, attachable);
-        let port = Arc::new(Port::new(
-            client,
-            true,
-            Some(key),
-            origin,
-            initial_cwd,
-            false,
-        )?);
+        let state = PortExecState::for_opened(&origin, initial_cwd);
+        let port = Arc::new(Port::new(client, true, Some(key), origin, state)?);
         *current = Some(port.clone());
         Ok(port)
     }
@@ -150,14 +144,9 @@ impl ShellRegistry {
             ));
         }
         let client = SessionClient::attach(&entry, &owner_label())?;
-        let port = Arc::new(Port::new(
-            client,
-            false,
-            None,
-            PortOrigin::AttachedExternal,
-            None,
-            true,
-        )?);
+        let origin = PortOrigin::AttachedExternal;
+        let state = PortExecState::for_opened(&origin, None);
+        let port = Arc::new(Port::new(client, false, None, origin, state)?);
         *current = Some(port.clone());
         Ok(port)
     }
@@ -295,8 +284,7 @@ impl Port {
         owned: bool,
         target_key: Option<String>,
         origin: PortOrigin,
-        verified_cwd: Option<String>,
-        env_tainted: bool,
+        exec_state: PortExecState,
     ) -> Result<Self, String> {
         let operation = Arc::new(Mutex::new(crate::mcp_launcher::continuation_operation()?));
         let (active, log) = (
@@ -327,10 +315,7 @@ impl Port {
             client,
             owned,
             origin,
-            exec_lock: Mutex::new(PortExecState {
-                verified_cwd,
-                env_tainted,
-            }),
+            exec_lock: Mutex::new(exec_state),
             target_key,
             log,
         })

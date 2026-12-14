@@ -284,13 +284,18 @@ pub(super) fn apply_guarded(
                 bytes,
                 &expect,
                 file.binding.as_ref(),
+                file.target.view_binding.clone(),
                 project,
             )
             .map(Some),
-            (None, Expect::Etag(etag)) => {
-                patch_tool_publish::remove(&file.target, etag, file.binding.as_ref(), project)
-                    .map(|()| None)
-            }
+            (None, Expect::Etag(etag)) => patch_tool_publish::remove(
+                &file.target,
+                etag,
+                file.binding.as_ref(),
+                file.target.view_binding.clone(),
+                project,
+            )
+            .map(|()| None),
             (None, Expect::Missing) => Ok(None),
         };
         match outcome {

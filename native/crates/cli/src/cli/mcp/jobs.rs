@@ -40,12 +40,9 @@ pub(super) enum JobKind {
 const SUMMARY_CHARS: usize = 160;
 
 impl JobKind {
-    /// How many characters of the summary a job of this kind shows: the
-    /// command lines of `exec` and `shell` are cut, other summaries not.
     fn summary_chars(self) -> Option<usize> {
         matches!(self, Self::Exec | Self::Shell).then_some(SUMMARY_CHARS)
     }
-
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Copy => "copy",
@@ -130,7 +127,6 @@ impl Job {
             *slot = scope;
         }
     }
-
     pub(super) fn scope(&self) -> JobScope {
         self.scope
             .lock()

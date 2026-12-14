@@ -190,8 +190,8 @@ impl ProjectProtection {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::SeOnly => "se_only",
-            Self::GhostOnly => "ghost_only",
+            Self::SeOnly => "se-only",
+            Self::GhostOnly => "ghost-only",
             Self::Strict => "strict",
         }
     }

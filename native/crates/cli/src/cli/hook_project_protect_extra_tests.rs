@@ -1,0 +1,335 @@
+//! Additional hook project-protection tests: `PreSkillShellCommand`,
+//! `run_workflow` (inline & relative `ScriptPath`), host continuations,
+//! control planes, and isolated `HOME` (split from `hook_project_protect_tests.rs`).
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use super::hook_policy::{EventKind, HookCall, HookHost};
+use super::hook_project_protect::decide_with;
+use crate::project::{
+    load_snapshot_with, path_id, ProjectProtection, ProjectRecord, ProjectStore,
+    ProtectedProjectEntry, Role, SystemProtection,
+};
+
+const ID_1: &str = "0123456789abcdef0123456789abc001";
+
+fn agy_pre(tool: &str, args: Value, cwd: &str) -> Value {
+    json!({
+        "hookEventName": "PreToolUse",
+        "toolCall": { "id": "tc-1", "name": tool, "args": args },
+        "cwd": cwd
+    })
+}
+
+fn host_pre(host: HookHost, tool: &str, input: Value, cwd: &str) -> Value {
+    match host {
+        HookHost::Agy => agy_pre(tool, input, cwd),
+        HookHost::Claude | HookHost::Codex => json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": input,
+            "cwd": cwd
+        }),
+    }
+}
+
+fn parse_checked<'a>(
+    host: HookHost,
+    raw: &'a Value,
+    expected_event: EventKind,
+    expected_tool: Option<&str>,
+) -> HookCall<'a> {
+    let call = HookCall::parse(host, raw);
+    assert_eq!(call.event, expected_event, "{host:?}: {raw}");
+    assert_eq!(call.tool, expected_tool, "{host:?}: {raw}");
+    call
+}
+
+fn write_payload(host: HookHost, file: &Path, cwd: &Path) -> (&'static str, Value) {
+    let f = file.to_string_lossy().into_owned();
+    let c = cwd.to_string_lossy().into_owned();
+    match host {
+        HookHost::Agy => (
+            "write_file",
+            agy_pre("write_file", json!({"Path": f, "Content": "x"}), &c),
+        ),
+        _ => (
+            "Write",
+            host_pre(host, "Write", json!({"file_path": f, "content": "x"}), &c),
+        ),
+    }
+}
+
+#[test]
+fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProjectStore::at(dir.path().join("projects"));
+    let proj = dir.path().join("CreativeToolsHub");
+    let free = dir.path().join("free");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&free).unwrap();
+
+    let rec = ProjectRecord {
+        id: ID_1.into(),
+        name: "CreativeToolsHub".into(),
+        role: Role::Hub,
+        root: path_id::plain_path(&proj).to_string_lossy().into_owned(),
+        hub_device_id: "d1".into(),
+        members: Vec::new(),
+        shared: None,
+        protection: ProjectProtection::SeOnly,
+    };
+    store.save(&rec).unwrap();
+    let snap = load_snapshot_with(&store, SystemProtection::Absent);
+    let proj_s = path_id::plain_path(&proj)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let free_s = path_id::plain_path(&free)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    // 1. `PreSkillShellCommand` blocked when targeting protected project, allowed when free!
+    let skill_bad = json!({
+        "hook_event_name": "PreSkillShellCommand",
+        "tool_input": {"command": format!("touch {proj_s}/x.txt")},
+        "cwd": free_s
+    });
+    assert!(decide_with(
+        &snap,
+        &parse_checked(HookHost::Claude, &skill_bad, EventKind::PreSkillShell, None)
+    )
+    .is_some());
+    let skill_ok = json!({
+        "hook_event_name": "PreSkillShellCommand",
+        "tool_input": {"command": format!("echo hi > {free_s}/ok.txt")},
+        "cwd": free_s
+    });
+    assert!(decide_with(
+        &snap,
+        &parse_checked(HookHost::Claude, &skill_ok, EventKind::PreSkillShell, None)
+    )
+    .is_none());
+
+    // 2. AGY `run_workflow` with REAL `toolCall`: inline `Script`, absolute `ScriptPath`,
+    //    AND relative `ScriptPath` resolved against `Cwd` (Tor 2 T2-07)!
+    let wf_inline = agy_pre(
+        "run_workflow",
+        json!({"Script": format!("open('{proj_s}/a.rs','w').write('x')"), "Cwd": free_s}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Agy,
+            &wf_inline,
+            EventKind::PreToolUse,
+            Some("run_workflow")
+        )
+    )
+    .is_some());
+    let wf_rel = agy_pre(
+        "run_workflow",
+        json!({"ScriptPath": "../CreativeToolsHub/wf.py", "Cwd": free_s}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Agy,
+            &wf_rel,
+            EventKind::PreToolUse,
+            Some("run_workflow")
+        )
+    )
+    .is_some());
+    let wf_free = agy_pre(
+        "run_workflow",
+        json!({"Script": "print('hello world')", "Cwd": free_s}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Agy,
+            &wf_free,
+            EventKind::PreToolUse,
+            Some("run_workflow")
+        )
+    )
+    .is_none());
+
+    // 3. Unverified non-empty host continuations refused starting at `SeOnly`!
+    let agy_send = agy_pre(
+        "send_command_input",
+        json!({"CommandId": "1", "Input": "rm -rf /\n"}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Agy,
+            &agy_send,
+            EventKind::PreToolUse,
+            Some("send_command_input")
+        )
+    )
+    .is_some());
+    let agy_manage_send = agy_pre(
+        "manage_task",
+        json!({"Action": "send_input", "TaskId": "t1", "Input": "echo bad\n"}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Agy,
+            &agy_manage_send,
+            EventKind::PreToolUse,
+            Some("manage_task")
+        )
+    )
+    .is_some());
+    let codex_stdin = host_pre(
+        HookHost::Codex,
+        "write_stdin",
+        json!({"session_id": 1, "chars": "touch bad\n"}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Codex,
+            &codex_stdin,
+            EventKind::PreToolUse,
+            Some("write_stdin")
+        )
+    )
+    .is_some());
+
+    // Queries, empty inputs, and free `adb devices` ALLOWED!
+    for action in ["list", "status", "kill"] {
+        let q = agy_pre(
+            "manage_task",
+            json!({"Action": action, "TaskId": "t1"}),
+            &free_s,
+        );
+        assert!(decide_with(
+            &snap,
+            &parse_checked(
+                HookHost::Agy,
+                &q,
+                EventKind::PreToolUse,
+                Some("manage_task")
+            )
+        )
+        .is_none());
+    }
+    let empty_stdin = host_pre(
+        HookHost::Codex,
+        "write_stdin",
+        json!({"session_id": 1, "chars": ""}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Codex,
+            &empty_stdin,
+            EventKind::PreToolUse,
+            Some("write_stdin")
+        )
+    )
+    .is_none());
+    let free_shell = agy_pre(
+        "run_command",
+        json!({"CommandLine": "adb devices", "Cwd": free_s}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Agy,
+            &free_shell,
+            EventKind::PreToolUse,
+            Some("run_command")
+        )
+    )
+    .is_none());
+}
+
+#[test]
+fn project_protect_task_hook_control_planes_and_isolated_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_store = ProjectStore::at(dir.path().join("root-empty-projects"));
+    let proj = dir.path().join("CreativeToolsHub");
+    let free = dir.path().join("free");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&free).unwrap();
+
+    let canon = path_id::plain_path(&path_id::resolve_best_effort(&proj))
+        .to_string_lossy()
+        .into_owned();
+    let sys = SystemProtection::Active(vec![ProtectedProjectEntry {
+        root: path_id::plain_path(&proj).to_string_lossy().into_owned(),
+        canonical_root: Some(canon),
+        mode: ProjectProtection::GhostOnly,
+        name: Some("CreativeToolsHub".into()),
+        project_id: Some(ID_1.into()),
+        owner_account: Some("uid:1001".into()),
+    }]);
+    let snap = load_snapshot_with(&empty_store, sys);
+    let free_s = path_id::plain_path(&free)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    // Direct AGY write from isolated-HOME agent into system-protected project -> BLOCKED!
+    let (wt, wp) = write_payload(HookHost::Agy, &proj.join("README.md"), &free);
+    assert!(decide_with(
+        &snap,
+        &parse_checked(HookHost::Agy, &wp, EventKind::PreToolUse, Some(wt))
+    )
+    .is_some());
+
+    // Control plane writes & recursive shell deletion on `.agents`/`.claude` -> BLOCKED (T2-07)!
+    let app_proj = crate::support_dirs::app_data_dir()
+        .join("projects")
+        .join("p.json");
+    let (ct, cp_write) = write_payload(HookHost::Agy, &app_proj, &free);
+    assert!(decide_with(
+        &snap,
+        &parse_checked(HookHost::Agy, &cp_write, EventKind::PreToolUse, Some(ct))
+    )
+    .is_some());
+
+    let (ht, ws_hook) = write_payload(HookHost::Agy, &free.join(".agents/hooks.json"), &free);
+    assert!(decide_with(
+        &snap,
+        &parse_checked(HookHost::Agy, &ws_hook, EventKind::PreToolUse, Some(ht))
+    )
+    .is_some());
+
+    let rm_claude = agy_pre(
+        "run_command",
+        json!({"CommandLine": format!("rm -rf {free_s}/.claude"), "Cwd": free_s}),
+        &free_s,
+    );
+    assert!(decide_with(
+        &snap,
+        &parse_checked(
+            HookHost::Agy,
+            &rm_claude,
+            EventKind::PreToolUse,
+            Some("run_command")
+        )
+    )
+    .is_some());
+
+    // Free folder write -> ALLOWED!
+    let (ot, ok_write) = write_payload(HookHost::Agy, &free.join("ok.txt"), &free);
+    assert!(decide_with(
+        &snap,
+        &parse_checked(HookHost::Agy, &ok_write, EventKind::PreToolUse, Some(ot))
+    )
+    .is_none());
+}

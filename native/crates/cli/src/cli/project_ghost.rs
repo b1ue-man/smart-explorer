@@ -6,7 +6,7 @@ use clap::Args;
 use std::process::Command;
 
 #[derive(Args)]
-pub(super) struct Arguments {
+pub(in crate::cli) struct Arguments {
     #[arg(value_name = "PROJEKT")]
     project: String,
     #[arg(value_name = "SICHT-ID")]

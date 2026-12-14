@@ -72,3 +72,19 @@ mod tests {
         }
     }
 }
+
+impl super::Target {
+    /// Same path and namespace/rename keys, swapping only `backend` (used by
+    /// MCP `GuardedBackend` to enforce protection right before every mutation).
+    pub(crate) fn with_backend(&self, backend: crate::vfs::BackendHandle) -> Self {
+        Self {
+            backend,
+            path: self.path.clone(),
+            namespace_key: self.namespace_key.clone(),
+            rename_key: self.rename_key.clone(),
+            preserved_root: self.preserved_root,
+            local_path: self.local_path.clone(),
+            net: None,
+        }
+    }
+}

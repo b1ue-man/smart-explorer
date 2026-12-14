@@ -1,10 +1,7 @@
 //! Publishing one file of `apply_patch` whole or not at all, as `write`
-//! publishes (`file_write.rs`): the content is written to a private local
-//! file and published through the `se put` pipeline (stage next to the
-//! destination, verify, publish without exposing partial content), bound to
-//! the state the patch was computed from (the etag read, or "missing"); the
-//! pipeline re-validates that state right before it publishes. A deletion
-//! checks the etag right before the file is removed.
+//! publishes (`file_write.rs`), wrapped in `GuardedBackend` so every stage,
+//! promote and removal executes through handle-bound verification (Tor 2 T2-02).
+use super::super::agent_route::Binding;
 use super::super::file_tools::etag;
 use super::super::project_guard::{LocalBinding, ProjectGuard};
 use crate::cli::link_paths::resolve_destination;
@@ -15,6 +12,7 @@ use crate::cli::tree_observer::TreeObserver;
 use crate::cli::tree_ops::TreeRequest;
 use std::cell::RefCell;
 use std::io::Write;
+use std::sync::Arc;
 
 /// The state a file must still have when it is published or removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,35 +28,43 @@ fn changed(path: &str) -> String {
 }
 
 /// Publishes `bytes` at `target` if it is still in the state `expect`;
-/// returns the new etag. Links in the existing part of a local path lead
-/// where they point.
+/// returns the new etag.
 #[cfg(test)]
 pub(super) fn publish(target: &Target, bytes: &[u8], expect: &Expect) -> Result<String, String> {
-    publish_guarded(target, bytes, expect, None, &ProjectGuard::new(None))
+    publish_guarded(target, bytes, expect, None, None, &ProjectGuard::new(None))
 }
 
-/// Guarded variant of [`publish`] that enforces [`ProjectGuard`] and optional
-/// parent-directory [`LocalBinding`] re-verification before moving the staged
-/// file into place.
+/// Guarded variant of [`publish`] that keeps BOTH original and resolved
+/// `LocalBinding`s, ensures missing parents under verified handles, and
+/// executes stage/promote through [`GuardedBackend`].
 pub(super) fn publish_guarded(
     target: &Target,
     bytes: &[u8],
     expect: &Expect,
     binding: Option<&LocalBinding>,
+    view_binding: Option<Arc<Binding>>,
     project: &ProjectGuard,
 ) -> Result<String, String> {
     let resolved = resolve_destination(target)?;
     let destination = resolved.as_ref().unwrap_or(target);
-    let resolved_binding = if resolved.is_some() && binding.is_some() {
-        Some(project.bind_local_path(
-            std::path::Path::new(&destination.path),
-            crate::project::Change::Entry,
-            crate::project::AccessReach::Entry,
-        )?)
-    } else {
-        None
-    };
-    let active_binding = resolved_binding.as_ref().or(binding);
+    let mut bindings = Vec::new();
+    if let Some(orig) = binding.cloned() {
+        if resolved.is_some() {
+            let mut res_bound = project.bind_local_path(
+                std::path::Path::new(&destination.path),
+                crate::project::Change::Entry,
+                crate::project::AccessReach::Entry,
+            )?;
+            res_bound.ensure_parent(project)?;
+            bindings.push(orig);
+            bindings.push(res_bound);
+        } else {
+            let mut direct = orig;
+            direct.ensure_parent(project)?;
+            bindings.push(direct);
+        }
+    }
+    let guarded_dest = project.guard_target(destination, bindings, view_binding)?;
     let (source, mut file) = PrivateFile::create("smart-explorer-mcp-patch-")?;
     file.write_all(bytes)
         .and_then(|()| file.flush())
@@ -66,9 +72,6 @@ pub(super) fn publish_guarded(
     drop(file);
     let refused = RefCell::new(None::<String>);
     let check = |state: &DestinationState| -> Result<(), String> {
-        if let Some(bound) = active_binding {
-            bound.reverify(project)?;
-        }
         let ok = match (state, expect) {
             (DestinationState::Directory(_), _) => {
                 return Err(format!("{} is a directory", target.path))
@@ -93,31 +96,31 @@ pub(super) fn publish_guarded(
         destination_check: Some(&check),
         observer: &observer,
     };
-    let outcome = source.publish(&*destination.backend, &destination.path, &request);
+    let outcome = source.publish(&*guarded_dest.backend, &guarded_dest.path, &request);
     if let Some(message) = refused.borrow_mut().take() {
         return Err(message);
     }
     outcome?;
-    let meta = destination
+    let meta = guarded_dest
         .backend
-        .stat(&destination.path)
+        .stat(&guarded_dest.path)
         .map_err(|error| format!("written, but cannot read back {}: {error}", target.path))?;
     Ok(etag(&meta))
 }
 
-/// Removes the file at `target` if it still has the etag `expected`.
+/// Removes the file at `target` through `GuardedBackend` if it still has `expected`.
 pub(super) fn remove(
     target: &Target,
     expected: &str,
     binding: Option<&LocalBinding>,
+    view_binding: Option<Arc<Binding>>,
     project: &ProjectGuard,
 ) -> Result<(), String> {
-    if let Some(bound) = binding {
-        bound.reverify(project)?;
-    }
-    let meta = target
+    let guarded =
+        project.guard_target(target, binding.cloned().into_iter().collect(), view_binding)?;
+    let meta = guarded
         .backend
-        .stat(&target.path)
+        .stat(&guarded.path)
         .map_err(|error| format!("cannot read {}: {error}", target.path))?;
     if meta.is_dir || meta.is_symlink || meta.special {
         return Err(format!("{} is not a regular file", target.path));
@@ -125,8 +128,8 @@ pub(super) fn remove(
     if etag(&meta) != expected {
         return Err(changed(&target.path));
     }
-    target
+    guarded
         .backend
-        .remove_file(&target.path)
+        .remove_file(&guarded.path)
         .map_err(|error| format!("cannot delete {}: {error}", target.path))
 }

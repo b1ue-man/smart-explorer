@@ -2,6 +2,9 @@
 //! `docs/plaene/2026-12-14-projektordner-schutz/plan.md`, M5, T1-08, R2-F).
 #[path = "project_protect_status.rs"]
 pub(in crate::cli) mod status;
+#[cfg(test)]
+#[path = "project_protect_status_tests.rs"]
+mod status_tests;
 #[path = "project_protect_system.rs"]
 pub(in crate::cli) mod system;
 #[cfg(test)]
@@ -14,12 +17,15 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand};
 use serde::Serialize;
 
-use self::system::{apply_system_live, build_auth, confirm_interactive_live, find_entry_by_root};
+use self::system::{
+    apply_system_live, build_auth, confirm_interactive_live, describe_entry, find_entry_by_root,
+};
 pub(in crate::cli) use self::system::{run_elevated, run_protect_system};
 use crate::project::{
-    binding_fingerprint, change_auth_fingerprint, entry_for_record, fold_case,
-    is_weakening_or_rebinding, load_system_protection, set_local_protection, ProjectProtection,
-    ProjectStore, RegistryAction, RegistryMutationOutcome, SystemProtection, WeakeningAuth,
+    binding_fingerprint, change_auth_fingerprint, change_auth_fingerprint_pair, entry_for_record,
+    fold_case, is_weakening_or_rebinding, load_system_protection, set_local_protection,
+    ProjectProtection, ProjectStore, ProtectedProjectEntry, RegistryAction,
+    RegistryMutationOutcome, SystemProtection, WeakeningAuth,
 };
 
 #[derive(Args)]
@@ -83,7 +89,7 @@ pub(in crate::cli) struct ProtectSystemRemoveArgs {
 }
 
 #[derive(Args)]
-pub(super) struct ProtectArgs {
+pub(in crate::cli) struct ProtectArgs {
     #[arg(
         value_name = "PROJEKT",
         help = "Name, ID oder eindeutiges ID-Präfix des Projekts"
@@ -109,7 +115,7 @@ pub(super) struct ProtectArgs {
 }
 
 #[derive(Args)]
-pub(super) struct ProtectStatusArgs {
+pub(in crate::cli) struct ProtectStatusArgs {
     #[arg(
         long = "agy-path",
         value_name = "PFAD",
@@ -201,111 +207,109 @@ pub(in crate::cli) fn run_protect_with(
     };
 
     let mut warnings = Vec::new();
-    let local_weakens = mode < old_local_mode;
-    let sys_weakens = system
+    let local_weakens = is_weakening_or_rebinding(
+        old_local_entry.as_ref(),
+        new_local_entry.as_ref(),
+        fold_case(),
+    );
+    let need_system_call = system && (mode != ProjectProtection::Off || existing_sys.is_some());
+    let sys_weakens = need_system_call
         && is_weakening_or_rebinding(
             existing_sys.as_ref(),
             sys_action.target_binding(),
             fold_case(),
         );
 
-    let local_updated: bool;
-    let mut system_updated = false;
-    let mut system_verified = None;
-    let mut final_sys_mode = existing_sys.as_ref().map(|e| e.mode);
-    let mut error_msg: Option<String> = None;
-
-    if system && local_weakens {
-        if sys_weakens || existing_sys.is_some() {
-            let sys_auth = build_auth(
+    // Explicitly authorize BOTH transitions before any write occurs (Tor 2 T2-05).
+    let (local_auth, sys_auth) = if local_weakens && sys_weakens {
+        build_pair_auth(
+            old_local_entry.as_ref(),
+            new_local_entry.as_ref(),
+            sys_action.label(),
+            existing_sys.as_ref(),
+            sys_action.target_binding(),
+            confirm_change,
+            confirm_interactive,
+        )?
+    } else {
+        let la = if local_weakens {
+            build_auth(
+                "local_protect",
+                old_local_entry.as_ref(),
+                new_local_entry.as_ref(),
+                confirm_change,
+                confirm_interactive,
+            )?
+        } else {
+            WeakeningAuth {
+                expected_old_binding: binding_fingerprint(old_local_entry.as_ref()),
+                confirm_change: None,
+                interactive_confirmed: false,
+            }
+        };
+        let sa = if sys_weakens {
+            build_auth(
                 sys_action.label(),
                 existing_sys.as_ref(),
                 sys_action.target_binding(),
                 confirm_change,
                 confirm_interactive,
-            )?;
-            let outcome = apply_system(&sys_action, &sys_auth)?;
-            if !outcome.verified {
-                return Ok(ProtectReport {
-                    status: "unverified_after_write".into(),
-                    project: record.name,
-                    project_id: record.id,
-                    root: record.root,
-                    local_previous: old_local_mode.label().into(),
-                    local_mode: old_local_mode.label().into(),
-                    local_updated: false,
-                    system_requested: true,
-                    system_updated: false,
-                    system_verified: Some(false),
-                    system_mode: existing_sys.map(|e| e.mode.label().into()),
-                    effective_mode: old_local_mode.label().into(),
-                    error: Some(
-                        "unverified_after_write: System-Schutzliste konnte nach dem Schreiben nicht verifiziert werden."
-                            .into(),
-                    ),
-                    warnings,
-                });
-            }
-            system_updated = true;
-            system_verified = Some(true);
-            final_sys_mode = outcome.current.map(|e| e.mode);
-        }
-        let local_auth = if sys_weakens {
-            WeakeningAuth {
-                expected_old_binding: Some(binding_fingerprint(old_local_entry.as_ref())),
-                confirm_change: Some(change_auth_fingerprint(
-                    "local_protect",
-                    old_local_entry.as_ref(),
-                    new_local_entry.as_ref(),
-                )),
-                interactive_confirmed: false,
-            }
-        } else {
-            build_auth(
-                "local_protect",
-                old_local_entry.as_ref(),
-                new_local_entry.as_ref(),
-                confirm_change,
-                confirm_interactive,
-            )?
-        };
-        set_local_protection(store, &record.id, mode, &local_auth)?;
-        local_updated = true;
-    } else {
-        let local_auth = if local_weakens {
-            build_auth(
-                "local_protect",
-                old_local_entry.as_ref(),
-                new_local_entry.as_ref(),
-                confirm_change,
-                confirm_interactive,
             )?
         } else {
             WeakeningAuth {
-                expected_old_binding: Some(binding_fingerprint(old_local_entry.as_ref())),
+                expected_old_binding: binding_fingerprint(existing_sys.as_ref()),
                 confirm_change: None,
                 interactive_confirmed: false,
             }
         };
-        set_local_protection(store, &record.id, mode, &local_auth)?;
-        local_updated = true;
+        (la, sa)
+    };
 
-        if system {
-            let sys_auth = if sys_weakens {
-                build_auth(
-                    sys_action.label(),
-                    existing_sys.as_ref(),
-                    sys_action.target_binding(),
-                    confirm_change,
-                    confirm_interactive,
-                )?
-            } else {
-                WeakeningAuth {
-                    expected_old_binding: Some(binding_fingerprint(existing_sys.as_ref())),
-                    confirm_change: None,
-                    interactive_confirmed: false,
+    let mut local_updated = false;
+    let mut system_updated = false;
+    let mut system_verified = None;
+    let mut final_local_mode = old_local_mode;
+    let mut final_sys_mode = existing_sys.as_ref().map(|e| e.mode);
+    let mut error_msg: Option<String> = None;
+
+    if need_system_call && local_weakens {
+        // Apply system transition first (both Remove AND non-Off Upsert, Tor 2 T2-12).
+        match apply_system(&sys_action, &sys_auth) {
+            Ok(outcome) if outcome.verified => {
+                system_updated = true;
+                system_verified = Some(true);
+                final_sys_mode = outcome.current.map(|e| e.mode);
+            }
+            Ok(_) => {
+                system_verified = Some(false);
+                error_msg = Some(
+                    "unverified_after_write: System-Schutzliste konnte nach dem Schreiben nicht verifiziert werden."
+                        .into(),
+                );
+            }
+            Err(err) => {
+                system_verified = Some(false);
+                error_msg = Some(err);
+            }
+        }
+        if error_msg.is_none() {
+            match set_local_protection(store, &record.id, mode, &local_auth) {
+                Ok((_, updated)) => {
+                    local_updated = true;
+                    final_local_mode = updated.protection;
                 }
-            };
+                Err(err) => {
+                    // System already updated: return honest partial report instead of hiding it!
+                    error_msg = Some(err);
+                }
+            }
+        }
+    } else {
+        let (_, updated) = set_local_protection(store, &record.id, mode, &local_auth)?;
+        local_updated = true;
+        final_local_mode = updated.protection;
+
+        if need_system_call {
             match apply_system(&sys_action, &sys_auth) {
                 Ok(outcome) if outcome.verified => {
                     system_updated = true;
@@ -324,30 +328,41 @@ pub(in crate::cli) fn run_protect_with(
                     error_msg = Some(err);
                 }
             }
-        } else if let Some(sys_entry) = &existing_sys {
-            if sys_entry.mode > mode {
-                warnings.push(format!(
-                    "In der System-Schutzliste bleibt `{}` aktiv; zum Ändern `--system` oder `se project protect-system` verwenden.",
-                    sys_entry.mode.label()
-                ));
+        } else if !system {
+            if let Some(sys_entry) = &existing_sys {
+                if sys_entry.mode > mode {
+                    warnings.push(format!(
+                        "In der System-Schutzliste bleibt `{}` aktiv; zum Ändern `--system` oder `se project protect-system` verwenden.",
+                        sys_entry.mode.label()
+                    ));
+                }
             }
         }
     }
 
+    // Re-read real final states so partial/unverified reports always reflect truth (T2-12).
+    if let Ok(fresh_rec) = store.read_record(&record.id) {
+        final_local_mode = fresh_rec.protection;
+    }
+    if error_msg.is_some() {
+        if let SystemProtection::Active(entries) = read_system() {
+            final_sys_mode = find_entry_by_root(&entries, &record.root).map(|e| e.mode);
+        }
+    }
     let status = match &error_msg {
         None => "ok",
         Some(err) if err.contains("unverified_after_write") => "unverified_after_write",
         Some(_) => "partial",
     }
     .to_string();
-    let effective = mode.max(final_sys_mode.unwrap_or(ProjectProtection::Off));
+    let effective = final_local_mode.max(final_sys_mode.unwrap_or(ProjectProtection::Off));
     Ok(ProtectReport {
         status,
         project: record.name,
         project_id: record.id,
         root: record.root,
         local_previous: old_local_mode.label().into(),
-        local_mode: mode.label().into(),
+        local_mode: final_local_mode.label().into(),
         local_updated,
         system_requested: system,
         system_updated,
@@ -357,6 +372,56 @@ pub(in crate::cli) fn run_protect_with(
         error: error_msg,
         warnings,
     })
+}
+
+fn build_pair_auth(
+    local_old: Option<&ProtectedProjectEntry>,
+    local_target: Option<&ProtectedProjectEntry>,
+    sys_action: &str,
+    sys_old: Option<&ProtectedProjectEntry>,
+    sys_target: Option<&ProtectedProjectEntry>,
+    confirm_change: Option<&str>,
+    confirm_interactive: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<(WeakeningAuth, WeakeningAuth), String> {
+    let pair_digest = change_auth_fingerprint_pair(
+        "local_protect",
+        local_old,
+        local_target,
+        sys_action,
+        sys_old,
+        sys_target,
+    );
+    if let Some(given) = confirm_change {
+        if !given.eq_ignore_ascii_case(&pair_digest) {
+            return Err(format!(
+                "Bestätigung `--confirm-change {given}` deckt nicht beide Übergänge (lokal + systemweit) ab (erwartet `--confirm-change {pair_digest}`)."
+            ));
+        }
+    } else {
+        let summary = format!(
+            "Smart Explorer Projektschutz-Änderung (lokal + systemweit `{sys_action}`):\n  Lokal Alt:   {}\n  Lokal Ziel:  {}\n  System Alt:  {}\n  System Ziel: {}\n  Für nicht-interaktive Verwaltung: --confirm-change {pair_digest}",
+            describe_entry(local_old),
+            describe_entry(local_target),
+            describe_entry(sys_old),
+            describe_entry(sys_target),
+        );
+        confirm_interactive(&summary)?;
+    }
+    let local_auth = WeakeningAuth {
+        expected_old_binding: binding_fingerprint(local_old),
+        confirm_change: Some(change_auth_fingerprint(
+            "local_protect",
+            local_old,
+            local_target,
+        )),
+        interactive_confirmed: false,
+    };
+    let sys_auth = WeakeningAuth {
+        expected_old_binding: binding_fingerprint(sys_old),
+        confirm_change: Some(change_auth_fingerprint(sys_action, sys_old, sys_target)),
+        interactive_confirmed: false,
+    };
+    Ok((local_auth, sys_auth))
 }
 
 pub(super) fn run_protect_status(

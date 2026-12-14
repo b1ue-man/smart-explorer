@@ -1,10 +1,10 @@
 //! Which project places a tool call names (split from `hook_project.rs`):
-//! the files a host write tool changes (Claude Code, Codex, AGY), the targets
-//! an se write tool names, and whether a project path lies in a work folder.
-//! Shares the single `patch_raw_paths` parser with `hook_paths.rs`.
-use super::super::hook_paths::{self, resolve::patch_raw_paths};
+//! the files a host write/read tool touches (delegating directly to the single
+//! tool->field table in `hook_paths::targets`, Tor 2 T2-18), the targets an se
+//! write tool names, and whether a project path lies in a work folder.
+use super::super::hook_paths::{self, resolve::patch_raw_paths, Access, Reach};
 use super::super::hook_policy::HookCall;
-use crate::project::{self, Change, ProjectRecord, ProjectStore};
+use crate::project::{self, AccessReach, Change, ProjectRecord, ProjectStore};
 use serde_json::Value;
 use std::path::Path;
 
@@ -21,27 +21,47 @@ pub(super) fn in_work_folder(record: &ProjectRecord, relative: &str) -> bool {
     .is_some()
 }
 
-/// Raw path strings a host write tool names (Claude Code, Codex, or AGY).
+/// Raw path strings a host write tool names (Claude Code, Codex, or AGY),
+/// derived directly from `hook_paths::targets` (zero duplicate field tables).
 pub(in crate::cli::hook) fn host_write_raw_paths(tool: &str, tool_input: &Value) -> Vec<String> {
-    let field = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|key| text(tool_input, key))
-            .map(str::to_owned)
-    };
-    match tool {
-        "Write" | "Edit" | "MultiEdit" => field(&["file_path"]).into_iter().collect(),
-        "NotebookEdit" => field(&["notebook_path"]).into_iter().collect(),
-        "write_file"
-        | "edit_file"
-        | "write_to_file"
-        | "replace_file_content"
-        | "multi_replace_file_content" => {
-            field(&["Path", "path", "file_path", "TargetFile", "AbsolutePath"])
-                .into_iter()
-                .collect()
-        }
-        "apply_patch" => patch_raw_paths(tool_input).unwrap_or_default(),
+    match hook_paths::targets(tool, tool_input) {
+        Some(Ok(items)) => items
+            .into_iter()
+            .filter(|t| t.access == Access::Write)
+            .map(|t| t.path.to_string_lossy().into_owned())
+            .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Host read/search tool targets `(raw_paths, reach)` for `Strict` mode,
+/// derived directly from `hook_paths::targets` (zero duplicate field tables).
+pub(in crate::cli::hook) fn host_read_targets(
+    tool: &str,
+    input: &Value,
+) -> Option<Result<(Vec<String>, AccessReach), String>> {
+    match hook_paths::targets(tool, input)? {
+        Err(why) => Some(Err(format!(
+            "Smart Explorer Projektschutz (`strict`): `{tool}` ({why}) blockiert."
+        ))),
+        Ok(items) => {
+            let mut paths = Vec::new();
+            let mut reach = AccessReach::Entry;
+            for item in items {
+                if item.access != Access::Read {
+                    continue;
+                }
+                if item.reach == Reach::Within {
+                    reach = AccessReach::Tree;
+                }
+                paths.push(item.path.to_string_lossy().into_owned());
+            }
+            if paths.is_empty() {
+                None
+            } else {
+                Some(Ok((paths, reach)))
+            }
+        }
     }
 }
 
@@ -126,56 +146,4 @@ fn own_spelling(path: &str) -> bool {
 
 fn text<'v>(value: &'v Value, key: &str) -> Option<&'v str> {
     value[key].as_str().filter(|text| !text.trim().is_empty())
-}
-
-/// Host read/search tool targets `(raw_paths, reach)` for `Strict` mode.
-pub(in crate::cli::hook) fn host_read_targets(
-    tool: &str,
-    input: &Value,
-) -> Option<Result<(Vec<String>, crate::project::AccessReach), String>> {
-    use crate::project::AccessReach::{Entry, Tree};
-    let first = |keys: &[&str]| keys.iter().find_map(|k| text(input, k));
-    let req = |keys: &[&str]| {
-        first(keys)
-            .map(str::to_owned)
-            .into_iter()
-            .collect::<Vec<_>>()
-    };
-    let dot = |keys: &[&str]| vec![first(keys).unwrap_or(".").to_string()];
-    Some(Ok(match tool {
-        "Read" => (req(&["file_path"]), Entry),
-        "NotebookRead" => (req(&["notebook_path"]), Entry),
-        "read_file" => (req(&["Path", "file_path", "path", "AbsolutePath"]), Entry),
-        "view_file" | "view_file_outline" | "view_code_item" => (
-            req(&["AbsolutePath", "Path", "path", "file_path", "File"]),
-            Entry,
-        ),
-        "view_image" => (req(&["path", "Path", "AbsolutePath"]), Entry),
-        "LS" => (dot(&["path"]), Entry),
-        "LSP" => match first(&["filePath", "file_path"]) {
-            Some(p) => (vec![p.to_string()], Entry),
-            None => (vec![".".to_string()], Tree),
-        },
-        "Grep" | "grep_files" => (dot(&["path"]), Tree),
-        "grep_search" => (dot(&["SearchPath", "path", "Path"]), Tree),
-        "find_by_name" => (dot(&["SearchDirectory", "path", "Path"]), Tree),
-        "list_dir" => {
-            let flat = input.get("depth").and_then(Value::as_u64) == Some(1);
-            (
-                dot(&["dir_path", "DirectoryPath", "path", "Path"]),
-                if flat { Entry } else { Tree },
-            )
-        }
-        "Glob" => {
-            let Some(pattern) = first(&["pattern"]) else {
-                return Some(Err(
-                    "Smart Explorer Projektschutz (`strict`): `Glob` ohne `pattern` blockiert."
-                        .into(),
-                ));
-            };
-            let root = hook_paths::glob_root(pattern, first(&["path"]));
-            (vec![root.to_string_lossy().into_owned()], Tree)
-        }
-        _ => return None,
-    }))
 }

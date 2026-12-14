@@ -280,9 +280,35 @@ pub(super) fn check_and_bind_replace(
 
 /// The run of `request` over `target`; the originals go into `journal`, or
 /// the user's journal when it is `None`.
+#[cfg(test)]
 pub(super) fn replace(
     job: &Arc<Job>,
-    (target, mut masker, journal): (&Resolved, Option<HitMasker>, Option<&ReplaceJournal>),
+    (target, masker, journal): (&Resolved, Option<HitMasker>, Option<&ReplaceJournal>),
+    request: ReplaceRequest,
+    choice: Choice,
+    control: &ReplaceControl,
+    targets: &Targets,
+) -> JobEnd {
+    replace_guarded(
+        job,
+        (target, None, masker, journal),
+        request,
+        choice,
+        control,
+        targets,
+    )
+}
+
+/// Guarded variant taking an optional handle-bound [`GuardedBackend`] for live
+/// project-protection enforcement on every file write & rename (Tor 2 T2-03).
+pub(super) fn replace_guarded(
+    job: &Arc<Job>,
+    (target, guarded_backend, mut masker, journal): (
+        &Resolved,
+        Option<crate::vfs::BackendHandle>,
+        Option<HitMasker>,
+        Option<&ReplaceJournal>,
+    ),
     mut request: ReplaceRequest,
     choice: Choice,
     control: &ReplaceControl,
@@ -300,7 +326,7 @@ pub(super) fn replace(
     let mut skipped = Vec::new();
     let mut write_error = None;
     let (tx, rx) = crossbeam_channel::bounded::<(ReplaceEvent, Option<String>)>(BACKLOG);
-    let backend = target.backend.clone();
+    let backend = guarded_backend.unwrap_or_else(|| target.backend.clone());
     let (root, location) = (target.path.clone(), target.spec.clone());
     let cancel = control.cancel.clone();
     let outcome = std::thread::scope(|scope| {

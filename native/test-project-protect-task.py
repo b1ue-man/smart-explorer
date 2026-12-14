@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Single checked-in task suite for Project Folder Protection + 3-Provider Hooks
-(plan `docs/plaene/2026-12-14-projektordner-schutz/plan.md`, M6).
+(plan `docs/plaene/2026-12-14-projektordner-schutz/plan.md`, M6, Tor 2 T2-17/18).
 
 Entrypoint for `.github/workflows/project-protect-task.yml`:
-  --job linux    register parity, rustfmt, file-size & core/ OS-free checks,
-                 clippy on changed lines since v0.5.226, all `project_protect_task_*`
-                 tests (verified individually by name), root trust-chain test in
-                 $RUNNER_TEMP via `sudo -n -E`, affected regression modules
-                 (incl. handed-over `screen_viewer_hang_task_tests`), workspace check.
-  --job windows  all `project_protect_task_*` tests (verified individually by name),
-                 Windows admin DACL/Junction/Lock negative test in $RUNNER_TEMP,
-                 affected regression modules (incl. `screen_viewer_hang_task_tests`).
-  --job android  Android NDK bridge compile check (`android/test-android-task.sh android-build`).
+  --job linux    register parity, rustfmt, strict <500 lines / <50 KiB & core/
+                 OS-free (incl. tests) checks, clippy on changed lines since
+                 v0.5.226, all `project_protect_task_*` tests (verified
+                 individually by name in isolated app-data dir), root trust-chain
+                 test in $RUNNER_TEMP via `sudo -n -E`, non-empty affected
+                 regression modules (incl. handed-over `screen_viewer_hang_task_tests`),
+                 narrow affected-crates compile check.
+  --job windows  all `project_protect_task_*` tests (verified individually by
+                 name in isolated app-data dir), Windows admin DACL/Junction/Lock
+                 negative test in $RUNNER_TEMP, non-empty affected regression
+                 modules (incl. `screen_viewer_hang_task_tests`).
+  --job android  narrow Android NDK bridge check (dependency tree + arm64-v8a /
+                 x86_64 `cargo ndk check` of `smart_explorer_android`).
 """
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,6 +60,7 @@ EXPECTED_CLI = [
     "project_protect_task_pre_skill_shell_run_workflow_and_host_continuations",
     "project_protect_task_hook_control_planes_and_isolated_home",
     "project_protect_task_mcp_file_write_patch_replace_transfer_and_local_binding",
+    "project_protect_task_mcp_guarded_backend_workers_update_move_and_undo",
     "project_protect_task_mcp_project_and_se_cli_action_parity",
     "project_protect_task_mcp_shell_port_binding_and_job_input",
     "project_protect_task_cli_protect_partial_and_unverified_errors",
@@ -70,7 +76,11 @@ EXPECTED_SCREEN_HANG = [
 ]
 
 CORE_OS_FORBIDDEN = re.compile(
-    r"\b(?:std::fs|std::os|std::process|libc::|windows_sys::|std::env::var)"
+    r"\b(?:std::fs|std::os|std::process|libc::|windows_sys::|std::env::var|crate::project::os|super::os)\b"
+)
+HOT_FILES_MAX_490 = (
+    "native/crates/cli/src/cli/mcp/jobs.rs",
+    "native/crates/cli/src/cli/mcp/shell_registry.rs",
 )
 
 
@@ -157,6 +167,23 @@ def verify_test_names(output: str, expected: list[str]) -> list[str]:
     return missing
 
 
+def count_passed_tests(output: str) -> int:
+    total = 0
+    for m in re.finditer(r"test result: ok\.\s+(\d+)\s+passed;", output):
+        total += int(m.group(1))
+    return total
+
+
+def isolated_test_env() -> tuple[dict[str, str], Path]:
+    data_dir = Path(tempfile.mkdtemp(prefix="se-pp-data-"))
+    env = dict(os.environ)
+    if WINDOWS:
+        env["LOCALAPPDATA"] = str(data_dir)
+    else:
+        env["XDG_DATA_HOME"] = str(data_dir)
+    return env, data_dir
+
+
 def stage_static_gates(results: Results, log_root: Path) -> None:
     reg = run_cmd([sys.executable, "native/test-register.py"], ROOT, log_root / "register.log")
     results.record("gate", "test-register.py 1:1 parity", reg.returncode == 0, reg.stdout[-1500:])
@@ -167,11 +194,13 @@ def stage_static_gates(results: Results, log_root: Path) -> None:
         text = path.read_text(encoding="utf-8", errors="replace")
         nlines = len(text.splitlines())
         nbytes = path.stat().st_size
-        if nlines > 500 or nbytes > 50 * 1024:
-            oversized.append(f"{path.relative_to(ROOT)} ({nlines} lines, {nbytes} bytes)")
+        rel = path.relative_to(ROOT).as_posix()
+        limit = 490 if rel in HOT_FILES_MAX_490 else 500
+        if nlines >= limit or nbytes >= 50 * 1024:
+            oversized.append(f"{rel} ({nlines} lines >= {limit} or {nbytes} bytes >= 51200)")
     results.record(
         "gate",
-        f"changed .rs files within <500 lines / <50 KiB ({len(rs_files)} files)",
+        f"changed .rs files strictly <500 lines (<490 hot) & <50 KiB ({len(rs_files)} files)",
         not oversized,
         "; ".join(oversized),
     )
@@ -179,14 +208,17 @@ def stage_static_gates(results: Results, log_root: Path) -> None:
     core_dir = ROOT / "native/crates/engine/src/project/core"
     core_violations = []
     for p in sorted(core_dir.glob("*.rs")):
-        if p.name.endswith("_tests.rs"):
-            continue
         for idx, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
             if line.lstrip().startswith("//"):
                 continue
             if CORE_OS_FORBIDDEN.search(line):
                 core_violations.append(f"{p.name}:{idx}: {line.strip()}")
-    results.record("gate", "project/core/ remains OS-free", not core_violations, "\n".join(core_violations))
+    results.record(
+        "gate",
+        "project/core/ (incl. tests) remains OS-free",
+        not core_violations,
+        "\n".join(core_violations),
+    )
 
     if rs_files:
         fmt_bad = []
@@ -211,7 +243,8 @@ def stage_static_gates(results: Results, log_root: Path) -> None:
     clip = run_cmd(
         [
             "cargo", "clippy", "--locked",
-            "-p", "smart_explorer_engine", "-p", "smart_explorer_cli", "-p", "smart_explorer_gui",
+            "-p", "smart_explorer_storage", "-p", "smart_explorer_engine",
+            "-p", "smart_explorer_cli",
             "--lib", "--tests", "--message-format", "short", "--", "--cap-lints", "warn",
         ],
         NATIVE,
@@ -256,105 +289,173 @@ def stage_unit_and_privileged(results: Results, log_root: Path) -> None:
     cli_bin = build_and_find_test_bin("smart_explorer_cli", log_root / "build-cli-test.log")
     gui_bin = build_and_find_test_bin("smart_explorer_gui", log_root / "build-gui-test.log")
 
-    # 1. Engine `project_protect_task_` tests (explicit per-test check).
-    eng_expected = EXPECTED_ENGINE_COMMON + ([] if WINDOWS else EXPECTED_ENGINE_LINUX)
-    eng_run = run_cmd([str(engine_bin), "project_protect_task_"], NATIVE, log_root / "engine-protect.log")
-    eng_missing = verify_test_names(eng_run.stdout, eng_expected)
-    results.record(
-        "unit",
-        f"engine project_protect_task_* ({len(eng_expected)} explicit cases)",
-        eng_run.returncode == 0 and not eng_missing,
-        f"missing={eng_missing}\n{eng_run.stdout[-1500:]}",
-    )
-
-    # 2. CLI `project_protect_task_` tests (explicit per-test check).
-    cli_run = run_cmd([str(cli_bin), "project_protect_task_"], NATIVE, log_root / "cli-protect.log")
-    cli_missing = verify_test_names(cli_run.stdout, EXPECTED_CLI)
-    results.record(
-        "unit",
-        f"cli project_protect_task_* ({len(EXPECTED_CLI)} explicit cases)",
-        cli_run.returncode == 0 and not cli_missing,
-        f"missing={cli_missing}\n{cli_run.stdout[-1500:]}",
-    )
-
-    # 3. Privileged OS trust-chain test in isolated $RUNNER_TEMP (never /etc or %ProgramData%).
-    if not WINDOWS:
-        priv = run_cmd(
-            ["sudo", "-n", "-E", str(engine_bin), "--ignored", "--exact",
-             f"project::os::protect_os_tests::{LINUX_ROOT_IGNORED}"],
+    test_env, data_dir = isolated_test_env()
+    try:
+        # 1. Engine `project_protect_task_` tests (explicit per-test check).
+        eng_expected = EXPECTED_ENGINE_COMMON + ([] if WINDOWS else EXPECTED_ENGINE_LINUX)
+        eng_run = run_cmd(
+            [str(engine_bin), "project_protect_task_"],
             NATIVE,
-            log_root / "linux-root-trust.log",
+            log_root / "engine-protect.log",
+            env=test_env,
         )
-        miss = verify_test_names(priv.stdout, [LINUX_ROOT_IGNORED])
+        eng_missing = verify_test_names(eng_run.stdout, eng_expected)
         results.record(
-            "privileged",
-            f"Linux uid==0 trust-chain test ({LINUX_ROOT_IGNORED})",
-            priv.returncode == 0 and not miss,
-            f"missing={miss}\n{priv.stdout[-1500:]}",
-        )
-    else:
-        priv = run_cmd(
-            [str(engine_bin), "--ignored", "--exact",
-             f"project::os::protect_os_tests::{WINDOWS_ADMIN_IGNORED}"],
-            NATIVE,
-            log_root / "windows-admin-dacl.log",
-        )
-        miss = verify_test_names(priv.stdout, [WINDOWS_ADMIN_IGNORED])
-        results.record(
-            "privileged",
-            f"Windows admin DACL/Junction/Lock test ({WINDOWS_ADMIN_IGNORED})",
-            priv.returncode == 0 and not miss,
-            f"missing={miss}\n{priv.stdout[-1500:]}",
+            "unit",
+            f"engine project_protect_task_* ({len(eng_expected)} explicit cases)",
+            eng_run.returncode == 0 and not eng_missing,
+            f"missing={eng_missing}\n{eng_run.stdout[-1500:]}",
         )
 
-    # 4. Affected regression modules (Masks, Project Sync, Agent Views, Hooks, MCP Guards, Screen Hang).
-    for label, binary, filt in [
-        ("engine masks:: regressions", engine_bin, "masks::"),
-        ("engine project:: regressions", engine_bin, "project::"),
-        ("cli hook:: regressions", cli_bin, "hook::"),
-        ("cli mcp::project/shell/patch/replace regressions", cli_bin, "mcp::project_"),
-        ("cli project_cli:: regressions", cli_bin, "project_cli::"),
-        ("gui screen_viewer_hang_task_tests (070be157)", gui_bin, "screen_viewer_hang_task_tests::"),
-    ]:
-        r = run_cmd([str(binary), filt], NATIVE, log_root / f"reg-{re.sub(r'[^a-z0-9]+', '-', label.lower())}.log")
-        extra_ok = True
-        if "screen_viewer_hang_task_tests" in label:
-            extra_ok = not verify_test_names(r.stdout, EXPECTED_SCREEN_HANG)
-        results.record("regression", label, r.returncode == 0 and extra_ok, r.stdout[-1500:])
+        # 2. CLI `project_protect_task_` tests (explicit per-test check).
+        cli_run = run_cmd(
+            [str(cli_bin), "project_protect_task_"],
+            NATIVE,
+            log_root / "cli-protect.log",
+            env=test_env,
+        )
+        cli_missing = verify_test_names(cli_run.stdout, EXPECTED_CLI)
+        results.record(
+            "unit",
+            f"cli project_protect_task_* ({len(EXPECTED_CLI)} explicit cases)",
+            cli_run.returncode == 0 and not cli_missing,
+            f"missing={cli_missing}\n{cli_run.stdout[-1500:]}",
+        )
+
+        # 3. Privileged OS trust-chain test in isolated $RUNNER_TEMP (never /etc or %ProgramData%).
+        if not WINDOWS:
+            priv = run_cmd(
+                ["sudo", "-n", "-E", str(engine_bin), "--ignored", "--exact",
+                 f"project::os::protect_os_trust_tests::{LINUX_ROOT_IGNORED}"],
+                NATIVE,
+                log_root / "linux-root-trust.log",
+                env=test_env,
+            )
+            miss = verify_test_names(priv.stdout, [LINUX_ROOT_IGNORED])
+            results.record(
+                "privileged",
+                f"Linux uid==0 trust-chain test ({LINUX_ROOT_IGNORED})",
+                priv.returncode == 0 and not miss,
+                f"missing={miss}\n{priv.stdout[-1500:]}",
+            )
+        else:
+            priv = run_cmd(
+                [str(engine_bin), "--ignored", "--exact",
+                 f"project::os::protect_os_trust_tests::{WINDOWS_ADMIN_IGNORED}"],
+                NATIVE,
+                log_root / "windows-admin-dacl.log",
+                env=test_env,
+            )
+            miss = verify_test_names(priv.stdout, [WINDOWS_ADMIN_IGNORED])
+            results.record(
+                "privileged",
+                f"Windows admin DACL/Junction/Lock test ({WINDOWS_ADMIN_IGNORED})",
+                priv.returncode == 0 and not miss,
+                f"missing={miss}\n{priv.stdout[-1500:]}",
+            )
+
+        # 4. Affected regression modules (each MUST execute >0 tests; Tor 2 T2-17!).
+        for label, binary, filt in [
+            ("engine masks:: regressions", engine_bin, "masks::"),
+            ("engine project:: regressions", engine_bin, "project::"),
+            ("cli hook:: regressions", cli_bin, "hook::"),
+            ("cli mcp::project_ regressions", cli_bin, "mcp::project_"),
+            ("cli mcp::shell_ regressions", cli_bin, "mcp::shell_"),
+            ("cli mcp::patch_ regressions", cli_bin, "mcp::patch_"),
+            ("cli mcp::replace_ regressions", cli_bin, "mcp::replace_"),
+            ("cli mcp::mask_layer regressions", cli_bin, "mcp::mask_layer"),
+            ("cli mcp::exec_session_job regressions", cli_bin, "mcp::exec_session_job"),
+            ("cli project_cli:: regressions", cli_bin, "project_cli::"),
+            ("gui screen_viewer_hang_task_tests (070be157)", gui_bin, "screen_viewer_hang_task_tests::"),
+        ]:
+            slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+            r = run_cmd([str(binary), filt], NATIVE, log_root / f"reg-{slug}.log", env=test_env)
+            passed = count_passed_tests(r.stdout)
+            extra_ok = passed > 0
+            if "screen_viewer_hang_task_tests" in label:
+                extra_ok = extra_ok and not verify_test_names(r.stdout, EXPECTED_SCREEN_HANG)
+            results.record(
+                "regression",
+                label,
+                r.returncode == 0 and extra_ok,
+                f"passed={passed}\n{r.stdout[-1500:]}",
+            )
+    finally:
+        shutil.rmtree(data_dir, ignore_errors=True)
 
 
 def job_linux(results: Results, log_root: Path) -> None:
     stage_static_gates(results, log_root)
     stage_unit_and_privileged(results, log_root)
-    ws = run_cmd(
-        ["cargo", "check", "--locked", "--workspace", "--exclude", "smart_explorer_android", "--all-targets"],
+    # Narrow compile check of affected crates only (Tor 2 T2-17).
+    chk = run_cmd(
+        [
+            "cargo", "check", "--locked",
+            "-p", "smart_explorer_storage",
+            "-p", "smart_explorer_engine",
+            "-p", "smart_explorer_cli",
+            "-p", "smart_explorer_gui",
+            "-p", "smart_explorer_mobile",
+            "--all-targets",
+        ],
         NATIVE,
-        log_root / "workspace-check.log",
+        log_root / "affected-crates-check.log",
     )
-    results.record("workspace", "full workspace check (incl. gui + mobile)", ws.returncode == 0, ws.stdout[-1500:])
+    results.record(
+        "compile",
+        "affected crates check (storage/engine/cli/gui/mobile)",
+        chk.returncode == 0,
+        chk.stdout[-1500:],
+    )
 
 
 def job_windows(results: Results, log_root: Path) -> None:
     stage_unit_and_privileged(results, log_root)
 
 
-def job_android(results: Results, log_root: Path, out: Path) -> None:
-    env = dict(os.environ, SMART_EXPLORER_TASK_LOG_ROOT=str(log_root))
-    ran = run_cmd(
-        ["bash", "android/test-android-task.sh", "android-build", "--out", str(out)],
-        ROOT,
-        log_root / "android-build.log",
-        env=env,
-        timeout=7200,
+def job_android(results: Results, log_root: Path) -> None:
+    # Narrow NDK bridge compile check only (no APK/Gradle/JVM build; Tor 2 T2-17).
+    script = r"""
+set -Eeuo pipefail
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+[[ -n "$sdk" && -d "$sdk" ]] || { echo "ANDROID_HOME missing" >&2; exit 1; }
+version="$(tr -d '[:space:]' < android/ndk-version)"
+ndk_home="$sdk/ndk/$version"
+if [[ ! -f "$ndk_home/source.properties" ]]; then
+  sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+  [[ -x "$sdkmanager" ]] || sdkmanager="$(command -v sdkmanager)"
+  set +o pipefail
+  yes | "$sdkmanager" --licenses >/dev/null
+  yes | "$sdkmanager" --install "ndk;$version"
+  set -o pipefail
+fi
+export ANDROID_NDK_HOME="$ndk_home"
+if ! cargo ndk --version 2>/dev/null | grep -q '4\.1\.2'; then
+  cargo install cargo-ndk --locked --version 4.1.2
+fi
+for target in aarch64-linux-android x86_64-linux-android; do
+  rustup target list --installed | grep -qx "$target" || rustup target add "$target"
+  tree="$(cd native && cargo tree --locked --target "$target" -e normal -p smart_explorer_android --prefix none --format '{p}')"
+  forbidden="$(awk '{ print $1 }' <<<"$tree" | grep -xE 'eframe|egui_extras|winit|rfd|trash|zbus' | sort -u || true)"
+  [[ -z "$forbidden" ]] || { echo "$target contains forbidden crates: $forbidden" >&2; exit 1; }
+  grep -q '^smart_explorer ' <<<"$tree" || { echo "$target lacks smart_explorer" >&2; exit 1; }
+done
+(cd native && cargo ndk -t arm64-v8a --platform 30 check --locked -p smart_explorer_android)
+(cd native && cargo ndk -t x86_64 --platform 30 check --locked -p smart_explorer_android)
+"""
+    ran = run_cmd(["bash", "-c", script], ROOT, log_root / "android-ndk-check.log", timeout=3600)
+    results.record(
+        "android",
+        "NDK bridge dependency tree + arm64-v8a/x86_64 cargo ndk check",
+        ran.returncode == 0,
+        ran.stdout[-2500:],
     )
-    results.record("android", "NDK bridge check + APK + JVM tests", ran.returncode == 0, ran.stdout[-2500:])
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--job", choices=("linux", "windows", "android"), required=True)
     parser.add_argument("--log-root", required=True)
-    parser.add_argument("--out", help="android APK output dir")
     args = parser.parse_args()
     log_root = Path(args.log_root).resolve()
     log_root.mkdir(parents=True, exist_ok=True)
@@ -365,9 +466,8 @@ def main() -> int:
         elif args.job == "windows":
             job_windows(results, log_root)
         else:
-            out = Path(args.out).resolve() if args.out else Path(tempfile.mkdtemp(prefix="se-pp-apk-"))
-            job_android(results, log_root, out)
-    except Exception as error:  # noqa: BLE001
+            job_android(results, log_root)
+    except Exception:  # noqa: BLE001
         import traceback
         results.record(args.job, "unhandled exception", False, traceback.format_exc()[-2000:])
     return results.write(f"project-protect-task: {args.job}")

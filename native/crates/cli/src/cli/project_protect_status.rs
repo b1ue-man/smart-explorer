@@ -14,8 +14,8 @@ use crate::cli::hook::{hook_install, hook_install_agy, hook_managed};
 use crate::cli::plugin;
 use crate::project::{
     binding_fingerprint, fold_case, lexical_key, load_snapshot_with, load_system_protection,
-    system_protected_path, LocalProtection, ProjectProtection, ProjectStore, ProtectedProjectEntry,
-    ProtectionSnapshot, SystemProtection,
+    system_protected_path, verify_hook_program_trust, LocalProtection, ProjectProtection,
+    ProjectStore, ProtectedProjectEntry, ProtectionSnapshot, SystemProtection,
 };
 
 #[derive(Clone, Debug)]
@@ -149,7 +149,15 @@ pub(in crate::cli) fn build_status_from_snapshot(
             && claude["managed_hook"]["has_pre_tool_use"] != true
         {
             gaps.push(
-                "Claude Code: weder Profil-Plugin-Hook noch verwalteter PreToolUse-Hook aktiv."
+                "Claude Code: weder Profil-Plugin-Hook noch verwalteter SE-PreToolUse-Hook aktiv."
+                    .into(),
+            );
+        }
+        if claude["skill_shell_hook"]["profile_pre_skill_shell_hook"] != true
+            && claude["skill_shell_hook"]["managed_disable_skill_shell_execution"] != true
+        {
+            gaps.push(
+                "Claude Code: weder SE-PreSkillShellCommand-Hook noch disableSkillShellExecution aktiv."
                     .into(),
             );
         }
@@ -254,55 +262,59 @@ fn collect_project_views(
 
 fn inspect_hook_program(executable: &Path) -> HookProgramReport {
     let path = hook_install::hook_program(executable);
-    let fail = |p: PathBuf, exists: bool, msg: String| HookProgramReport {
-        path: p,
-        exists,
-        trusted: false,
-        reason: Some(msg),
-    };
-    if !path.is_absolute() {
-        return fail(path, false, "Pfad ist nicht absolut".into());
+    let exists = std::fs::metadata(&path).is_ok_and(|m| m.is_file());
+    match verify_hook_program_trust(&path) {
+        Ok(()) => HookProgramReport {
+            path,
+            exists: true,
+            trusted: true,
+            reason: None,
+        },
+        Err(reason) => HookProgramReport {
+            path,
+            exists,
+            trusted: false,
+            reason: Some(reason),
+        },
     }
-    let meta = match std::fs::metadata(&path) {
-        Ok(m) if m.is_file() => m,
-        Ok(_) => return fail(path, false, "Pfad ist keine reguläre Datei".into()),
-        Err(e) => return fail(path, false, format!("nicht lesbar: {e}")),
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode();
-        if mode & 0o002 != 0 {
-            return fail(path, true, "Datei ist weltweit beschreibbar (o+w)".into());
+}
+
+fn has_se_claude_group(groups: &[Value], expected_command: Option<&str>) -> bool {
+    groups.iter().any(|group| {
+        if group.get("matcher").and_then(Value::as_str) != Some("*") {
+            return false;
         }
-        if mode & 0o111 == 0 {
-            return fail(path, true, "Datei ist nicht ausführbar".into());
-        }
-        if let Some(parent) = path.parent() {
-            if let Ok(pm) = std::fs::metadata(parent) {
-                let pmode = pm.permissions().mode();
-                if pmode & 0o002 != 0 && pmode & 0o1000 == 0 {
-                    return fail(
-                        path,
-                        true,
-                        "Elternordner ist weltweit beschreibbar ohne Sticky-Bit".into(),
-                    );
-                }
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = meta;
-    HookProgramReport {
-        path,
-        exists: true,
-        trusted: true,
-        reason: None,
-    }
+        group
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|handlers| {
+                handlers.iter().any(|h| {
+                    if h.get("type").and_then(Value::as_str) != Some("command") {
+                        return false;
+                    }
+                    let Some(cmd) = h.get("command").and_then(Value::as_str) else {
+                        return false;
+                    };
+                    if expected_command.is_some_and(|exp| cmd == exp) {
+                        return true;
+                    }
+                    let lower = cmd.to_ascii_lowercase();
+                    lower.contains("hook claude")
+                        && (lower.contains("se ")
+                            || lower.contains("se\"")
+                            || lower.contains("se'")
+                            || lower.contains("se.exe"))
+                })
+            })
+    })
 }
 
 fn inspect_claude(hooks_json: &Path, managed_dropin: &Path, hook_program: &Path) -> Value {
     let expected = hook_install::claude_hooks(hook_program, cfg!(windows));
+    let expected_cmd = hook_install::claude_handler(hook_program, cfg!(windows))
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let (profile_state, has_skill_shell) = match std::fs::read(hooks_json) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ("absent", false),
         Err(_) => ("unreadable", false),
@@ -312,13 +324,13 @@ fn inspect_claude(hooks_json: &Path, managed_dropin: &Path, hook_program: &Path)
                 let has_skill = hooks
                     .and_then(|h| h.get("PreSkillShellCommand"))
                     .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty());
+                    .is_some_and(|a| has_se_claude_group(a, expected_cmd.as_deref()));
                 let state = if hooks == Some(&expected) {
                     "current"
                 } else if hooks
                     .and_then(|h| h.get("PreToolUse"))
                     .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty())
+                    .is_some_and(|a| has_se_claude_group(a, expected_cmd.as_deref()))
                 {
                     "outdated"
                 } else {
@@ -338,7 +350,7 @@ fn inspect_claude(hooks_json: &Path, managed_dropin: &Path, hook_program: &Path)
                     .get("hooks")
                     .and_then(|h| h.get("PreToolUse"))
                     .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty());
+                    .is_some_and(|a| has_se_claude_group(a, expected_cmd.as_deref()));
                 let skill_off = doc.get("disableSkillShellExecution") == Some(&Value::Bool(true));
                 (if pre { "present" } else { "incomplete" }, pre, skill_off)
             }

@@ -36,6 +36,14 @@ pub const EXTRA_HOOK_CONFIG_TAILS: &[&str] = &[
     "_agent/hooks.json",
 ];
 
+/// Direction of a direct (non-view) access check — typed to eliminate boolean
+/// inversion bugs (Tor 2 T2-01).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessKind {
+    Read,
+    Write,
+}
+
 /// Reach of a file or folder operation against protected roots / control planes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessReach {
@@ -104,6 +112,9 @@ pub enum ProtectionSource {
 pub struct ProtectedArea {
     pub root: String,
     pub canonical_root: String,
+    /// All lexical and canonical root spellings associated with this area
+    /// (preserves both local and system spellings when merged, Tor 2 T2-11).
+    pub all_roots: Vec<String>,
     pub mode: ProjectProtection,
     pub local_mode: ProjectProtection,
     pub system_mode: ProjectProtection,
@@ -221,12 +232,24 @@ pub fn validate_doc(doc: &ProtectedProjectsDoc, fold_case: bool) -> Result<(), S
     for (i, entry) in doc.projects.iter().enumerate() {
         validate_entry(entry)?;
         let key_i = lexical_key(&entry.root, fold_case);
+        let canon_i = entry
+            .canonical_root
+            .as_deref()
+            .and_then(|c| lexical_key(c, fold_case));
         for other in &doc.projects[i + 1..] {
             let key_j = lexical_key(&other.root, fold_case);
-            if key_i == key_j {
+            let canon_j = other
+                .canonical_root
+                .as_deref()
+                .and_then(|c| lexical_key(c, fold_case));
+            let same_lex = key_i.is_some() && key_i == key_j;
+            let same_canon = canon_i.is_some() && canon_i == canon_j;
+            let cross_match =
+                (canon_i.is_some() && canon_i == key_j) || (canon_j.is_some() && canon_j == key_i);
+            if same_lex || same_canon || cross_match {
                 return Err(format!(
-                    "Doppelter Systemeintrag für denselben Ordner `{}`.",
-                    entry.root
+                    "Doppelter oder kanonisch kollidierender Systemeintrag für `{}` und `{}`.",
+                    entry.root, other.root
                 ));
             }
         }
@@ -290,9 +313,32 @@ pub fn change_auth_fingerprint(
     hex_prefix(&hasher.finalize(), 8)
 }
 
+/// Combined confirmation digest when one CLI command weakens BOTH local and
+/// system protection (Tor 2 T2-05: binds BOTH transitions explicitly so neither
+/// is synthesized from the other).
+pub fn change_auth_fingerprint_pair(
+    local_action: &str,
+    local_old: Option<&ProtectedProjectEntry>,
+    local_target: Option<&ProtectedProjectEntry>,
+    sys_action: &str,
+    sys_old: Option<&ProtectedProjectEntry>,
+    sys_target: Option<&ProtectedProjectEntry>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"se-protect-change-pair-v1\0");
+    hash_opt(&mut hasher, Some(local_action));
+    hash_binding(&mut hasher, local_old);
+    hash_binding(&mut hasher, local_target);
+    hash_opt(&mut hasher, Some(sys_action));
+    hash_binding(&mut hasher, sys_old);
+    hash_binding(&mut hasher, sys_target);
+    hex_prefix(&hasher.finalize(), 8)
+}
+
 /// Whether changing from `old` to `new` weakens or alters an existing binding
-/// (plan T1-08, R2-F: lowering mode, removing, or changing root/canonical_root/
-/// project_id/owner_account even at the same mode).
+/// (plan T1-08, R2-F, Tor 2 T2-05: lowering mode, removing, or changing
+/// root/canonical_root/project_id/owner_account symmetrically in either
+/// direction — including `None -> Some` which grants view/merge authority!).
 pub fn is_weakening_or_rebinding(
     old: Option<&ProtectedProjectEntry>,
     new: Option<&ProtectedProjectEntry>,
@@ -318,13 +364,13 @@ pub fn is_weakening_or_rebinding(
         .canonical_root
         .as_deref()
         .map(|s| lexical_key(s, fold_case));
-    if old_canon.is_some() && old_canon != new_canon {
+    if old_canon != new_canon {
         return true;
     }
-    if old.project_id.is_some() && old.project_id != new.project_id {
+    if old.project_id != new.project_id {
         return true;
     }
-    if old.owner_account.is_some() && old.owner_account != new.owner_account {
+    if old.owner_account != new.owner_account {
         return true;
     }
     false

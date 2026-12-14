@@ -1,15 +1,55 @@
-//! Shell tokenizer, quoting, variable expansion and command-sequence splitting
-//! for `shell_scan.rs`. Platform-neutral (zero OS/fs calls) and strictly
-//! budget-bounded so oversized or opaque inputs fail closed.
+//! Budgeted command-sequence builder and quote-preserving variable expansion
+//! for `shell_scan.rs` (OS-free; tokenizer lives in `shell_scan_lex.rs`).
+#[path = "shell_scan_lex.rs"]
+mod lex;
+
 use std::collections::BTreeMap;
 
 pub(super) use super::admin::expand_vars;
+use lex::{tokenize, Tok, WordPart};
 
 pub const MAX_TOKENS: usize = 512;
 pub const MAX_COMMANDS: usize = 64;
 pub const MAX_DIRS: usize = 16;
 pub const MAX_VARS: usize = 64;
 pub const MAX_NESTING: usize = 4;
+pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
+pub const MAX_SCRIPT_TOKENS: usize = 128;
+
+/// Shared accounting budget across outer shell text, `argv`, nested `sh -c`
+/// invocations and command substitutions `$(...)` (Tor 2 T2-08).
+#[derive(Clone, Debug, Default)]
+pub(super) struct ScanBudget {
+    pub tokens: usize,
+    pub commands: usize,
+    pub vars: usize,
+}
+
+impl ScanBudget {
+    pub fn charge_tokens(&mut self, count: usize) -> Result<(), String> {
+        self.tokens = self.tokens.saturating_add(count);
+        if self.tokens > MAX_TOKENS {
+            return Err("Shell-Befehl überschreitet das Analysebudget (zu viele Tokens).".into());
+        }
+        Ok(())
+    }
+
+    pub fn charge_command(&mut self) -> Result<(), String> {
+        self.commands = self.commands.saturating_add(1);
+        if self.commands > MAX_COMMANDS {
+            return Err("Shell-Befehl überschreitet das Analysebudget (zu viele Befehle).".into());
+        }
+        Ok(())
+    }
+
+    pub fn charge_var(&mut self) -> Result<(), String> {
+        self.vars = self.vars.saturating_add(1);
+        if self.vars > MAX_VARS {
+            return Err("Shell-Befehl überschreitet das Variablen-Analysebudget.".into());
+        }
+        Ok(())
+    }
+}
 
 /// Shell syntax dialect passed explicitly as data (never guessed via `cfg!`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,13 +62,9 @@ pub enum ShellDialect {
 /// Control-flow separator connecting one simple command to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Separator {
-    /// Start of command stream or start of a group.
     Start,
-    /// `&&` (runs only when previous succeeded).
     And,
-    /// `||` (runs only when previous failed).
     Or,
-    /// `;`, `\n`, `|`, `&` (runs regardless of previous exit status).
     Seq,
 }
 
@@ -43,259 +79,24 @@ pub struct Redir {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SimpleCmd {
     pub sep: Separator,
-    /// How many `(` subshell scopes opened immediately before this command.
     pub open_subshells: usize,
-    /// How many `)` subshell scopes closed immediately after this command.
     pub close_subshells: usize,
     pub assignments: Vec<(String, String)>,
     pub words: Vec<String>,
     pub redirs: Vec<Redir>,
-    /// Unexpanded raw words (for detecting dynamic substitutions like `$(...)`).
     pub has_dynamic_sub: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Tok {
-    Word { text: String, has_sub: bool },
-    And,
-    Or,
-    Seq,
-    LParen,
-    RParen,
-    Redir { is_write: bool },
+    pub first_word_has_sub: bool,
+    pub sub_commands: Vec<String>,
 }
 
 pub(super) fn parse_commands(
     input: &str,
     dialect: ShellDialect,
     initial_vars: &BTreeMap<String, String>,
+    budget: &mut ScanBudget,
 ) -> Result<Vec<SimpleCmd>, String> {
-    let tokens = tokenize(input, dialect)?;
-    build_commands(tokens, dialect, initial_vars)
-}
-
-fn tokenize(input: &str, dialect: ShellDialect) -> Result<Vec<Tok>, String> {
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-    let mut out = Vec::new();
-    let push = |out: &mut Vec<Tok>, tok: Tok| -> Result<(), String> {
-        if out.len() >= MAX_TOKENS {
-            return Err("Shell-Befehl überschreitet das Analysebudget (zu viele Tokens).".into());
-        }
-        out.push(tok);
-        Ok(())
-    };
-
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            ' ' | '\t' | '\r' => {
-                i += 1;
-                continue;
-            }
-            '\n' | ';' | '{' | '}' => {
-                push(&mut out, Tok::Seq)?;
-                i += 1;
-                continue;
-            }
-            '#' if dialect != ShellDialect::Cmd => {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            '(' => {
-                push(&mut out, Tok::LParen)?;
-                i += 1;
-                continue;
-            }
-            ')' => {
-                push(&mut out, Tok::RParen)?;
-                i += 1;
-                continue;
-            }
-            '&' => {
-                if chars.get(i + 1) == Some(&'&') {
-                    push(&mut out, Tok::And)?;
-                    i += 2;
-                } else if chars.get(i + 1) == Some(&'>') {
-                    push(&mut out, Tok::Redir { is_write: true })?;
-                    i += if chars.get(i + 2) == Some(&'>') { 3 } else { 2 };
-                } else {
-                    push(&mut out, Tok::Seq)?;
-                    i += 1;
-                }
-                continue;
-            }
-            '|' => {
-                if chars.get(i + 1) == Some(&'|') {
-                    push(&mut out, Tok::Or)?;
-                    i += 2;
-                } else {
-                    push(&mut out, Tok::Seq)?;
-                    i += 1;
-                }
-                continue;
-            }
-            '>' | '<' => {
-                let is_write = c == '>' || chars.get(i + 1) == Some(&'>');
-                i += if matches!(chars.get(i + 1), Some('>' | '&')) {
-                    2
-                } else {
-                    1
-                };
-                push(&mut out, Tok::Redir { is_write })?;
-                continue;
-            }
-            d if d.is_ascii_digit() && matches!(chars.get(i + 1), Some('>' | '<')) => {
-                let is_write = chars[i + 1] == '>' || chars.get(i + 2) == Some(&'>');
-                i += if matches!(chars.get(i + 2), Some('>' | '&')) {
-                    3
-                } else {
-                    2
-                };
-                push(&mut out, Tok::Redir { is_write })?;
-                continue;
-            }
-            _ => {}
-        }
-
-        // Read one word (merging adjacent quotes like `Creative''ToolsHub`).
-        let (word, has_sub) = read_word(&chars, &mut i, dialect)?;
-        push(
-            &mut out,
-            Tok::Word {
-                text: word,
-                has_sub,
-            },
-        )?;
-    }
-    Ok(out)
-}
-
-fn read_word(
-    chars: &[char],
-    i: &mut usize,
-    dialect: ShellDialect,
-) -> Result<(String, bool), String> {
-    let mut buf = String::new();
-    let mut has_sub = false;
-    while *i < chars.len() {
-        let c = chars[*i];
-        if matches!(
-            c,
-            ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '>' | '<'
-        ) {
-            break;
-        }
-        match c {
-            '\'' => {
-                *i += 1;
-                while *i < chars.len() {
-                    if chars[*i] == '\'' {
-                        if dialect == ShellDialect::PowerShell && chars.get(*i + 1) == Some(&'\'') {
-                            buf.push('\'');
-                            *i += 2;
-                            continue;
-                        }
-                        *i += 1;
-                        break;
-                    }
-                    buf.push(chars[*i]);
-                    *i += 1;
-                }
-            }
-            '"' => {
-                *i += 1;
-                while *i < chars.len() {
-                    let ch = chars[*i];
-                    if ch == '"' {
-                        *i += 1;
-                        break;
-                    }
-                    if ch == '\\' && dialect == ShellDialect::Posix && *i + 1 < chars.len() {
-                        let next = chars[*i + 1];
-                        if matches!(next, '"' | '\\' | '$' | '`' | '\n') {
-                            buf.push(next);
-                            *i += 2;
-                            continue;
-                        }
-                    }
-                    if ch == '`' && dialect == ShellDialect::PowerShell && *i + 1 < chars.len() {
-                        buf.push(chars[*i + 1]);
-                        *i += 2;
-                        continue;
-                    }
-                    if (ch == '$' && chars.get(*i + 1) == Some(&'('))
-                        || (ch == '`' && dialect == ShellDialect::Posix)
-                    {
-                        has_sub = true;
-                    }
-                    buf.push(ch);
-                    *i += 1;
-                }
-            }
-            '\\' if dialect == ShellDialect::Posix => {
-                if *i + 1 < chars.len() {
-                    buf.push(chars[*i + 1]);
-                    *i += 2;
-                } else {
-                    *i += 1;
-                }
-            }
-            '`' if dialect == ShellDialect::PowerShell => {
-                if *i + 1 < chars.len() {
-                    buf.push(chars[*i + 1]);
-                    *i += 2;
-                } else {
-                    *i += 1;
-                }
-            }
-            '^' if dialect == ShellDialect::Cmd => {
-                if *i + 1 < chars.len() {
-                    buf.push(chars[*i + 1]);
-                    *i += 2;
-                } else {
-                    *i += 1;
-                }
-            }
-            '$' if chars.get(*i + 1) == Some(&'(') => {
-                has_sub = true;
-                buf.push('$');
-                buf.push('(');
-                *i += 2;
-                let mut depth = 1usize;
-                while *i < chars.len() && depth > 0 {
-                    let ch = chars[*i];
-                    if ch == '(' {
-                        depth += 1;
-                    } else if ch == ')' {
-                        depth -= 1;
-                    }
-                    buf.push(ch);
-                    *i += 1;
-                }
-            }
-            '`' if dialect == ShellDialect::Posix => {
-                has_sub = true;
-                buf.push('`');
-                *i += 1;
-                while *i < chars.len() {
-                    let ch = chars[*i];
-                    buf.push(ch);
-                    *i += 1;
-                    if ch == '`' {
-                        break;
-                    }
-                }
-            }
-            _ => {
-                buf.push(c);
-                *i += 1;
-            }
-        }
-    }
-    Ok((buf, has_sub))
+    let tokens = tokenize(input, dialect, budget)?;
+    build_commands(tokens, dialect, initial_vars, budget)
 }
 
 struct CmdBuilder {
@@ -307,11 +108,13 @@ struct CmdBuilder {
     assignments: Vec<(String, String)>,
     redirs: Vec<Redir>,
     has_sub: bool,
+    first_word_has_sub: bool,
+    sub_commands: Vec<String>,
     pending_redir: Option<bool>,
 }
 
 impl CmdBuilder {
-    fn flush(&mut self, close_subshells: usize) -> Result<(), String> {
+    fn flush(&mut self, close_subshells: usize, budget: &mut ScanBudget) -> Result<(), String> {
         if self.words.is_empty() && self.assignments.is_empty() && self.redirs.is_empty() {
             if close_subshells > 0 {
                 if let Some(last) = self.commands.last_mut() {
@@ -320,9 +123,7 @@ impl CmdBuilder {
             }
             return Ok(());
         }
-        if self.commands.len() >= MAX_COMMANDS {
-            return Err("Shell-Befehl überschreitet das Analysebudget (zu viele Befehle).".into());
-        }
+        budget.charge_command()?;
         self.commands.push(SimpleCmd {
             sep: self.cur_sep,
             open_subshells: std::mem::take(&mut self.open_subshells),
@@ -331,15 +132,34 @@ impl CmdBuilder {
             words: std::mem::take(&mut self.words),
             redirs: std::mem::take(&mut self.redirs),
             has_dynamic_sub: std::mem::take(&mut self.has_sub),
+            first_word_has_sub: std::mem::take(&mut self.first_word_has_sub),
+            sub_commands: std::mem::take(&mut self.sub_commands),
         });
         Ok(())
     }
+}
+
+fn expand_parts(
+    parts: &[WordPart],
+    dialect: ShellDialect,
+    vars: &BTreeMap<String, String>,
+) -> String {
+    let mut out = String::new();
+    for p in parts {
+        if p.expandable {
+            out.push_str(&expand_vars(&p.text, dialect, vars));
+        } else {
+            out.push_str(&p.text);
+        }
+    }
+    out
 }
 
 fn build_commands(
     tokens: Vec<Tok>,
     dialect: ShellDialect,
     initial_vars: &BTreeMap<String, String>,
+    budget: &mut ScanBudget,
 ) -> Result<Vec<SimpleCmd>, String> {
     let mut b = CmdBuilder {
         commands: Vec::new(),
@@ -350,34 +170,41 @@ fn build_commands(
         assignments: Vec::new(),
         redirs: Vec::new(),
         has_sub: false,
+        first_word_has_sub: false,
+        sub_commands: Vec::new(),
         pending_redir: None,
     };
     for tok in tokens {
         match tok {
             Tok::LParen => {
-                b.flush(0)?;
+                b.flush(0, budget)?;
                 b.open_subshells += 1;
             }
-            Tok::RParen => b.flush(1)?,
+            Tok::RParen => b.flush(1, budget)?,
             Tok::And => {
-                b.flush(0)?;
+                b.flush(0, budget)?;
                 b.cur_sep = Separator::And;
                 b.pending_redir = None;
             }
             Tok::Or => {
-                b.flush(0)?;
+                b.flush(0, budget)?;
                 b.cur_sep = Separator::Or;
                 b.pending_redir = None;
             }
             Tok::Seq => {
-                b.flush(0)?;
+                b.flush(0, budget)?;
                 b.cur_sep = Separator::Seq;
                 b.pending_redir = None;
             }
             Tok::Redir { is_write } => b.pending_redir = Some(is_write),
-            Tok::Word { text, has_sub } => {
+            Tok::Word {
+                parts,
+                has_sub,
+                subs,
+            } => {
                 b.has_sub |= has_sub;
-                let expanded = expand_vars(&text, dialect, &b.vars);
+                b.sub_commands.extend(subs);
+                let expanded = expand_parts(&parts, dialect, &b.vars);
                 if let Some(is_write) = b.pending_redir.take() {
                     b.redirs.push(Redir {
                         is_write,
@@ -387,9 +214,12 @@ fn build_commands(
                 }
                 if b.words.is_empty() {
                     if let Some((k, v)) = parse_assignment(&expanded, dialect) {
-                        record_var(&mut b.vars, &k, &v)?;
+                        record_var(&mut b.vars, &k, &v, budget)?;
                         b.assignments.push((k, v));
                         continue;
+                    }
+                    if has_sub {
+                        b.first_word_has_sub = true;
                     }
                 }
                 if b.words.len() == 1
@@ -397,7 +227,7 @@ fn build_commands(
                         || (dialect == ShellDialect::Cmd && b.words[0].eq_ignore_ascii_case("set")))
                 {
                     if let Some((k, v)) = parse_assignment(&expanded, dialect) {
-                        record_var(&mut b.vars, &k, &v)?;
+                        record_var(&mut b.vars, &k, &v, budget)?;
                         b.assignments.push((k, v));
                     }
                 }
@@ -405,13 +235,18 @@ fn build_commands(
             }
         }
     }
-    b.flush(0)?;
+    b.flush(0, budget)?;
     Ok(b.commands)
 }
 
-fn record_var(vars: &mut BTreeMap<String, String>, k: &str, v: &str) -> Result<(), String> {
-    if !vars.contains_key(k) && vars.len() >= MAX_VARS {
-        return Err("Shell-Befehl überschreitet das Variablen-Analysebudget.".into());
+fn record_var(
+    vars: &mut BTreeMap<String, String>,
+    k: &str,
+    v: &str,
+    budget: &mut ScanBudget,
+) -> Result<(), String> {
+    if !vars.contains_key(k) {
+        budget.charge_var()?;
     }
     vars.insert(k.to_string(), v.to_string());
     Ok(())

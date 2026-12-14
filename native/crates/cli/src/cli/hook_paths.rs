@@ -133,13 +133,13 @@ fn with_canonical(list: &mut Vec<PathBuf>, path: PathBuf) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Reach {
+pub(in crate::cli::hook) enum Reach {
     Exact,
     Within,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(in crate::cli::hook) enum Access {
     Read,
     Write,
 }
@@ -152,10 +152,10 @@ enum Why {
     HostConfig,
 }
 
-struct Target {
-    path: PathBuf,
-    reach: Reach,
-    access: Access,
+pub(in crate::cli::hook) struct Target {
+    pub(in crate::cli::hook) path: PathBuf,
+    pub(in crate::cli::hook) reach: Reach,
+    pub(in crate::cli::hook) access: Access,
 }
 
 impl Target {
@@ -231,7 +231,10 @@ fn text<'v>(input: &'v Value, fields: &[&str]) -> Option<&'v str> {
 }
 
 /// Paths of the file tools of Claude Code, Codex, and AGY; `None` for others.
-fn targets(tool: &str, input: &Value) -> Option<Result<Vec<Target>, String>> {
+pub(in crate::cli::hook) fn targets(
+    tool: &str,
+    input: &Value,
+) -> Option<Result<Vec<Target>, String>> {
     use Access::{Read, Write};
     use Reach::{Exact, Within};
     let required = |fields: &[&str], access| {

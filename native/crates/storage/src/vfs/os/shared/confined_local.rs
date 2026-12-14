@@ -37,6 +37,12 @@ impl ConfinedLocalBackend {
     /// error, never a silent unconfined view.
     pub fn open_supported(root: &str) -> io::Result<Option<Self>> {
         let held = ConfinedDirectory::open_root(&super::local_platform::to_os(root))?;
+        Self::from_confined(held, root)
+    }
+    /// Wraps an already-opened, verified [`ConfinedDirectory`] handle without
+    /// reopening its path (`Ok(None)` only when the filesystem reports
+    /// `Unsupported` for root confinement).
+    pub fn from_confined(held: ConfinedDirectory, root: &str) -> io::Result<Option<Self>> {
         match platform::qualify(&held) {
             Ok(()) => Ok(Some(Self::from_held(held, root))),
             Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(None),

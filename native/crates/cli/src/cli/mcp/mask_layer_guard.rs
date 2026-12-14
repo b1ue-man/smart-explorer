@@ -149,6 +149,9 @@ fn starts_with(path: &[String], base: &[String]) -> bool {
 }
 
 /// Why the `se` tool refuses `arguments`, if it does.
+/// Delegates administration checks to the single central classifier
+/// `crate::project::se_admin_refusal` (Tor 2 T2-09), while preserving the
+/// existing `masks` tool boundary (`se masks list` stays on the `masks` tool).
 pub(super) fn cli_refusal(set: &MaskSet, arguments: &[String]) -> Option<String> {
     let help = arguments
         .iter()
@@ -158,30 +161,26 @@ pub(super) fn cli_refusal(set: &MaskSet, arguments: &[String]) -> Option<String>
         .map(String::as_str)
         .filter(|argument| !argument.starts_with('-'))
         .collect();
-    match words.as_slice() {
-        ["masks", ..] if !help => {
-            return Some(
-                "`se masks` is for the user at a terminal or in the desktop app; list mask lists and add lists, entries and guarded folders with the `masks` tool".into(),
-            )
+    if matches!(words.as_slice(), ["masks", ..]) && !help {
+        return Some(
+            "`se masks` is for the user at a terminal or in the desktop app; list mask lists and add lists, entries and guarded folders with the `masks` tool".into(),
+        );
+    }
+    let mut full = Vec::with_capacity(arguments.len() + 1);
+    full.push("se".to_string());
+    full.extend(arguments.iter().cloned());
+    if let Some(reason) = crate::project::se_admin_refusal(&full, !set.is_empty(), true) {
+        let plugin_removal_without_masks = set.is_empty()
+            && matches!(
+                words.as_slice(),
+                ["plugin", "uninstall" | "retire-installation", ..]
+            );
+        if !plugin_removal_without_masks {
+            return Some(reason);
         }
-        ["project","view-run",..] => {
-            return Some("Use project view_ghost, then shell in the bound MCP session".into())
-        }
-        ["elevated", ..] => {
-            return Some("`se elevated` is an internal helper of the `shell` tool".into())
-        }
-        _ => {}
     }
     if set.is_empty() {
         return None;
-    }
-    if matches!(
-        words.as_slice(),
-        ["plugin", "uninstall" | "retire-installation", ..]
-    ) {
-        return Some(
-            "removing the agent plugin is refused while a mask list is active; the user can run `se plugin uninstall` in a terminal".into(),
-        );
     }
     arguments
         .iter()

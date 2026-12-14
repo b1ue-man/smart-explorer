@@ -48,15 +48,17 @@ impl RegistryAction {
 }
 
 /// Separated state comparison and target-bound confirmation for weakening/
-/// rebinding changes (plan R2-F).
+/// rebinding changes (plan R2-F, Tor 2 T2-05).
 ///
-/// NOTE: `confirm_change` binds an explicit confirmation in an already
-/// authorized administrative path to `(action, old_binding, target_binding)`;
-/// an unkeyed hash never grants privilege on its own.
+/// NOTE: `expected_old_binding` is MANDATORY (including for absent entries via
+/// `binding_fingerprint(None)`) so concurrent mutations under lock never race.
+/// `confirm_change` binds an explicit confirmation in an already authorized
+/// administrative path to `(action, old_binding, target_binding)`; an unkeyed
+/// hash never grants privilege on its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WeakeningAuth {
-    /// Expected fingerprint of the existing binding read before locking.
-    pub expected_old_binding: Option<String>,
+    /// Mandatory expected fingerprint of the existing binding read before locking.
+    pub expected_old_binding: String,
     /// Confirmation digest bound to `(action, old_binding, target_binding)`.
     pub confirm_change: Option<String>,
     /// True only when an interactive user-presence dialog or TTY prompt
@@ -93,15 +95,20 @@ pub fn apply_doc_mutation(
     let previous = idx.map(|i| doc.projects[i].clone());
     let target = action.target_binding();
 
-    // 1. Separate old-state comparison under lock (rejects stale concurrent changes,
-    //    including same-mode rebinding!).
-    if let Some(expected_old) = &auth.expected_old_binding {
-        let actual_old = binding_fingerprint(previous.as_ref());
-        if !expected_old.eq_ignore_ascii_case(&actual_old) {
-            return Err(format!(
-                "System-Schutzliste wurde zwischenzeitlich geändert (erwarteter Altstand {expected_old}, aktuell {actual_old}) – Vorgang abgebrochen."
-            ));
-        }
+    // 1. Mandatory old-state comparison under lock (rejects stale concurrent
+    //    changes, including same-mode rebinding and absent -> present races!).
+    if auth.expected_old_binding.trim().is_empty() {
+        return Err(
+            "Erwarteter Altstand (`expected_old_binding`) fehlt – Änderung unter Sperre verweigert."
+                .into(),
+        );
+    }
+    let actual_old = binding_fingerprint(previous.as_ref());
+    if !auth.expected_old_binding.eq_ignore_ascii_case(&actual_old) {
+        return Err(format!(
+            "System-Schutzliste wurde zwischenzeitlich geändert (erwarteter Altstand {}, aktuell {actual_old}) – Vorgang abgebrochen.",
+            auth.expected_old_binding
+        ));
     }
 
     // 2. Weakening or rebinding requires explicit authorization bound to
@@ -181,18 +188,30 @@ pub fn mutate_system_registry(
     if doc.projects.is_empty() {
         platform::remove_system_protected()
             .map_err(|e| format!("System-Schutzliste konnte nicht entfernt werden: {e}"))?;
-        let verify = platform::read_system_protected(PROTECTED_MAX_BYTES)
-            .map_err(|e| format!("Rücklesen nach Entfernen fehlgeschlagen: {e}"))?;
-        let verified = verify.is_none();
+        let verify = platform::read_system_protected(PROTECTED_MAX_BYTES).map_err(|e| {
+            format!("unverified_after_write: Rücklesen nach Entfernen fehlgeschlagen: {e}")
+        })?;
+        if verify.is_some() {
+            return Err(
+                "unverified_after_write: System-Schutzliste existiert nach Entfernen weiterhin."
+                    .into(),
+            );
+        }
         return Ok(RegistryMutationOutcome {
             previous,
             current: None,
-            verified,
+            verified: true,
         });
     }
 
     let bytes = serde_json::to_vec_pretty(&doc)
         .map_err(|e| format!("Serialisierung fehlgeschlagen: {e}"))?;
+    if bytes.len() as u64 > PROTECTED_MAX_BYTES {
+        return Err(format!(
+            "System-Schutzliste überschreitet das zulässige Größenlimit ({} > {PROTECTED_MAX_BYTES} Bytes) – Schreiben verweigert.",
+            bytes.len()
+        ));
+    }
     platform::write_system_protected(&bytes)
         .map_err(|e| format!("System-Schutzliste konnte nicht geschrieben werden: {e}"))?;
 
@@ -258,15 +277,25 @@ pub fn set_local_protection(
     let new_entry = (new_mode != ProjectProtection::Off)
         .then(|| entry_for_record(&fresh, new_mode))
         .transpose()?;
-    if let Some(expected_old) = &auth.expected_old_binding {
-        let actual = binding_fingerprint(old_entry.as_ref());
-        if !expected_old.eq_ignore_ascii_case(&actual) {
-            return Err(format!(
-                "Lokaler Projektschutz wurde zwischenzeitlich geändert (erwartet {expected_old}, aktuell {actual})."
-            ));
-        }
+    if auth.expected_old_binding.trim().is_empty() {
+        return Err(
+            "Erwarteter lokaler Altstand (`expected_old_binding`) fehlt – Änderung verweigert."
+                .into(),
+        );
     }
-    if new_mode < old_mode && !auth.interactive_confirmed {
+    let actual = binding_fingerprint(old_entry.as_ref());
+    if !auth.expected_old_binding.eq_ignore_ascii_case(&actual) {
+        return Err(format!(
+            "Lokaler Projektschutz wurde zwischenzeitlich geändert (erwartet {}, aktuell {actual}).",
+            auth.expected_old_binding
+        ));
+    }
+    if is_weakening_or_rebinding(
+        old_entry.as_ref(),
+        new_entry.as_ref(),
+        platform::fold_case(),
+    ) && !auth.interactive_confirmed
+    {
         let required =
             change_auth_fingerprint("local_protect", old_entry.as_ref(), new_entry.as_ref());
         match auth.confirm_change.as_deref() {

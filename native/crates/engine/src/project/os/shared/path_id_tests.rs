@@ -1,15 +1,17 @@
 //! Engine-OS tests for the unified `path_id` resolver and shell path evaluator
-//! (plan M6, T1-09, T1-10, R2-G, R2-I).
+//! (plan M6, T1-09, T1-10, R2-G, R2-I, Tor 2 T2-07, T2-10, T2-11).
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::project::core::protect::{AccessReach, ProtectedArea, ProtectionSource};
+use crate::project::core::protect::{ProtectedArea, ProtectionSource};
 use crate::project::core::shell_scan::{ShellDialect, ShellInput};
 use crate::project::core::types::ProjectProtection;
 use crate::project::os::path_id::{self, is_ambiguous_device_path, plain_path, ResolveOutcome};
 use crate::project::os::protect::{
-    evaluate_shell, LocalProtection, ProtectionSnapshot, SystemProtection,
+    evaluate_shell, evaluate_shell_with_env, LocalProtection, ProtectionSnapshot, SystemProtection,
 };
+
+const ID_1: &str = "0123456789abcdef0123456789abc001";
 
 fn snapshot_for(root: &Path, mode: ProjectProtection) -> ProtectionSnapshot {
     let canon = plain_path(&path_id::resolve_best_effort(root))
@@ -20,13 +22,14 @@ fn snapshot_for(root: &Path, mode: ProjectProtection) -> ProtectionSnapshot {
         system: SystemProtection::Absent,
         local: LocalProtection::Empty,
         areas: vec![ProtectedArea {
+            all_roots: vec![root_s.clone(), canon.clone()],
             root: root_s,
             canonical_root: canon,
             mode,
             local_mode: mode,
             system_mode: ProjectProtection::Off,
             name: "CreativeToolsHub".into(),
-            project_id: Some("proj-1".into()),
+            project_id: Some(ID_1.into()),
             owner_account: None,
             system_project_id: None,
             system_owner_account: None,
@@ -75,10 +78,7 @@ fn project_protect_task_path_id_symlinks_new_child_and_dangling_target() {
         let ResolveOutcome::Resolved(res_link) = out_link else {
             panic!("expected resolved link child: {out_link:?}");
         };
-        assert!(
-            res_link.canonical.ends_with("CreativeToolsHub/neu.rs"),
-            "{res_link:?}"
-        );
+        assert!(res_link.canonical.ends_with("CreativeToolsHub/neu.rs"));
 
         // Dangling symlink `dangling -> ../CreativeToolsHub/missing.rs` STILL exposes target in forms!
         let dang = free.join("dangling");
@@ -88,10 +88,7 @@ fn project_protect_task_path_id_symlinks_new_child_and_dangling_target() {
             panic!("expected resolved dangling link: {out_dang:?}");
         };
         let forms = res_dang.forms();
-        assert!(
-            forms.iter().any(|f| f.contains("CreativeToolsHub")),
-            "dangling target must stay visible in forms: {forms:?}"
-        );
+        assert!(forms.iter().any(|f| f.contains("CreativeToolsHub")));
 
         // Symlink loop -> `Unresolved` (fail-closed!).
         let loop_a = free.join("loop_a");
@@ -118,11 +115,12 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
     let strict_snap = snapshot_for(&proj, ProjectProtection::Strict);
     let env = BTreeMap::new();
 
-    // Direct writes, globs, cd chains, redirects, inline python, and parent rm -rf are blocked!
     let proj_s = plain_path(&proj).to_string_lossy().replace('\\', "/");
     let work_s = plain_path(&work).to_string_lossy().replace('\\', "/");
     let free_s = plain_path(&free).to_string_lossy().replace('\\', "/");
 
+    // Direct writes, globs, cd chains, redirects, inline python, parent rm -rf,
+    // and control-plane globs/recursive deletes are blocked!
     for blocked in [
         format!("echo hi > {proj_s}/src/a.rs"),
         format!("cd {work_s} && rm CreativeToolsHub/src/a.rs"),
@@ -130,6 +128,8 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         format!("rm {work_s}/Creative*/src/a.rs"),
         format!("python3 -c \"open('{proj_s}/x.txt','w').write('x')\""),
         format!("rm -rf {work_s}"),
+        format!("rm -rf {free_s}/.agents"),
+        format!("rm {free_s}/.agents/hook*"),
     ] {
         let (reason, _) = evaluate_shell(
             &snap,
@@ -146,6 +146,29 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         assert!(reason.is_some(), "expected block for `{blocked}`");
     }
 
+    // Explicit inherited environment (`evaluate_shell_with_env`) catches `$TARGET/a.rs`
+    // even when process env has no `TARGET` (Tor 2 T2-10)!
+    let mut inherited = BTreeMap::new();
+    inherited.insert("TARGET".to_string(), proj_s.clone());
+    let (env_hit, _) = evaluate_shell_with_env(
+        &snap,
+        ShellInput::Command {
+            text: "touch $TARGET/a.rs",
+            dialect: ShellDialect::Posix,
+        },
+        &[free.clone()],
+        Some(&inherited),
+        &env,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+        None,
+    );
+    assert!(
+        env_hit.is_some(),
+        "inherited env var pointing to protected project must block"
+    );
+
     // Strict mode blocks recursive read over parent `/arbeit`, GhostOnly allows `ls /arbeit`.
     let (strict_rg, _) = evaluate_shell(
         &strict_snap,
@@ -159,10 +182,7 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         false,
         None,
     );
-    assert!(
-        strict_rg.is_some(),
-        "Strict must block recursive rg over parent"
-    );
+    assert!(strict_rg.is_some());
 
     // Counterexamples allowed in GhostOnly!
     for allowed in [
@@ -208,20 +228,15 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
             false,
             None,
         );
-        assert!(
-            reason.is_some(),
-            "symlink cwd into protected project must block"
-        );
+        assert!(reason.is_some());
 
-        // Adapter parity: same path resolved through `path_id::resolve_best_effort` matches
-        // both project protection and mask-layer containment checks.
         let best = path_id::resolve_best_effort(&link.join("src/a.rs"));
         let expected = path_id::resolve_best_effort(&proj.join("src/a.rs"));
         assert_eq!(best, expected);
         assert!(crate::project::core::protect::lexical_overlaps(
             &best.to_string_lossy(),
             &plain_path(&proj).to_string_lossy(),
-            AccessReach::Entry,
+            crate::project::core::protect::AccessReach::Entry,
             false,
         ));
     }

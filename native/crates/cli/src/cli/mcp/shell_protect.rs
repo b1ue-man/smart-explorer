@@ -6,8 +6,8 @@
 //! `JobScope` executing the command.
 use crate::cli::shell_session::{CommandOutcome, Dialect, OutcomeStatus};
 use crate::project::{
-    control_planes, evaluate_shell_in_view, se_admin_refusal, ProjectProtection,
-    ProtectionSnapshot, ShellDialect, ShellInput,
+    control_planes, evaluate_shell_in_view, evaluate_shell_with_env, inherited_path_vars,
+    se_admin_refusal, ProjectProtection, ProtectionSnapshot, ShellDialect, ShellInput,
 };
 use crate::share::{ExecCommand, ExecShell};
 use std::collections::BTreeMap;
@@ -40,11 +40,35 @@ impl PortOrigin {
 }
 
 /// Mutable execution state protected by `Port::exec_lock` across check,
-/// submission, and result capture (plan R2-D).
+/// submission, and result capture (plan R2-D, Tor 2 T2-10: tracks verified
+/// inherited port environment rather than ambient server env).
 #[derive(Clone, Debug)]
 pub(super) struct PortExecState {
     pub(super) verified_cwd: Option<String>,
+    pub(super) verified_env: Option<BTreeMap<String, String>>,
     pub(super) env_tainted: bool,
+}
+
+impl PortExecState {
+    pub(super) fn for_opened(origin: &PortOrigin, initial_cwd: Option<String>) -> Self {
+        match origin {
+            PortOrigin::LocalOwned { .. } => Self {
+                verified_cwd: initial_cwd,
+                verified_env: Some(inherited_path_vars()),
+                env_tainted: false,
+            },
+            PortOrigin::RemoteOwned { .. } => Self {
+                verified_cwd: initial_cwd,
+                verified_env: None,
+                env_tainted: false,
+            },
+            PortOrigin::AttachedExternal => Self {
+                verified_cwd: None,
+                verified_env: None,
+                env_tainted: true,
+            },
+        }
+    }
 }
 
 /// Verified execution scope of one MCP job, set by the actual starter
@@ -145,31 +169,33 @@ pub(super) fn check_port_command_locked(
                             .into(),
                     );
                 }
-                if state.env_tainted {
+                if state.env_tainted || state.verified_env.is_none() {
                     return Err(
                         "Smart Explorer Projektschutz: diese lokale Shell-Sitzung enthält ungeprüfte Umgebung/Aliase/Funktionen oder einen vorherigen Fehler (`env_tainted`). Starte für freie Ordner einen neuen prüfbaren `shell`-Einmalaufruf."
                             .into(),
                     );
                 }
+                if state.verified_cwd.is_none() {
+                    return Err(
+                        "Smart Explorer Projektschutz: Arbeitsverzeichnis dieser lokalen Shell-Sitzung ist nicht belegt – nutze einen prüfbaren `shell`-Einmalaufruf (auch ein absolutes `cwd` ersetzt keinen belegten Sitzungsstand)."
+                            .into(),
+                    );
+                }
             }
             let base_dirs = match (&state.verified_cwd, request_cwd) {
-                (_, Some(req)) if Path::new(req).is_absolute() => vec![PathBuf::from(req)],
+                (Some(_), Some(req)) if Path::new(req).is_absolute() => vec![PathBuf::from(req)],
                 (Some(verified), Some(req)) => vec![PathBuf::from(verified).join(req)],
                 (Some(verified), None) => vec![PathBuf::from(verified)],
-                (None, _) => {
-                    if strict_local || snapshot.is_enforcing() {
-                        return Err(
-                            "Smart Explorer Projektschutz: Arbeitsverzeichnis dieser lokalen Shell-Sitzung ist nicht belegt – nutze einen prüfbaren `shell`-Einmalaufruf."
-                                .into(),
-                        );
-                    }
-                    Vec::new()
-                }
+                (None, Some(req)) if Path::new(req).is_absolute() => vec![PathBuf::from(req)],
+                (None, _) => Vec::new(),
             };
-            let (refusal, taints) = evaluate_shell_in_view(
+            let empty_env = BTreeMap::new();
+            let port_env = state.verified_env.as_ref().unwrap_or(&empty_env);
+            let (refusal, taints) = evaluate_shell_with_env(
                 snapshot,
                 input,
                 &base_dirs,
+                Some(port_env),
                 env,
                 ProjectProtection::GhostOnly,
                 true,
@@ -196,17 +222,20 @@ pub(super) fn update_port_after_command(
 ) {
     if env_taints {
         state.env_tainted = true;
+        state.verified_env = None;
     }
     if outcome.status == OutcomeStatus::Completed && !outcome.session_ended {
         match &outcome.cwd {
             Some(cwd) if !cwd.trim().is_empty() => state.verified_cwd = Some(cwd.clone()),
             _ => {
                 state.verified_cwd = None;
+                state.verified_env = None;
                 state.env_tainted = true;
             }
         }
     } else {
         state.verified_cwd = None;
+        state.verified_env = None;
         state.env_tainted = true;
     }
 }

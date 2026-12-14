@@ -34,6 +34,41 @@ pub(super) fn flush_parent(dir: &crate::local_access::ConfinedDirectory) -> io::
     dir.file().sync_all()
 }
 
+pub(super) fn is_redirect_link(path: &Path, meta: &std::fs::Metadata) -> bool {
+    crate::local_access::metadata_is_link_like(path, meta)
+}
+
+pub(super) fn is_missing_path_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ENOTDIR)
+}
+
+/// Platform trust verification for the installed `se` hook binary (Tor 2 T2-13).
+pub fn verify_hook_program_trust(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !path.is_absolute() {
+        return Err("Pfad ist nicht absolut".into());
+    }
+    let meta = std::fs::metadata(path).map_err(|e| format!("nicht lesbar: {e}"))?;
+    if !meta.is_file() {
+        return Err("Pfad ist keine reguläre Datei".into());
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o002 != 0 {
+        return Err("Datei ist weltweit beschreibbar (o+w)".into());
+    }
+    if mode & 0o111 == 0 {
+        return Err("Datei ist nicht ausführbar".into());
+    }
+    if let Some(parent) = path.parent() {
+        let pm = std::fs::metadata(parent).map_err(|e| format!("Elternordner unlesbar: {e}"))?;
+        let pmode = pm.permissions().mode();
+        if pmode & 0o002 != 0 && pmode & 0o1000 == 0 {
+            return Err("Elternordner ist weltweit beschreibbar ohne Sticky-Bit".into());
+        }
+    }
+    Ok(())
+}
+
 /// Current OS account identity (`uid:<u32>`) for project binding checks (plan R2-A).
 pub fn current_os_account() -> Result<String, String> {
     let uid = unsafe { libc::geteuid() };

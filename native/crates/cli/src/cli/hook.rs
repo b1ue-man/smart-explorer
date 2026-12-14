@@ -47,6 +47,9 @@ mod hook_project;
 #[path = "hook_project_protect.rs"]
 mod hook_project_protect;
 #[cfg(test)]
+#[path = "hook_project_protect_extra_tests.rs"]
+mod hook_project_protect_extra_tests;
+#[cfg(test)]
 #[path = "hook_project_protect_tests.rs"]
 mod hook_project_protect_tests;
 #[path = "hook_servers.rs"]
@@ -112,6 +115,37 @@ fn route_call(call: &HookCall<'_>) -> Route {
     }
 }
 
+/// Rendered response of one hook invocation (`exit_code`, optional JSON for
+/// stdout, optional stderr message). Shared by [`run`] and unit tests so tests
+/// verify the real hook entrypoint, wire output and exit code (Tor 2 T2-16).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct HookResponse {
+    pub(super) code: i32,
+    pub(super) stdout: Option<Value>,
+    pub(super) stderr: Option<String>,
+}
+
+impl HookResponse {
+    fn emit(self) -> i32 {
+        if let Some(value) = &self.stdout {
+            if !print_json(value) {
+                if let Some(reason) = value
+                    .get("reason")
+                    .or_else(|| value.pointer("/hookSpecificOutput/permissionDecisionReason"))
+                    .and_then(Value::as_str)
+                {
+                    eprintln!("{reason}");
+                    return 2;
+                }
+            }
+        }
+        if let Some(msg) = &self.stderr {
+            eprintln!("{msg}");
+        }
+        self.code
+    }
+}
+
 pub(super) fn run(args: HookArgs) -> Result<i32, String> {
     let mut input = Vec::new();
     let read = std::io::stdin()
@@ -122,50 +156,10 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
         Ok(_) if input.len() as u64 <= MAX_INPUT => serde_json::from_slice::<Value>(&input).ok(),
         _ => None,
     };
-    let call = value.as_ref().map(|v| HookCall::parse(args.host, v));
-    let answer = call.as_ref().map_or(Route::Other, route_call);
-    let mut project = None;
-    if let Some(call) = &call {
-        match answer {
-            Route::Stop => {
-                let reason = hook_project::stop_call(call);
-                return Ok(emit_stop(args.host, reason.as_deref()));
-            }
-            Route::Silent => return Ok(emit_silent(args.host)),
-            Route::JobPost => return Ok(post_tool_use(call.raw)),
-            Route::ProjectPost => {
-                let reason = hook_project::post_tool_use_call(call);
-                return Ok(emit_post(args.host, reason.as_deref()));
-            }
-            Route::Pre => {
-                // Stage 1: Project folder protection BEFORE classic Project Sync
-                // `guarded`/`no_projects` and BEFORE Mask Lockdown's `Off` exit.
-                if let Some(reason) = hook_project_protect::decide(call) {
-                    return Ok(emit_for_host(
-                        args.host,
-                        &Decision::Deny(reason),
-                        Some(call.event),
-                    ));
-                }
-                project = hook_project::pre_tool_use_call(call);
-            }
-            Route::Other => {
-                if args.host == HookHost::Agy && call.raw_event.is_some() {
-                    return Ok(emit_silent(args.host));
-                }
-            }
-        }
-    } else {
-        // Unreadable, oversized, or malformed JSON input: fail closed when
-        // project protection is enforcing (AGY emits deny + exit 0!).
-        let detail = match &read {
-            Ok(_) if input.len() as u64 > MAX_INPUT => "Eingabe zu groß".to_string(),
-            Ok(_) => "kein gültiges JSON".to_string(),
-            Err(error) => error.to_string(),
-        };
-        let snapshot = crate::project::load_snapshot();
-        if let Some(reason) = hook_project_protect::unreadable_input_reason(&snapshot, &detail) {
-            return Ok(emit_for_host(args.host, &Decision::Deny(reason), None));
+    if let Some(v) = &value {
+        let call = HookCall::parse(args.host, v);
+        if route_call(&call) == Route::JobPost {
+            return Ok(post_tool_use(call.raw));
         }
     }
     let state = crate::masks::lock_state();
@@ -174,19 +168,96 @@ pub(super) fn run(args: HookArgs) -> Result<i32, String> {
         crate::masks::LockState::Rules(rules) => Lockdown::Rules(hook_paths::Areas::current(rules)),
         crate::masks::LockState::Unknown => Lockdown::Unknown,
     };
-    let decision = decide_input(args.host, &lockdown, project, &read, &input);
+    let resp = eval_hook(
+        args.host,
+        &read,
+        &input,
+        &crate::project::load_snapshot,
+        &lockdown,
+        &allowed_servers(),
+        &hook_project::pre_tool_use_call,
+        &hook_project::post_tool_use_call,
+        &hook_project::stop_call,
+    );
+    Ok(resp.emit())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_hook(
+    host: HookHost,
+    read: &std::io::Result<usize>,
+    input: &[u8],
+    load_snapshot: &dyn Fn() -> crate::project::ProtectionSnapshot,
+    lockdown: &Lockdown<'_>,
+    allowed: &[String],
+    project_pre: &dyn Fn(&HookCall<'_>) -> Option<String>,
+    project_post: &dyn Fn(&HookCall<'_>) -> Option<String>,
+    project_stop: &dyn Fn(&HookCall<'_>) -> Option<String>,
+) -> HookResponse {
+    let value = match read {
+        Ok(_) if input.len() as u64 <= MAX_INPUT => serde_json::from_slice::<Value>(input).ok(),
+        _ => None,
+    };
+    let call = value.as_ref().map(|v| HookCall::parse(host, v));
+    let answer = call.as_ref().map_or(Route::Other, route_call);
+    let mut project = None;
+    if let Some(call) = &call {
+        match answer {
+            Route::Stop => return render_stop(host, project_stop(call).as_deref()),
+            Route::Silent => return render_silent(host),
+            Route::JobPost => return render_silent(host),
+            Route::ProjectPost => return render_post(host, project_post(call).as_deref()),
+            Route::Pre => {
+                // Stage 1: Project folder protection BEFORE classic Project Sync
+                // `guarded`/`no_projects` and BEFORE Mask Lockdown's `Off` exit.
+                let snapshot = load_snapshot();
+                if let Some(reason) = hook_project_protect::decide_with(&snapshot, call) {
+                    return render_for_host(host, &Decision::Deny(reason), Some(call.event));
+                }
+                project = project_pre(call);
+            }
+            Route::Other => {
+                if host == HookHost::Agy && call.raw_event.is_some() {
+                    return render_silent(host);
+                }
+            }
+        }
+    } else {
+        let detail = match read {
+            Ok(_) if input.len() as u64 > MAX_INPUT => "Eingabe zu groß".to_string(),
+            Ok(_) => "kein gültiges JSON".to_string(),
+            Err(error) => error.to_string(),
+        };
+        let snapshot = load_snapshot();
+        if let Some(reason) = hook_project_protect::unreadable_input_reason(&snapshot, &detail) {
+            return render_for_host(host, &Decision::Deny(reason), None);
+        }
+    }
+    let decision = decide_input_with(host, lockdown, project, read, input, allowed);
     let event = call.as_ref().map(|c| c.event);
-    Ok(emit_for_host(args.host, &decision, event))
+    render_for_host(host, &decision, event)
 }
 
 /// Decision of a tool call: project refusal `project` comes first (also while
 /// mask lockdown is off); without one the lockdown decides unchanged.
+#[cfg(test)]
 fn decide_input(
     host: HookHost,
     lockdown: &Lockdown<'_>,
     project: Option<String>,
     read: &std::io::Result<usize>,
     input: &[u8],
+) -> Decision {
+    decide_input_with(host, lockdown, project, read, input, &allowed_servers())
+}
+
+fn decide_input_with(
+    host: HookHost,
+    lockdown: &Lockdown<'_>,
+    project: Option<String>,
+    read: &std::io::Result<usize>,
+    input: &[u8],
+    allowed: &[String],
 ) -> Decision {
     if let Some(reason) = project {
         return Decision::Deny(reason);
@@ -195,9 +266,7 @@ fn decide_input(
         return Decision::Allow;
     }
     match read {
-        Ok(_) if input.len() as u64 <= MAX_INPUT => {
-            decide_bytes(host, lockdown, input, &allowed_servers())
-        }
+        Ok(_) if input.len() as u64 <= MAX_INPUT => decide_bytes(host, lockdown, input, allowed),
         Ok(_) => Decision::Deny(
             "Smart Explorer agent lockdown: the tool call is too large to check; it is blocked."
                 .into(),
@@ -229,49 +298,53 @@ fn print_json(value: &Value) -> bool {
         .is_ok()
 }
 
-fn emit_silent(host: HookHost) -> i32 {
+fn render_silent(host: HookHost) -> HookResponse {
+    HookResponse {
+        code: 0,
+        stdout: (host == HookHost::Agy).then(|| json!({})),
+        stderr: None,
+    }
+}
+
+fn render_post(host: HookHost, reason: Option<&str>) -> HookResponse {
     if host == HookHost::Agy {
-        let _ = print_json(&json!({}));
+        return HookResponse {
+            code: 0,
+            stdout: Some(json!({})),
+            stderr: None,
+        };
     }
-    0
+    render_block(reason)
 }
 
-fn emit_post(host: HookHost, reason: Option<&str>) -> i32 {
-    if host == HookHost::Agy {
-        let _ = print_json(&json!({}));
-        return 0;
-    }
-    emit_block(reason)
-}
-
-fn emit_block(reason: Option<&str>) -> i32 {
-    let Some(reason) = reason else {
-        return 0;
-    };
-    if print_json(&hook_project::block_output(reason)) {
-        0
-    } else {
-        eprintln!("{reason}");
-        2
+fn render_block(reason: Option<&str>) -> HookResponse {
+    HookResponse {
+        code: 0,
+        stdout: reason.map(hook_project::block_output),
+        stderr: None,
     }
 }
 
-fn emit_stop(host: HookHost, reason: Option<&str>) -> i32 {
+fn render_stop(host: HookHost, reason: Option<&str>) -> HookResponse {
     if host == HookHost::Agy {
         let payload = match reason {
             Some(reason) => json!({"decision": "continue", "reason": reason}),
             None => json!({"decision": "allow"}),
         };
-        let _ = print_json(&payload);
-        return 0;
+        return HookResponse {
+            code: 0,
+            stdout: Some(payload),
+            stderr: None,
+        };
     }
     if reason.is_some() {
-        return emit_block(reason);
+        return render_block(reason);
     }
-    if let Some(allowed) = hook_project::stop_allowed_output(host) {
-        let _ = print_json(&allowed);
+    HookResponse {
+        code: 0,
+        stdout: hook_project::stop_allowed_output(host),
+        stderr: None,
     }
-    0
 }
 
 /// Decision for raw hook input bytes; separate from stdin for tests.
@@ -308,8 +381,8 @@ fn decide_bytes(
     }
 }
 
-/// Host-aware PreToolUse/PreSkillShell emitter.
-fn emit_for_host(host: HookHost, decision: &Decision, event: Option<EventKind>) -> i32 {
+/// Host-aware PreToolUse/PreSkillShell renderer.
+fn render_for_host(host: HookHost, decision: &Decision, event: Option<EventKind>) -> HookResponse {
     if host == HookHost::Agy {
         let payload = match decision {
             Decision::Allow => {
@@ -321,28 +394,30 @@ fn emit_for_host(host: HookHost, decision: &Decision, event: Option<EventKind>) 
             }
             Decision::Deny(reason) => json!({"decision": "deny", "reason": reason}),
         };
-        return if print_json(&payload) {
-            0
-        } else {
-            if let Decision::Deny(reason) = decision {
-                eprintln!("{reason}");
-                return 2;
-            }
-            0
+        return HookResponse {
+            code: 0,
+            stdout: Some(payload),
+            stderr: None,
         };
     }
     let Decision::Deny(reason) = decision else {
-        return 0;
+        return HookResponse {
+            code: 0,
+            stdout: None,
+            stderr: None,
+        };
     };
     if event == Some(EventKind::PreSkillShell) {
-        eprintln!("{reason}");
-        return 2;
+        return HookResponse {
+            code: 2,
+            stdout: None,
+            stderr: Some(reason.clone()),
+        };
     }
-    if print_json(&deny_output(reason)) {
-        0
-    } else {
-        eprintln!("{reason}");
-        2
+    HookResponse {
+        code: 0,
+        stdout: Some(deny_output(reason)),
+        stderr: None,
     }
 }
 

@@ -73,7 +73,7 @@ pub(super) fn start(
     } else {
         None
     };
-    let dst_binding = bind_transfer_destination(project, &source, &destination)?;
+    let (resolved_dst, dst_bindings) = bind_transfer_destination(project, &source, &destination)?;
     let worker_project = project.fresh();
     let targets = session.targets.clone();
     let job = session.jobs.create(
@@ -84,55 +84,72 @@ pub(super) fn start(
     let observer = Arc::new(TreeObserver::default());
     job.set_control(Arc::new(TransferControl(observer.clone())));
     spawn_worker(job.clone(), move |_| {
-        let recheck = || -> Result<(), String> {
-            worker_project.check_transfer(&source, &destination, moving)?;
-            if let Some(bound) = dst_binding.as_ref() {
-                bound.reverify(&worker_project)?;
-            }
-            if let Some(bound) = src_binding.as_ref() {
-                bound.reverify(&worker_project)?;
-            }
-            Ok(())
-        };
-        let outcome = if let Err(error) = recheck() {
-            Err(error)
-        } else {
-            let source_guard = || -> Result<(), String> {
+        let prepare =
+            || -> Result<(crate::cli::target::Target, crate::cli::target::Target), String> {
+                worker_project.check_transfer(&source, &destination, moving)?;
+                for bound in &dst_bindings {
+                    bound.reverify(&worker_project)?;
+                }
                 if let Some(bound) = src_binding.as_ref() {
                     bound.reverify(&worker_project)?;
                 }
-                Ok(())
+                let raw_dst = resolved_dst.as_ref().unwrap_or(&destination);
+                let guarded_dst = worker_project.guard_target(
+                    raw_dst,
+                    dst_bindings.clone(),
+                    destination.view_binding.clone(),
+                )?;
+                let guarded_src = if moving {
+                    worker_project.guard_target(
+                        &source,
+                        src_binding.clone().into_iter().collect(),
+                        source.view_binding.clone(),
+                    )?
+                } else {
+                    source.with_backend(source.backend.clone())
+                };
+                Ok((guarded_src, guarded_dst))
             };
-            match kind {
-                _ if update => crate::cli::update_copy::run(
-                    &source,
-                    &destination,
-                    recursive,
-                    if moving {
-                        crate::types::CopyMode::Move
-                    } else {
-                        crate::types::CopyMode::Copy
-                    },
-                    &observer,
-                    Some(folders),
-                ),
-                JobKind::Move => crate::cli::ops::move_observed_with_folders_guarded(
-                    &source,
-                    &destination,
-                    recursive,
-                    overwrite,
-                    &observer,
-                    folders,
-                    Some(&source_guard),
-                ),
-                _ => crate::cli::ops::copy_observed_with_folders(
-                    &source,
-                    &destination,
-                    recursive,
-                    overwrite,
-                    &observer,
-                    folders,
-                ),
+        let outcome = match prepare() {
+            Err(error) => Err(error),
+            Ok((guarded_src, guarded_dst)) => {
+                let source_guard = || -> Result<(), String> {
+                    if let Some(bound) = src_binding.as_ref() {
+                        bound.reverify(&worker_project)?;
+                    }
+                    Ok(())
+                };
+                match kind {
+                    _ if update => crate::cli::update_copy::run(
+                        &guarded_src,
+                        &guarded_dst,
+                        recursive,
+                        if moving {
+                            crate::types::CopyMode::Move
+                        } else {
+                            crate::types::CopyMode::Copy
+                        },
+                        &observer,
+                        Some(folders),
+                    ),
+                    JobKind::Move => crate::cli::ops::move_observed_with_folders_guarded(
+                        &guarded_src,
+                        &guarded_dst,
+                        recursive,
+                        overwrite,
+                        &observer,
+                        folders,
+                        Some(&source_guard),
+                    ),
+                    _ => crate::cli::ops::copy_observed_with_folders(
+                        &guarded_src,
+                        &guarded_dst,
+                        recursive,
+                        overwrite,
+                        &observer,
+                        folders,
+                    ),
+                }
             }
         };
         let progress = progress_value(&observer);
@@ -189,26 +206,29 @@ fn bind_transfer_destination(
     project: &ProjectGuard,
     source: &super::targets::Resolved,
     destination: &super::targets::Resolved,
-) -> Result<Option<LocalBinding>, String> {
+) -> Result<(Option<crate::cli::target::Target>, Vec<LocalBinding>), String> {
     if !destination.backend.is_local() || destination.in_agent_view {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
     let resolved_dst = crate::cli::link_paths::resolve_destination(destination)?;
-    let eff = resolved_dst
-        .as_ref()
-        .map_or(destination.path.as_str(), |t| t.path.as_str());
-    let dst_path = Path::new(eff);
-    let final_path = if dst_path.is_dir() {
-        match Path::new(&source.path).file_name() {
-            Some(name) => dst_path.join(name),
-            None => dst_path.to_path_buf(),
-        }
-    } else {
-        dst_path.to_path_buf()
+    let mut bindings = Vec::new();
+    let bind_for = |raw: &str| -> Result<LocalBinding, String> {
+        let dst_path = Path::new(raw);
+        let final_path = if dst_path.is_dir() {
+            match Path::new(&source.path).file_name() {
+                Some(name) => dst_path.join(name),
+                None => dst_path.to_path_buf(),
+            }
+        } else {
+            dst_path.to_path_buf()
+        };
+        project.bind_local_path(&final_path, Change::Entry, AccessReach::Entry)
     };
-    project
-        .bind_local_path(&final_path, Change::Entry, AccessReach::Entry)
-        .map(Some)
+    bindings.push(bind_for(&destination.path)?);
+    if let Some(res) = resolved_dst.as_ref() {
+        bindings.push(bind_for(&res.path)?);
+    }
+    Ok((resolved_dst, bindings))
 }
 
 fn progress_value(observer: &TreeObserver) -> Value {

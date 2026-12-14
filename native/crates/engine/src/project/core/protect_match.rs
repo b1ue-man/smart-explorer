@@ -12,8 +12,19 @@ pub struct LexicalPath {
     pub segments: Vec<String>,
 }
 
-pub fn split_absolute_lexical(raw: &str) -> Option<LexicalPath> {
-    let mut text = raw.replace('\\', "/");
+/// Splits an absolute path according to platform syntax: backslashes are path
+/// separators only on Windows (`fold_case == true`) or for Windows drive/UNC
+/// spellings; on Unix (`fold_case == false`) a backslash in a `/` path is a
+/// literal filename character (Tor 2 T2-14).
+pub fn split_absolute_lexical_for(raw: &str, fold_case: bool) -> Option<LexicalPath> {
+    let win_style = fold_case
+        || raw.starts_with(r"\\")
+        || (raw.len() >= 2 && raw.as_bytes()[0].is_ascii_alphabetic() && raw.as_bytes()[1] == b':');
+    let mut text = if win_style {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_string()
+    };
     let mut is_unc = false;
     if let Some(rest) = text
         .strip_prefix("//?/UNC/")
@@ -81,8 +92,12 @@ fn norm_segment(segment: &str, fold_case: bool) -> String {
     }
 }
 
+pub fn split_absolute_lexical(raw: &str) -> Option<LexicalPath> {
+    split_absolute_lexical_for(raw, false)
+}
+
 pub fn lexical_key(path: &str, fold_case: bool) -> Option<(String, Vec<String>)> {
-    let parsed = split_absolute_lexical(path)?;
+    let parsed = split_absolute_lexical_for(path, fold_case)?;
     let segments = parsed
         .segments
         .iter()
@@ -127,8 +142,8 @@ pub fn glob_could_overlap(
     fold_case: bool,
 ) -> bool {
     let (Some(pat), Some(prot)) = (
-        split_absolute_lexical(pattern),
-        split_absolute_lexical(protected),
+        split_absolute_lexical_for(pattern, fold_case),
+        split_absolute_lexical_for(protected, fold_case),
     ) else {
         return false;
     };

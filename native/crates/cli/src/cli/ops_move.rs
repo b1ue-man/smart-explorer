@@ -166,6 +166,9 @@ fn move_observed_in_job_guarded(
         && src.same_namespace(dst)
         && src.can_rename_with(dst)
     {
+        if let Some(check) = before_source_remove {
+            check()?;
+        }
         Some(
             crate::transfer::engine::folder_reservation::reserve_named_move(
                 &*src.backend,
@@ -217,6 +220,9 @@ fn move_observed_in_job_guarded(
         .map(|(path, _, _)| path.as_str())
         .or_else(|| reserved.as_ref().map(|(path, _)| path.as_str()))
         .unwrap_or(dst_path.as_str());
+    if let Some(check) = before_source_remove {
+        check()?;
+    }
     if try_rename_fast(src, dst, &meta, &dst_path, force)? {
         observer.set_phase(TreePhase::Done);
         context.finish()?;
@@ -235,6 +241,9 @@ fn move_observed_in_job_guarded(
     };
     // Across volumes (or into an existing folder) between local paths: the
     // planned tree as the engine's journaled move (M16).
+    if let Some(check) = before_source_remove {
+        check()?;
+    }
     let engine = tree_engine::transfer_tree(src, dst, dst_path, &request, CopyMode::Move)?;
     if let Some(outcome) = engine {
         context.finish()?;

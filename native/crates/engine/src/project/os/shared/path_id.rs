@@ -10,7 +10,6 @@
 //!   ambiguous Windows device paths `\\.\...` / `\??\...`).
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::project::core::protect::{lexical_overlaps, lexical_within, AccessReach};
@@ -188,7 +187,7 @@ pub fn resolve_absolute(path: &Path) -> ResolveOutcome {
             continue;
         }
         match std::fs::symlink_metadata(&next) {
-            Ok(meta) if meta.file_type().is_symlink() || is_reparse_junction(&meta) => {
+            Ok(meta) if platform::is_redirect_link(&next, &meta) => {
                 hops += 1;
                 if hops > MAX_SYMLINK_HOPS {
                     return ResolveOutcome::Unresolved {
@@ -257,7 +256,7 @@ pub fn resolve_absolute(path: &Path) -> ResolveOutcome {
             Ok(_) => {
                 current = next;
             }
-            Err(error) if is_missing_path_error(&error) => {
+            Err(error) if platform::is_missing_path_error(&error) => {
                 existing = false;
                 current = next;
             }
@@ -350,28 +349,4 @@ fn lexical_normalize_preserving_root(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-fn is_missing_path_error(error: &io::Error) -> bool {
-    if error.kind() == io::ErrorKind::NotFound {
-        return true;
-    }
-    // `ENOTDIR` on Unix (e.g. `existing_file/child`) means the child does not exist.
-    #[cfg(unix)]
-    if error.raw_os_error() == Some(libc::ENOTDIR) {
-        return true;
-    }
-    false
-}
-
-#[cfg(windows)]
-fn is_reparse_junction(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse_junction(_meta: &std::fs::Metadata) -> bool {
-    false
 }

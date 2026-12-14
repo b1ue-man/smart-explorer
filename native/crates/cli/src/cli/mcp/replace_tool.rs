@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[path = "replace_tool_journal.rs"]
-mod journal;
+pub(super) mod journal;
 #[path = "replace_tool_run.rs"]
 mod run;
 
@@ -350,7 +350,7 @@ pub(super) fn start(
             },
             Some(target),
         ) => {
-            if !dry_run {
+            let guarded_backend = if !dry_run {
                 for bound in &bindings {
                     if let Err(error) = bound.reverify(&worker_project) {
                         return JobEnd {
@@ -360,7 +360,19 @@ pub(super) fn start(
                         };
                     }
                 }
-            }
+                match worker_project.guard_target(&target, bindings, target.view_binding.clone()) {
+                    Ok(guarded) => Some(guarded.backend),
+                    Err(error) => {
+                        return JobEnd {
+                            status: JobStatus::Failed,
+                            result: json!({ "root": target.path, "target": target.spec }),
+                            error: Some(error),
+                        };
+                    }
+                }
+            } else {
+                None
+            };
             let request = ReplaceRequest {
                 query,
                 replacement,
@@ -369,9 +381,9 @@ pub(super) fn start(
                 targets: replace_targets,
             };
             let masker = HitMasker::new(masks, target.backend.clone(), &target.path);
-            let mut end = run::replace(
+            let mut end = run::replace_guarded(
                 job,
-                (&target, masker, None),
+                (&target, guarded_backend, masker, None),
                 request,
                 choice,
                 &control,

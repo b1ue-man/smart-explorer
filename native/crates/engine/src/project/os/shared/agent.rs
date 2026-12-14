@@ -47,11 +47,22 @@ pub(super) fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
+/// Canonical metadata directory for agent views (`<AD>/agent-views`), shared
+/// with `protect_control.rs` so metadata is never exempted (Tor 2 T2-04).
+pub fn views_meta_root() -> PathBuf {
+    private::app_data_dir().join("agent-views")
+}
+
+/// Canonical work-tree sibling directory (`smart_explorer-views`), shared with
+/// `protect_control.rs` so only the session's verified own work tree is exempted.
+pub fn views_work_root() -> PathBuf {
+    private::app_data_dir().with_file_name("smart_explorer-views")
+}
+
 fn homes() -> io::Result<(PathBuf, PathBuf)> {
-    let app = private::app_data_dir();
-    let data = app.join("agent-views");
+    let data = views_meta_root();
     // A sibling: se's own data stays inaccessible to masked MCP calls.
-    let work = app.with_file_name("smart_explorer-views");
+    let work = views_work_root();
     private::ensure_private_dir(&data)?;
     private::ensure_private_dir(&work)?;
     Ok((data, work))
@@ -121,6 +132,35 @@ impl View {
     pub fn is_ghost(&self) -> bool {
         self.ghost.is_some()
     }
+    pub fn original_identity(&self) -> &str {
+        &self.index.original
+    }
+    pub fn verify_original(&self) -> io::Result<()> {
+        checked(Path::new(&self.project().root), &self.index.original).map(drop)
+    }
+    /// Re-verifies live work-tree identity, project record, original folder
+    /// identity, unmerged state, and account-/ID-bound protection policy
+    /// (Tor 2 T2-06).
+    pub fn verify_live_authorization(
+        &self,
+        snapshot: &super::protect::ProtectionSnapshot,
+    ) -> io::Result<()> {
+        self.verify_work()?;
+        check_record(self.project())?;
+        self.verify_original()?;
+        if self.merged()? {
+            return Err(io::Error::other("Sicht bereits übergeben"));
+        }
+        super::protect::check_view_authorization(
+            snapshot,
+            &self.project().id,
+            Path::new(&self.project().root),
+            Path::new(&self.project().root),
+            false,
+        )
+        .map_err(io::Error::other)?;
+        Ok(())
+    }
     fn identity(&self) -> &str {
         self.ghost
             .as_ref()
@@ -133,16 +173,10 @@ impl View {
         &self,
         spec: crate::elevate::ElevatedSpec,
     ) -> io::Result<crate::elevate::ElevatedSpec> {
-        self.verify_work()?;
+        let snapshot = super::protect::load_snapshot();
+        self.verify_live_authorization(&snapshot)?;
         match &self.ghost {
-            Some(g) => {
-                check_record(self.project())?;
-                checked(Path::new(&self.project().root), &self.index.original)?;
-                if self.merged()? {
-                    return Err(io::Error::other("Sicht bereits übergeben"));
-                }
-                g.command(Path::new(&self.project().root), spec)
-            }
+            Some(g) => g.command(Path::new(&self.project().root), spec),
             None => Ok(spec),
         }
     }

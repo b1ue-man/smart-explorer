@@ -2,8 +2,8 @@
 //! platform-neutral shell analyzer (plan T1-10, T1-15, R2-F, R2-G).
 use std::collections::BTreeMap;
 
-use super::classify::base_program;
-use super::parse::ShellDialect;
+use super::classify::{base_program, looks_path_like, strip_file_url};
+use super::parse::{ShellDialect, MAX_SCRIPT_BYTES, MAX_SCRIPT_TOKENS};
 
 pub(super) fn expand_vars(
     text: &str,
@@ -156,4 +156,52 @@ pub fn se_admin_refusal(
         }
     }
     None
+}
+
+/// Extracts quoted string literals from an embedded script (e.g.
+/// `open('CreativeToolsHub/a','w')`) with an explicit fail-closed budget
+/// instead of silent truncation (plan T1-10, Tor 2 T2-08).
+pub fn extract_script_path_tokens(script: &str) -> Result<Vec<String>, String> {
+    if script.len() > MAX_SCRIPT_BYTES {
+        return Err(
+            "Eingebettetes Skript überschreitet das Größenbudget für die statische Prüfung.".into(),
+        );
+    }
+    let mut out = Vec::new();
+    let mut total_literals = 0usize;
+    let chars: Vec<char> = script.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if matches!(chars[i], '\'' | '"' | '`') {
+            total_literals += 1;
+            if total_literals > MAX_SCRIPT_TOKENS {
+                return Err(
+                    "Eingebettetes Skript überschreitet das Token-Analysebudget (zu viele Literale)."
+                        .into(),
+                );
+            }
+            let quote = chars[i];
+            i += 1;
+            let mut buf = String::new();
+            while i < chars.len() && chars[i] != quote {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    buf.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                buf.push(chars[i]);
+                i += 1;
+            }
+            if i < chars.len() {
+                i += 1;
+            }
+            let trimmed = buf.trim();
+            if !trimmed.is_empty() && !trimmed.contains('\n') && looks_path_like(trimmed) {
+                out.push(strip_file_url(trimmed));
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Ok(out)
 }

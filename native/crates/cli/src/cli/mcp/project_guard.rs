@@ -6,25 +6,31 @@
 //!   against `ProtectionSnapshot` (control planes from `SeOnly`, protected
 //!   projects from `GhostOnly`, fail-closed on `Unreadable`/`Broken`).
 //! - Handle-bound parent directory OS identity (`ConfinedDirectory::open_root`
-//!   + `.identity()`, R2-C) re-verified together with fresh policy immediately
-//!   before publish, rename, or removal.
+//!   + `.identity()`, R2-C, Tor 2 T2-02) with controlled step-by-step descent
+//!   and execution via `GuardedBackend` + `ConfinedLocalBackend`.
 //! - `project://` fail-closed (local path checked before view write; missing
 //!   local path refused).
-//! - Account- and ID-bound `view_merge` authorization via [`MergeAuthority`]
-//!   (R2-A), preserving classic `Off` merges unchanged.
+//! - Live view authorization (original identity, project record, account, ID,
+//!   generation, current policy) on every view write and `view_merge` (T2-06).
+#[path = "project_guard_bind.rs"]
+mod bind;
+
+use super::agent_route::Binding;
+use super::guarded_backend::GuardedBackend;
 use super::targets::Resolved;
-use crate::local_access::ConfinedDirectory;
+use crate::cli::target::Target;
 use crate::masks::MaskSet;
 use crate::project::{
     calls, check_control_plane_for, check_direct_access, check_view_authorization,
-    load_snapshot_with, load_system_protection, write_check_local_in, AccessReach, Change,
-    ProjectProtection, ProjectStore, ProtectionSnapshot, SystemProtection,
+    load_snapshot_with, load_system_protection, write_check_local_in, AccessKind, AccessReach,
+    Change, ProjectProtection, ProjectStore, ProtectionSnapshot, SystemProtection,
 };
-use crate::vfs::Scheme;
+use crate::vfs::{BackendHandle, Scheme};
+pub(super) use bind::LocalBinding;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The field of an answer (and of a job result) that carries the hints.
 pub(super) const HINT_FIELD: &str = "project_hint";
@@ -32,108 +38,22 @@ const REFUSED: &str = "Project Sync: Schreiben hier abgelehnt.";
 const UNREADABLE: &str = "Project Sync: Projektliste nicht lesbar";
 const UNKNOWN: &str = "Schreiben abgelehnt, weil offen ist, ob das Ziel in einem Projekt liegt";
 
-/// Verified view identity authorizing `view_merge` into a protected project root.
-#[derive(Clone, Debug)]
+/// Verified active view identity authorizing `view_merge` into a protected
+/// project root (plan R2-A, Tor 2 T2-06).
+#[derive(Clone)]
 pub(super) struct MergeAuthority {
     pub(super) project_id: String,
     pub(super) project_root: PathBuf,
     pub(super) view_id: String,
     pub(super) is_ghost: bool,
-}
-
-/// Handle-bound parent directory identity + policy target (plan R2-C).
-/// Re-verifies BOTH fresh protection policy AND OS directory identity
-/// (`dev/ino` on Unix, `volume_serial/file_index` on Windows) immediately
-/// before publish, rename, or deletion.
-pub(super) struct LocalBinding {
-    pub(super) path: PathBuf,
-    pub(super) change: Change,
-    pub(super) reach: AccessReach,
-    parent_path: PathBuf,
-    parent_identity: String,
-    _parent_handle: ConfinedDirectory,
-}
-
-impl LocalBinding {
-    /// Captures the deepest existing ancestor directory via `ConfinedDirectory`
-    /// and records its OS identity.
-    pub(super) fn capture(path: &Path, change: Change, reach: AccessReach) -> Result<Self, String> {
-        let mut cursor = path.parent().unwrap_or(path).to_path_buf();
-        loop {
-            match ConfinedDirectory::open_root(&cursor) {
-                Ok(dir) => {
-                    let identity = dir.identity().map_err(|e| {
-                        format!(
-                            "Smart Explorer Projektschutz: Verzeichnisidentität von `{}` nicht bestimmbar ({e}).",
-                            cursor.display()
-                        )
-                    })?;
-                    return Ok(Self {
-                        path: path.to_path_buf(),
-                        change,
-                        reach,
-                        parent_path: cursor,
-                        parent_identity: identity,
-                        _parent_handle: dir,
-                    });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    let Some(parent) = cursor.parent() else {
-                        return Err(format!(
-                            "Smart Explorer Projektschutz: kein bestehendes Elternverzeichnis für `{}` gefunden.",
-                            path.display()
-                        ));
-                    };
-                    if parent == cursor {
-                        return Err(format!(
-                            "Smart Explorer Projektschutz: Elternverzeichnis von `{}` nicht erreichbar.",
-                            path.display()
-                        ));
-                    }
-                    cursor = parent.to_path_buf();
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "Smart Explorer Projektschutz: Elternverzeichnis `{}` nicht prüfbar ({error}).",
-                        cursor.display()
-                    ));
-                }
-            }
-        }
-    }
-
-    /// Re-verifies BOTH fresh protection snapshot AND unchanged OS directory
-    /// identity immediately before filesystem mutation.
-    pub(super) fn reverify(&self, guard: &ProjectGuard) -> Result<(), String> {
-        guard
-            .fresh()
-            .check_local_reach(&self.path, self.change, self.reach)?;
-        let reopened = ConfinedDirectory::open_root(&self.parent_path).map_err(|error| {
-            format!(
-                "Smart Explorer Projektschutz: Elternverzeichnis `{}` vor Ausführung nicht mehr öffnbar ({error}).",
-                self.parent_path.display()
-            )
-        })?;
-        let current = reopened.identity().map_err(|error| {
-            format!(
-                "Smart Explorer Projektschutz: Elternverzeichnis-Identität von `{}` nicht lesbar ({error}).",
-                self.parent_path.display()
-            )
-        })?;
-        if current != self.parent_identity {
-            return Err(format!(
-                "Smart Explorer Projektschutz: Elternverzeichnis `{}` wurde während des Vorgangs ausgetauscht – Ausführung abgebrochen.",
-                self.parent_path.display()
-            ));
-        }
-        Ok(())
-    }
+    pub(super) original_identity: String,
+    pub(super) view_generation: u64,
+    pub(super) binding: Arc<Binding>,
 }
 
 /// The project rules and protection guard of one MCP tool call.
 pub(super) struct ProjectGuard {
     store: ProjectStore,
-    /// Optional system-protection override for deterministic tests (`None` = live OS path).
     system_override: Option<SystemProtection>,
     call: Option<String>,
     found: Mutex<Found>,
@@ -190,6 +110,23 @@ impl ProjectGuard {
         load_snapshot_with(&self.store, system)
     }
 
+    /// Wraps `target` in [`GuardedBackend`] when local or inside an agent view
+    /// so every single mutation, publish, rename and removal runs through
+    /// verified handle confinement and fresh policy checks (Tor 2 T2-02 / T2-03).
+    pub(super) fn guard_target(
+        &self,
+        target: &Target,
+        bindings: Vec<LocalBinding>,
+        view_binding: Option<Arc<Binding>>,
+    ) -> Result<Target, String> {
+        if !target.backend.is_local() && view_binding.is_none() {
+            return Ok(target.with_backend(target.backend.clone()));
+        }
+        let backend: BackendHandle =
+            GuardedBackend::wrap(target.backend.clone(), self.fresh(), bindings, view_binding)?;
+        Ok(target.with_backend(backend))
+    }
+
     /// Checks a write of `change` at `target`.
     pub(super) fn check(&self, target: &Resolved, change: Change) -> Result<(), String> {
         let reach = reach_of(change);
@@ -200,6 +137,18 @@ impl ProjectGuard {
                     "Smart Explorer Projektschutz (fail-closed): {reason} – Sichtzugriff verweigert."
                 ));
             }
+            let Some(binding) = target.view_binding.as_ref() else {
+                return Err(
+                    "Smart Explorer Projektschutz: fehlende aktive Sichtbindung – Sichtzugriff verweigert."
+                        .into(),
+                );
+            };
+            binding
+                .view
+                .verify_live_authorization(&snapshot)
+                .map_err(|e| {
+                    format!("Smart Explorer Projektschutz: Sichtberechtigung ungültig ({e}).")
+                })?;
             if snapshot.is_enforcing() {
                 check_control_plane_for(
                     Path::new(&target.path),
@@ -220,7 +169,7 @@ impl ProjectGuard {
                 local_path,
                 reach,
                 ProjectProtection::GhostOnly,
-                true,
+                AccessKind::Write,
             )?;
             self.check_view(local_path, change);
             return Ok(());
@@ -261,10 +210,6 @@ impl ProjectGuard {
     }
 
     /// `copy` writes only its destination; `move` also removes its source.
-    /// When a local destination is an existing folder (e.g. `/arbeit`), also
-    /// checks the derived child `destination/<source_basename>` (`Entry`) so
-    /// copying into a protected subfolder is refused without blocking free
-    /// siblings under `/arbeit`.
     pub(super) fn check_transfer(
         &self,
         source: &Resolved,
@@ -287,10 +232,6 @@ impl ProjectGuard {
         Ok(())
     }
 
-    pub(super) fn check_local(&self, path: &Path, change: Change) -> Result<(), String> {
-        self.check_local_reach(path, change, reach_of(change))
-    }
-
     pub(super) fn check_local_reach(
         &self,
         path: &Path,
@@ -298,13 +239,16 @@ impl ProjectGuard {
         reach: AccessReach,
     ) -> Result<(), String> {
         let snapshot = self.snapshot();
-        check_direct_access(&snapshot, path, reach, ProjectProtection::GhostOnly, true)?;
+        check_direct_access(
+            &snapshot,
+            path,
+            reach,
+            ProjectProtection::GhostOnly,
+            AccessKind::Write,
+        )?;
         self.check_classic_local(path, change)
     }
 
-    /// Pre-check for `view_open` / `view_ghost` / `view_resume` (plan R2-A):
-    /// refuses opening or resuming a view for a conflicting or foreign-account
-    /// protected project.
     pub(super) fn check_view_open(
         &self,
         project_id: &str,
@@ -314,15 +258,35 @@ impl ProjectGuard {
         check_view_authorization(&snapshot, project_id, project_root, project_root, false)
     }
 
-    /// Account- and ID-bound authorization for `view_merge` (plan R2-A).
-    /// Preserves classic `Off` merges unchanged when no protection applies.
+    /// Account-, ID-, generation- and live-identity-bound authorization for
+    /// `view_merge` (plan R2-A, Tor 2 T2-06).
     pub(super) fn check_local_for_merge(
         &self,
         path: &Path,
         auth: &MergeAuthority,
+        current_generation: u64,
     ) -> Result<(), String> {
-        let _ = (&auth.view_id, auth.is_ghost);
+        if auth.view_generation != current_generation {
+            return Err(
+                "Smart Explorer Projektschutz: Sicht-Generation hat sich geändert – Übergabe abgebrochen."
+                    .into(),
+            );
+        }
+        let view = &auth.binding.view;
+        if view.id() != auth.view_id
+            || view.is_ghost() != auth.is_ghost
+            || view.project().id != auth.project_id
+            || view.original_identity() != auth.original_identity
+        {
+            return Err(
+                "Smart Explorer Projektschutz: Sichtbindung stimmt nicht mehr mit der Übergabe-Autorisierung überein."
+                    .into(),
+            );
+        }
         let snapshot = self.snapshot();
+        view.verify_live_authorization(&snapshot).map_err(|e| {
+            format!("Smart Explorer Projektschutz: Sichtberechtigung vor Übergabe erloschen ({e}).")
+        })?;
         check_view_authorization(&snapshot, &auth.project_id, &auth.project_root, path, true)?;
         self.check_classic_local(path, Change::Entry)
     }
@@ -455,24 +419,12 @@ fn reach_of(change: Change) -> AccessReach {
     }
 }
 
-fn prepend(result: &mut CallToolResult, text: String) {
-    if let Some(structured) = result.structured_content.as_mut() {
-        let before = structured.to_string();
-        if let Value::Object(fields) = &mut *structured {
-            fields.insert(HINT_FIELD.into(), Value::String(text.clone()));
+fn prepend(result: &mut CallToolResult, note: String) {
+    match result.content.first_mut() {
+        Some(block) if block.as_text().is_some() => {
+            let existing = block.as_text().unwrap().text.as_str();
+            *block = ContentBlock::text(format!("{note}\n\n{existing}"));
         }
-        let after = structured.to_string();
-        for block in &mut result.content {
-            if let ContentBlock::Text(block) = block {
-                if block.text == before {
-                    block.text = after.clone();
-                }
-            }
-        }
+        _ => result.content.insert(0, ContentBlock::text(note)),
     }
-    result.content.insert(0, ContentBlock::text(text));
 }
-
-#[cfg(test)]
-#[path = "project_guard_tests.rs"]
-mod tests;

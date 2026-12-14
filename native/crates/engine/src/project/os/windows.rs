@@ -3,33 +3,23 @@
 //!
 //! Reuses `%ProgramData%\Smart Explorer` (`exec_account_config::data_dir`),
 //! `CONFIG_SDDL`/`DATA_DIR_SDDL`/`write_trusted` (`exec_account_files`) and
-//! `Sid`/`SecurityDescriptor`/`current_user_sid` (`exec_account_security`),
-//! adding handle-bound positive DACL verification (`SE_DACL_PROTECTED`, allow/
-//! deny ACE allowlist, strict non-admin read-only bitmask, no silent repair of
-//! existing untrusted directories).
+//! `SecurityDescriptor`/`current_user_sid` (`exec_account_security`); DACL
+//! checks live in `windows_acl.rs`.
+#[path = "windows_acl.rs"]
+mod acl;
+
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
-};
-use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-use windows_sys::Win32::Security::{
-    AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED,
+    CloseHandle, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, LockFileEx, UnlockFileEx,
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, LOCKFILE_EXCLUSIVE_LOCK,
-    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+    CreateDirectoryW, LockFileEx, UnlockFileEx, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, LOCKFILE_EXCLUSIVE_LOCK,
+    OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
@@ -38,26 +28,14 @@ use crate::share::platform_exec::exec_account_files::{
     is_not_found, write_trusted, CONFIG_SDDL, DATA_DIR_SDDL,
 };
 use crate::share::platform_exec::exec_account_security::{
-    current_user_sid, wide, SecurityDescriptor, Sid,
+    current_user_sid, wide, SecurityDescriptor,
 };
+
+use acl::{handle_info, is_dir, is_link, open_handle, untrusted};
+pub use acl::{verify_handle_owner_and_dacl, verify_hook_program_trust};
 
 /// Admin-only SDDL for the dedicated registry write lock file.
 const LOCK_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
-const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-const ACCESS_DENIED_ACE_TYPE: u8 = 1;
-const INHERIT_ONLY_ACE_FLAG: u8 = 0x08;
-
-/// Positive allowlist of rights a non-SYSTEM / non-Administrators SID may hold
-/// on the protected directory or file (strictly read/traverse/sync only; zero
-/// write, append, delete, delete-child, write-EA, write-attr, write-DAC,
-/// write-owner, generic-write, generic-all, or maximum-allowed bits).
-const ALLOWED_NON_ADMIN_MASK: u32 = FILE_READ_DATA
-    | FILE_LIST_DIRECTORY
-    | FILE_READ_EA
-    | FILE_READ_ATTRIBUTES
-    | FILE_TRAVERSE
-    | READ_CONTROL
-    | SYNCHRONIZE;
 
 /// Whether names compare without letter case.
 pub fn fold_case() -> bool {
@@ -74,6 +52,14 @@ pub(super) fn set_mode(_: &File, _: &std::fs::Metadata, _: u32) -> io::Result<()
 
 pub(super) fn flush_parent(dir: &crate::local_access::ConfinedDirectory) -> io::Result<()> {
     dir.confirm_publication_namespace()
+}
+
+pub(super) fn is_redirect_link(path: &Path, meta: &std::fs::Metadata) -> bool {
+    crate::local_access::metadata_is_link_like(path, meta)
+}
+
+pub(super) fn is_missing_path_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || is_not_found(error)
 }
 
 /// Current OS account identity (`sid:S-1-...`) for project binding checks (plan R2-A).
@@ -111,177 +97,6 @@ impl Drop for SystemRegistryLock {
             }
         }
     }
-}
-
-struct GuardHandle(HANDLE);
-
-impl GuardHandle {
-    fn into_raw(self) -> HANDLE {
-        let h = self.0;
-        std::mem::forget(self);
-        h
-    }
-}
-
-impl Drop for GuardHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-}
-
-fn untrusted(path: &Path, why: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        format!("{} {why}", path.display()),
-    )
-}
-
-fn open_handle(
-    path: &Path,
-    access: u32,
-    disposition: u32,
-    flags: u32,
-    attrs: Option<&windows_sys::Win32::Security::SECURITY_ATTRIBUTES>,
-) -> io::Result<GuardHandle> {
-    let name = wide(path);
-    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    let attrs_ptr = attrs.map_or(null(), |a| a as *const _);
-    let handle = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            access,
-            share,
-            attrs_ptr,
-            disposition,
-            flags,
-            null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(GuardHandle(handle))
-}
-
-fn handle_info(handle: HANDLE) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(info)
-}
-
-fn is_link(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
-    info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-fn is_dir(info: &BY_HANDLE_FILE_INFORMATION) -> bool {
-    info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
-}
-
-/// Verifies owner (SYSTEM or BUILTIN\Administrators) AND protected positive
-/// DACL on the already-open `handle` (plan T1-06, R2-F).
-pub fn verify_handle_owner_and_dacl(path: &Path, handle: HANDLE) -> io::Result<()> {
-    let mut owner: PSID = null_mut();
-    let mut dacl: *mut ACL = null_mut();
-    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-    let status = unsafe {
-        GetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            &mut dacl,
-            null_mut(),
-            &mut sd,
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::from_raw_os_error(status as i32));
-    }
-    let result = check_sd(path, sd, owner, dacl);
-    if !sd.is_null() {
-        unsafe { LocalFree(sd) };
-    }
-    result
-}
-
-fn check_sd(path: &Path, sd: PSECURITY_DESCRIPTOR, owner: PSID, dacl: *mut ACL) -> io::Result<()> {
-    if sd.is_null() || owner.is_null() || dacl.is_null() {
-        return Err(untrusted(
-            path,
-            "hat keinen gültigen Eigentümer oder keine DACL",
-        ));
-    }
-    let sys = Sid::well_known(WinLocalSystemSid)?;
-    let admins = Sid::well_known(WinBuiltinAdministratorsSid)?;
-    let owner_ok =
-        unsafe { EqualSid(owner, sys.as_psid()) != 0 || EqualSid(owner, admins.as_psid()) != 0 };
-    if !owner_ok {
-        return Err(untrusted(
-            path,
-            "gehört weder SYSTEM noch den Administratoren",
-        ));
-    }
-    let mut control: u16 = 0;
-    let mut revision: u32 = 0;
-    if unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if control & (SE_DACL_PRESENT as u16) == 0 || control & (SE_DACL_PROTECTED as u16) == 0 {
-        return Err(untrusted(
-            path,
-            "hat keine geschützte DACL (Vererbung nicht gesperrt)",
-        ));
-    }
-    let mut acl_info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe {
-        GetAclInformation(
-            dacl,
-            (&mut acl_info as *mut ACL_SIZE_INFORMATION).cast(),
-            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    for index in 0..acl_info.AceCount {
-        let mut raw = null_mut();
-        if unsafe { GetAce(dacl, index, &mut raw) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let header = unsafe { &*(raw as *const ACE_HEADER) };
-        if header.AceFlags & INHERIT_ONLY_ACE_FLAG != 0 {
-            continue;
-        }
-        match header.AceType {
-            ACCESS_DENIED_ACE_TYPE => {}
-            ACCESS_ALLOWED_ACE_TYPE => {
-                let ace = unsafe { &*(raw as *const ACCESS_ALLOWED_ACE) };
-                let sid = &ace.SidStart as *const u32 as PSID;
-                let trusted = unsafe {
-                    EqualSid(sid, sys.as_psid()) != 0 || EqualSid(sid, admins.as_psid()) != 0
-                };
-                if !trusted && (ace.Mask & !ALLOWED_NON_ADMIN_MASK) != 0 {
-                    return Err(untrusted(
-                        path,
-                        "gewährt Nicht-Administratoren unzulässige Schreib- oder Änderungsrechte",
-                    ));
-                }
-            }
-            _ => {
-                return Err(untrusted(
-                    path,
-                    "enthält eine nicht sicher bewertbare ACE-Form in der DACL",
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Verifies `%ProgramData%` (not a reparse point) and then strictly verifies
@@ -324,7 +139,6 @@ pub fn read_strict_trusted_at(path: &Path, limit: u64) -> io::Result<Option<Vec<
         .ok_or_else(|| untrusted(path, "hat keinen Elternordner"))?;
     match verify_strict_dir(directory) {
         Err(error) if is_not_found(&error) => {
-            // Confirm grandparent itself is not a link before returning Absent.
             let parent = directory
                 .parent()
                 .ok_or_else(|| untrusted(directory, "hat keinen Elternordner"))?;

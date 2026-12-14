@@ -24,18 +24,12 @@ use super::hook_paths::{self, resolve::patch_raw_paths};
 use super::hook_policy::{self, EventKind, HookCall, HookHost};
 use super::hook_project::places::{host_read_targets, host_write_raw_paths};
 use crate::project::{
-    check_direct_access, evaluate_shell, load_snapshot, AccessReach, ProjectProtection,
+    check_direct_access, evaluate_shell, AccessKind, AccessReach, ProjectProtection,
     ProtectionSnapshot, ShellDialect, ShellInput,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-
-/// Evaluates `call` against the device's default `ProtectionSnapshot`.
-pub(super) fn decide(call: &HookCall<'_>) -> Option<String> {
-    let snapshot = load_snapshot();
-    decide_with(&snapshot, call)
-}
 
 /// Evaluates `call` against `snapshot` (`None` = no project-protection veto).
 pub(super) fn decide_with(snapshot: &ProtectionSnapshot, call: &HookCall<'_>) -> Option<String> {
@@ -216,7 +210,7 @@ fn decide_host_write(
         tool,
         &raw_paths,
         AccessReach::Entry,
-        false,
+        AccessKind::Write,
         ProjectProtection::SeOnly,
     )
 }
@@ -295,19 +289,19 @@ fn decide_run_workflow(snapshot: &ProtectionSnapshot, call: &HookCall<'_>) -> Op
             dir,
             AccessReach::Entry,
             ProjectProtection::SeOnly,
-            true,
+            AccessKind::Write,
         ) {
             return Some(reason);
         }
     }
     if let Some(script_path) = first_text(call.tool_input, &["ScriptPath", "script_path"]) {
-        if let Some(reason) = check_paths(
+        if let Some(reason) = check_paths_with_cwds(
             snapshot,
-            call,
+            &cwds,
             "run_workflow",
             &[script_path.to_string()],
             AccessReach::Entry,
-            false,
+            AccessKind::Write,
             ProjectProtection::SeOnly,
         ) {
             return Some(reason);
@@ -363,7 +357,7 @@ fn decide_host_read(
         tool,
         &raw_paths,
         reach,
-        true,
+        AccessKind::Read,
         ProjectProtection::Strict,
     )
 }
@@ -374,10 +368,22 @@ fn check_paths(
     tool: &str,
     raw_paths: &[String],
     reach: AccessReach,
-    is_read: bool,
+    access: AccessKind,
     min_mode: ProjectProtection,
 ) -> Option<String> {
     let cwds = hook_paths::call_cwds(call);
+    check_paths_with_cwds(snapshot, &cwds, tool, raw_paths, reach, access, min_mode)
+}
+
+fn check_paths_with_cwds(
+    snapshot: &ProtectionSnapshot,
+    cwds: &[PathBuf],
+    tool: &str,
+    raw_paths: &[String],
+    reach: AccessReach,
+    access: AccessKind,
+    min_mode: ProjectProtection,
+) -> Option<String> {
     for raw in raw_paths {
         let expanded = crate::project::path_id::expand_tilde(raw);
         let candidates: Vec<PathBuf> = if expanded.is_absolute() {
@@ -390,8 +396,7 @@ fn check_paths(
             cwds.iter().map(|cwd| cwd.join(&expanded)).collect()
         };
         for candidate in candidates {
-            if let Err(reason) =
-                check_direct_access(snapshot, &candidate, reach, min_mode, !is_read)
+            if let Err(reason) = check_direct_access(snapshot, &candidate, reach, min_mode, access)
             {
                 return Some(reason);
             }

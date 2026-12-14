@@ -127,13 +127,16 @@ pub(super) fn run(
         project_root: Path::new(&view.project().root).to_path_buf(),
         view_id: view.id().to_owned(),
         is_ghost: view.is_ghost(),
+        original_identity: view.original_identity().to_owned(),
+        view_generation: slot.generation_u64(),
+        binding: binding.clone(),
     });
     let authorize = |path: &Path| {
         let Some(auth) = auth.as_ref() else {
             return Err("view_status besitzt keine Schreibberechtigung".into());
         };
         guard_path(&set, &path.to_string_lossy(), path, Reach::Entry)?;
-        guard.check_local_for_merge(path, auth)
+        guard.check_local_for_merge(path, auth, slot.generation_u64())
     };
     let report = view
         .reconcile(choices, detail.as_deref(), publish, authorize, cancel)

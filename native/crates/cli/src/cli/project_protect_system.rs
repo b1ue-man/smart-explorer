@@ -32,7 +32,7 @@ pub(in crate::cli) enum ElevatedAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::cli) struct ElevatedProtectRequest {
     pub action: ElevatedAction,
-    pub expected_old_binding: Option<String>,
+    pub expected_old_binding: String,
     pub confirm_change: Option<String>,
 }
 
@@ -189,7 +189,7 @@ fn add_system(
         )?
     } else {
         WeakeningAuth {
-            expected_old_binding: Some(binding_fingerprint(existing.as_ref())),
+            expected_old_binding: binding_fingerprint(existing.as_ref()),
             confirm_change: None,
             interactive_confirmed: false,
         }
@@ -282,7 +282,7 @@ pub(in crate::cli) fn run_elevated(args: &[String]) -> Result<i32, String> {
         "{}",
         json!({"verified": outcome.verified, "current": outcome.current})
     );
-    Ok(0)
+    Ok(if outcome.verified { 0 } else { 1 })
 }
 
 pub(in crate::cli) fn execute_elevated_request(
@@ -406,7 +406,7 @@ pub(super) fn build_auth(
             ));
         }
         return Ok(WeakeningAuth {
-            expected_old_binding: Some(old_fp),
+            expected_old_binding: old_fp,
             confirm_change: Some(given.to_string()),
             interactive_confirmed: false,
         });
@@ -414,7 +414,7 @@ pub(super) fn build_auth(
     let summary = format_confirmation_summary(action, old_entry, target_entry, &required);
     confirm_interactive(&summary)?;
     Ok(WeakeningAuth {
-        expected_old_binding: Some(old_fp),
+        expected_old_binding: old_fp,
         confirm_change: Some(required),
         interactive_confirmed: false,
     })
@@ -443,13 +443,8 @@ pub(super) fn confirm_interactive_live(summary: &str) -> Result<(), String> {
     ))
 }
 
-fn format_confirmation_summary(
-    action: &str,
-    old_entry: Option<&ProtectedProjectEntry>,
-    target_entry: Option<&ProtectedProjectEntry>,
-    required_digest: &str,
-) -> String {
-    let describe = |entry: Option<&ProtectedProjectEntry>| match entry {
+pub(super) fn describe_entry(entry: Option<&ProtectedProjectEntry>) -> String {
+    match entry {
         None => "<kein Eintrag / off>".to_string(),
         Some(e) => format!(
             "root={}, canonical={}, mode={}, project_id={}, owner={}",
@@ -459,11 +454,19 @@ fn format_confirmation_summary(
             e.project_id.as_deref().unwrap_or("<ungebunden>"),
             e.owner_account.as_deref().unwrap_or("<ungebunden>")
         ),
-    };
+    }
+}
+
+fn format_confirmation_summary(
+    action: &str,
+    old_entry: Option<&ProtectedProjectEntry>,
+    target_entry: Option<&ProtectedProjectEntry>,
+    required_digest: &str,
+) -> String {
     format!(
         "Smart Explorer Projektschutz-Änderung ({action}):\n  Alt:  {}\n  Ziel: {}\n  Für nicht-interaktive Verwaltung: --confirm-change {required_digest}",
-        describe(old_entry),
-        describe(target_entry),
+        describe_entry(old_entry),
+        describe_entry(target_entry),
     )
 }
 

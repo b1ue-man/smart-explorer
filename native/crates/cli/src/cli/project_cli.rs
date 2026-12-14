@@ -51,15 +51,15 @@ const PROJECT_ARG_HELP: &str = "Name, ID oder eindeutiges ID-Präfix des Projekt
 
 #[derive(Args)]
 #[command(long_about = PROJECT_HELP)]
-pub(super) struct ProjectArgs {
+pub(in crate::cli) struct ProjectArgs {
     #[command(subcommand)]
-    command: ProjectCommand,
+    pub(in crate::cli) command: ProjectCommand,
     #[arg(long, global = true, help = "Bericht als JSON ausgeben")]
     json: bool,
 }
 
 #[derive(Subcommand)]
-enum ProjectCommand {
+pub(in crate::cli) enum ProjectCommand {
     #[command(about = "Projekte dieses Geräts mit Rolle, Zustand und Ordner")]
     List,
     #[command(about = "Zustand eines Projekts: Auftrag, Geräte, Paare, Konflikte, Freigaben")]
@@ -103,136 +103,136 @@ enum ProjectCommand {
 }
 
 #[derive(Args)]
-struct ProjectArg {
+pub(in crate::cli) struct ProjectArg {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
 }
 
 #[derive(Args)]
-struct CreateArgs {
+pub(in crate::cli) struct CreateArgs {
     #[arg(value_name = "NAME", help = "Name des Projekts (1 bis 80 Zeichen)")]
-    name: String,
+    pub(in crate::cli) name: String,
     #[arg(
         value_name = "ORDNER",
         help = "Projektordner auf diesem Gerät; fehlt er, wird er angelegt"
     )]
-    folder: String,
+    pub(in crate::cli) folder: String,
     #[arg(
         long = "work",
         value_name = "ORDNER",
         num_args = 1..,
         help = "Aktiver Arbeitsordner relativ zum Projektordner (`.` = ganzer Ordner), mehrfach möglich"
     )]
-    work: Vec<String>,
+    pub(in crate::cli) work: Vec<String>,
     #[arg(
         long = "protect",
         value_name = "STUFE",
         value_parser = ["off", "se-only", "ghost-only", "strict"],
         help = "Optionaler lokaler Projektschutz (off, se-only, ghost-only, strict)"
     )]
-    protect: Option<String>,
+    pub(in crate::cli) protect: Option<String>,
 }
 
 #[derive(Args)]
-struct JoinArgs {
+pub(in crate::cli) struct JoinArgs {
     #[arg(
         value_name = "HUB-KONTAKT",
         help = "Kontakt-ID des Direktkontakts zum Hauptgerät"
     )]
-    hub_contact: String,
+    pub(in crate::cli) hub_contact: String,
     #[arg(
         value_name = "HUB-ORDNER",
         help = "Projektordner des Hauptgeräts: share://direct/<Kontakt>/<Freigabe>/<Pfad>"
     )]
-    hub_folder: String,
+    pub(in crate::cli) hub_folder: String,
     #[arg(
         value_name = "ORDNER",
         help = "Eigener Projektordner auf diesem Gerät; fehlt er, wird er angelegt"
     )]
-    folder: String,
+    pub(in crate::cli) folder: String,
 }
 
 #[derive(Args)]
-struct AddMemberArgs {
+pub(in crate::cli) struct AddMemberArgs {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
     #[arg(
         value_name = "KONTAKT",
         help = "Kontakt-ID des Direktkontakts zum neuen Mitglied"
     )]
-    contact: String,
+    pub(in crate::cli) contact: String,
     #[arg(
         long,
         value_name = "ORT",
         help = "Projektordner des Mitglieds als share://direct/…; ohne: in seinen Freigaben gesucht"
     )]
-    folder: Option<String>,
+    pub(in crate::cli) folder: Option<String>,
 }
 
 #[derive(Args)]
-struct RemoveMemberArgs {
+pub(in crate::cli) struct RemoveMemberArgs {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
     #[arg(value_name = "GERÄT", help = "Geräte-ID oder Name des Mitglieds")]
-    device: String,
+    pub(in crate::cli) device: String,
 }
 
 #[derive(Args)]
-struct FoldersArgs {
+pub(in crate::cli) struct FoldersArgs {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
     #[arg(
         value_name = "ORDNER",
         required = true,
         num_args = 1..,
         help = "Aktive Arbeitsordner relativ zum Projektordner (`.` = ganzer Ordner)"
     )]
-    folders: Vec<String>,
+    pub(in crate::cli) folders: Vec<String>,
 }
 
 #[derive(Args)]
-struct RulesArgs {
+pub(in crate::cli) struct RulesArgs {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
     #[arg(
         value_name = "REGEL",
         required_unless_present = "clear",
         num_args = 1..,
         help = "Sync-Regeln in gitignore-Form; sie ersetzen die bisherigen"
     )]
-    rules: Vec<String>,
+    pub(in crate::cli) rules: Vec<String>,
     /// Empties the rules on purpose, as MCP `rules: []` does (Tor 2 R3-N-08).
     #[arg(long, conflicts_with = "rules", help = "Alle eigenen Regeln entfernen")]
-    clear: bool,
+    pub(in crate::cli) clear: bool,
 }
 
 #[derive(Args)]
-struct CacheArgs {
+pub(in crate::cli) struct CacheArgs {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
     #[arg(value_name = "MINUTEN", help = "Lebensdauer im Lesecache in Minuten")]
-    minutes: u32,
+    pub(in crate::cli) minutes: u32,
 }
 
 #[derive(Args)]
-struct StartArgs {
+pub(in crate::cli) struct StartArgs {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
     #[arg(long, value_name = "TEXT", help = "Ziel des Auftrags")]
-    goal: String,
+    pub(in crate::cli) goal: String,
     #[arg(long, value_name = "TEXT", help = "Grund des Auftrags")]
-    reason: String,
+    pub(in crate::cli) reason: String,
 }
 
 #[derive(Args)]
-struct ResolveArgs {
+pub(in crate::cli) struct ResolveArgs {
     #[arg(value_name = "PROJEKT", help = PROJECT_ARG_HELP)]
-    project: String,
+    pub(in crate::cli) project: String,
     #[arg(
         value_name = "PFAD",
         help = "Pfad des Konflikts relativ zum Projektordner"
     )]
-    path: String,
+    pub(in crate::cli) path: String,
     #[arg(
         long,
         value_name = "WAHL",

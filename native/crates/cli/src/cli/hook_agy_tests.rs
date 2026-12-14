@@ -1,17 +1,38 @@
-//! Unit tests for Antigravity (AGY) hook installation, wire format, Mask
-//! Lockdown separation, catalog parity, and Stop-hook termination/continuation
-//! safety (plan M6, T1-07, T1-11..13, R2-H, R2-J).
-use std::path::Path;
-
+//! Unit tests for Antigravity (AGY) hook installation, real protojson wire
+//! format (`toolCall.{id,name,args}`), Mask Lockdown separation, catalog
+//! parity, end-to-end `eval_hook` output/exit codes, and Stop-hook safety
+//! (plan M6, T1-07, T1-11..13, R2-H, R2-J, Tor 2 T2-15, T2-16).
 use serde_json::{json, Value};
 
 use super::hook_install_agy::{self, AGY_HOOK_NAME};
-use super::hook_policy::{self, Decision, HookCall, HookHost};
-use super::{decide_bytes, route_call, Lockdown, Route};
+use super::hook_policy::{self, Decision, EventKind, HookCall, HookHost};
+use super::{decide_bytes, eval_hook, route_call, Lockdown, Route};
 use crate::cli::mcp::catalog;
 use crate::project::{
-    ProjectProtection, ProjectRecord, ProjectStore, Role, SessionMark, WorkFile, WorkState,
+    load_snapshot_with, LocalProtection, ProjectProtection, ProjectRecord, ProjectStore,
+    ProtectionSnapshot, Role, SessionMark, SystemProtection, WorkFile, WorkState,
 };
+
+const ID_1: &str = "0123456789abcdef0123456789abc001";
+
+fn agy_pre(tool: &str, args: Value, cwd: &str) -> Value {
+    json!({
+        "hookEventName": "PreToolUse",
+        "toolCall": {
+            "id": "tc-1",
+            "name": tool,
+            "args": args
+        },
+        "cwd": cwd
+    })
+}
+
+fn parse_agy_pre<'a>(raw: &'a Value, expected_tool: &str) -> HookCall<'a> {
+    let call = HookCall::parse(HookHost::Agy, raw);
+    assert_eq!(call.event, EventKind::PreToolUse, "raw={raw}");
+    assert_eq!(call.tool, Some(expected_tool), "raw={raw}");
+    call
+}
 
 #[test]
 fn project_protect_task_agy_install_uninstall_status_and_disabled_flag() {
@@ -72,7 +93,6 @@ fn project_protect_task_agy_install_uninstall_status_and_disabled_flag() {
     hook_install_agy::uninstall_at(&solo).unwrap();
     assert!(!solo.exists());
 
-    // Config generator emits valid JSON matching agy_hooks_document.
     let rendered = hook_install_agy::agy_hooks_document(&exe, false);
     assert!(rendered.get(AGY_HOOK_NAME).is_some());
 }
@@ -88,19 +108,16 @@ fn project_protect_task_agy_hook_wire_format_and_mask_lockdown_rules() {
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    assert_eq!(
-        static_names, live_names,
-        "catalog::ALL_TOOL_NAMES drifted from catalog::tools()"
-    );
+    assert_eq!(static_names, live_names);
 
-    // Mask Lockdown Off allows everything.
-    let raw_write = serde_json::to_vec(&json!({
-        "hookEventName": "PreToolUse",
-        "toolName": "write_file",
-        "toolInput": {"Path": "/tmp/a.txt", "Content": "x"},
-        "cwd": "/tmp"
-    }))
-    .unwrap();
+    // Mask Lockdown Off allows real AGY protojson `write_file`.
+    let write_val = agy_pre(
+        "write_file",
+        json!({"Path": "/tmp/a.txt", "Content": "x"}),
+        "/tmp",
+    );
+    let _ = parse_agy_pre(&write_val, "write_file");
+    let raw_write = serde_json::to_vec(&write_val).unwrap();
     assert_eq!(
         decide_bytes(HookHost::Agy, &Lockdown::Off, &raw_write, &[]),
         Decision::Allow
@@ -109,12 +126,9 @@ fn project_protect_task_agy_hook_wire_format_and_mask_lockdown_rules() {
     // Mask Lockdown Unknown (full lockdown):
     // - AGY safe tools (`ask_question`, `update_steps`) allowed.
     for safe in ["ask_question", "update_steps"] {
-        let payload = serde_json::to_vec(&json!({
-            "hookEventName": "PreToolUse",
-            "toolName": safe,
-            "toolInput": {},
-        }))
-        .unwrap();
+        let v = agy_pre(safe, json!({}), "/tmp");
+        let _ = parse_agy_pre(&v, safe);
+        let payload = serde_json::to_vec(&v).unwrap();
         assert_eq!(
             decide_bytes(HookHost::Agy, &Lockdown::Unknown, &payload, &[]),
             Decision::Allow,
@@ -122,51 +136,46 @@ fn project_protect_task_agy_hook_wire_format_and_mask_lockdown_rules() {
         );
     }
 
-    // - Single-underscore `mcp_smart_explorer_write` MUST be rejected as foreign in Mask Lockdown
-    //   (never misclassified as SE's own `mcp__...` tool!).
-    let single_under = serde_json::to_vec(&json!({
-        "hookEventName": "PreToolUse",
-        "toolName": "mcp_smart_explorer_write",
-        "toolInput": {"target": "/tmp/a.txt"},
-    }))
-    .unwrap();
+    // - Single-underscore `mcp_smart_explorer_write` MUST be rejected as foreign in Mask Lockdown!
+    let single_val = agy_pre(
+        "mcp_smart_explorer_write",
+        json!({"target": "/tmp/a.txt"}),
+        "/tmp",
+    );
+    let _ = parse_agy_pre(&single_val, "mcp_smart_explorer_write");
+    let single_under = serde_json::to_vec(&single_val).unwrap();
     assert!(matches!(
         decide_bytes(HookHost::Agy, &Lockdown::Unknown, &single_under, &[]),
         Decision::Deny(_)
     ));
 
-    // - `call_mcp_tool` to Smart Explorer allowed ONLY with real tool name & Arguments checked;
+    // - `call_mcp_tool` to Smart Explorer allowed ONLY with real tool name & Arguments;
     //   foreign MCP server rejected under Mask Lockdown Unknown!
-    let se_lazy = serde_json::to_vec(&json!({
-        "hookEventName": "PreToolUse",
-        "toolName": "call_mcp_tool",
-        "toolInput": {
-            "ServerName": "smart-explorer",
-            "ToolName": "read",
-            "Arguments": {"target": "/tmp/a.txt"}
-        }
-    }))
-    .unwrap();
+    let se_lazy_val = agy_pre(
+        "call_mcp_tool",
+        json!({"ServerName": "smart-explorer", "ToolName": "read", "Arguments": {"target": "/tmp/a.txt"}}),
+        "/tmp",
+    );
+    let _ = parse_agy_pre(&se_lazy_val, "call_mcp_tool");
+    let se_lazy = serde_json::to_vec(&se_lazy_val).unwrap();
     assert_eq!(
         decide_bytes(HookHost::Agy, &Lockdown::Unknown, &se_lazy, &[]),
         Decision::Allow
     );
-    let foreign_lazy = serde_json::to_vec(&json!({
-        "hookEventName": "PreToolUse",
-        "toolName": "call_mcp_tool",
-        "toolInput": {
-            "ServerName": "creativehub_gateway",
-            "ToolName": "ch-agent__get_session",
-            "Arguments": {}
-        }
-    }))
-    .unwrap();
+
+    let foreign_lazy_val = agy_pre(
+        "call_mcp_tool",
+        json!({"ServerName": "creativehub_gateway", "ToolName": "ch-agent__get_session", "Arguments": {}}),
+        "/tmp",
+    );
+    let _ = parse_agy_pre(&foreign_lazy_val, "call_mcp_tool");
+    let foreign_lazy = serde_json::to_vec(&foreign_lazy_val).unwrap();
     assert!(matches!(
         decide_bytes(HookHost::Agy, &Lockdown::Unknown, &foreign_lazy, &[]),
         Decision::Deny(_)
     ));
 
-    // - `is_configured_mcp_tool` recognizes all 3 hosts' MCP tools (for project protection allow-by-default).
+    // `is_configured_mcp_tool` across all 3 hosts.
     assert!(hook_policy::is_configured_mcp_tool(
         HookHost::Agy,
         "mcp_voice_bridge_say"
@@ -192,11 +201,72 @@ fn project_protect_task_agy_hook_wire_format_and_mask_lockdown_rules() {
         "write_file"
     ));
 
-    // Malformed JSON under Mask Lockdown Unknown -> Deny.
-    assert!(matches!(
-        decide_bytes(HookHost::Agy, &Lockdown::Unknown, b"{broken", &[]),
-        Decision::Deny(_)
-    ));
+    // End-to-end `eval_hook` output & exit code checks (Tor 2 T2-16):
+    // AGY malformed JSON while enforcing MUST emit `{"decision":"deny",...}` + exit 0!
+    let enforcing_snap = ProtectionSnapshot {
+        system: SystemProtection::Unreadable("bad mode".into()),
+        local: LocalProtection::Empty,
+        areas: Vec::new(),
+    };
+    let broken = b"{broken";
+    let agy_broken = eval_hook(
+        HookHost::Agy,
+        &Ok(broken.len()),
+        broken,
+        &|| enforcing_snap.clone(),
+        &Lockdown::Off,
+        &[],
+        &|_| None,
+        &|_| None,
+        &|_| None,
+    );
+    assert_eq!(agy_broken.code, 0);
+    assert_eq!(
+        agy_broken.stdout.as_ref().unwrap()["decision"],
+        json!("deny")
+    );
+
+    // AGY allowed PreToolUse emits `{"decision":"allow"}` + exit 0!
+    let empty_snap = ProtectionSnapshot {
+        system: SystemProtection::Absent,
+        local: LocalProtection::Empty,
+        areas: Vec::new(),
+    };
+    let agy_ok = eval_hook(
+        HookHost::Agy,
+        &Ok(raw_write.len()),
+        &raw_write,
+        &|| empty_snap.clone(),
+        &Lockdown::Off,
+        &[],
+        &|_| None,
+        &|_| None,
+        &|_| None,
+    );
+    assert_eq!(agy_ok.code, 0);
+    assert_eq!(agy_ok.stdout, Some(json!({"decision": "allow"})));
+
+    // Claude `PreSkillShellCommand` deny uses exit 2 + stderr (not stdout JSON)!
+    let skill = serde_json::to_vec(&json!({
+        "hook_event_name": "PreSkillShellCommand",
+        "tool_input": {"command": "echo hi"},
+        "cwd": "/tmp"
+    }))
+    .unwrap();
+    let skill_resp = eval_hook(
+        HookHost::Claude,
+        &Ok(skill.len()),
+        &skill,
+        &|| enforcing_snap.clone(),
+        &Lockdown::Off,
+        &[],
+        &|_| None,
+        &|_| None,
+        &|_| None,
+    );
+    assert_eq!(skill_resp.code, 2);
+    assert!(skill_resp.stdout.is_none());
+    assert!(skill_resp.stderr.is_some());
 }
 
 #[test]
@@ -208,7 +278,7 @@ fn project_protect_task_agy_stop_hook_termination_and_continuation() {
 
     let conv = "conv-agy-42";
     let rec = ProjectRecord {
-        id: "p1".into(),
+        id: ID_1.into(),
         name: "Demo".into(),
         role: Role::Hub,
         root: root.to_string_lossy().into_owned(),
@@ -240,50 +310,103 @@ fn project_protect_task_agy_stop_hook_termination_and_continuation() {
             Ok(())
         })
         .unwrap();
+    let snap = load_snapshot_with(&store, SystemProtection::Absent);
+    let stop_fn = |c: &HookCall<'_>| {
+        super::hook_project::stop::stop_in_call(&store, c)
+            .ok()
+            .flatten()
+    };
 
-    // 1. AGY `terminationReason = "USER_CANCELED"` MUST pass immediately WITHOUT consuming marks!
-    let cancel_ev = json!({
+    // 1. AGY `terminationReason = "USER_CANCELED"` -> `{"decision":"allow"}` + exit 0, mark preserved!
+    let cancel_bytes = serde_json::to_vec(&json!({
         "hookEventName": "Stop",
         "conversationId": conv,
         "terminationReason": "USER_CANCELED",
         "continuationActive": false,
-    });
-    let call_cancel = HookCall::parse(HookHost::Agy, &cancel_ev);
-    assert_eq!(route_call(&call_cancel), Route::Stop);
-    assert_eq!(
-        super::hook_project::stop::stop_in_call(&store, &call_cancel).unwrap(),
-        None
+    }))
+    .unwrap();
+    let r_cancel = eval_hook(
+        HookHost::Agy,
+        &Ok(cancel_bytes.len()),
+        &cancel_bytes,
+        &|| snap.clone(),
+        &Lockdown::Off,
+        &[],
+        &|_| None,
+        &|_| None,
+        &stop_fn,
     );
+    assert_eq!(r_cancel.code, 0);
+    assert_eq!(r_cancel.stdout, Some(json!({"decision": "allow"})));
 
-    // 2. AGY `continuationActive = true` MUST pass immediately WITHOUT consuming marks!
-    let cont_ev = json!({
+    // 2. AGY `continuationActive = true` -> `{"decision":"allow"}` + exit 0, mark preserved!
+    let cont_bytes = serde_json::to_vec(&json!({
         "hookEventName": "Stop",
         "conversationId": conv,
         "terminationReason": "STOP",
         "continuationActive": true,
-    });
-    let call_cont = HookCall::parse(HookHost::Agy, &cont_ev);
-    assert_eq!(
-        super::hook_project::stop::stop_in_call(&store, &call_cont).unwrap(),
-        None
+    }))
+    .unwrap();
+    let r_cont = eval_hook(
+        HookHost::Agy,
+        &Ok(cont_bytes.len()),
+        &cont_bytes,
+        &|| snap.clone(),
+        &Lockdown::Off,
+        &[],
+        &|_| None,
+        &|_| None,
+        &stop_fn,
     );
+    assert_eq!(r_cont.code, 0);
+    assert_eq!(r_cont.stdout, Some(json!({"decision": "allow"})));
 
-    // 3. Normal AGY Stop (not terminal, not continuation) STILL blocks because mark was preserved!
-    let normal_ev = json!({
+    // 3. Normal AGY Stop -> `{"decision":"continue","reason":...}` + exit 0 (mark was preserved)!
+    let normal_bytes = serde_json::to_vec(&json!({
         "hookEventName": "Stop",
         "conversationId": conv,
         "terminationReason": "NORMAL",
         "continuationActive": false,
-    });
-    let call_normal = HookCall::parse(HookHost::Agy, &normal_ev);
-    assert!(
-        super::hook_project::stop::stop_in_call(&store, &call_normal)
-            .unwrap()
-            .is_some(),
-        "normal AGY stop during active work order must still block"
+    }))
+    .unwrap();
+    let r_normal = eval_hook(
+        HookHost::Agy,
+        &Ok(normal_bytes.len()),
+        &normal_bytes,
+        &|| snap.clone(),
+        &Lockdown::Off,
+        &[],
+        &|_| None,
+        &|_| None,
+        &stop_fn,
+    );
+    assert_eq!(r_normal.code, 0);
+    assert_eq!(
+        r_normal.stdout.as_ref().unwrap()["decision"],
+        json!("continue")
     );
 
-    // 4. Claude/Codex regressions: SubagentStop is Silent, Claude job tool is JobPost, Codex `{}` stop allow.
+    // 4. AGY `PostToolUse` emits `{}` + exit 0; Claude/Codex regressions intact!
+    let post_bytes = serde_json::to_vec(&json!({
+        "hookEventName": "PostToolUse",
+        "toolCall": {"id": "tc1", "name": "write_file", "args": {"Path": "/tmp/x"}},
+        "cwd": "/tmp"
+    }))
+    .unwrap();
+    let r_post = eval_hook(
+        HookHost::Agy,
+        &Ok(post_bytes.len()),
+        &post_bytes,
+        &|| snap.clone(),
+        &Lockdown::Off,
+        &[],
+        &|_| None,
+        &|_| None,
+        &stop_fn,
+    );
+    assert_eq!(r_post.code, 0);
+    assert_eq!(r_post.stdout, Some(json!({})));
+
     let subagent = json!({"hook_event_name": "SubagentStop", "session_id": "s1"});
     assert_eq!(
         route_call(&HookCall::parse(HookHost::Claude, &subagent)),
@@ -306,5 +429,4 @@ fn project_protect_task_agy_stop_hook_termination_and_continuation() {
         super::hook_project::stop_allowed_output(HookHost::Claude),
         None
     );
-    let _ = Path::new(".");
 }

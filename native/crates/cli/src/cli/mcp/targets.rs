@@ -52,8 +52,11 @@ pub(super) struct Resolved {
     pub(super) spec: String,
     /// True only when resolved through an active bound Ghost/Snapshot view.
     pub(super) in_agent_view: bool,
-    /// Work directory of that bound view (exempt only from `<AD>/agent-views`).
+    /// Work directory of that bound view (exempt only from `smart_explorer-views`).
     pub(super) view_work_dir: Option<std::path::PathBuf>,
+    /// Active view binding captured at resolution time so every subsequent
+    /// write/mutation re-verifies account, ID, and original dir (Tor 2 T2-06).
+    pub(super) view_binding: Option<Arc<super::agent_route::Binding>>,
 }
 
 impl std::ops::Deref for Resolved {
@@ -109,6 +112,7 @@ impl Targets {
                 kept: Kept::Fresh,
                 in_agent_view: true,
                 view_work_dir: Some(binding.view.path().to_path_buf()),
+                view_binding: Some(binding),
             });
         }
         match root_path::place(spec, self.root())? {
@@ -204,6 +208,7 @@ impl Targets {
             spec,
             in_agent_view: false,
             view_work_dir: None,
+            view_binding: None,
         })
     }
 
@@ -226,6 +231,7 @@ impl Targets {
                     spec: spec.to_string(),
                     in_agent_view: false,
                     view_work_dir: None,
+                    view_binding: None,
                 });
             }
         }
@@ -250,6 +256,7 @@ impl Targets {
             spec: spec.to_string(),
             in_agent_view: false,
             view_work_dir: None,
+            view_binding: None,
         })
     }
 

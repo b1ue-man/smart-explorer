@@ -277,7 +277,7 @@ impl ProjectViewBackend {
                 std::path::Path::new(&own_target),
                 reach,
                 crate::project::core::types::ProjectProtection::GhostOnly,
-                false,
+                crate::project::core::protect::AccessKind::Write,
             )
             .map_err(|reason| io::Error::new(io::ErrorKind::PermissionDenied, reason))?;
         }

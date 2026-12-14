@@ -1,13 +1,16 @@
 //! Platform-neutral unit tests for project protection modes, matching,
-//! weakening authorization, and registry mutations (plan M6).
+//! canonical duplicate checks, and target-bound confirmation digests (plan M6,
+//! Tor 2 T2-05, T2-11, T2-14, T2-15, T2-18).
 use crate::project::core::protect::{
-    binding_fingerprint, change_auth_fingerprint, glob_could_overlap, is_weakening_or_rebinding,
-    lexical_overlaps, lexical_within, validate_doc, validate_owner_account,
-    validate_protected_path, AccessReach, ProtectedProjectEntry, ProtectedProjectsDoc,
-    PROTECTED_SCHEMA,
+    binding_fingerprint, change_auth_fingerprint, change_auth_fingerprint_pair, glob_could_overlap,
+    is_weakening_or_rebinding, lexical_overlaps, lexical_within, validate_doc,
+    validate_owner_account, validate_protected_path, AccessReach, ProtectedProjectEntry,
+    ProtectedProjectsDoc, PROTECTED_SCHEMA,
 };
 use crate::project::core::types::{ProjectProtection, ProjectRecord, Role};
-use crate::project::os::protect_registry::{apply_doc_mutation, RegistryAction, WeakeningAuth};
+
+const ID_1: &str = "0123456789abcdef0123456789abc001";
+const ID_2: &str = "0123456789abcdef0123456789abc002";
 
 fn entry(
     root: &str,
@@ -37,6 +40,17 @@ fn project_protect_task_modes_ordering_parsing_and_record_defaults() {
     assert!(ProjectProtection::Strict.blocks_host_read());
     assert!(!ProjectProtection::GhostOnly.blocks_host_read());
 
+    // Canonical kebab-case labels round-trip through parse (Tor 2 T2-15).
+    for (mode, label) in [
+        (ProjectProtection::Off, "off"),
+        (ProjectProtection::SeOnly, "se-only"),
+        (ProjectProtection::GhostOnly, "ghost-only"),
+        (ProjectProtection::Strict, "strict"),
+    ] {
+        assert_eq!(mode.label(), label);
+        assert_eq!(ProjectProtection::parse(mode.label()).unwrap(), mode);
+    }
+
     for (raw, expected) in [
         ("off", ProjectProtection::Off),
         ("se-only", ProjectProtection::SeOnly),
@@ -51,7 +65,7 @@ fn project_protect_task_modes_ordering_parsing_and_record_defaults() {
 
     // Deserializing a legacy ProjectRecord JSON without `protection` defaults to Off.
     let legacy = serde_json::json!({
-        "id": "p1",
+        "id": ID_1,
         "name": "Legacy",
         "role": "hub",
         "root": "/work/legacy",
@@ -80,7 +94,8 @@ fn project_protect_task_modes_ordering_parsing_and_record_defaults() {
     assert!(validate_protected_path("relative/path").is_err());
     assert!(validate_protected_path("/work/../escape").is_err());
 
-    // validate_doc rejects wrong schema and duplicate roots (case-folded on Windows).
+    // validate_doc rejects wrong schema, duplicate roots (case-folded on Windows),
+    // AND canonical/cross-form duplicates (Tor 2 T2-11).
     let bad_schema = ProtectedProjectsDoc {
         schema: PROTECTED_SCHEMA + 1,
         projects: vec![],
@@ -94,6 +109,25 @@ fn project_protect_task_modes_ordering_parsing_and_record_defaults() {
         ],
     };
     assert!(validate_doc(&dup, true).is_err());
+
+    let mut alias_a = entry("/work/link", ProjectProtection::GhostOnly, None, None);
+    alias_a.canonical_root = Some("/work/real".into());
+    let mut alias_b = entry("/work/other-link", ProjectProtection::Strict, None, None);
+    alias_b.canonical_root = Some("/work/real".into());
+    let dup_canon = ProtectedProjectsDoc {
+        schema: PROTECTED_SCHEMA,
+        projects: vec![alias_a, alias_b],
+    };
+    assert!(validate_doc(&dup_canon, false).is_err());
+
+    let mut cross_a = entry("/work/alias", ProjectProtection::GhostOnly, None, None);
+    cross_a.canonical_root = Some("/work/target".into());
+    let cross_b = entry("/work/target", ProjectProtection::Strict, None, None);
+    let dup_cross = ProtectedProjectsDoc {
+        schema: PROTECTED_SCHEMA,
+        projects: vec![cross_a, cross_b],
+    };
+    assert!(validate_doc(&dup_cross, false).is_err());
     let _ = Role::Hub;
 }
 
@@ -106,6 +140,11 @@ fn project_protect_task_lexical_overlap_reach_and_glob_matching() {
         r"C:\Arbeit\P",
         true
     ));
+
+    // On Unix (`fold_case == false`), literal backslash is part of a filename, NOT a separator (Tor 2 T2-14).
+    assert!(!lexical_within(r"/arbeit/P\sub", "/arbeit/P", false));
+    assert!(lexical_within(r"/arbeit/P\sub/x", r"/arbeit/P\sub", false));
+    assert!(lexical_within(r"C:\Arbeit\P\sub", r"C:/Arbeit/P", true));
 
     // Parent directory access: Entry does not hit child project, Tree DOES!
     assert!(!lexical_overlaps(
@@ -165,33 +204,34 @@ fn project_protect_task_weakening_and_target_bound_confirm_digest() {
     let old = entry(
         "/work/P",
         ProjectProtection::Strict,
-        Some("proj-1"),
+        Some(ID_1),
         Some("uid:1000"),
     );
     let target_a = entry(
         "/work/P",
         ProjectProtection::SeOnly,
-        Some("proj-1"),
+        Some(ID_1),
         Some("uid:1000"),
     );
     let target_rebind = entry(
         "/work/P",
         ProjectProtection::Strict,
-        Some("proj-2"),
+        Some(ID_2),
         Some("uid:1000"),
     );
     let stronger = entry(
         "/work/P",
         ProjectProtection::Strict,
-        Some("proj-1"),
+        Some(ID_1),
         Some("uid:1000"),
     );
     let se_old = entry(
         "/work/P",
         ProjectProtection::SeOnly,
-        Some("proj-1"),
+        Some(ID_1),
         Some("uid:1000"),
     );
+    let unbound = entry("/work/P", ProjectProtection::Strict, None, None);
 
     // Strengthening same binding does not weaken.
     assert!(!is_weakening_or_rebinding(
@@ -201,7 +241,8 @@ fn project_protect_task_weakening_and_target_bound_confirm_digest() {
     ));
     assert!(!is_weakening_or_rebinding(None, Some(&old), false));
 
-    // Downgrade, removal, AND same-mode rebinding ALL count as weakening/rebinding!
+    // Downgrade, removal, same-mode rebinding, AND `None -> Some` binding
+    // (pure-blocking -> view-granting) ALL count as weakening/rebinding (Tor 2 T2-05)!
     assert!(is_weakening_or_rebinding(
         Some(&old),
         Some(&target_a),
@@ -213,126 +254,26 @@ fn project_protect_task_weakening_and_target_bound_confirm_digest() {
         Some(&target_rebind),
         false
     ));
+    assert!(is_weakening_or_rebinding(Some(&unbound), Some(&old), false));
 
-    // Target-bound confirmation digest (plan R2-F):
-    // digest for Ziel A (`upsert -> se-only`) MUST NOT equal Ziel B (`remove -> None`)
-    // OR bare old-binding fingerprint!
+    // Target-bound confirmation digest (plan R2-F & Tor 2 T2-05):
     let old_fp = binding_fingerprint(Some(&old));
     let digest_a = change_auth_fingerprint("upsert", Some(&old), Some(&target_a));
     let digest_b = change_auth_fingerprint("remove", Some(&old), None);
     let digest_rebind = change_auth_fingerprint("upsert", Some(&old), Some(&target_rebind));
+    let digest_pair = change_auth_fingerprint_pair(
+        "local_protect",
+        Some(&old),
+        Some(&target_a),
+        "upsert",
+        Some(&old),
+        Some(&target_a),
+    );
     assert_ne!(digest_a, old_fp);
     assert_ne!(digest_b, old_fp);
     assert_ne!(digest_a, digest_b);
     assert_ne!(digest_a, digest_rebind);
+    assert_ne!(digest_pair, digest_a);
     assert_eq!(digest_a.len(), 16);
-}
-
-#[test]
-fn project_protect_task_apply_doc_mutation_lock_old_check_and_no_loss() {
-    let mut doc = ProtectedProjectsDoc::default();
-    let e1 = entry(
-        "/work/P1",
-        ProjectProtection::GhostOnly,
-        Some("p1"),
-        Some("uid:1000"),
-    );
-    let e2 = entry(
-        "/work/P2",
-        ProjectProtection::Strict,
-        Some("p2"),
-        Some("uid:1000"),
-    );
-
-    // Independent roots both persist cleanly without losing each other.
-    apply_doc_mutation(
-        &mut doc,
-        &RegistryAction::Upsert(e1.clone()),
-        &WeakeningAuth::default(),
-        false,
-    )
-    .unwrap();
-    apply_doc_mutation(
-        &mut doc,
-        &RegistryAction::Upsert(e2.clone()),
-        &WeakeningAuth::default(),
-        false,
-    )
-    .unwrap();
-    assert_eq!(doc.projects.len(), 2);
-
-    // Bare old-binding fingerprint rejected for weakening headless!
-    let old_fp = binding_fingerprint(Some(&e2));
-    let target_a = entry(
-        "/work/P2",
-        ProjectProtection::SeOnly,
-        Some("p2"),
-        Some("uid:1000"),
-    );
-    let bare_old_err = apply_doc_mutation(
-        &mut doc,
-        &RegistryAction::Upsert(target_a.clone()),
-        &WeakeningAuth {
-            expected_old_binding: Some(old_fp.clone()),
-            confirm_change: Some(old_fp.clone()),
-            interactive_confirmed: false,
-        },
-        false,
-    )
-    .unwrap_err();
-    assert!(bare_old_err.contains("--confirm-change"), "{bare_old_err}");
-
-    // Digest authorized for Ziel A (`upsert -> se-only`) MUST BE REJECTED for Ziel B (`remove`)!
-    let digest_a = change_auth_fingerprint("upsert", Some(&e2), Some(&target_a));
-    let wrong_target_err = apply_doc_mutation(
-        &mut doc,
-        &RegistryAction::Remove {
-            root: "/work/P2".into(),
-        },
-        &WeakeningAuth {
-            expected_old_binding: Some(old_fp.clone()),
-            confirm_change: Some(digest_a.clone()),
-            interactive_confirmed: false,
-        },
-        false,
-    )
-    .unwrap_err();
-    assert!(
-        wrong_target_err.contains("Zielzustand") || wrong_target_err.contains("--confirm-change"),
-        "{wrong_target_err}"
-    );
-
-    // Same-mode rebinding with stale `expected_old_binding` MUST fail!
-    let e2_rebound = entry(
-        "/work/P2",
-        ProjectProtection::Strict,
-        Some("p2-other"),
-        Some("uid:1000"),
-    );
-    let rebind_digest = change_auth_fingerprint("upsert", Some(&e2), Some(&e2_rebound));
-    apply_doc_mutation(
-        &mut doc,
-        &RegistryAction::Upsert(e2_rebound.clone()),
-        &WeakeningAuth {
-            expected_old_binding: Some(old_fp.clone()),
-            confirm_change: Some(rebind_digest),
-            interactive_confirmed: false,
-        },
-        false,
-    )
-    .unwrap();
-    // Concurrent caller still holding original `old_fp` is now rejected!
-    let stale_err = apply_doc_mutation(
-        &mut doc,
-        &RegistryAction::Upsert(target_a),
-        &WeakeningAuth {
-            expected_old_binding: Some(old_fp),
-            confirm_change: Some(digest_a),
-            interactive_confirmed: false,
-        },
-        false,
-    )
-    .unwrap_err();
-    assert!(stale_err.contains("zwischenzeitlich"), "{stale_err}");
-    assert_eq!(doc.projects.len(), 2);
+    assert_eq!(digest_pair.len(), 16);
 }

@@ -184,7 +184,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - uses: ./.github/actions/native-setup
         with:
@@ -195,12 +194,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run project-protect-task (android)
+      - name: Run project-protect-task (android NDK bridge)
         shell: bash
-        timeout-minutes: 130
+        timeout-minutes: 90
         run: >-
           python3 native/test-project-protect-task.py --job android
-          --out "$RUNNER_TEMP/project-protect-apk"
           --log-root "$RUNNER_TEMP/project-protect-android"
 
       - name: Summary

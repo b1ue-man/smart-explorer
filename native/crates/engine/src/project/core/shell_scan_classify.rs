@@ -1,6 +1,13 @@
-//! Command-argument effect classification, archive direction, embedded script
-//! detection and wrapper skipping for `shell_scan.rs` (OS-free).
+//! Command-argument effect classification, embedded script detection and
+//! wrapper skipping for `shell_scan.rs` (OS-free; dedicated `tar`/`adb`/
+//! archive/`cp` classifiers live in `shell_scan_special.rs`).
+#[path = "shell_scan_special.rs"]
+mod special;
+
 use super::{CandidateKind, PathCandidate, ScanReport, ShellDialect};
+use special::{
+    classify_adb, classify_archive_extract, classify_copy, classify_tar, tar_mode, TarMode,
+};
 
 pub(super) fn classify_command_args(
     prog: &str,
@@ -11,6 +18,10 @@ pub(super) fn classify_command_args(
 ) {
     if prog == "tar" {
         classify_tar(args, arg_skip, cmd_dirs, report);
+        return;
+    }
+    if prog == "adb" {
+        classify_adb(args, arg_skip, cmd_dirs, report);
         return;
     }
     if matches!(prog, "unzip" | "7z" | "7za" | "7zz") {
@@ -64,20 +75,27 @@ pub(super) fn classify_command_args(
             }
             continue;
         }
-        if a.starts_with('-') && a.len() > 2 && !a.starts_with("--") {
-            let rest = &a[2..];
-            if matches!(a.as_bytes()[1], b'o' | b'f' | b'i') && looks_path_like(rest) {
-                report.candidates.push(PathCandidate {
-                    base_dirs: cmd_dirs.to_vec(),
-                    raw: strip_file_url(rest),
-                    kind: if a.as_bytes()[1] == b'o' {
-                        CandidateKind::WriteEntry
-                    } else {
-                        default_kind
-                    },
-                });
+        // UTF-8-safe short-flag prefix handling (Tor 2 T2-08).
+        if !a.starts_with("--") {
+            let mut chars = a.chars();
+            if chars.next() == Some('-') {
+                if let Some(flag) = chars.next() {
+                    let rest = chars.as_str();
+                    if !rest.is_empty() && matches!(flag, 'o' | 'f' | 'i') && looks_path_like(rest)
+                    {
+                        report.candidates.push(PathCandidate {
+                            base_dirs: cmd_dirs.to_vec(),
+                            raw: strip_file_url(rest),
+                            kind: if flag == 'o' {
+                                CandidateKind::WriteEntry
+                            } else {
+                                default_kind
+                            },
+                        });
+                    }
+                    continue;
+                }
             }
-            continue;
         }
         if a.starts_with('-') {
             continue;
@@ -86,137 +104,6 @@ pub(super) fn classify_command_args(
             base_dirs: cmd_dirs.to_vec(),
             raw: strip_file_url(a),
             kind: default_kind,
-        });
-    }
-}
-
-fn classify_tar(args: &[String], arg_skip: &[bool], cmd_dirs: &[String], report: &mut ScanReport) {
-    let extract = is_archive_extract("tar", args);
-    let mut i = 0;
-    while i < args.len() {
-        if arg_skip[i] {
-            i += 1;
-            continue;
-        }
-        let a = &args[i];
-        if a == "-f" || a == "--file" {
-            if let Some(f) = args.get(i + 1) {
-                report.candidates.push(PathCandidate {
-                    base_dirs: cmd_dirs.to_vec(),
-                    raw: strip_file_url(f),
-                    kind: if extract {
-                        CandidateKind::ReadEntry
-                    } else {
-                        CandidateKind::WriteEntry
-                    },
-                });
-                i += 2;
-                continue;
-            }
-        } else if let Some(f) = a.strip_prefix("--file=").or_else(|| a.strip_prefix("-f")) {
-            if !f.is_empty() && !f.starts_with('-') {
-                report.candidates.push(PathCandidate {
-                    base_dirs: cmd_dirs.to_vec(),
-                    raw: strip_file_url(f),
-                    kind: if extract {
-                        CandidateKind::ReadEntry
-                    } else {
-                        CandidateKind::WriteEntry
-                    },
-                });
-            }
-        } else if !a.starts_with('-') {
-            report.candidates.push(PathCandidate {
-                base_dirs: cmd_dirs.to_vec(),
-                raw: strip_file_url(a),
-                kind: if extract {
-                    CandidateKind::WriteTree
-                } else {
-                    CandidateKind::ReadTree
-                },
-            });
-        }
-        i += 1;
-    }
-}
-
-fn classify_archive_extract(
-    prog: &str,
-    args: &[String],
-    arg_skip: &[bool],
-    cmd_dirs: &[String],
-    report: &mut ScanReport,
-) {
-    let mut i = 0;
-    while i < args.len() {
-        if arg_skip[i] {
-            i += 1;
-            continue;
-        }
-        let a = &args[i];
-        if a == "-d" {
-            if let Some(dir) = args.get(i + 1) {
-                report.candidates.push(PathCandidate {
-                    base_dirs: cmd_dirs.to_vec(),
-                    raw: strip_file_url(dir),
-                    kind: CandidateKind::WriteTree,
-                });
-                i += 2;
-                continue;
-            }
-        } else if let Some(dir) = a.strip_prefix("-o").or_else(|| a.strip_prefix("-d")) {
-            if !dir.is_empty() {
-                report.candidates.push(PathCandidate {
-                    base_dirs: cmd_dirs.to_vec(),
-                    raw: strip_file_url(dir),
-                    kind: CandidateKind::WriteTree,
-                });
-            }
-        } else if !a.starts_with('-') {
-            report.candidates.push(PathCandidate {
-                base_dirs: cmd_dirs.to_vec(),
-                raw: strip_file_url(a),
-                kind: CandidateKind::ReadEntry,
-            });
-        }
-        i += 1;
-    }
-    if prog == "unzip"
-        || args
-            .first()
-            .is_some_and(|s| matches!(s.as_str(), "x" | "e"))
-    {
-        report.candidates.push(PathCandidate {
-            base_dirs: cmd_dirs.to_vec(),
-            raw: ".".into(),
-            kind: CandidateKind::WriteTree,
-        });
-    }
-}
-
-fn classify_copy(args: &[String], arg_skip: &[bool], cmd_dirs: &[String], report: &mut ScanReport) {
-    let recursive = args.iter().any(|a| {
-        matches!(a.as_str(), "-r" | "-R" | "-a" | "--recursive" | "-Recurse")
-            || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R', 'a']))
-    });
-    let positionals: Vec<&String> = args
-        .iter()
-        .enumerate()
-        .filter(|(idx, a)| !arg_skip[*idx] && !a.starts_with('-'))
-        .map(|(_, a)| a)
-        .collect();
-    for (idx, pos) in positionals.iter().enumerate() {
-        let is_dest = idx + 1 == positionals.len() && positionals.len() >= 2;
-        let kind = match (is_dest, recursive) {
-            (true, true) => CandidateKind::WriteTree,
-            (true, false) => CandidateKind::WriteEntry,
-            (false, true) => CandidateKind::ReadTree,
-            (false, false) => CandidateKind::ReadEntry,
-        };
-        report.candidates.push(PathCandidate {
-            base_dirs: cmd_dirs.to_vec(),
-            raw: strip_file_url(pos),
-            kind,
         });
     }
 }
@@ -319,14 +206,7 @@ fn default_arg_kind(prog: &str, args: &[String]) -> CandidateKind {
 }
 
 pub(super) fn is_archive_extract(prog: &str, args: &[String]) -> bool {
-    prog == "tar"
-        && args.iter().any(|a| {
-            a == "-x"
-                || a == "--extract"
-                || a == "--get"
-                || (a.starts_with('-') && !a.starts_with("--") && a.contains('x'))
-                || (!a.starts_with('-') && a.contains('x') && !a.contains(['/', '\\', '.']))
-        })
+    prog == "tar" && tar_mode(args) == TarMode::Extract
 }
 
 fn is_text_only_flag(prog: &str, arg: &str) -> bool {
@@ -340,7 +220,7 @@ fn is_text_only_flag(prog: &str, arg: &str) -> bool {
 fn is_text_only_flag_eq(prog: &str, arg: &str) -> bool {
     prog == "git"
         && (arg.starts_with("--message=")
-            || (arg.starts_with("-m") && arg.len() > 2)
+            || arg.strip_prefix("-m").is_some_and(|r| !r.is_empty())
             || arg.starts_with("--author="))
 }
 

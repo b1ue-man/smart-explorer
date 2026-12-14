@@ -11,9 +11,9 @@ use super::mask_layer_guard::{check, Reach};
 use super::project_guard::{LocalBinding, ProjectGuard};
 use super::response;
 use super::session::Session;
+use super::targets::Resolved;
 use crate::cli::link_paths::resolve_destination;
 use crate::cli::private_file::PrivateFile;
-use crate::cli::target::Target;
 use crate::cli::tree_guard::DestinationState;
 use crate::cli::tree_observer::TreeObserver;
 use crate::cli::tree_ops::TreeRequest;
@@ -54,7 +54,7 @@ pub(super) fn write(
         &bytes,
         args.flag("overwrite")?,
         args.opt_string("if_match")?.as_deref(),
-        binding.as_ref(),
+        binding,
         project,
     )
     .inspect_err(|_| session.targets.after_failure(&target))
@@ -127,7 +127,7 @@ pub(super) fn edit(
         text.as_bytes(),
         true,
         Some(&current),
-        binding.as_ref(),
+        binding,
         project,
     )
     .inspect_err(|_| session.targets.after_failure(&target))?;
@@ -187,25 +187,32 @@ fn changed_since_read(path: &str, current: &str) -> CallToolResult {
 /// existing file is refused. Links in the existing part of a local path lead
 /// where they point; a link as the file itself is refused.
 fn publish(
-    target: &Target,
+    target: &Resolved,
     bytes: &[u8],
     overwrite: bool,
     if_match: Option<&str>,
-    binding: Option<&LocalBinding>,
+    binding: Option<LocalBinding>,
     project: &ProjectGuard,
 ) -> Result<CallToolResult, String> {
     let resolved = resolve_destination(target)?;
     let destination = resolved.as_ref().unwrap_or(target);
-    let resolved_binding = if resolved.is_some() && binding.is_some() {
-        Some(project.bind_local_path(
-            std::path::Path::new(&destination.path),
-            Change::Entry,
-            crate::project::AccessReach::Entry,
-        )?)
-    } else {
-        None
-    };
-    let active_binding = resolved_binding.as_ref().or(binding);
+    let mut bindings = Vec::new();
+    if let Some(mut orig) = binding {
+        if resolved.is_some() {
+            let mut res_bound = project.bind_local_path(
+                std::path::Path::new(&destination.path),
+                Change::Entry,
+                crate::project::AccessReach::Entry,
+            )?;
+            res_bound.ensure_parent(project)?;
+            bindings.push(orig);
+            bindings.push(res_bound);
+        } else {
+            orig.ensure_parent(project)?;
+            bindings.push(orig);
+        }
+    }
+    let guarded_dest = project.guard_target(destination, bindings, target.view_binding.clone())?;
     let (source, mut file) = PrivateFile::create("smart-explorer-mcp-write-")?;
     file.write_all(bytes)
         .and_then(|()| file.flush())
@@ -214,9 +221,6 @@ fn publish(
     let refused_etag = RefCell::new(None::<String>);
     let created = RefCell::new(false);
     let check = |state: &DestinationState| -> Result<(), String> {
-        if let Some(bound) = active_binding {
-            bound.reverify(project)?;
-        }
         match (state, if_match) {
             (DestinationState::Directory(_), _) => Err(format!("{} is a directory", target.path)),
             (DestinationState::Missing, Some(_)) => Err(format!(
@@ -247,14 +251,14 @@ fn publish(
         destination_check: Some(&check),
         observer: &observer,
     };
-    let outcome = source.publish(&*destination.backend, &destination.path, &request);
+    let outcome = source.publish(&*guarded_dest.backend, &guarded_dest.path, &request);
     if let Some(current) = refused_etag.borrow().as_deref() {
         return Ok(changed_since_read(&target.path, current));
     }
     outcome?;
-    let meta = destination
+    let meta = guarded_dest
         .backend
-        .stat(&destination.path)
+        .stat(&guarded_dest.path)
         .map_err(|error| format!("written, but cannot read back {}: {error}", target.path))?;
     let created = *created.borrow();
     Ok(response::ok(json!({

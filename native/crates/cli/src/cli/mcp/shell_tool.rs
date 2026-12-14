@@ -106,7 +106,13 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
         return Err(reason);
     }
     if matches!(place, Place::Local { .. }) {
+        let snapshot = crate::project::load_snapshot();
         let binding = session.targets.view.get();
+        if let Some(b) = binding.as_ref() {
+            b.view.verify_live_authorization(&snapshot).map_err(|e| {
+                format!("Smart Explorer Projektschutz: Sichtberechtigung ungültig ({e}).")
+            })?;
+        }
         let exempt_ghost = binding.as_ref().and_then(|b| {
             b.view.is_ghost().then(|| {
                 crate::project::path_id::plain_path(&crate::project::path_id::resolve_best_effort(
@@ -117,7 +123,6 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
             })
         });
         let exempt_work = binding.as_ref().map(|b| b.view.path().to_path_buf());
-        let snapshot = crate::project::load_snapshot();
         super::shell_protect::check_local_command(
             &snapshot,
             &command,
@@ -191,6 +196,13 @@ fn local_command(
     let mut scope = super::shell_protect::JobScope::LocalPlain;
     let view_gen = session.targets.view.generation_u64();
     if let Some(binding) = session.targets.view.get() {
+        let snapshot = crate::project::load_snapshot();
+        binding
+            .view
+            .verify_live_authorization(&snapshot)
+            .map_err(|e| {
+                format!("Smart Explorer Projektschutz: Sichtberechtigung ungültig ({e}).")
+            })?;
         if binding.view.is_ghost() {
             spec = binding.view.command(spec).map_err(|e| e.to_string())?;
             scope = super::shell_protect::JobScope::GhostSandbox {

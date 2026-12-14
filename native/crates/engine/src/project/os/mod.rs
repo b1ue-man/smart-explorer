@@ -64,6 +64,9 @@ pub(super) mod protect_control;
 #[cfg(test)]
 #[path = "shared/protect_os_tests.rs"]
 mod protect_os_tests;
+#[cfg(test)]
+#[path = "shared/protect_os_trust_tests.rs"]
+mod protect_os_trust_tests;
 #[path = "shared/protect_registry.rs"]
 pub mod protect_registry;
 #[path = "shared/protect_shell.rs"]

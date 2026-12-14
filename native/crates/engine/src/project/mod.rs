@@ -58,11 +58,11 @@ pub use self::core::policy::{
     Change, PathFacts, WriteDecision, WriteFacts,
 };
 pub use self::core::protect::{
-    binding_fingerprint, change_auth_fingerprint, glob_could_overlap, has_glob_meta,
-    is_weakening_or_rebinding, lexical_key, lexical_overlaps, lexical_within, validate_doc,
-    validate_entry, validate_owner_account, validate_protected_path, AccessReach, ProtectedArea,
-    ProtectedProjectEntry, ProtectedProjectsDoc, ProtectionSource, EXTRA_HOOK_CONFIG_TAILS,
-    PROTECTED_MAX_BYTES, PROTECTED_SCHEMA,
+    binding_fingerprint, change_auth_fingerprint, change_auth_fingerprint_pair, glob_could_overlap,
+    has_glob_meta, is_weakening_or_rebinding, lexical_key, lexical_overlaps, lexical_within,
+    validate_doc, validate_entry, validate_owner_account, validate_protected_path, AccessKind,
+    AccessReach, ProtectedArea, ProtectedProjectEntry, ProtectedProjectsDoc, ProtectionSource,
+    EXTRA_HOOK_CONFIG_TAILS, PROTECTED_MAX_BYTES, PROTECTED_SCHEMA,
 };
 pub use self::core::rules::{ProjectRules, SetupRules, AMBIGUOUS_BUILD_NAMES, DEFAULT_EXCLUDES};
 pub use self::core::shell_scan::{
@@ -89,7 +89,9 @@ pub use self::os::member_state::{
     write_join_files, Fresh, OwnPlace, READ_LIMIT,
 };
 pub use self::os::path_id;
-pub use self::os::platform::{current_os_account, fold_case, system_protected_path};
+pub use self::os::platform::{
+    current_os_account, fold_case, system_protected_path, verify_hook_program_trust,
+};
 #[cfg(windows)]
 pub use self::os::platform::{
     ensure_strict_dir_at, lock_strict_file_at, read_strict_trusted_at, remove_strict_trusted_at,
@@ -101,8 +103,9 @@ pub use self::os::platform::{
     remove_strict_file_below, trusted_directories_below, write_strict_file_below,
 };
 pub use self::os::protect::{
-    check_control_plane, check_control_plane_for, check_direct_access, check_view_authorization,
-    control_planes, evaluate_shell, evaluate_shell_in_view, load_snapshot, load_snapshot_with,
+    check_control_plane, check_control_plane_for, check_control_plane_glob, check_direct_access,
+    check_view_authorization, control_planes, evaluate_shell, evaluate_shell_in_view,
+    evaluate_shell_with_env, inherited_path_vars, load_snapshot, load_snapshot_with,
     load_system_protection, parse_system_bytes, LocalProtection, ProtectionSnapshot,
     SystemProtection,
 };

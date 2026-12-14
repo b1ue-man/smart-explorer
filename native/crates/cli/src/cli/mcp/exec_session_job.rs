@@ -181,6 +181,7 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
     if let Err(error) = submitted {
         exec_state.env_tainted = true;
         exec_state.verified_cwd = None;
+        exec_state.verified_env = None;
         return failed(error);
     }
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -192,10 +193,7 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
             .name(format!("se-mcp-{}-timeout", job.id))
             .spawn(move || {
                 std::thread::sleep(Duration::from_secs(seconds));
-                if !timer_sink.finished_yet() {
-                    timer_flag.store(true, Ordering::SeqCst);
-                    timer_port.client.cancel();
-                }
+                timer_sink.try_timeout_cancel(&timer_port, &timer_flag);
             });
     }
     let (outcome, spool_error) = sink.wait();
@@ -239,6 +237,9 @@ impl JobControl for SessionControl {
 struct SinkState {
     outcome: Option<CommandOutcome>,
     spool_error: Option<String>,
+    /// Permanent completion flag (never cleared by `wait()`), preventing a late
+    /// timeout thread from cancelling a subsequent command on the same port (T2-10).
+    finished: bool,
 }
 
 struct JobSink {
@@ -262,18 +263,47 @@ impl CommandSink for JobSink {
 
     fn finished(&self, outcome: CommandOutcome) {
         if let Ok(mut state) = self.state.lock() {
+            state.finished = true;
             state.outcome = Some(outcome);
         }
         self.done.notify_all();
     }
 }
 
+#[cfg(test)]
+pub(super) fn finished_stays_true_after_wait() -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let jobs = super::jobs::JobRegistry::new(dir.path());
+    let job = jobs.create(JobKind::Exec, "sink-test".into(), &[]).unwrap();
+    let sink = JobSink {
+        job,
+        state: Mutex::default(),
+        done: Condvar::new(),
+    };
+    sink.finished(CommandOutcome {
+        status: OutcomeStatus::Completed,
+        exit_code: Some(0),
+        cwd: None,
+        session_ended: false,
+        message: None,
+    });
+    let _ = sink.wait();
+    sink.state.lock().map(|s| s.finished).unwrap_or(false)
+}
+
 impl JobSink {
-    fn finished_yet(&self) -> bool {
-        self.state
-            .lock()
-            .map(|state| state.outcome.is_some())
-            .unwrap_or(true)
+    /// Atomically checks permanent `finished` under `self.state` before calling
+    /// `cancel()`, so a late timeout can never cancel a subsequent command
+    /// started after `wait()` returned (Tor 2 T2-10).
+    fn try_timeout_cancel(&self, port: &Port, timed_out: &AtomicBool) {
+        let state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !state.finished {
+            timed_out.store(true, Ordering::SeqCst);
+            port.client.cancel();
+        }
     }
 
     /// The client finishes every sink, at the latest when the session ends
@@ -285,6 +315,7 @@ impl JobSink {
         };
         loop {
             if let Some(outcome) = state.outcome.take() {
+                state.finished = true;
                 return (outcome, state.spool_error.take());
             }
             state = match self.done.wait(state) {
