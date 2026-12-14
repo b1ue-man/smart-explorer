@@ -7406,6 +7406,7 @@ dependencies = [
  "sha2 0.11.0",
  "similar",
  "smart_explorer_transfer",
+ "socket2",
  "syntect",
  "tempfile",
  "tokio",

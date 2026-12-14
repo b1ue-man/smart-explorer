@@ -8,7 +8,7 @@
 //! `delivery`). A viewer that did not announce `bandwidth_probe` gets no
 //! probe stream; its host keeps the stream's table rate.
 use std::io;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iroh::endpoint::Connection;
 
@@ -18,6 +18,10 @@ use super::super::host_pipeline::PipelineActor;
 use super::super::wire_control::{HostStats, ViewerFrame};
 use super::super::wire_hello::ScreenClientHello;
 use super::{ProbeFacts, ProbeHead, ProbeResult, ProbeSchedule, BANDWIDTH_PROBE_V1};
+
+/// Maximum time to defer the opening probe while `RoutePhase::RelayStart` is
+/// still upgrading to LAN/direct, avoiding a back-to-back double probe burst.
+const RELAY_START_DEFER: Duration = Duration::from_secs(3);
 
 /// One line in the screen host log.
 fn note(line: &str) {
@@ -43,6 +47,10 @@ pub struct LineLink {
     writer: Option<tokio::task::JoinHandle<io::Result<u64>>>,
     /// The last accepted measurement in bit/s and when it arrived.
     measured: Option<(u64, Instant)>,
+    /// When this session link opened, used to bound `RelayStart` probe deferral.
+    opened: Option<Instant>,
+    /// Explicit viewer `Remeasure` request (never deferred for `RelayStart`).
+    manual_request: bool,
 }
 
 impl LineLink {
@@ -56,6 +64,8 @@ impl LineLink {
             schedule: ProbeSchedule::default(),
             writer: None,
             measured: None,
+            opened: Some(Instant::now()),
+            manual_request: false,
         }
     }
 
@@ -93,6 +103,7 @@ impl LineLink {
                 pipeline.set_delivery(delivery);
             }
             ViewerFrame::Remeasure => {
+                self.manual_request = true;
                 self.schedule.request();
                 self.turn(pipeline, connection);
             }
@@ -143,18 +154,31 @@ impl LineLink {
             note(&format!("probe {id}: no answer within 3 s, dropped"));
         }
         let route = crate::share::route_monitor::snapshot(connection);
+        let relay_start = route
+            .as_ref()
+            .is_some_and(|route| route.phase == crate::share::route_state::RoutePhase::RelayStart);
+        let opened = *self.opened.get_or_insert_with(Instant::now);
+        let wait_for_lan = should_defer_opening_probe(
+            relay_start,
+            self.manual_request,
+            self.measured.is_some(),
+            opened.elapsed(),
+        );
         let facts = ProbeFacts {
             now_us: now,
             route: route
                 .as_ref()
                 .map(|route| (route.generation, route.pause_epoch, route.class)),
-            sendable: self.full && route.as_ref().is_none_or(|route| route.application_allowed),
+            sendable: self.full
+                && !wait_for_lan
+                && route.as_ref().is_none_or(|route| route.application_allowed),
             delivery: self.delivery,
             line: pipeline.line_facts(),
         };
         let Some((id, reason)) = self.schedule.due(&facts) else {
             return;
         };
+        self.manual_request = false;
         let (_, srtt_us) = path_of(connection);
         let head = ProbeHead::for_rtt(id, srtt_us);
         note(&format!(
@@ -201,4 +225,14 @@ impl Drop for LineLink {
             writer.abort();
         }
     }
+}
+
+/// Pure decision helper so tests can verify `RelayStart` deferral directly.
+pub(crate) fn should_defer_opening_probe(
+    relay_start: bool,
+    manual_request: bool,
+    already_measured: bool,
+    elapsed: Duration,
+) -> bool {
+    relay_start && !manual_request && !already_measured && elapsed < RELAY_START_DEFER
 }

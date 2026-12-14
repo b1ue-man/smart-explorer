@@ -39,6 +39,8 @@ const REPORT_EVERY: Duration = Duration::from_secs(1);
 const IDLE_WAKE_US: u64 = 1_000_000;
 /// Records of the TCP link queued ahead of the decode path.
 const RECORDS: usize = 4;
+/// Maximum queued direct-UDP packets pushed into the assembler per wake-up burst.
+const ASSEMBLE_BATCH_LIMIT: usize = 64;
 
 /// What the viewer's picture task needs (`viewer_client_tasks.rs`).
 pub struct ViewerVideo {
@@ -180,7 +182,7 @@ pub async fn run(video: ViewerVideo) {
     ensure_firewall_in_background("viewer");
     let max_message = admission.max_message().unwrap_or(0);
     let wanted = (carriers.udp, tcp, max_message);
-    let Some((mut link, tcp_side)) = gather(&connection, &audio, wanted).await else {
+    let Some((link, tcp_side)) = gather(&connection, &audio, wanted).await else {
         return;
     };
     if carriers.any() {
@@ -220,7 +222,14 @@ pub async fn run(video: ViewerVideo) {
     };
     let mut assembler = Assembler::new(max_message);
     let mut delivery = MessageDelivery::new(events, control.clone(), admission);
-    let mut sockets = link.as_ref().map(|link| link.sockets());
+    let mut udp_task = Owned::default();
+    let (mut udp_answer_tx, mut udp_packets) = match link.map(ViewerLink::spawn) {
+        Some(handle) => {
+            udp_task.set(Some(handle.task));
+            (Some(handle.answer_tx), Some(handle.packets))
+        }
+        None => (None, None),
+    };
     let (records_tx, mut records) = mpsc::channel::<Vec<u8>>(RECORDS);
     let mut tcp_task = Owned::default();
     let mut frames_open = true;
@@ -232,20 +241,15 @@ pub async fn run(video: ViewerVideo) {
     loop {
         let now = now_us();
         let tail_due = tail.map(|tail| tail.named_us + assembler.give_up_us());
-        let wake = [
-            assembler.deadline_us(),
-            link.as_ref().and_then(|link| link.due_us()),
-            tail_due,
-            Some(report_due),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(now + IDLE_WAKE_US);
+        let wake = [assembler.deadline_us(), tail_due, Some(report_due)]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(now + IDLE_WAKE_US);
         let sleep = Duration::from_micros(wake.saturating_sub(now));
-        let from_socket = async {
-            match &sockets {
-                Some(sockets) => sockets.recv().await,
+        let from_direct = async {
+            match udp_packets.as_mut() {
+                Some(rx) => rx.recv().await,
                 None => std::future::pending().await,
             }
         };
@@ -260,15 +264,12 @@ pub async fn run(video: ViewerVideo) {
                 Ok(_) => {}
                 Err(_) => return,
             },
-            got = from_socket => {
-                if let Some(active) = link.as_mut() {
-                    let (inner, usable) = active.on_datagram(got, now_us()).await;
-                    // Sockets that keep failing: the QUIC datagrams remain.
-                    if !usable {
-                        link = None;
-                        sockets = None;
-                    }
-                    packet = inner.filter(|inner| is_video(inner)).map(|inner| (inner, true));
+            got = from_direct => match got {
+                Some(inner) if is_video(&inner) => packet = Some((inner, true)),
+                Some(_) => {}
+                None => {
+                    udp_packets = None;
+                    udp_answer_tx = None;
                 }
             },
             got = records.recv(), if records_open => match got {
@@ -277,8 +278,8 @@ pub async fn run(video: ViewerVideo) {
             },
             frame = host_frames.recv(), if frames_open => match frame {
                 Some((VIDEO_ANSWER, payload)) => {
-                    if let Some(active) = link.as_mut() {
-                        let _ = active.answer(&payload, now_us());
+                    if let Some(tx) = udp_answer_tx.as_ref() {
+                        let _ = tx.try_send(payload);
                     }
                 }
                 Some((VIDEO_TAIL, payload)) => {
@@ -315,7 +316,24 @@ pub async fn run(video: ViewerVideo) {
         }
         if let Some((bytes, direct)) = packet {
             direct_packets += u64::from(direct);
-            let out = assembler.push(&bytes, now);
+            let mut out = assembler.push(&bytes, now);
+            if direct && out.is_empty() {
+                if let Some(rx) = udp_packets.as_mut() {
+                    for _ in 1..ASSEMBLE_BATCH_LIMIT {
+                        match rx.try_recv() {
+                            Ok(extra) if is_video(&extra) => {
+                                direct_packets += 1;
+                                out = assembler.push(&extra, now);
+                                if !out.is_empty() {
+                                    break;
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
             if !hand_on(out, &mut delivery, now).await {
                 return;
             }
@@ -347,9 +365,6 @@ pub async fn run(video: ViewerVideo) {
                     return;
                 }
             }
-        }
-        if let Some(active) = link.as_mut() {
-            active.tick(now).await;
         }
         if now >= report_due {
             report_due = now + REPORT_EVERY.as_micros() as u64;

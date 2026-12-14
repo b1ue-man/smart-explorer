@@ -23,6 +23,11 @@ use super::{CONTROL_QUEUE, HIDDEN_PING_INTERVAL, PING_INTERVAL};
 
 /// Sound datagrams queued for the audio relay; beyond, one is dropped.
 const AUDIO_QUEUE: usize = 64;
+/// Host carrier control frames (`VIDEO_ANSWER`, `VIDEO_TAIL`, `VIDEO_TCP_*`).
+const CARRIER_QUEUE: usize = 64;
+/// Reserved slots in `carrier_tx` so high-frequency `VIDEO_TAIL` frames never
+/// evict one-shot setup frames (`VIDEO_ANSWER`, `VIDEO_TCP_ANSWER`, `VIDEO_TCP_RESULT`).
+const CARRIER_SETUP_RESERVE: usize = 4;
 
 /// A host frame of the picture carriers outside `HostFrame`
 /// (`video_transport.rs`, `video_tcp_wire.rs`).
@@ -174,15 +179,19 @@ pub(super) fn spawn(start: Start, accepted: &ScreenHelloOk) -> Running {
         let _ = send.finish();
     });
     // The carriers' host frames are no `HostFrame`s: the picture task takes
-    // them (`video_viewer.rs`).
-    let (carrier_tx, host_frames) = mpsc::channel::<(u8, Vec<u8>)>(8);
+    // them (`video_viewer.rs`). Reserve slots for one-shot setup replies so
+    // `VIDEO_TAIL` bursts cannot drop `VIDEO_ANSWER` or `VIDEO_TCP_ANSWER`.
+    let (carrier_tx, host_frames) = mpsc::channel::<(u8, Vec<u8>)>(CARRIER_QUEUE);
     let reader = tokio::spawn(async move {
         // Large frames in parts (round 10, `control_parts.rs`).
         let mut parts = super::super::control_parts::PartAssembler::default();
         loop {
             let frame = match super::super::wire::read_frame(&mut recv, MAX_WINDOWS_BYTES).await {
                 Ok((tag, payload)) if carrier_frame(tag) => {
-                    let _ = carrier_tx.try_send((tag, payload));
+                    let is_tail = tag == super::super::video_transport::VIDEO_TAIL;
+                    if !is_tail || carrier_tx.capacity() > CARRIER_SETUP_RESERVE {
+                        let _ = carrier_tx.try_send((tag, payload));
+                    }
                     continue;
                 }
                 Ok((super::super::control_parts::CONTROL_PART, part)) => match parts.push(&part) {

@@ -172,20 +172,12 @@ impl Pipeline {
         if !self.rate.stream_admit(now, video) {
             return Ok(Produced::Idle);
         }
-        // A viewer behind holds the next picture, also unthrottled (its decoder
-        // is hardware: 120 frames/s to one decoding 40 queued 3–7 s, 2026-11-25).
-        if self.pacer.viewer_behind(now) {
-            self.pacer.on_budget_drop();
-            return Ok(Produced::Dropped);
-        }
-        // B-35: the stale time follows the smoothed round trip of the path
-        // (`path_of` reads noq's smoothed estimate) and the cadence.
+        // Update pacer timing/drain/queue and evict stale unacked datagram
+        // frames BEFORE `viewer_behind`, so one lost UDP `FRAME_ACK` does not
+        // freeze the host for 1–5 s while reliable QUIC streams keep their
+        // slow-viewer pacing ahead of `decide()` / `ResetStream`.
         self.pacer.set_timing(rtt_us, self.clock.interval_us());
-        // The unacknowledged bytes drain at the measured rate (plan 2026-11-17).
         self.pacer.set_drain_rate(self.rate.sustained_bps());
-        // P9: frames wait for at most what the line delivers over the
-        // round-trip floor plus two frames (`rate_control::queue`).
-        // The guard's window counts the viewer's decoding (2026-11-24).
         let base_rtt_us = self.rate.base_rtt_us(now).unwrap_or(rtt_us);
         let window_us = self
             .rate
@@ -193,6 +185,12 @@ impl Pipeline {
             .map_or(base_rtt_us, |ack| ack.max(base_rtt_us));
         self.pacer
             .set_queue(self.rate.queue_rate_bps(now), window_us);
+        self.pacer.forget_stale_if_datagrams(now, target);
+        // A viewer behind holds the next picture, also unthrottled (2026-11-25).
+        if self.pacer.viewer_behind(now) {
+            self.pacer.on_budget_drop();
+            return Ok(Produced::Dropped);
+        }
         // A frame the line cannot take is dropped before encoding: for the
         // tile codec, whose size no target steers, this is how its frame rate
         // sinks to what the line carries; for every codec it is back pressure.

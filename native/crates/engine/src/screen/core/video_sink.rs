@@ -30,6 +30,13 @@ use super::VideoPath;
 
 /// Cuts of one picture at most when the QUIC packet size shrinks under it.
 const MAX_GENERATIONS: u8 = 3;
+/// Packet count above which a datagram picture is paced in micro-batches so a
+/// keyframe burst does not overflow Wi-Fi/OS UDP buffers (small deltas stay 0 ms).
+const PACE_THRESHOLD_PACKETS: usize = 24;
+/// Target maximum micro-batches per large picture (at most 4 × 1 ms Tokio ticks = ≤ 5 ms).
+const PACE_MAX_BATCHES: usize = 5;
+/// Spacing between micro-batches (aligned to Tokio's 1 ms timer-wheel resolution).
+const PACE_GAP: Duration = Duration::from_millis(1);
 
 /// The pictures of one group.
 pub enum PictureSink {
@@ -253,13 +260,29 @@ impl MessageGroup {
                 packets: 0,
                 carrier: self.carrier.carrier(),
             };
+            let total_packets = packets.len();
+            let batch_size = if total_packets > PACE_THRESHOLD_PACKETS
+                && !matches!(self.carrier, MessageCarrier::Record(_))
+            {
+                total_packets
+                    .div_ceil(PACE_MAX_BATCHES)
+                    .max(PACE_THRESHOLD_PACKETS)
+            } else {
+                usize::MAX
+            };
             let mut cut_again = false;
-            for packet in packets {
+            for (index, packet) in packets.into_iter().enumerate() {
                 let bytes = packet.len() as u64;
                 match self.send_packet(packet).await {
                     Ok(()) => {
                         sent.bytes += bytes;
                         sent.packets += 1;
+                        if batch_size != usize::MAX
+                            && sent.packets % batch_size == 0
+                            && index + 1 < total_packets
+                        {
+                            tokio::time::sleep(PACE_GAP).await;
+                        }
                     }
                     Err(PacketError::TooLarge) => {
                         cut_again = true;

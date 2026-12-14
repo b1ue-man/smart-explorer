@@ -57,6 +57,7 @@ hickory-resolver.workspace = true
 tungstenite.workspace = true
 mdns-sd.workspace = true
 if-addrs.workspace = true
+socket2.workspace = true
 quick-xml.workspace = true
 icu_normalizer.workspace = true
 regex.workspace = true
@@ -107,7 +108,9 @@ rcgen.workspace = true
 # Win32_Globalization: the ANSI and OEM code pages of the system as tables for
 # the mask lists (GetACP, GetOEMCP, GetCPInfo, MultiByteToWideChar; masks/os/
 # codepages_windows.rs).
-windows-sys = { workspace = true, features = ["Win32_Globalization"] }
+# Win32_Networking_WinSock: `WSAIoctl` + `SIO_UDP_CONNRESET` for the direct UDP
+# screen sockets (`screen/os/windows/udp_socket_tune.rs`).
+windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Networking_WinSock"] }
 winreg.workspace = true
 windows.workspace = true
 # #[implement] (screen::os::windows::mf_buffer_lease) expands to ::windows_core paths.

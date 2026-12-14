@@ -115,6 +115,12 @@ mod worker_lifetime;
 // Plan 2026-11-17 P9 „Audio“: capture process, datagrams, playback.
 #[path = "shared/audio.rs"]
 pub mod audio;
+#[cfg(windows)]
+#[path = "windows/udp_socket_tune.rs"]
+mod udp_socket_tune;
+#[cfg(not(windows))]
+#[path = "shared/udp_socket_tune_other.rs"]
+mod udp_socket_tune;
 #[path = "shared/video_tcp_carrier.rs"]
 pub mod video_tcp_carrier;
 #[path = "shared/video_udp.rs"]

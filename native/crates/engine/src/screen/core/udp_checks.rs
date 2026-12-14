@@ -10,7 +10,7 @@
 //! sealed packet from the pair for `CONSENT_US` it is dropped and the
 //! checks start over. Times are µs of the caller; no socket here.
 use std::collections::VecDeque;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use super::udp_wire::{Envelope, UdpType};
@@ -30,6 +30,22 @@ const PENDING: usize = 64;
 const PENDING_US: u64 = 2_000_000;
 /// Remote addresses at most: the candidates and the peer-reflexive ones.
 pub const MAX_REMOTE: usize = 2 * MAX_CANDIDATES;
+
+/// Preference order for direct UDP candidates: RFC1918 LAN IPv4 first, then
+/// link-local/CGNAT IPv4 and ULA IPv6, then public IPv4, then global IPv6.
+pub fn candidate_rank(ip: IpAddr) -> u8 {
+    match ip {
+        IpAddr::V4(v4) if v4.is_private() => 0,
+        IpAddr::V4(v4)
+            if v4.is_link_local() || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64) =>
+        {
+            1
+        }
+        IpAddr::V6(v6) if (v6.segments()[0] & 0xfe00) == 0xfc00 => 1,
+        IpAddr::V4(_) => 2,
+        IpAddr::V6(_) => 3,
+    }
+}
 
 /// What an incoming packet asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,7 +187,11 @@ impl Checks {
                     .position(|(id, to, _)| *id == transaction && *to == from);
                 if let Some(index) = found {
                     self.pending.remove(index);
-                    if self.selected.is_none() {
+                    let upgrade = match self.selected {
+                        None => true,
+                        Some(current) => candidate_rank(from.ip()) < candidate_rank(current.ip()),
+                    };
+                    if upgrade {
                         self.selected = Some(from);
                         self.heard_us = now_us;
                         self.next_us = now_us.saturating_add(KEEPALIVE_US);

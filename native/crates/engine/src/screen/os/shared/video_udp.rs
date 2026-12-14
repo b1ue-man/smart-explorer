@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::screen::core::gop_stream::now_us;
-use crate::screen::core::video_transport::udp_checks::{Checks, Incoming};
+use crate::screen::core::video_transport::udp_checks::{candidate_rank, Checks, Incoming};
 use crate::screen::core::video_transport::udp_wire::{
     is_stun, stun_mapping, stun_request, Envelope, Side, UdpType, MAX_INNER,
 };
@@ -28,13 +28,22 @@ use crate::screen::core::video_transport::{StunServer, VideoAnswer, MAX_CANDIDAT
 
 /// Waits for a STUN answer, one per try.
 const STUN_WAITS_MS: [u64; 3] = [250, 500, 750];
+/// Cap on STUN gathering once a local LAN IPv4 candidate is already present.
+const LAN_STUN_BUDGET: Duration = Duration::from_millis(250);
 /// The longest lookup of the STUN responder's name.
 const STUN_LOOKUP: Duration = Duration::from_secs(1);
 /// Bytes read per datagram: above the pair's 1200-byte packets.
 const RECV_BYTES: usize = 2048;
+/// Stepped socket buffer sizes (4 MiB down to 512 KiB) so keyframe bursts do
+/// not overflow OS defaults (64 KiB on Windows, ~208 KiB on Linux/Android).
+const SOCKET_BUFFER_SIZES: [usize; 4] = [4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 512 * 1024];
 /// Receive errors in a row after which a socket pair is given up (Windows
 /// reports an ICMP port-unreachable as an error of the next receive).
 const MAX_ERRORS: u32 = 100;
+
+#[path = "video_udp_viewer.rs"]
+mod viewer;
+pub use viewer::{ViewerLink, ViewerUdpHandle};
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0u8; N];
@@ -48,20 +57,51 @@ pub struct Sockets {
     v6: Option<UdpSocket>,
 }
 
-async fn recv_one(socket: Option<&UdpSocket>) -> io::Result<(Vec<u8>, SocketAddr)> {
+fn bind_tuned(domain: socket2::Domain, addr: SocketAddr) -> io::Result<UdpSocket> {
+    let sock = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    if domain == socket2::Domain::IPV6 {
+        let _ = sock.set_only_v6(true);
+    }
+    for size in SOCKET_BUFFER_SIZES {
+        if sock.set_recv_buffer_size(size).is_ok() {
+            break;
+        }
+    }
+    for size in SOCKET_BUFFER_SIZES {
+        if sock.set_send_buffer_size(size).is_ok() {
+            break;
+        }
+    }
+    sock.set_nonblocking(true)?;
+    sock.bind(&addr.into())?;
+    let std_sock: std::net::UdpSocket = sock.into();
+    super::udp_socket_tune::disable_udp_connreset(&std_sock);
+    UdpSocket::from_std(std_sock)
+}
+
+async fn recv_one_into<'a>(
+    socket: Option<&UdpSocket>,
+    buffer: &'a mut [u8],
+) -> io::Result<(&'a [u8], SocketAddr)> {
     let Some(socket) = socket else {
         return std::future::pending().await;
     };
-    let mut buffer = vec![0u8; RECV_BYTES];
-    let (len, from) = socket.recv_from(&mut buffer).await?;
-    buffer.truncate(len);
-    Ok((buffer, from))
+    let (len, from) = socket.recv_from(buffer).await?;
+    Ok((&buffer[..len], from))
 }
 
 impl Sockets {
     pub async fn bind() -> io::Result<Self> {
-        let v4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok();
-        let v6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.ok();
+        let v4 = bind_tuned(
+            socket2::Domain::IPV4,
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+        )
+        .ok();
+        let v6 = bind_tuned(
+            socket2::Domain::IPV6,
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+        )
+        .ok();
         if v4.is_none() && v6.is_none() {
             return Err(io::Error::other("no UDP socket for the direct pair"));
         }
@@ -82,12 +122,35 @@ impl Sockets {
         socket.send_to(bytes, to).await.map(|_| ())
     }
 
-    /// The next datagram of either socket and where it came from.
-    pub async fn recv(&self) -> io::Result<(Vec<u8>, SocketAddr)> {
+    /// The next datagram of either socket into caller-owned buffers (zero per-packet alloc).
+    pub async fn recv_into<'a>(
+        &self,
+        buf4: &'a mut [u8],
+        buf6: &'a mut [u8],
+    ) -> io::Result<(&'a [u8], SocketAddr)> {
         tokio::select! {
-            got = recv_one(self.v4.as_ref()) => got,
-            got = recv_one(self.v6.as_ref()) => got,
+            got = recv_one_into(self.v4.as_ref(), buf4) => got,
+            got = recv_one_into(self.v6.as_ref(), buf6) => got,
         }
+    }
+
+    /// Non-blocking drain of one already-queued datagram from either socket.
+    pub fn try_recv_into(&self, buf: &mut [u8]) -> Option<io::Result<(usize, SocketAddr)>> {
+        if let Some(v4) = &self.v4 {
+            match v4.try_recv_from(buf) {
+                Ok(got) => return Some(Ok(got)),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        if let Some(v6) = &self.v6 {
+            match v6.try_recv_from(buf) {
+                Ok(got) => return Some(Ok(got)),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        None
     }
 
     fn port(socket: Option<&UdpSocket>) -> Option<u16> {
@@ -118,14 +181,24 @@ impl Sockets {
                 out.push(SocketAddr::new(ip, port));
             }
         }
+        out.sort_by_key(|addr| candidate_rank(addr.ip()));
         out
     }
 
-    /// Local and STUN candidates, deduplicated, at most `MAX_CANDIDATES`.
+    /// Local and STUN candidates, LAN-prioritized, deduplicated, at most `MAX_CANDIDATES`.
     pub async fn candidates(&self, stun: Option<&StunServer>) -> Vec<SocketAddr> {
         let mut out = self.local_candidates();
         if let Some(stun) = stun {
-            out.extend(self.stun_mappings(stun).await);
+            let has_lan_v4 = out.iter().any(|addr| candidate_rank(addr.ip()) == 0);
+            if has_lan_v4 {
+                if let Ok(mapped) =
+                    tokio::time::timeout(LAN_STUN_BUDGET, self.stun_mappings(stun)).await
+                {
+                    out.extend(mapped);
+                }
+            } else {
+                out.extend(self.stun_mappings(stun).await);
+            }
         }
         let mut seen = Vec::with_capacity(out.len());
         out.retain(|addr| {
@@ -133,6 +206,7 @@ impl Sockets {
             seen.push(*addr);
             new
         });
+        out.sort_by_key(|addr| candidate_rank(addr.ip()));
         out.truncate(MAX_CANDIDATES);
         out
     }
@@ -272,13 +346,15 @@ async fn host_link(
     ));
     let mut checks = Checks::new(envelope.clone(), viewer, seed, now_us());
     let mut errors = 0u32;
+    let mut buf4 = vec![0u8; RECV_BYTES];
+    let mut buf6 = vec![0u8; RECV_BYTES];
     loop {
         let wait = checks.due_us().saturating_sub(now_us());
         tokio::select! {
-            got = sockets.recv() => match got {
+            got = sockets.recv_into(&mut buf4, &mut buf6) => match got {
                 Ok((bytes, from)) => {
                     errors = 0;
-                    if let Incoming::Reply { packet, to } = checks.on_packet(&bytes, from, now_us()) {
+                    if let Incoming::Reply { packet, to } = checks.on_packet(bytes, from, now_us()) {
                         let _ = sockets.send_to(&packet, to).await;
                     }
                 }
@@ -308,102 +384,6 @@ async fn host_link(
                 }) as Arc<dyn DirectSender>
             });
             route.set_direct(pair);
-        }
-    }
-}
-
-/// The viewer's side, driven by its picture task (`video_viewer.rs`).
-pub struct ViewerLink {
-    sockets: Arc<Sockets>,
-    candidates: Vec<SocketAddr>,
-    checks: Option<Checks>,
-    errors: u32,
-}
-
-impl ViewerLink {
-    pub async fn gather(stun: Option<StunServer>) -> io::Result<Self> {
-        let sockets = Sockets::bind().await?;
-        let candidates = sockets.candidates(stun.as_ref()).await;
-        Ok(Self {
-            sockets: Arc::new(sockets),
-            candidates,
-            checks: None,
-            errors: 0,
-        })
-    }
-
-    pub fn candidates(&self) -> Vec<String> {
-        self.candidates.iter().map(SocketAddr::to_string).collect()
-    }
-
-    pub fn sockets(&self) -> Arc<Sockets> {
-        self.sockets.clone()
-    }
-
-    /// The host's `VIDEO_ANSWER`: its key and candidates start the checks.
-    pub fn answer(&mut self, payload: &[u8], now_us: u64) -> io::Result<()> {
-        if self.checks.is_some() {
-            return Ok(());
-        }
-        let answer: VideoAnswer = serde_json::from_slice(payload).map_err(io::Error::other)?;
-        answer.validate()?;
-        let envelope = Envelope::new(&answer.key_bytes()?, answer.session, Side::Viewer)?;
-        let seed = u64::from_be_bytes(random()?);
-        self.checks = Some(Checks::new(
-            Arc::new(envelope),
-            answer.candidates(),
-            seed,
-            now_us,
-        ));
-        Ok(())
-    }
-
-    /// When `tick` has checks to send.
-    pub fn due_us(&self) -> Option<u64> {
-        self.checks.as_ref().map(Checks::due_us)
-    }
-
-    /// Whether a pair is valid now.
-    pub fn direct(&self) -> bool {
-        self.checks
-            .as_ref()
-            .is_some_and(|checks| checks.selected().is_some())
-    }
-
-    pub async fn tick(&mut self, now_us: u64) {
-        if let Some(checks) = self.checks.as_mut() {
-            for (packet, to) in checks.tick(now_us) {
-                let _ = self.sockets.send_to(&packet, to).await;
-            }
-        }
-    }
-
-    /// A datagram of the sockets: a picture packet comes back, a check is
-    /// answered here. `false` in the second place: the sockets keep
-    /// failing and the pair is given up.
-    pub async fn on_datagram(
-        &mut self,
-        got: io::Result<(Vec<u8>, SocketAddr)>,
-        now_us: u64,
-    ) -> (Option<Vec<u8>>, bool) {
-        let (bytes, from) = match got {
-            Ok(got) => got,
-            Err(_) => {
-                self.errors += 1;
-                return (None, self.errors <= MAX_ERRORS);
-            }
-        };
-        self.errors = 0;
-        let Some(checks) = self.checks.as_mut() else {
-            return (None, true);
-        };
-        match checks.on_packet(&bytes, from, now_us) {
-            Incoming::Picture(inner) => (Some(inner), true),
-            Incoming::Reply { packet, to } => {
-                let _ = self.sockets.send_to(&packet, to).await;
-                (None, true)
-            }
-            Incoming::Nothing => (None, true),
         }
     }
 }
