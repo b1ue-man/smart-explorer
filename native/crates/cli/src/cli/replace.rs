@@ -49,7 +49,7 @@ pub(super) struct ReplaceArgs {
         required_unless_present_any = JOURNAL_ACTIONS,
         help = "Folder to replace below: local path, @label:/path, endpoint, share://…, gdrive:///…"
     )]
-    target: Option<String>,
+    pub(in crate::cli) target: Option<String>,
     #[arg(
         required_unless_present_any = JOURNAL_ACTIONS,
         help = "Text to find; with --regex a regular expression, with --extended Notepad++ escapes"
@@ -67,7 +67,7 @@ pub(super) struct ReplaceArgs {
         long = "dry-run",
         help = "Show the lines before and after, change nothing"
     )]
-    dry_run: bool,
+    pub(in crate::cli) dry_run: bool,
     #[arg(long, help = "Replace without asking")]
     yes: bool,
     #[arg(
@@ -89,19 +89,19 @@ pub(super) struct ReplaceArgs {
         conflicts_with_all = ["history", "discard"],
         help = "Restore the files of an earlier replacement that are unchanged since"
     )]
-    undo: Option<String>,
+    pub(in crate::cli) undo: Option<String>,
     #[arg(
         long,
         conflicts_with = "discard",
         help = "List earlier replacements, newest first, with the size each takes"
     )]
-    history: bool,
+    pub(in crate::cli) history: bool,
     #[arg(
         long,
         value_name = "ID",
         help = "Delete an earlier replacement with its encrypted originals (frees its size)"
     )]
-    discard: Option<String>,
+    pub(in crate::cli) discard: Option<String>,
     #[arg(long, help = "One JSON object per line")]
     json: bool,
 }

@@ -1,13 +1,18 @@
 //! Control-plane derivation, direct-access enforcement and account-/ID-bound
 //! view authorization for project folder protection (split from `protect.rs`).
+#[path = "protect_control_glob.rs"]
+mod glob;
+
+pub use glob::check_control_plane_glob;
+pub(in crate::project::os) use glob::resolve_glob_forms;
+
 use std::path::{Path, PathBuf};
 
 use super::agent;
 use super::path_id::{self, ResolveOutcome};
 use super::protect::{refusal_text, same_root, ProtectionSnapshot};
 use crate::project::core::protect::{
-    glob_could_overlap, lexical_overlaps, lexical_within, AccessKind, AccessReach,
-    EXTRA_HOOK_CONFIG_TAILS,
+    lexical_overlaps, lexical_within, AccessKind, AccessReach, EXTRA_HOOK_CONFIG_TAILS,
 };
 use crate::project::core::types::ProjectProtection;
 use crate::project::os::platform;
@@ -126,45 +131,7 @@ pub fn check_control_plane_for(
     check_workspace_hook_tails(&forms, reach, fold, &target.display().to_string())
 }
 
-/// Checks a resolved glob pattern against all control planes AND workspace
-/// hook-config tails/directories (Tor 2 T2-07).
-pub fn check_control_plane_glob(
-    pattern: &str,
-    reach: AccessReach,
-    exempt_view_work_dir: Option<&Path>,
-) -> Result<(), String> {
-    let fold = platform::fold_case();
-    let views_work_root = agent::views_work_root();
-    let static_prefix = glob_static_dir(pattern);
-    let in_own_view = static_prefix.as_deref().is_some_and(|prefix| {
-        forms_inside_own_view(
-            &[prefix.to_string()],
-            exempt_view_work_dir,
-            &views_work_root,
-            fold,
-        )
-    });
-    for cp in control_planes() {
-        if in_own_view && cp == views_work_root {
-            continue;
-        }
-        let cp_resolved = path_id::plain_path(&path_id::resolve_best_effort(&cp))
-            .to_string_lossy()
-            .into_owned();
-        let cp_lex = path_id::plain_path(&cp).to_string_lossy().into_owned();
-        if glob_could_overlap(pattern, &cp_lex, reach, fold)
-            || glob_could_overlap(pattern, &cp_resolved, reach, fold)
-        {
-            return Err(format!(
-                "Smart Explorer Projektschutz: Muster `{pattern}` erfasst geschützte Steuerdatei/Konfiguration `{}`.",
-                cp.display()
-            ));
-        }
-    }
-    check_workspace_hook_glob(pattern, reach, fold)
-}
-
-fn forms_inside_own_view(
+pub(super) fn forms_inside_own_view(
     forms: &[String],
     exempt_view_work_dir: Option<&Path>,
     views_work_root: &Path,
@@ -197,14 +164,14 @@ fn forms_inside_own_view(
         .all(|f| lexical_within(f, &dir_canon, fold) || lexical_within(f, &dir_lex, fold))
 }
 
-fn all_hook_tails() -> impl Iterator<Item = &'static str> {
+pub(super) fn all_hook_tails() -> impl Iterator<Item = &'static str> {
     crate::masks::host_setting_tails()
         .iter()
         .chain(EXTRA_HOOK_CONFIG_TAILS.iter())
         .copied()
 }
 
-fn tail_dir_prefixes(tail: &str) -> Vec<&str> {
+pub(super) fn tail_dir_prefixes(tail: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for (idx, ch) in tail.char_indices() {
         if ch == '/' && idx > 0 {
@@ -257,85 +224,12 @@ fn check_workspace_hook_tails(
     Ok(())
 }
 
-fn glob_static_dir(pattern: &str) -> Option<String> {
-    let unified = pattern.replace('\\', "/");
-    let meta = unified.find(['*', '?', '['])?;
-    let slash = unified[..meta].rfind('/')?;
-    if slash == 0 {
-        Some("/".into())
+pub(super) fn norm_sep(text: &str, fold: bool) -> String {
+    if fold {
+        text.replace('\\', "/")
     } else {
-        Some(unified[..slash].to_string())
+        text.to_string()
     }
-}
-
-fn check_workspace_hook_glob(pattern: &str, reach: AccessReach, fold: bool) -> Result<(), String> {
-    let Some(static_dir) = glob_static_dir(pattern) else {
-        return Ok(());
-    };
-    let unified = pattern.replace('\\', "/");
-    let first_meta = unified.find(['*', '?', '[']).unwrap_or(0);
-    let wildcard_seg = unified[..first_meta].rsplit('/').next().unwrap_or("");
-    let explicit_dot = wildcard_seg.starts_with('.');
-
-    let mut anchors: Vec<String> = Vec::with_capacity(3);
-    let mut cur = static_dir;
-    for _ in 0..3 {
-        if !anchors.contains(&cur) {
-            anchors.push(cur.clone());
-        }
-        match cur.rfind('/') {
-            None => break,
-            Some(0) if cur != "/" => cur = "/".into(),
-            Some(0) => break,
-            Some(pos) => cur.truncate(pos),
-        }
-    }
-    let join_base = |base: &str, suffix: &str| {
-        if base.is_empty() {
-            format!("/{suffix}")
-        } else {
-            format!("{base}/{suffix}")
-        }
-    };
-    for anchor in &anchors {
-        let base = anchor.trim_end_matches('/');
-        let base_cmp = if fold {
-            base.to_lowercase()
-        } else {
-            base.to_string()
-        };
-        let base_in_hook_dir = all_hook_tails().any(|t| {
-            tail_dir_prefixes(t)
-                .iter()
-                .any(|p| base_cmp.ends_with(&format!("/{p}")))
-        });
-        for tail in all_hook_tails() {
-            let first_seg = tail.split('/').next().unwrap_or(tail);
-            let may_match_dot = !first_seg.starts_with('.')
-                || explicit_dot
-                || base_in_hook_dir
-                || fold
-                || Path::new(anchor).join(first_seg).symlink_metadata().is_ok();
-            if !may_match_dot {
-                continue;
-            }
-            if glob_could_overlap(pattern, &join_base(base, tail), reach, fold) {
-                return Err(format!(
-                    "Smart Explorer Projektschutz: Muster `{pattern}` erfasst Agenten-Konfigurationsdatei `{tail}`."
-                ));
-            }
-            if reach == AccessReach::Tree {
-                for prefix in tail_dir_prefixes(tail) {
-                    if glob_could_overlap(pattern, &join_base(base, prefix), reach, fold) {
-                        return Err(format!(
-                            "Smart Explorer Projektschutz: Muster `{pattern}` erfasst Agenten-Konfigurationsordner `{prefix}`."
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Verifies whether `view_project_id` + current OS account is authorized to
@@ -469,6 +363,15 @@ pub fn check_direct_access(
         }
     };
     for area in snapshot.matching_areas(&forms, reach, None) {
+        if let Some(conflict) = &area.binding_conflict {
+            if is_write || area.mode.blocks_host_read() {
+                return Err(format!(
+                    "Smart Explorer Projektschutz: widersprüchliche Projektbindung für `{}` ({conflict}) – Zugriff auf `{}` verweigert.",
+                    area.name,
+                    target.display()
+                ));
+            }
+        }
         if !is_write {
             if area.mode.blocks_host_read() {
                 return Err(format!(

@@ -242,6 +242,46 @@ fn project_protect_task_shell_scan_archives_inline_scripts_and_budget() {
         &BTreeMap::new(),
     );
     assert!(r_dirs.uncertain.is_some());
+
+    // Initial vars count & expanded output byte budgets fail closed (Tor 2 R2-8)!
+    let many_vars: BTreeMap<String, String> = (0..70)
+        .map(|i| (format!("V{i}"), format!("/tmp/v{i}")))
+        .collect();
+    let r_vars = scan_shell(
+        ShellInput::Command {
+            text: "echo ok",
+            dialect: ShellDialect::Posix,
+        },
+        &["/tmp".to_string()],
+        &many_vars,
+    );
+    assert!(
+        r_vars
+            .uncertain
+            .as_deref()
+            .is_some_and(|u| u.contains("var_budget")),
+        "{:?}",
+        r_vars.uncertain
+    );
+    let mut big_var = BTreeMap::new();
+    big_var.insert("BIG".into(), "x".repeat(4096));
+    let blowup_cmd = format!("echo {}", "$BIG ".repeat(20));
+    let r_blow = scan_shell(
+        ShellInput::Command {
+            text: &blowup_cmd,
+            dialect: ShellDialect::Posix,
+        },
+        &["/tmp".to_string()],
+        &big_var,
+    );
+    assert!(
+        r_blow
+            .uncertain
+            .as_deref()
+            .is_some_and(|u| u.contains("expansion_budget")),
+        "{:?}",
+        r_blow.uncertain
+    );
 }
 
 #[test]

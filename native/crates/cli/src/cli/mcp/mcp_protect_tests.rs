@@ -176,34 +176,39 @@ fn project_protect_task_mcp_file_write_patch_replace_transfer_and_local_binding(
         .check_local_for_merge(&merge_root.join("a.txt"), &good_auth, 1)
         .is_ok());
 
-    // Tampered `view_generation`, `view_id`, `is_ghost`, `original_identity`, OR `project_id` MUST be refused!
-    assert!(g_bound
+    // Tampered `view_generation`, `view_id`, `is_ghost`, `original_identity`, OR `project_id` MUST be refused with concrete reasons (R2-13)!
+    let gen_err = g_bound
         .check_local_for_merge(&merge_root.join("a.txt"), &good_auth, 2)
-        .is_err());
+        .unwrap_err();
+    assert!(gen_err.contains("Sichtwechsel"), "{gen_err}");
 
     let mut bad_vid = good_auth.clone();
     bad_vid.view_id = "deadbeef".into();
-    assert!(g_bound
+    let vid_err = g_bound
         .check_local_for_merge(&merge_root.join("a.txt"), &bad_vid, 1)
-        .is_err());
+        .unwrap_err();
+    assert!(vid_err.contains("view_id"), "{vid_err}");
 
     let mut bad_ghost = good_auth.clone();
     bad_ghost.is_ghost = true;
-    assert!(g_bound
+    let ghost_err = g_bound
         .check_local_for_merge(&merge_root.join("a.txt"), &bad_ghost, 1)
-        .is_err());
+        .unwrap_err();
+    assert!(ghost_err.contains("Ghost-Status"), "{ghost_err}");
 
     let mut bad_orig = good_auth.clone();
     bad_orig.original_identity = "tampered-inode".into();
-    assert!(g_bound
+    let orig_err = g_bound
         .check_local_for_merge(&merge_root.join("a.txt"), &bad_orig, 1)
-        .is_err());
+        .unwrap_err();
+    assert!(orig_err.contains("Identität"), "{orig_err}");
 
     let mut bad_pid = good_auth;
     bad_pid.project_id = ID_2.into();
-    assert!(g_bound
+    let pid_err = g_bound
         .check_local_for_merge(&merge_root.join("a.txt"), &bad_pid, 1)
-        .is_err());
+        .unwrap_err();
+    assert!(pid_err.contains("Projekt-ID"), "{pid_err}");
     drop(bound);
 }
 
@@ -229,85 +234,42 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
         .unwrap();
     let snap = load_snapshot_with(&store, SystemProtection::Absent);
     let args = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let cli = |xs: &[&str]| check_se_cli_args(&store, &snap, &args(xs), None);
+    let act = |a: Action| check_project_tool_action(&store, &snap, &a);
 
     // Parity: `leave`, `folders`, `rules`, `remove_member` BLOCKED on `Demo`, ALLOWED on `Frei`!
-    assert!(check_project_tool_action(
-        &store,
-        &snap,
-        &Action::Leave {
-            project: "Demo".into()
-        }
-    )
+    assert!(act(Action::Leave {
+        project: "Demo".into()
+    })
     .is_err());
-    assert!(check_se_cli_args(&store, &snap, &args(&["project", "leave", "Demo"]), None).is_err());
-    assert!(check_project_tool_action(
-        &store,
-        &snap,
-        &Action::Leave {
-            project: "Frei".into()
-        }
-    )
+    assert!(cli(&["project", "leave", "Demo"]).is_err());
+    assert!(act(Action::Leave {
+        project: "Frei".into()
+    })
     .is_ok());
-    assert!(check_se_cli_args(&store, &snap, &args(&["project", "leave", "Frei"]), None).is_ok());
-
-    assert!(check_project_tool_action(
-        &store,
-        &snap,
-        &Action::Folders {
-            project: "Demo".into(),
-            work_folders: vec![".".into()]
-        }
-    )
+    assert!(cli(&["project", "leave", "Frei"]).is_ok());
+    assert!(act(Action::Folders {
+        project: "Demo".into(),
+        work_folders: vec![".".into()]
+    })
     .is_err());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "folders", "Demo", "."]),
-        None
-    )
+    assert!(cli(&["project", "folders", "Demo", "."]).is_err());
+    assert!(act(Action::Rules {
+        project: "Demo".into(),
+        rules: vec![]
+    })
     .is_err());
-    assert!(check_project_tool_action(
-        &store,
-        &snap,
-        &Action::Rules {
-            project: "Demo".into(),
-            rules: vec![]
-        }
-    )
+    assert!(cli(&["project", "rules", "Demo", "--clear"]).is_err());
+    assert!(act(Action::RemoveMember {
+        project: "Demo".into(),
+        device: "d2".into()
+    })
     .is_err());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "rules", "Demo", "--clear"]),
-        None
-    )
-    .is_err());
-    assert!(check_project_tool_action(
-        &store,
-        &snap,
-        &Action::RemoveMember {
-            project: "Demo".into(),
-            device: "d2".into()
-        }
-    )
-    .is_err());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "remove-member", "Demo", "d2"]),
-        None
-    )
-    .is_err());
+    assert!(cli(&["project", "remove-member", "Demo", "d2"]).is_err());
 
     // Clap multi-value parsing: `se project create Ok /free/sub --work a b` allowed without misparsing `b`!
     let free_sub = free.join("sub").to_string_lossy().into_owned();
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "create", "Ok", &free_sub, "--work", "a", "b"]),
-        None
-    )
-    .is_ok());
+    assert!(cli(&["project", "create", "Ok", &free_sub, "--work", "a", "b"]).is_ok());
     // `create` overlapping protected `Demo` OR passing `--protect` refused!
     assert!(check_se_cli_args(
         &store,
@@ -324,16 +286,48 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
     )
     .is_err());
 
-    // `se cp`: source is `Read` (allowed at GhostOnly, blocked at Strict!), dst is `Write` (blocked at GhostOnly!) (Tor 2 T2-09)!
+    // Typed clap file/transfer/shell/exec checks (Tor 2 T2-09 & R2-9):
+    // - At GhostOnly: local-mutating `se cp`/`mv`/`rm`/`replace` lack `GuardedBackend` -> directed to MCP tools!
+    // - Remote-only `se put <proj> @prod:/x` reads local src (allowed at GhostOnly, blocked at Strict!).
+    // - `se replace --dry-run <proj> a b` is read-only (allowed at GhostOnly, blocked at Strict!).
     let proj_file = proj.join("a.txt").to_string_lossy().into_owned();
     let free_file = free.join("b.txt").to_string_lossy().into_owned();
-    assert!(check_se_cli_args(&store, &snap, &args(&["cp", &proj_file, &free_file]), None).is_ok());
+    assert!(check_se_cli_args(
+        &store,
+        &snap,
+        &args(&["put", &proj_file, "@prod:/tmp/x"]),
+        None
+    )
+    .is_ok());
+    let cp_local_err =
+        check_se_cli_args(&store, &snap, &args(&["cp", &proj_file, &free_file]), None).unwrap_err();
+    assert!(cp_local_err.contains("Handle-Guard"), "{cp_local_err}");
     assert!(
         check_se_cli_args(&store, &snap, &args(&["cp", &free_file, &proj_file]), None).is_err()
     );
     assert!(
         check_se_cli_args(&store, &snap, &args(&["mv", &proj_file, &free_file]), None).is_err()
     );
+    assert!(check_se_cli_args(
+        &store,
+        &snap,
+        &args(&[
+            "replace",
+            "--dry-run",
+            &proj.to_string_lossy(),
+            "old",
+            "new"
+        ]),
+        None
+    )
+    .is_ok());
+    assert!(check_se_cli_args(
+        &store,
+        &snap,
+        &args(&["replace", "--yes", &proj.to_string_lossy(), "old", "new"]),
+        None
+    )
+    .is_err());
 
     let strict_store = ProjectStore::at(dir.path().join("projects-strict"));
     strict_store
@@ -346,15 +340,25 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
         .unwrap();
     let strict_snap = load_snapshot_with(&strict_store, SystemProtection::Absent);
     let strict_file = strict_proj.join("a.txt").to_string_lossy().into_owned();
-    assert!(check_se_cli_args(
+    let strict_put_err = check_se_cli_args(
         &strict_store,
         &strict_snap,
-        &args(&["cp", &strict_file, &free_file]),
-        None
+        &args(&["put", &strict_file, "@prod:/tmp/x"]),
+        None,
     )
-    .is_err());
+    .unwrap_err();
+    assert!(strict_put_err.contains("strict"), "{strict_put_err}");
+    let strict_cat_err = check_se_cli_args(
+        &strict_store,
+        &strict_snap,
+        &args(&["cat", &strict_file]),
+        None,
+    )
+    .unwrap_err();
+    assert!(strict_cat_err.contains("strict"), "{strict_cat_err}");
 
-    // `se shell` at `SeOnly` routes through shell evaluator (blocked for protected cwd, allowed for free!) (T2-09)!
+    // At `SeOnly`, MCP threshold is `GhostOnly` (Plan:42/161/177, R2-9):
+    // `se exec` / `se shell` on `SeOnly` project ALLOWED, while control-plane `--env`/`--cwd` & `--attach` BLOCKED!
     let se_store = ProjectStore::at(dir.path().join("projects-se"));
     se_store
         .save(&record(ID_1, "SeDemo", &se_proj, ProjectProtection::SeOnly))
@@ -363,14 +367,67 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
     assert!(check_se_cli_args(
         &se_store,
         &se_snap,
-        &args(&["shell", "--cwd", &se_proj.to_string_lossy(), "touch", "x"]),
+        &args(&[
+            "exec",
+            "--cwd",
+            &se_proj.to_string_lossy(),
+            "--",
+            "echo",
+            "hi"
+        ]),
+        None
+    )
+    .is_ok());
+    assert!(check_se_cli_args(
+        &se_store,
+        &se_snap,
+        &args(&["shell", "--cwd", &se_proj.to_string_lossy()]),
+        None
+    )
+    .is_ok());
+    assert!(check_se_cli_args(
+        &se_store,
+        &se_snap,
+        &args(&["shell", "--attach", "s1"]),
+        None
+    )
+    .is_err());
+    let cp_dir = crate::support_dirs::app_data_dir()
+        .join("projects")
+        .to_string_lossy()
+        .into_owned();
+    assert!(check_se_cli_args(
+        &se_store,
+        &se_snap,
+        &args(&[
+            "exec",
+            "--env",
+            &format!("GIT_DIR={cp_dir}"),
+            "--",
+            "git",
+            "status"
+        ]),
         None
     )
     .is_err());
     assert!(check_se_cli_args(
-        &se_store,
-        &se_snap,
-        &args(&["shell", "--cwd", &free.to_string_lossy(), "echo", "hi"]),
+        &store,
+        &snap,
+        &args(&[
+            "exec",
+            "--env",
+            &format!("GIT_DIR={}", proj.display()),
+            "--",
+            "git",
+            "status"
+        ]),
+        None
+    )
+    .is_err());
+    assert!(check_se_cli_args(
+        &store,
+        &snap,
+        &args(&["exec", "@prod", "--", "git", "status"]),
         None
     )
     .is_ok());

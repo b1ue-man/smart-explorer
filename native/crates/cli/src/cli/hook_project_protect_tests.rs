@@ -174,7 +174,8 @@ fn project_protect_task_three_providers_four_modes_five_workstates() {
                     "{host:?}/{mode:?}/{ws_name} write mismatch: {res_w:?}"
                 );
 
-                // Verify real `eval_hook` wire output & exit code for `PreToolUse` (Tor 2 T2-16)!
+                // Verify real `eval_hook` wire output & exit code for `PreToolUse`
+                // with real `PostToolUse` and `Stop` callbacks (Tor 2 T2-16, R2-13)!
                 let w_bytes = serde_json::to_vec(&wp).unwrap();
                 let resp = eval_hook(
                     host,
@@ -188,8 +189,16 @@ fn project_protect_task_three_providers_four_modes_five_workstates() {
                             .ok()
                             .flatten()
                     },
-                    &|_| None,
-                    &|_| None,
+                    &|c| {
+                        super::hook_project::post_tool_use_in_call(&store, c)
+                            .ok()
+                            .flatten()
+                    },
+                    &|c| {
+                        super::hook_project::stop::stop_in_call(&store, c)
+                            .ok()
+                            .flatten()
+                    },
                 );
                 assert_eq!(resp.code, 0);
                 if mode != ProjectProtection::Off {
@@ -203,6 +212,17 @@ fn project_protect_task_three_providers_four_modes_five_workstates() {
                                 .pointer("/hookSpecificOutput/permissionDecision"),
                             Some(&json!("deny"))
                         );
+                    }
+                } else if ws_name == "idle" {
+                    // Explicitly prove `Off` + `Idle` ALLOWS (not a silent exit-0 deny, R2-13)!
+                    if host == HookHost::Agy {
+                        assert_eq!(
+                            resp.stdout,
+                            Some(json!({"decision": "allow"})),
+                            "AGY Off/Idle must emit explicit allow"
+                        );
+                    } else {
+                        assert_eq!(resp.stdout, None, "{host:?} Off/Idle must emit empty allow");
                     }
                 }
 
@@ -302,25 +322,45 @@ fn project_protect_task_mcp_always_allowed_and_unreadable_fail_closed() {
         areas: Vec::new(),
     };
 
-    for snap in [&unreadable, &broken] {
-        assert!(unreadable_input_reason(snap, "bad json").is_some());
+    let strict_store = ProjectStore::at(dir.path().join("projects-strict"));
+    strict_store
+        .save(&ProjectRecord {
+            id: ID_1.into(),
+            name: "CreativeToolsHub".into(),
+            role: Role::Hub,
+            root: path_id::plain_path(&proj).to_string_lossy().into_owned(),
+            hub_device_id: "d1".into(),
+            members: Vec::new(),
+            shared: None,
+            protection: ProjectProtection::Strict,
+        })
+        .unwrap();
+    let strict_snap = load_snapshot_with(&strict_store, SystemProtection::Absent);
 
-        for host in [HookHost::Claude, HookHost::Codex, HookHost::Agy] {
-            let (wt, wp) = write_payload(host, &free.join("x.txt"), &free);
-            assert!(decide_with(
-                snap,
-                &parse_checked(host, &wp, EventKind::PreToolUse, Some(wt))
-            )
-            .is_some());
-            let (rt, rp) = read_payload(host, &free.join("x.txt"), &free);
-            assert!(decide_with(
-                snap,
-                &parse_checked(host, &rp, EventKind::PreToolUse, Some(rt))
-            )
-            .is_some());
+    for (label, snap, fail_closed) in [
+        ("unreadable", &unreadable, true),
+        ("broken", &broken, true),
+        ("strict", &strict_snap, false),
+    ] {
+        if fail_closed {
+            assert!(unreadable_input_reason(snap, "bad json").is_some());
+            for host in [HookHost::Claude, HookHost::Codex, HookHost::Agy] {
+                let (wt, wp) = write_payload(host, &free.join("x.txt"), &free);
+                assert!(decide_with(
+                    snap,
+                    &parse_checked(host, &wp, EventKind::PreToolUse, Some(wt))
+                )
+                .is_some());
+                let (rt, rp) = read_payload(host, &free.join("x.txt"), &free);
+                assert!(decide_with(
+                    snap,
+                    &parse_checked(host, &rp, EventKind::PreToolUse, Some(rt))
+                )
+                .is_some());
+            }
         }
 
-        // ALL configured MCP tools across all 3 hosts (real wire format!) pass without project veto!
+        // ALL configured MCP tools across all 3 hosts pass without project veto in Strict/Unreadable/Broken!
         for (host, tool, input) in [
             (
                 HookHost::Claude,
@@ -349,7 +389,7 @@ fn project_protect_task_mcp_always_allowed_and_unreadable_fail_closed() {
             let call = parse_checked(host, &ev, EventKind::PreToolUse, Some(tool));
             assert!(
                 decide_with(snap, &call).is_none(),
-                "configured MCP tool `{tool}` on {host:?} must never be vetoed by project protection"
+                "configured MCP tool `{tool}` on {host:?} must never be vetoed under {label}"
             );
         }
     }

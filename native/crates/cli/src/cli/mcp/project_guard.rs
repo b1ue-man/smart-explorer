@@ -162,17 +162,7 @@ impl ProjectGuard {
             return self.check_local_reach(Path::new(&target.path), change, reach);
         }
         if let Some(local) = target.local_path.as_deref() {
-            let local_path = Path::new(local);
-            let snapshot = self.snapshot();
-            check_direct_access(
-                &snapshot,
-                local_path,
-                reach,
-                ProjectProtection::GhostOnly,
-                AccessKind::Write,
-            )?;
-            self.check_view(local_path, change);
-            return Ok(());
+            return self.check_local_reach(Path::new(local), change, reach);
         }
         if target.backend.scheme() == Scheme::Project {
             return Err(
@@ -232,12 +222,18 @@ impl ProjectGuard {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn check_local(&self, path: &Path, change: Change) -> Result<(), String> {
+        self.check_local_reach(path, change, reach_of(change))
+    }
+
     pub(super) fn check_local_reach(
         &self,
         path: &Path,
         change: Change,
         reach: AccessReach,
     ) -> Result<(), String> {
+        self.check_list()?;
         let snapshot = self.snapshot();
         check_direct_access(
             &snapshot,
@@ -328,6 +324,7 @@ impl ProjectGuard {
         ))
     }
 
+    #[cfg(test)]
     fn check_view(&self, local: &Path, change: Change) {
         let running = self.running(local);
         if !running.is_empty() {
@@ -419,12 +416,24 @@ fn reach_of(change: Change) -> AccessReach {
     }
 }
 
-fn prepend(result: &mut CallToolResult, note: String) {
-    match result.content.first_mut() {
-        Some(block) if block.as_text().is_some() => {
-            let existing = block.as_text().unwrap().text.as_str();
-            *block = ContentBlock::text(format!("{note}\n\n{existing}"));
+fn prepend(result: &mut CallToolResult, text: String) {
+    if let Some(structured) = result.structured_content.as_mut() {
+        let before = structured.to_string();
+        if let Value::Object(fields) = &mut *structured {
+            fields.insert(HINT_FIELD.into(), Value::String(text.clone()));
         }
-        _ => result.content.insert(0, ContentBlock::text(note)),
+        let after = structured.to_string();
+        for block in &mut result.content {
+            if let ContentBlock::Text(block) = block {
+                if block.text == before {
+                    block.text = after.clone();
+                }
+            }
+        }
     }
+    result.content.insert(0, ContentBlock::text(text));
 }
+
+#[cfg(test)]
+#[path = "project_guard_tests.rs"]
+mod tests;

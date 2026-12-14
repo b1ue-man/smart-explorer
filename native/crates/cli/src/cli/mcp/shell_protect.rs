@@ -17,7 +17,11 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PortOrigin {
     /// Opened by this `se mcp` server on this local device.
-    LocalOwned { generation: u64, attachable: bool },
+    LocalOwned {
+        generation: u64,
+        attachable: bool,
+        elevated: bool,
+    },
     /// Opened by this `se mcp` server on a verified SSH remote or Share peer.
     RemoteOwned { target_key: String },
     /// Attached to an external process's session (`sessions attach`).
@@ -30,6 +34,7 @@ impl PortOrigin {
             Self::LocalOwned {
                 generation,
                 attachable,
+                elevated: key != "local",
             }
         } else {
             Self::RemoteOwned {
@@ -41,7 +46,7 @@ impl PortOrigin {
 
 /// Mutable execution state protected by `Port::exec_lock` across check,
 /// submission, and result capture (plan R2-D, Tor 2 T2-10: tracks verified
-/// inherited port environment rather than ambient server env).
+/// inherited + opened port environment and marker-verified CWD).
 #[derive(Clone, Debug)]
 pub(super) struct PortExecState {
     pub(super) verified_cwd: Option<String>,
@@ -49,16 +54,44 @@ pub(super) struct PortExecState {
     pub(super) env_tainted: bool,
 }
 
+const MAX_VERIFIED_PORT_ENV: usize = 48;
+
 impl PortExecState {
-    pub(super) fn for_opened(origin: &PortOrigin, initial_cwd: Option<String>) -> Self {
+    pub(super) fn for_opened(
+        origin: &PortOrigin,
+        initial_cwd: Option<String>,
+        open_env: &BTreeMap<String, String>,
+    ) -> Self {
+        let verified_cwd = initial_cwd.filter(|c| !c.trim().is_empty());
         match origin {
+            PortOrigin::LocalOwned {
+                elevated: false, ..
+            } if verified_cwd.is_some() => {
+                let mut env = inherited_path_vars();
+                for (k, v) in open_env {
+                    env.insert(k.clone(), v.clone());
+                }
+                if env.len() > MAX_VERIFIED_PORT_ENV {
+                    Self {
+                        verified_cwd,
+                        verified_env: None,
+                        env_tainted: true,
+                    }
+                } else {
+                    Self {
+                        verified_cwd,
+                        verified_env: Some(env),
+                        env_tainted: false,
+                    }
+                }
+            }
             PortOrigin::LocalOwned { .. } => Self {
-                verified_cwd: initial_cwd,
-                verified_env: Some(inherited_path_vars()),
-                env_tainted: false,
+                verified_cwd,
+                verified_env: None,
+                env_tainted: true,
             },
             PortOrigin::RemoteOwned { .. } => Self {
-                verified_cwd: initial_cwd,
+                verified_cwd,
                 verified_env: None,
                 env_tainted: false,
             },
@@ -214,11 +247,13 @@ pub(super) fn check_port_command_locked(
 }
 
 /// Updates `PortExecState` after `sink.wait()` while STILL holding
-/// `port.exec_lock`.
+/// `port.exec_lock`, recording permanently exported `applied_env` entries
+/// (`shell_session/dialect.rs` exports `request.env` into the session).
 pub(super) fn update_port_after_command(
     state: &mut PortExecState,
     outcome: &CommandOutcome,
     env_taints: bool,
+    applied_env: &BTreeMap<String, String>,
 ) {
     if env_taints {
         state.env_tainted = true;
@@ -226,7 +261,23 @@ pub(super) fn update_port_after_command(
     }
     if outcome.status == OutcomeStatus::Completed && !outcome.session_ended {
         match &outcome.cwd {
-            Some(cwd) if !cwd.trim().is_empty() => state.verified_cwd = Some(cwd.clone()),
+            Some(cwd) if !cwd.trim().is_empty() => {
+                state.verified_cwd = Some(cwd.clone());
+                if !applied_env.is_empty() {
+                    if outcome.exit_code != Some(0) {
+                        state.env_tainted = true;
+                        state.verified_env = None;
+                    } else if let Some(verified) = state.verified_env.as_mut() {
+                        for (k, v) in applied_env {
+                            verified.insert(k.clone(), v.clone());
+                        }
+                        if verified.len() > MAX_VERIFIED_PORT_ENV {
+                            state.env_tainted = true;
+                            state.verified_env = None;
+                        }
+                    }
+                }
+            }
             _ => {
                 state.verified_cwd = None;
                 state.verified_env = None;
@@ -291,7 +342,7 @@ pub(super) fn check_job_input(
     }
 }
 
-fn check_local_stdin(
+pub(super) fn check_local_stdin(
     snapshot: &ProtectionSnapshot,
     text: &str,
     exempt_ghost_root: Option<&str>,

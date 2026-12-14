@@ -111,7 +111,7 @@ pub use self::os::protect::{
 };
 pub use self::os::protect_registry::{
     apply_doc_mutation, entry_for_record, mutate_system_registry, set_local_protection,
-    RegistryAction, RegistryMutationOutcome, WeakeningAuth,
+    LocalMutationOutcome, RegistryAction, RegistryMutationOutcome, WeakeningAuth,
 };
 pub use self::os::share_keys::{ContactKey, ShareKeys};
 pub use self::os::shared_files::{

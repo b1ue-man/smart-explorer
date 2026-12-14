@@ -75,6 +75,16 @@ EXPECTED_SCREEN_HANG = [
     "screen_task_viewer_direct_steady_frame_suppresses_redundant_wake",
 ]
 
+EXPECTED_PROJECT_GUARD_LEGACY = [
+    "project_sync_task_guard_refuses_writes_outside_the_work_folders_of_an_order",
+    "project_sync_task_guard_runs_writes_without_an_order_with_the_hint",
+    "project_sync_task_guard_masks_its_hint_like_the_answer",
+    "project_sync_task_guard_checks_the_destination_of_a_copy_and_both_ends_of_a_move",
+    "project_sync_task_guard_notes_calls_into_running_orders_for_the_stop_hook",
+    "project_sync_task_guard_refuses_writes_while_the_project_list_cannot_be_read",
+    "project_sync_task_guard_changes_nothing_without_projects",
+]
+
 CORE_OS_FORBIDDEN = re.compile(
     r"\b(?:std::fs|std::os|std::process|libc::|windows_sys::|std::env::var|crate::project::os|super::os)\b"
 )
@@ -354,31 +364,47 @@ def stage_unit_and_privileged(results: Results, log_root: Path) -> None:
                 f"missing={miss}\n{priv.stdout[-1500:]}",
             )
 
-        # 4. Affected regression modules (each MUST execute >0 tests; Tor 2 T2-17!).
-        for label, binary, filt in [
-            ("engine masks:: regressions", engine_bin, "masks::"),
-            ("engine project:: regressions", engine_bin, "project::"),
-            ("cli hook:: regressions", cli_bin, "hook::"),
-            ("cli mcp::project_ regressions", cli_bin, "mcp::project_"),
-            ("cli mcp::shell_ regressions", cli_bin, "mcp::shell_"),
-            ("cli mcp::patch_ regressions", cli_bin, "mcp::patch_"),
-            ("cli mcp::replace_ regressions", cli_bin, "mcp::replace_"),
-            ("cli mcp::mask_layer regressions", cli_bin, "mcp::mask_layer"),
-            ("cli mcp::exec_session_job regressions", cli_bin, "mcp::exec_session_job"),
-            ("cli project_cli:: regressions", cli_bin, "project_cli::"),
-            ("gui screen_viewer_hang_task_tests (070be157)", gui_bin, "screen_viewer_hang_task_tests::"),
+        # 4. Affected legacy regression modules (skipping `project_protect_task_` so
+        #    regressions cannot trivially pass via the new task tests, and explicitly
+        #    verifying all 7 legacy `project_sync_task_guard_*` names; Tor 2 R2-5/R2-13!).
+        for label, binary, filt, skip_new, required_names in [
+            ("engine masks:: regressions", engine_bin, "masks::", True, []),
+            ("engine project:: regressions", engine_bin, "project::", True, []),
+            ("cli hook:: regressions", cli_bin, "hook::", True, []),
+            (
+                "cli mcp::project_guard legacy regressions",
+                cli_bin,
+                "mcp::project_guard::tests::",
+                False,
+                EXPECTED_PROJECT_GUARD_LEGACY,
+            ),
+            ("cli mcp::shell_ regressions", cli_bin, "mcp::shell_", True, []),
+            ("cli mcp::patch_ regressions", cli_bin, "mcp::patch_", True, []),
+            ("cli mcp::replace_ regressions", cli_bin, "mcp::replace_", True, []),
+            ("cli mcp::mask_layer regressions", cli_bin, "mcp::mask_layer", True, []),
+            ("cli mcp::exec_session_job regressions", cli_bin, "mcp::exec_session_job", True, []),
+            ("cli project_cli:: regressions", cli_bin, "project_cli::", True, []),
+            (
+                "gui screen_viewer_hang_task_tests (070be157)",
+                gui_bin,
+                "screen_viewer_hang_task_tests::",
+                False,
+                EXPECTED_SCREEN_HANG,
+            ),
         ]:
             slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
-            r = run_cmd([str(binary), filt], NATIVE, log_root / f"reg-{slug}.log", env=test_env)
+            cmd = [str(binary), filt]
+            if skip_new:
+                cmd.extend(["--skip", "project_protect_task_"])
+            r = run_cmd(cmd, NATIVE, log_root / f"reg-{slug}.log", env=test_env)
             passed = count_passed_tests(r.stdout)
-            extra_ok = passed > 0
-            if "screen_viewer_hang_task_tests" in label:
-                extra_ok = extra_ok and not verify_test_names(r.stdout, EXPECTED_SCREEN_HANG)
+            missing = verify_test_names(r.stdout, required_names) if required_names else []
+            extra_ok = passed > 0 and not missing
             results.record(
                 "regression",
                 label,
                 r.returncode == 0 and extra_ok,
-                f"passed={passed}\n{r.stdout[-1500:]}",
+                f"passed={passed} missing={missing}\n{r.stdout[-1500:]}",
             )
     finally:
         shutil.rmtree(data_dir, ignore_errors=True)
@@ -436,9 +462,11 @@ fi
 for target in aarch64-linux-android x86_64-linux-android; do
   rustup target list --installed | grep -qx "$target" || rustup target add "$target"
   tree="$(cd native && cargo tree --locked --target "$target" -e normal -p smart_explorer_android --prefix none --format '{p}')"
-  forbidden="$(awk '{ print $1 }' <<<"$tree" | grep -xE 'eframe|egui_extras|winit|rfd|trash|zbus' | sort -u || true)"
+  forbidden="$(awk '{ print $1 }' <<<"$tree" | grep -xE 'smart_explorer_gui|smart_explorer_cli|eframe|egui_extras|winit|rfd|trash|zbus' | sort -u || true)"
   [[ -z "$forbidden" ]] || { echo "$target contains forbidden crates: $forbidden" >&2; exit 1; }
-  grep -q '^smart_explorer ' <<<"$tree" || { echo "$target lacks smart_explorer" >&2; exit 1; }
+  for req in smart_explorer smart_explorer_mobile smart_explorer_engine; do
+    awk '{ print $1 }' <<<"$tree" | grep -qx "$req" || { echo "$target lacks $req" >&2; exit 1; }
+  done
 done
 (cd native && cargo ndk -t arm64-v8a --platform 30 check --locked -p smart_explorer_android)
 (cd native && cargo ndk -t x86_64 --platform 30 check --locked -p smart_explorer_android)

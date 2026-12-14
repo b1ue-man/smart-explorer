@@ -12,17 +12,19 @@ pub const MAX_TOKENS: usize = 512;
 pub const MAX_COMMANDS: usize = 64;
 pub const MAX_DIRS: usize = 16;
 pub const MAX_VARS: usize = 64;
+pub const MAX_EXPANDED_BYTES: usize = 64 * 1024;
 pub const MAX_NESTING: usize = 4;
 pub const MAX_SCRIPT_BYTES: usize = 32 * 1024;
 pub const MAX_SCRIPT_TOKENS: usize = 128;
 
-/// Shared accounting budget across outer shell text, `argv`, nested `sh -c`
-/// invocations and command substitutions `$(...)` (Tor 2 T2-08).
+/// Shared accounting budget across outer shell text, `argv`, initial/assigned
+/// variables, expanded bytes, nested `sh -c`, and command substitutions (Tor 2 T2-08/R2-8).
 #[derive(Clone, Debug, Default)]
 pub(super) struct ScanBudget {
     pub tokens: usize,
     pub commands: usize,
     pub vars: usize,
+    pub expanded_bytes: usize,
 }
 
 impl ScanBudget {
@@ -46,6 +48,25 @@ impl ScanBudget {
         self.vars = self.vars.saturating_add(1);
         if self.vars > MAX_VARS {
             return Err("Shell-Befehl überschreitet das Variablen-Analysebudget.".into());
+        }
+        Ok(())
+    }
+
+    pub fn charge_expanded_bytes(&mut self, bytes: usize) -> Result<(), String> {
+        self.expanded_bytes = self.expanded_bytes.saturating_add(bytes);
+        if self.expanded_bytes > MAX_EXPANDED_BYTES {
+            return Err(
+                "Shell-Befehl überschreitet das Expansions-Größenbudget (zu große Variablenwerte)."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn charge_initial_vars(&mut self, vars: &BTreeMap<String, String>) -> Result<(), String> {
+        for (k, v) in vars {
+            self.charge_var()?;
+            self.charge_expanded_bytes(k.len().saturating_add(v.len()))?;
         }
         Ok(())
     }
@@ -143,16 +164,19 @@ fn expand_parts(
     parts: &[WordPart],
     dialect: ShellDialect,
     vars: &BTreeMap<String, String>,
-) -> String {
+    budget: &mut ScanBudget,
+) -> Result<String, String> {
     let mut out = String::new();
     for p in parts {
         if p.expandable {
-            out.push_str(&expand_vars(&p.text, dialect, vars));
+            let chunk = expand_vars(&p.text, dialect, vars, budget)?;
+            out.push_str(&chunk);
         } else {
+            budget.charge_expanded_bytes(p.text.len())?;
             out.push_str(&p.text);
         }
     }
-    out
+    Ok(out)
 }
 
 fn build_commands(
@@ -204,7 +228,7 @@ fn build_commands(
             } => {
                 b.has_sub |= has_sub;
                 b.sub_commands.extend(subs);
-                let expanded = expand_parts(&parts, dialect, &b.vars);
+                let expanded = expand_parts(&parts, dialect, &b.vars, budget)?;
                 if let Some(is_write) = b.pending_redir.take() {
                     b.redirs.push(Redir {
                         is_write,
@@ -248,6 +272,7 @@ fn record_var(
     if !vars.contains_key(k) {
         budget.charge_var()?;
     }
+    budget.charge_expanded_bytes(k.len().saturating_add(v.len()))?;
     vars.insert(k.to_string(), v.to_string());
     Ok(())
 }

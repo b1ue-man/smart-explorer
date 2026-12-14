@@ -272,9 +272,15 @@ fn is_local_absolute(place: &str) -> bool {
 }
 
 pub(super) fn join_relative(root: &Path, relative: &str) -> PathBuf {
-    relative
-        .trim()
-        .split(['/', '\\'])
+    let trimmed = relative.trim();
+    let fold = crate::project::fold_case();
+    let parts: Vec<&str> = if fold {
+        trimmed.split(['/', '\\']).collect()
+    } else {
+        trimmed.split('/').collect()
+    };
+    parts
+        .into_iter()
         .filter(|part| !part.is_empty() && *part != ".")
         .fold(root.to_path_buf(), |path, part| path.join(part))
 }

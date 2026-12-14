@@ -108,6 +108,84 @@ pub(super) fn classify_command_args(
     }
 }
 
+/// Binds effective `cmd_dirs` for implicitly cwd-sensitive commands (`git`,
+/// `cargo`, `npm`, `make`, unknown mutators) without blocking `cd /free && ...`
+/// started inside a protected folder (Plan:185-187, Tor 2 R2-8).
+pub(super) fn emit_implicit_cwd_candidate(
+    prog: &str,
+    has_new_cands: bool,
+    cmd_dirs: Vec<String>,
+    report: &mut ScanReport,
+) {
+    let pure_stateless = matches!(
+        prog,
+        "echo"
+            | "printf"
+            | "true"
+            | "false"
+            | "pwd"
+            | "whoami"
+            | "id"
+            | "uname"
+            | "date"
+            | "df"
+            | "env"
+            | "printenv"
+            | "which"
+            | "where"
+            | "adb"
+            | "se"
+    );
+    if pure_stateless {
+        return;
+    }
+    let pure_read = matches!(
+        prog,
+        "ls" | "dir"
+            | "cat"
+            | "head"
+            | "tail"
+            | "stat"
+            | "file"
+            | "wc"
+            | "rg"
+            | "grep"
+            | "find"
+            | "tree"
+    );
+    if pure_read && !has_new_cands {
+        report.candidates.push(PathCandidate {
+            base_dirs: cmd_dirs,
+            raw: ".".into(),
+            kind: CandidateKind::ReadEntry,
+        });
+    } else if !pure_read
+        && (!has_new_cands
+            || matches!(
+                prog,
+                "git"
+                    | "cargo"
+                    | "npm"
+                    | "pnpm"
+                    | "yarn"
+                    | "make"
+                    | "cmake"
+                    | "gradle"
+                    | "gradlew"
+                    | "mvn"
+                    | "go"
+                    | "dotnet"
+                    | "pytest"
+            ))
+    {
+        report.candidates.push(PathCandidate {
+            base_dirs: cmd_dirs,
+            raw: ".".into(),
+            kind: CandidateKind::WorkingDir,
+        });
+    }
+}
+
 fn default_arg_kind(prog: &str, args: &[String]) -> CandidateKind {
     if matches!(
         prog,

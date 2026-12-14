@@ -94,15 +94,23 @@ pub(super) fn start(
                     bound.reverify(&worker_project)?;
                 }
                 let raw_dst = resolved_dst.as_ref().unwrap_or(&destination);
+                let mut combined_bindings = dst_bindings.clone();
+                if let Some(src_b) = src_binding.clone() {
+                    combined_bindings.push(src_b);
+                }
                 let guarded_dst = worker_project.guard_target(
                     raw_dst,
-                    dst_bindings.clone(),
+                    if moving {
+                        combined_bindings.clone()
+                    } else {
+                        dst_bindings.clone()
+                    },
                     destination.view_binding.clone(),
                 )?;
                 let guarded_src = if moving {
                     worker_project.guard_target(
                         &source,
-                        src_binding.clone().into_iter().collect(),
+                        combined_bindings,
                         source.view_binding.clone(),
                     )?
                 } else {

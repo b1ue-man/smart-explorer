@@ -1,5 +1,7 @@
 //! `se project protect` and `se project protect-status` CLI handlers (plan
 //! `docs/plaene/2026-12-14-projektordner-schutz/plan.md`, M5, T1-08, R2-F).
+#[path = "project_protect_args.rs"]
+mod args;
 #[path = "project_protect_status.rs"]
 pub(in crate::cli) mod status;
 #[cfg(test)]
@@ -12,11 +14,13 @@ pub(in crate::cli) mod system;
 mod tests;
 
 use std::io::Write;
-use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
 use serde::Serialize;
 
+pub(in crate::cli) use self::args::{
+    ProtectArgs, ProtectStatusArgs, ProtectSystemAddArgs, ProtectSystemArgs, ProtectSystemCommand,
+    ProtectSystemRemoveArgs,
+};
 use self::system::{
     apply_system_live, build_auth, confirm_interactive_live, describe_entry, find_entry_by_root,
 };
@@ -28,102 +32,6 @@ use crate::project::{
     RegistryMutationOutcome, SystemProtection, WeakeningAuth,
 };
 
-#[derive(Args)]
-pub(in crate::cli) struct ProtectSystemArgs {
-    #[command(subcommand)]
-    pub(in crate::cli) command: ProtectSystemCommand,
-}
-
-#[derive(Subcommand)]
-pub(in crate::cli) enum ProtectSystemCommand {
-    #[command(about = "Einträge der systemweiten Schutzliste anzeigen")]
-    List,
-    #[command(about = "Projektordner in die systemweite Schutzliste aufnehmen oder ändern")]
-    Add(ProtectSystemAddArgs),
-    #[command(about = "Projektordner aus der systemweiten Schutzliste entfernen")]
-    Remove(ProtectSystemRemoveArgs),
-}
-
-#[derive(Args)]
-pub(in crate::cli) struct ProtectSystemAddArgs {
-    #[arg(value_name = "ORDNER", help = "Absoluter oder relativer Projektordner")]
-    pub(in crate::cli) folder: String,
-    #[arg(
-        value_name = "STUFE",
-        value_parser = ["se-only", "ghost-only", "strict"],
-        help = "Schutzstufe: se-only, ghost-only oder strict"
-    )]
-    pub(in crate::cli) mode: String,
-    #[arg(long, value_name = "NAME", help = "Anzeigename für Fehlermeldungen")]
-    pub(in crate::cli) name: Option<String>,
-    #[arg(
-        long = "project-id",
-        value_name = "ID",
-        help = "Gebundene Projekt-ID (zusammen mit --owner für Sicht-/Merge-Freigabe)"
-    )]
-    pub(in crate::cli) project_id: Option<String>,
-    #[arg(
-        long,
-        value_name = "KONTO",
-        help = "Gebundenes OS-Konto (`uid:<u32>` oder `sid:S-1-...`, zusammen mit --project-id)"
-    )]
-    pub(in crate::cli) owner: Option<String>,
-    #[arg(
-        long = "confirm-change",
-        value_name = "PRÜFCODE",
-        help = "Auftragsgebundener Bestätigungscode für nicht-interaktives Abschwächen/Umbinden"
-    )]
-    pub(in crate::cli) confirm_change: Option<String>,
-}
-
-#[derive(Args)]
-pub(in crate::cli) struct ProtectSystemRemoveArgs {
-    #[arg(value_name = "ORDNER", help = "Zu entfernender Projektordner")]
-    pub(in crate::cli) folder: String,
-    #[arg(
-        long = "confirm-change",
-        value_name = "PRÜFCODE",
-        help = "Auftragsgebundener Bestätigungscode für nicht-interaktives Entfernen"
-    )]
-    pub(in crate::cli) confirm_change: Option<String>,
-}
-
-#[derive(Args)]
-pub(in crate::cli) struct ProtectArgs {
-    #[arg(
-        value_name = "PROJEKT",
-        help = "Name, ID oder eindeutiges ID-Präfix des Projekts"
-    )]
-    pub(super) project: String,
-    #[arg(
-        value_name = "STUFE",
-        value_parser = ["off", "se-only", "ghost-only", "strict"],
-        help = "Schutzstufe: off, se-only, ghost-only oder strict"
-    )]
-    pub(super) mode: String,
-    #[arg(
-        long,
-        help = "Zusätzlich in der systemweiten Schutzliste verankern (erfordert Admin/Root)"
-    )]
-    pub(super) system: bool,
-    #[arg(
-        long = "confirm-change",
-        value_name = "PRÜFCODE",
-        help = "Auftragsgebundener Bestätigungscode (sha256-16 über Aktion, Altstand und Zielzustand) für nicht-interaktives Abschwächen/Ändern"
-    )]
-    pub(super) confirm_change: Option<String>,
-}
-
-#[derive(Args)]
-pub(in crate::cli) struct ProtectStatusArgs {
-    #[arg(
-        long = "agy-path",
-        value_name = "PFAD",
-        help = "Optionaler abweichender Pfad einer Antigravity-hooks.json (z. B. isoliertes Sitzungs-HOME)"
-    )]
-    pub(super) agy_path: Option<PathBuf>,
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub(in crate::cli) struct ProtectReport {
     pub status: String,
@@ -133,6 +41,7 @@ pub(in crate::cli) struct ProtectReport {
     pub local_previous: String,
     pub local_mode: String,
     pub local_updated: bool,
+    pub local_verified: Option<bool>,
     pub system_requested: bool,
     pub system_updated: bool,
     pub system_verified: Option<bool>,
@@ -241,11 +150,7 @@ pub(in crate::cli) fn run_protect_with(
                 confirm_interactive,
             )?
         } else {
-            WeakeningAuth {
-                expected_old_binding: binding_fingerprint(old_local_entry.as_ref()),
-                confirm_change: None,
-                interactive_confirmed: false,
-            }
+            WeakeningAuth::for_previous(old_local_entry.as_ref())
         };
         let sa = if sys_weakens {
             build_auth(
@@ -256,78 +161,73 @@ pub(in crate::cli) fn run_protect_with(
                 confirm_interactive,
             )?
         } else {
-            WeakeningAuth {
-                expected_old_binding: binding_fingerprint(existing_sys.as_ref()),
-                confirm_change: None,
-                interactive_confirmed: false,
-            }
+            WeakeningAuth::for_previous(existing_sys.as_ref())
         };
         (la, sa)
     };
 
     let mut local_updated = false;
+    let mut local_verified = None;
     let mut system_updated = false;
     let mut system_verified = None;
-    let mut final_local_mode = old_local_mode;
     let mut final_sys_mode = existing_sys.as_ref().map(|e| e.mode);
+    let mut final_sys_label = final_sys_mode.map(|m| m.label().to_string());
     let mut error_msg: Option<String> = None;
 
     if need_system_call && local_weakens {
-        // Apply system transition first (both Remove AND non-Off Upsert, Tor 2 T2-12).
-        match apply_system(&sys_action, &sys_auth) {
-            Ok(outcome) if outcome.verified => {
-                system_updated = true;
-                system_verified = Some(true);
-                final_sys_mode = outcome.current.map(|e| e.mode);
-            }
-            Ok(_) => {
-                system_verified = Some(false);
-                error_msg = Some(
-                    "unverified_after_write: System-Schutzliste konnte nach dem Schreiben nicht verifiziert werden."
-                        .into(),
-                );
-            }
-            Err(err) => {
-                system_verified = Some(false);
-                error_msg = Some(err);
-            }
-        }
+        apply_sys_step(
+            &sys_action,
+            &sys_auth,
+            apply_system,
+            &mut system_updated,
+            &mut system_verified,
+            &mut final_sys_mode,
+            &mut final_sys_label,
+            &mut error_msg,
+        );
         if error_msg.is_none() {
             match set_local_protection(store, &record.id, mode, &local_auth) {
-                Ok((_, updated)) => {
+                Ok(outcome) if outcome.verified => {
                     local_updated = true;
-                    final_local_mode = updated.protection;
+                    local_verified = Some(true);
+                }
+                Ok(_) => {
+                    local_verified = Some(false);
+                    error_msg = Some(
+                        "unverified_after_write: Lokale Projektkonfiguration weicht nach dem Schreiben vom Zielmodus ab."
+                            .into(),
+                    );
                 }
                 Err(err) => {
-                    // System already updated: return honest partial report instead of hiding it!
+                    local_verified = Some(false);
                     error_msg = Some(err);
                 }
             }
         }
     } else {
-        let (_, updated) = set_local_protection(store, &record.id, mode, &local_auth)?;
-        local_updated = true;
-        final_local_mode = updated.protection;
+        let outcome = set_local_protection(store, &record.id, mode, &local_auth)?;
+        if outcome.verified {
+            local_updated = true;
+            local_verified = Some(true);
+        } else {
+            local_verified = Some(false);
+            error_msg = Some(
+                "unverified_after_write: Lokale Projektkonfiguration weicht nach dem Schreiben vom Zielmodus ab."
+                    .into(),
+            );
+        }
 
-        if need_system_call {
-            match apply_system(&sys_action, &sys_auth) {
-                Ok(outcome) if outcome.verified => {
-                    system_updated = true;
-                    system_verified = Some(true);
-                    final_sys_mode = outcome.current.map(|e| e.mode);
-                }
-                Ok(_) => {
-                    system_verified = Some(false);
-                    error_msg = Some(
-                        "unverified_after_write: System-Schutzliste konnte nach dem Schreiben nicht verifiziert werden."
-                            .into(),
-                    );
-                }
-                Err(err) => {
-                    system_verified = Some(false);
-                    error_msg = Some(err);
-                }
-            }
+        if need_system_call && error_msg.is_none() {
+            apply_sys_step(
+                &sys_action,
+                &sys_auth,
+                apply_system,
+                &mut system_updated,
+                &mut system_verified,
+                &mut final_sys_mode,
+                &mut final_sys_label,
+                &mut error_msg,
+            );
         } else if !system {
             if let Some(sys_entry) = &existing_sys {
                 if sys_entry.mode > mode {
@@ -340,13 +240,74 @@ pub(in crate::cli) fn run_protect_with(
         }
     }
 
-    // Re-read real final states so partial/unverified reports always reflect truth (T2-12).
-    if let Ok(fresh_rec) = store.read_record(&record.id) {
-        final_local_mode = fresh_rec.protection;
-    }
-    if error_msg.is_some() {
-        if let SystemProtection::Active(entries) = read_system() {
-            final_sys_mode = find_entry_by_root(&entries, &record.root).map(|e| e.mode);
+    // Always re-read live local & system states so status/modes/verification never lie (T2-12, R2-11).
+    let (final_local_mode, final_local_label) = match store.read_record(&record.id) {
+        Ok(fresh_rec) => {
+            if local_updated && fresh_rec.protection != mode {
+                local_verified = Some(false);
+                if error_msg.is_none() {
+                    error_msg = Some(
+                        "unverified_after_write: Lokale Projektkonfiguration weicht beim Rücklesen vom Zielmodus ab."
+                            .into(),
+                    );
+                }
+            }
+            (
+                Some(fresh_rec.protection),
+                fresh_rec.protection.label().into(),
+            )
+        }
+        Err(read_err) => {
+            local_verified = Some(false);
+            if error_msg.is_none() || local_updated {
+                error_msg = Some(format!(
+                    "unverified_after_write: Lokale Projektkonfiguration beim Rücklesen unlesbar ({read_err})."
+                ));
+            }
+            (None, "unreadable".into())
+        }
+    };
+    if need_system_call || error_msg.is_some() {
+        match read_system() {
+            SystemProtection::Active(entries) => {
+                let found = find_entry_by_root(&entries, &record.root);
+                final_sys_mode = found.map(|e| e.mode);
+                final_sys_label = found.map(|e| e.mode.label().into());
+                if need_system_call && system_updated && found != sys_action.target_binding() {
+                    system_verified = Some(false);
+                    if error_msg.is_none() {
+                        error_msg = Some(
+                            "unverified_after_write: System-Schutzliste (Modus/Bindung) weicht beim Rücklesen vom Zielzustand ab."
+                                .into(),
+                        );
+                    }
+                }
+            }
+            SystemProtection::Absent => {
+                final_sys_mode = None;
+                final_sys_label = None;
+                if need_system_call && system_updated && sys_action.target_binding().is_some() {
+                    system_verified = Some(false);
+                    if error_msg.is_none() {
+                        error_msg = Some(
+                            "unverified_after_write: System-Schutzliste fehlt beim Rücklesen."
+                                .into(),
+                        );
+                    }
+                }
+            }
+            SystemProtection::Unreadable(reason) => {
+                final_sys_mode = None;
+                final_sys_label = Some("unreadable".into());
+                if need_system_call {
+                    system_verified = Some(false);
+                    if error_msg.is_none() || system_updated {
+                        error_msg = Some(format!(
+                            "unverified_after_write: System-Schutzliste beim Rücklesen unlesbar ({reason})."
+                        ));
+                    }
+                }
+            }
         }
     }
     let status = match &error_msg {
@@ -355,23 +316,68 @@ pub(in crate::cli) fn run_protect_with(
         Some(_) => "partial",
     }
     .to_string();
-    let effective = final_local_mode.max(final_sys_mode.unwrap_or(ProjectProtection::Off));
+    let effective_mode =
+        if final_local_mode.is_none() || final_sys_label.as_deref() == Some("unreadable") {
+            "unknown".into()
+        } else {
+            final_local_mode
+                .unwrap_or(ProjectProtection::Off)
+                .max(final_sys_mode.unwrap_or(ProjectProtection::Off))
+                .label()
+                .into()
+        };
     Ok(ProtectReport {
         status,
         project: record.name,
         project_id: record.id,
         root: record.root,
         local_previous: old_local_mode.label().into(),
-        local_mode: final_local_mode.label().into(),
+        local_mode: final_local_label,
         local_updated,
+        local_verified,
         system_requested: system,
         system_updated,
         system_verified,
-        system_mode: final_sys_mode.map(|m| m.label().into()),
-        effective_mode: effective.label().into(),
+        system_mode: final_sys_label,
+        effective_mode,
         error: error_msg,
         warnings,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_sys_step(
+    sys_action: &RegistryAction,
+    sys_auth: &WeakeningAuth,
+    apply_system: &dyn Fn(
+        &RegistryAction,
+        &WeakeningAuth,
+    ) -> Result<RegistryMutationOutcome, String>,
+    system_updated: &mut bool,
+    system_verified: &mut Option<bool>,
+    final_sys_mode: &mut Option<ProjectProtection>,
+    final_sys_label: &mut Option<String>,
+    error_msg: &mut Option<String>,
+) {
+    match apply_system(sys_action, sys_auth) {
+        Ok(outcome) if outcome.verified => {
+            *system_updated = true;
+            *system_verified = Some(true);
+            *final_sys_mode = outcome.current.as_ref().map(|e| e.mode);
+            *final_sys_label = final_sys_mode.map(|m| m.label().into());
+        }
+        Ok(_) => {
+            *system_verified = Some(false);
+            *error_msg = Some(
+                "unverified_after_write: System-Schutzliste konnte nach dem Schreiben nicht verifiziert werden."
+                    .into(),
+            );
+        }
+        Err(err) => {
+            *system_verified = Some(false);
+            *error_msg = Some(err);
+        }
+    }
 }
 
 fn build_pair_auth(

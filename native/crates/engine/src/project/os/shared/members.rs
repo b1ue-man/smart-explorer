@@ -60,6 +60,18 @@ pub fn create(
     folder: &str,
     work_folders: Vec<String>,
 ) -> Result<ProjectRecord, String> {
+    create_with_protection(env, name, folder, work_folders, ProjectProtection::Off)
+}
+
+/// Like [`create`], setting the initial local `protection` atomically on the
+/// first store write before returning (Tor 2 R2-1).
+pub fn create_with_protection(
+    env: &Env,
+    name: &str,
+    folder: &str,
+    work_folders: Vec<String>,
+    protection: ProjectProtection,
+) -> Result<ProjectRecord, String> {
     validate_name(name)?;
     let work_folders = validate_work_folders(&work_folders, super::platform::fold_case())?;
     let root = prepare_new_folder(env, name, folder)?;
@@ -80,7 +92,7 @@ pub fn create(
         hub_device_id: own_id,
         members: Vec::new(),
         shared: Some(shared),
-        protection: ProjectProtection::Off,
+        protection,
     };
     if let Err(error) = publish_shared(env, &record) {
         let _ = env.store.remove(&id);

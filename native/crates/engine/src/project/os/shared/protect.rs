@@ -304,10 +304,18 @@ fn merge_areas(local: &LocalProtection, system: &SystemProtection) -> Vec<Protec
 
     if let SystemProtection::Active(entries) = system {
         for entry in entries {
+            let live_exists = Path::new(&entry.root).symlink_metadata().is_ok();
             let live_canon =
                 path_id::plain_path(&path_id::resolve_best_effort(Path::new(&entry.root)))
                     .to_string_lossy()
                     .into_owned();
+            let stored_canon_mismatch = entry.canonical_root.as_deref().and_then(|stored| {
+                (live_exists && !same_root(stored, &live_canon, fold)).then(|| {
+                    format!(
+                        "gespeicherter kanonischer Systempfad `{stored}` weicht vom aktuellen Ordner `{live_canon}` ab"
+                    )
+                })
+            });
             let canon = entry
                 .canonical_root
                 .clone()
@@ -323,6 +331,19 @@ fn merge_areas(local: &LocalProtection, system: &SystemProtection) -> Vec<Protec
                 push_unique_root(&mut area.all_roots, &entry.root, fold);
                 push_unique_root(&mut area.all_roots, &canon, fold);
                 push_unique_root(&mut area.all_roots, &live_canon, fold);
+                if let Some(msg) = stored_canon_mismatch {
+                    append_conflict(&mut area.binding_conflict, msg);
+                } else if let Some(stored) = entry.canonical_root.as_deref() {
+                    if !same_root(stored, &area.canonical_root, fold) {
+                        append_conflict(
+                            &mut area.binding_conflict,
+                            format!(
+                                "kanonischer Pfad lokal=`{}` vs system=`{stored}`",
+                                area.canonical_root
+                            ),
+                        );
+                    }
+                }
                 if area.has_system_entry() {
                     // Canonical collision of two system entries: keep the first
                     // binding intact and mark an explicit binding conflict (T2-11).
@@ -374,7 +395,7 @@ fn merge_areas(local: &LocalProtection, system: &SystemProtection) -> Vec<Protec
                     system_project_id: entry.project_id.clone(),
                     system_owner_account: entry.owner_account.clone(),
                     source: ProtectionSource::System,
-                    binding_conflict: None,
+                    binding_conflict: stored_canon_mismatch,
                 });
             }
         }

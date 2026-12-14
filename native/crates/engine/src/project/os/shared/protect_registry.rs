@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use super::path_id;
+use super::protect::same_root;
 use super::protect::{parse_system_bytes, SystemProtection};
 use super::store::ProjectStore;
 use crate::project::core::protect::{
@@ -55,7 +56,7 @@ impl RegistryAction {
 /// `confirm_change` binds an explicit confirmation in an already authorized
 /// administrative path to `(action, old_binding, target_binding)`; an unkeyed
 /// hash never grants privilege on its own.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WeakeningAuth {
     /// Mandatory expected fingerprint of the existing binding read before locking.
     pub expected_old_binding: String,
@@ -64,6 +65,31 @@ pub struct WeakeningAuth {
     /// True only when an interactive user-presence dialog or TTY prompt
     /// confirmed this exact `(action, old_binding, target_binding)` tuple.
     pub interactive_confirmed: bool,
+}
+
+impl WeakeningAuth {
+    /// Explicit auth for inserting a brand-new binding (when no entry existed).
+    pub fn for_initial() -> Self {
+        Self::for_previous(None)
+    }
+
+    /// Explicit auth carrying the pre-lock fingerprint of `previous`.
+    pub fn for_previous(previous: Option<&ProtectedProjectEntry>) -> Self {
+        Self {
+            expected_old_binding: binding_fingerprint(previous),
+            confirm_change: None,
+            interactive_confirmed: false,
+        }
+    }
+}
+
+/// Outcome of mutating a local project record's protection mode under lock,
+/// including live read-back verification (Tor 2 R2-11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalMutationOutcome {
+    pub previous_mode: ProjectProtection,
+    pub record: ProjectRecord,
+    pub verified: bool,
 }
 
 /// Outcome of mutating the system protection registry.
@@ -261,13 +287,13 @@ pub fn entry_for_record(
 }
 
 /// Updates only `ProjectRecord.protection` in `store` under the private store
-/// lock, re-reading the fresh record and verifying weakening authorization.
+/// lock, re-reading the fresh record before AND after writing to verify persistence.
 pub fn set_local_protection(
     store: &ProjectStore,
     project_id: &str,
     new_mode: ProjectProtection,
     auth: &WeakeningAuth,
-) -> Result<(ProjectProtection, ProjectRecord), String> {
+) -> Result<LocalMutationOutcome, String> {
     let _guard = store.lock()?;
     let mut fresh = store.read_record(project_id)?;
     let old_mode = fresh.protection;
@@ -311,5 +337,17 @@ pub fn set_local_protection(
     }
     fresh.protection = new_mode;
     store.save_locked(&fresh)?;
-    Ok((old_mode, fresh))
+    let reread = store.read_record(project_id).map_err(|e| {
+        format!(
+            "unverified_after_write: lokaler Projekteintrag nach dem Schreiben nicht lesbar ({e})."
+        )
+    })?;
+    let verified = reread.protection == new_mode
+        && reread.id == fresh.id
+        && same_root(&reread.root, &fresh.root, platform::fold_case());
+    Ok(LocalMutationOutcome {
+        previous_mode: old_mode,
+        record: reread,
+        verified,
+    })
 }

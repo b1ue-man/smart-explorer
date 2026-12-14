@@ -188,11 +188,7 @@ fn add_system(
             confirm_interactive,
         )?
     } else {
-        WeakeningAuth {
-            expected_old_binding: binding_fingerprint(existing.as_ref()),
-            confirm_change: None,
-            interactive_confirmed: false,
-        }
+        WeakeningAuth::for_previous(existing.as_ref())
     };
     let outcome = apply_system(&action, &auth)?;
     let (status, code) = if outcome.verified {

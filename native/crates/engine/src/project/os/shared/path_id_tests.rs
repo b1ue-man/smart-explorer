@@ -169,6 +169,72 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         "inherited env var pointing to protected project must block"
     );
 
+    // `GIT_DIR` in inherited port/base env pointing to protected project MUST block (Tor 2 R2-10)!
+    let mut git_env = BTreeMap::new();
+    git_env.insert("GIT_DIR".into(), proj_s.clone());
+    let (git_hit, _) = evaluate_shell_with_env(
+        &snap,
+        ShellInput::Command {
+            text: "git status",
+            dialect: ShellDialect::Posix,
+        },
+        &[free.clone()],
+        Some(&git_env),
+        &env,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+        None,
+    );
+    assert!(
+        git_hit.is_some(),
+        "inherited GIT_DIR into protected project must block"
+    );
+
+    // Plan:185-187 end-to-end via `evaluate_shell` starting INSIDE protected `proj` (Tor 2 R2-8):
+    // - `cd <free> && touch ok.txt`: success-only cd leaves `proj` -> ALLOWED!
+    // - `cd <free>; touch bad.txt`: semicolon keeps fallback `proj` -> BLOCKED!
+    // - `cd <free> || touch bad.txt`: fallback keeps `proj` -> BLOCKED!
+    // - `git commit -m hi`: implicit cwd-sensitive command in `proj` -> BLOCKED!
+    let (cd_and_res, _) = evaluate_shell(
+        &snap,
+        ShellInput::Command {
+            text: &format!("cd {free_s} && touch ok.txt"),
+            dialect: ShellDialect::Posix,
+        },
+        &[proj.clone()],
+        &env,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+    );
+    assert!(
+        cd_and_res.is_none(),
+        "cd <free> && touch ok.txt from protected cwd must succeed: {cd_and_res:?}"
+    );
+    for blocked_from_proj in [
+        format!("cd {free_s}; touch bad.txt"),
+        format!("cd {free_s} || touch bad.txt"),
+        "git commit -m hi".to_string(),
+    ] {
+        let (res, _) = evaluate_shell(
+            &snap,
+            ShellInput::Command {
+                text: &blocked_from_proj,
+                dialect: ShellDialect::Posix,
+            },
+            &[proj.clone()],
+            &env,
+            ProjectProtection::SeOnly,
+            false,
+            None,
+        );
+        assert!(
+            res.is_some(),
+            "`{blocked_from_proj}` started in protected cwd must be blocked"
+        );
+    }
+
     // Strict mode blocks recursive read over parent `/arbeit`, GhostOnly allows `ls /arbeit`.
     let (strict_rg, _) = evaluate_shell(
         &strict_snap,

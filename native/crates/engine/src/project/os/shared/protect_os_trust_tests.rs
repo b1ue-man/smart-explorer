@@ -47,14 +47,14 @@ fn project_protect_task_apply_doc_mutation_lock_old_check_and_no_loss() {
     apply_doc_mutation(
         &mut doc,
         &RegistryAction::Upsert(e1.clone()),
-        &WeakeningAuth::default(),
+        &WeakeningAuth::for_initial(),
         false,
     )
     .unwrap();
     apply_doc_mutation(
         &mut doc,
         &RegistryAction::Upsert(e2.clone()),
-        &WeakeningAuth::default(),
+        &WeakeningAuth::for_initial(),
         false,
     )
     .unwrap();
@@ -80,10 +80,7 @@ fn project_protect_task_apply_doc_mutation_lock_old_check_and_no_loss() {
         false,
     )
     .unwrap_err();
-    assert!(
-        empty_old_err.contains("zwischenzeitlich"),
-        "{empty_old_err}"
-    );
+    assert!(empty_old_err.contains("fehlt"), "{empty_old_err}");
 
     // Bare old-binding fingerprint rejected for weakening headless!
     let bare_old_err = apply_doc_mutation(
@@ -195,7 +192,7 @@ fn project_protect_task_apply_doc_mutation_lock_old_check_and_no_loss() {
                 apply_doc_mutation(
                     &mut d,
                     &RegistryAction::Upsert(item),
-                    &WeakeningAuth::default(),
+                    &WeakeningAuth::for_initial(),
                     false,
                 )
                 .unwrap();

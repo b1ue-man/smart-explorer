@@ -1,23 +1,32 @@
-//! Typed clap parser & subcommand guard for MCP `se <args>` invocations
-//! (split from `project_action_guard.rs`, Tor 2 T2-01 & T2-09).
-use super::{abs_local, check_guarded, join_relative, GuardedAction};
-use crate::cli::project_cli::protect::ProtectSystemCommand;
-use crate::cli::project_cli::{ProjectArgs, ProjectCommand};
-use crate::project::{
-    check_direct_access, control_planes, evaluate_shell, is_project_locator, parse_locator,
-    se_admin_refusal, AccessKind, AccessReach, ProjectProtection, ProjectStore, ProtectionSnapshot,
-    ShellDialect, ShellInput,
-};
-use clap::{error::ErrorKind, Parser};
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+//! Typed clap subcommand guard for MCP `se <args>` invocations
+//! (split from `project_action_guard.rs`, Tor 2 T2-01, T2-09 & R2-9).
+//!
+//! Uses real `crate::cli` clap definitions (`ProjectArgs`, `ShellArgs`,
+//! `ExecArgs`, `ReplaceArgs`, `GrepArgs`, `AnalyzeArgs`) plus 1:1 typed
+//! mirrors (`project_action_cli_parse.rs`) so every flag (`--env`, `--shell`,
+//! `--shell-kind`, `--cwd`, `--resume-job`, `--dry-run`, `--undo`,
+//! `--history`) is parsed identically to `se`. Because `cli_tool.rs` spawns a
+//! raw `se` child process without a handle-bound `GuardedBackend`, local
+//! mutating file/shell operations are directed to dedicated handle-bound MCP
+//! tools whenever `GhostOnly`/`Strict`/`Unreadable` is active, while
+//! remote-only, read-only, and `SeOnly` MCP operations remain allowed
+//! (plan §2.5, Plan:42/161/177).
+#[path = "project_action_cli_parse.rs"]
+mod parse;
 
-#[derive(Parser)]
-#[command(name = "se project", no_binary_name = false)]
-struct CliProjectParse {
-    #[command(flatten)]
-    args: ProjectArgs,
-}
+use self::parse::{
+    default_dialect, is_local_or_project, is_remote_selector, parse_cli_project_typed,
+    parse_env_pairs, parse_typed, CliAnalyzeParse, CliExecParse, CliGrepParse, CliLsParse,
+    CliPathParse, CliRemoveParse, CliReplaceParse, CliSearchParse, CliShellParse, CliTransferParse,
+};
+use super::{abs_local, check_guarded, join_relative};
+use crate::cli::mcp::shell_protect::check_local_stdin;
+use crate::project::{
+    check_direct_access, evaluate_shell, is_project_locator, parse_locator, se_admin_refusal,
+    AccessKind, AccessReach, ProjectProtection, ProjectStore, ProtectionSnapshot, ShellDialect,
+    ShellInput,
+};
+use std::path::{Path, PathBuf};
 
 /// Checks an MCP `se <arguments>` invocation (with optional `stdin`).
 pub(in crate::cli::mcp) fn check_se_cli_args(
@@ -32,243 +41,372 @@ pub(in crate::cli::mcp) fn check_se_cli_args(
     if let Some(reason) = se_admin_refusal(&words, snapshot.is_enforcing(), true) {
         return Err(reason);
     }
-    if arguments.iter().any(|a| a == "--help" || a == "-h") {
-        return Ok(());
-    }
-    let Some(sub_idx) = arguments.iter().position(|a| !a.starts_with('-')) else {
+    let Some(first) = arguments.first() else {
         return Ok(());
     };
-    let sub = arguments[sub_idx].as_str();
-    let tail = &arguments[sub_idx + 1..];
-    if sub.eq_ignore_ascii_case("project") {
-        let guarded = parse_cli_project_typed(tail)?;
-        check_guarded(store, snapshot, guarded)?;
-        check_stdin_if_enforcing(snapshot, stdin)?;
+    if first.starts_with('-') {
         return Ok(());
     }
-    if matches!(sub, "shell" | "exec") {
-        return check_se_shell_exec(snapshot, sub, tail, stdin);
+    let sub = first.to_ascii_lowercase();
+    let tail = &arguments[1..];
+    if sub == "project" {
+        let guarded = parse_cli_project_typed(tail)?;
+        check_guarded(store, snapshot, guarded)?;
+        check_stdin(snapshot, stdin)?;
+        return Ok(());
     }
-    if matches!(
-        sub,
-        "cp" | "mv" | "rm" | "mkdir" | "put" | "write" | "edit" | "replace" | "apply-patch"
-    ) {
-        if let Some(reason) = snapshot.unreadable_reason() {
-            return Err(format!(
-                "Smart Explorer Projektschutz (fail-closed): {reason} – `se {sub}` verweigert."
-            ));
+    if !snapshot.is_enforcing() && snapshot.unreadable_reason().is_none() {
+        return Ok(());
+    }
+    match sub.as_str() {
+        "shell" => check_se_shell(snapshot, tail, stdin),
+        "exec" => check_se_exec(snapshot, tail, stdin),
+        "cp" | "get" | "put" => check_se_copy(store, snapshot, &sub, tail, stdin),
+        "mv" => check_se_move(store, snapshot, tail, stdin),
+        "rm" => check_se_remove(store, snapshot, tail, stdin),
+        "mkdir" => check_se_mkdir(store, snapshot, tail, stdin),
+        "replace" => check_se_replace(store, snapshot, tail, stdin),
+        "ls" | "stat" | "cat" | "search" | "grep" | "analyze" => {
+            check_se_read_subcommand(store, snapshot, &sub, tail)
         }
-        if snapshot.is_enforcing() {
-            check_se_file_subcommand(store, snapshot, sub, tail)?;
-            check_stdin_if_enforcing(snapshot, stdin)?;
-        }
+        _ => Ok(()),
+    }
+}
+
+fn check_se_shell(
+    snapshot: &ProtectionSnapshot,
+    tail: &[String],
+    stdin: Option<&str>,
+) -> Result<(), String> {
+    let Some(parsed) = parse_typed::<CliShellParse>("shell", tail)? else {
+        return Ok(());
+    };
+    let args = parsed.args;
+    if args.list {
+        return Ok(());
+    }
+    if let Some(reason) = snapshot.unreadable_reason() {
+        return Err(format!(
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se shell` verweigert."
+        ));
+    }
+    if args.attach.is_some() {
+        return Err(
+            "Smart Explorer Projektschutz: `se shell --attach` ist bei aktivem Projektschutz verweigert – nutze das dedizierte MCP-Tool `shell`."
+                .into(),
+        );
+    }
+    if args.target.as_deref().is_some_and(is_remote_selector) {
+        return Ok(());
+    }
+    if snapshot.max_effective_level() >= ProjectProtection::GhostOnly {
+        return Err(
+            "Smart Explorer Projektschutz: `se shell` ohne explizites Remote-Ziel ist bei aktivem Projektschutz verweigert – nutze das dedizierte MCP-Tool `shell`."
+                .into(),
+        );
+    }
+    let env = parse_env_pairs(&args.env)?;
+    let base_dirs = resolve_base_dirs(args.cwd.as_deref())?;
+    let (refusal, _) = evaluate_shell(
+        snapshot,
+        ShellInput::Command {
+            text: stdin.unwrap_or(""),
+            dialect: default_dialect(),
+        },
+        &base_dirs,
+        &env,
+        ProjectProtection::GhostOnly,
+        true,
+        None,
+    );
+    if let Some(reason) = refusal {
+        return Err(reason);
+    }
+    check_stdin(snapshot, stdin)
+}
+
+fn check_se_exec(
+    snapshot: &ProtectionSnapshot,
+    tail: &[String],
+    stdin: Option<&str>,
+) -> Result<(), String> {
+    let Some(parsed) = parse_typed::<CliExecParse>("exec", tail)? else {
+        return Ok(());
+    };
+    let args = parsed.args;
+    if let Some(reason) = snapshot.unreadable_reason() {
+        return Err(format!(
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se exec` verweigert."
+        ));
+    }
+    if args.target.as_deref().is_some_and(is_remote_selector) {
+        return Ok(());
+    }
+    let env = parse_env_pairs(&args.env)?;
+    let base_dirs = resolve_base_dirs(args.cwd.as_deref())?;
+    let dialect = match args.shell_kind.as_deref() {
+        Some("powershell") => ShellDialect::PowerShell,
+        Some("cmd") => ShellDialect::Cmd,
+        Some("sh") => ShellDialect::Posix,
+        _ => default_dialect(),
+    };
+    let input = match (args.shell.as_deref(), args.argv.split_first()) {
+        (Some(cmd), _) => ShellInput::Command { text: cmd, dialect },
+        (None, Some((prog, rest))) => ShellInput::Argv {
+            program: prog,
+            args: rest,
+        },
+        (None, None) => ShellInput::Command { text: "", dialect },
+    };
+    let (refusal, _) = evaluate_shell(
+        snapshot,
+        input,
+        &base_dirs,
+        &env,
+        ProjectProtection::GhostOnly,
+        true,
+        None,
+    );
+    if let Some(reason) = refusal {
+        return Err(reason);
+    }
+    check_stdin(snapshot, stdin)?;
+    if snapshot.max_effective_level() >= ProjectProtection::GhostOnly {
+        return Err(
+            "Smart Explorer Projektschutz: `se exec` ohne explizites Remote-Ziel ist bei aktivem Projektschutz verweigert – nutze das dedizierte MCP-Tool `exec` oder `shell`."
+                .into(),
+        );
     }
     Ok(())
 }
 
-fn check_se_shell_exec(
+fn check_se_copy(
+    store: &ProjectStore,
     snapshot: &ProtectionSnapshot,
     sub: &str,
     tail: &[String],
     stdin: Option<&str>,
 ) -> Result<(), String> {
-    if snapshot.unreadable_reason().is_some()
-        || snapshot.max_effective_level() >= ProjectProtection::GhostOnly
-    {
+    let Some(args) = parse_typed::<CliTransferParse>(sub, tail)? else {
+        return Ok(());
+    };
+    if let Some(reason) = snapshot.unreadable_reason() {
         return Err(format!(
-            "Smart Explorer Projektschutz: `se {sub}` über das `se`-Tool ist bei aktivem Projektschutz verweigert – nutze das dedizierte MCP-Tool `{sub}`."
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se {sub}` verweigert."
         ));
     }
-    if !snapshot.is_enforcing() {
+    if args.resume_job.is_some() && requires_bound_guard(snapshot) {
+        return Err(format!(
+            "Smart Explorer Projektschutz: `se {sub} --resume-job` ist bei aktivem Projektschutz verweigert – nutze das dedizierte MCP-Tool `copy`."
+        ));
+    }
+    let src_reach = if args.recursive {
+        AccessReach::Tree
+    } else {
+        AccessReach::Entry
+    };
+    check_cli_target(store, snapshot, &args.src, src_reach, AccessKind::Read)?;
+    check_transfer_dst(store, snapshot, &args.src, &args.dst)?;
+    if is_local_or_project(&args.dst) && requires_bound_guard(snapshot) {
+        return Err(format!(
+            "Smart Explorer Projektschutz: lokale Schreiboperation `se {sub}` hat keinen gebundenen Handle-Guard – nutze das dedizierte MCP-Tool `copy`."
+        ));
+    }
+    check_stdin(snapshot, stdin)
+}
+
+fn check_se_move(
+    store: &ProjectStore,
+    snapshot: &ProtectionSnapshot,
+    tail: &[String],
+    stdin: Option<&str>,
+) -> Result<(), String> {
+    let Some(args) = parse_typed::<CliTransferParse>("mv", tail)? else {
+        return Ok(());
+    };
+    if let Some(reason) = snapshot.unreadable_reason() {
+        return Err(format!(
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se mv` verweigert."
+        ));
+    }
+    if args.resume_job.is_some() && requires_bound_guard(snapshot) {
+        return Err(
+            "Smart Explorer Projektschutz: `se mv --resume-job` ist bei aktivem Projektschutz verweigert – nutze das dedizierte MCP-Tool `move`."
+                .into(),
+        );
+    }
+    check_cli_target(
+        store,
+        snapshot,
+        &args.src,
+        AccessReach::Tree,
+        AccessKind::Write,
+    )?;
+    check_transfer_dst(store, snapshot, &args.src, &args.dst)?;
+    if (is_local_or_project(&args.src) || is_local_or_project(&args.dst))
+        && requires_bound_guard(snapshot)
+    {
+        return Err(
+            "Smart Explorer Projektschutz: lokale Verschiebung `se mv` hat keinen gebundenen Handle-Guard – nutze das dedizierte MCP-Tool `move`."
+                .into(),
+        );
+    }
+    check_stdin(snapshot, stdin)
+}
+
+fn check_se_remove(
+    store: &ProjectStore,
+    snapshot: &ProtectionSnapshot,
+    tail: &[String],
+    stdin: Option<&str>,
+) -> Result<(), String> {
+    let Some(args) = parse_typed::<CliRemoveParse>("rm", tail)? else {
+        return Ok(());
+    };
+    if let Some(reason) = snapshot.unreadable_reason() {
+        return Err(format!(
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se rm` verweigert."
+        ));
+    }
+    check_cli_target(
+        store,
+        snapshot,
+        &args.target,
+        AccessReach::Tree,
+        AccessKind::Write,
+    )?;
+    if is_local_or_project(&args.target) && requires_bound_guard(snapshot) {
+        return Err(
+            "Smart Explorer Projektschutz: lokales Löschen `se rm` hat keinen gebundenen Handle-Guard – nutze das dedizierte MCP-Tool `remove`."
+                .into(),
+        );
+    }
+    check_stdin(snapshot, stdin)
+}
+
+fn check_se_mkdir(
+    store: &ProjectStore,
+    snapshot: &ProtectionSnapshot,
+    tail: &[String],
+    stdin: Option<&str>,
+) -> Result<(), String> {
+    let Some(args) = parse_typed::<CliPathParse>("mkdir", tail)? else {
+        return Ok(());
+    };
+    if let Some(reason) = snapshot.unreadable_reason() {
+        return Err(format!(
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se mkdir` verweigert."
+        ));
+    }
+    check_cli_target(
+        store,
+        snapshot,
+        &args.target,
+        AccessReach::Entry,
+        AccessKind::Write,
+    )?;
+    if is_local_or_project(&args.target) && requires_bound_guard(snapshot) {
+        return Err(
+            "Smart Explorer Projektschutz: lokales `se mkdir` hat keinen gebundenen Handle-Guard – nutze das dedizierte MCP-Tool `mkdir`."
+                .into(),
+        );
+    }
+    check_stdin(snapshot, stdin)
+}
+
+fn check_se_replace(
+    store: &ProjectStore,
+    snapshot: &ProtectionSnapshot,
+    tail: &[String],
+    stdin: Option<&str>,
+) -> Result<(), String> {
+    let Some(parsed) = parse_typed::<CliReplaceParse>("replace", tail)? else {
+        return Ok(());
+    };
+    let args = parsed.args;
+    if let Some(reason) = snapshot.unreadable_reason() {
+        return Err(format!(
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se replace` verweigert."
+        ));
+    }
+    if args.history && args.undo.is_none() && args.discard.is_none() {
         return Ok(());
     }
-    let (explicit_cwd, remote_target, cmd_tokens) = extract_se_shell_parts(sub, tail);
-    if !remote_target && !cmd_tokens.is_empty() {
-        let base_dirs: Vec<PathBuf> = match explicit_cwd {
-            Some(c) => vec![abs_local(&c)?],
-            None => std::env::current_dir().into_iter().collect(),
-        };
-        let dialect = if cfg!(windows) {
-            ShellDialect::PowerShell
-        } else {
-            ShellDialect::Posix
-        };
-        let joined = cmd_tokens.join(" ");
-        let input = if cmd_tokens.len() == 1 {
-            ShellInput::Command {
-                text: &joined,
-                dialect,
-            }
-        } else {
-            ShellInput::Argv {
-                program: &cmd_tokens[0],
-                args: &cmd_tokens[1..],
-            }
-        };
-        let (refusal, _) = evaluate_shell(
-            snapshot,
-            input,
-            &base_dirs,
-            &BTreeMap::new(),
-            ProjectProtection::SeOnly,
-            true,
-            None,
+    if args.undo.is_some() && requires_bound_guard(snapshot) {
+        return Err(
+            "Smart Explorer Projektschutz: `se replace --undo` hat keinen gebundenen Handle-Guard – nutze das dedizierte MCP-Tool `replace`."
+                .into(),
         );
-        if let Some(reason) = refusal {
-            return Err(reason);
+    }
+    if let Some(target) = args.target.as_deref() {
+        let access = if args.dry_run {
+            AccessKind::Read
+        } else {
+            AccessKind::Write
+        };
+        check_cli_target(store, snapshot, target, AccessReach::Tree, access)?;
+        if !args.dry_run && is_local_or_project(target) && requires_bound_guard(snapshot) {
+            return Err(
+                "Smart Explorer Projektschutz: lokales `se replace` hat keinen gebundenen Handle-Guard – nutze das dedizierte MCP-Tool `replace`."
+                    .into(),
+            );
         }
     }
-    check_stdin_if_enforcing(snapshot, stdin)
+    check_stdin(snapshot, stdin)
 }
 
-fn extract_se_shell_parts(sub: &str, tail: &[String]) -> (Option<String>, bool, Vec<String>) {
-    let mut cwd = None;
-    let mut remote = false;
-    let mut cmds = Vec::new();
-    let mut i = 0;
-    let mut after_dd = false;
-    while i < tail.len() {
-        let a = &tail[i];
-        if !after_dd && a == "--" {
-            after_dd = true;
-            i += 1;
-            continue;
-        }
-        if !after_dd {
-            if let Some(v) = a.strip_prefix("--cwd=").or_else(|| a.strip_prefix("-C=")) {
-                cwd = Some(v.to_string());
-                i += 1;
-                continue;
-            }
-            if matches!(a.as_str(), "--cwd" | "-C") {
-                cwd = tail.get(i + 1).cloned();
-                i += 2;
-                continue;
-            }
-            if let Some(v) = a
-                .strip_prefix("--target=")
-                .or_else(|| a.strip_prefix("-t="))
-            {
-                remote = is_remote_selector(v);
-                i += 1;
-                continue;
-            }
-            if matches!(a.as_str(), "--target" | "-t") {
-                remote = tail.get(i + 1).is_some_and(|v| is_remote_selector(v));
-                i += 2;
-                continue;
-            }
-            if matches!(
-                a.as_str(),
-                "--session" | "-s" | "--shell" | "--timeout" | "--env"
-            ) {
-                i += 2;
-                continue;
-            }
-            if a.starts_with('-') {
-                i += 1;
-                continue;
-            }
-            if sub == "exec" && cmds.is_empty() && is_remote_selector(a) {
-                remote = true;
-                i += 1;
-                continue;
-            }
-        }
-        cmds.push(a.clone());
-        i += 1;
-    }
-    (cwd, remote, cmds)
-}
-
-fn is_remote_selector(s: &str) -> bool {
-    let t = s.trim();
-    t.starts_with('@')
-        || t.starts_with("sftp://")
-        || t.starts_with("ssh://")
-        || t.starts_with("share://")
-}
-
-fn check_se_file_subcommand(
+fn check_se_read_subcommand(
     store: &ProjectStore,
     snapshot: &ProtectionSnapshot,
     sub: &str,
     tail: &[String],
 ) -> Result<(), String> {
-    let mut recursive = false;
-    let mut positionals: Vec<&str> = Vec::new();
-    let mut i = 0;
-    let mut after_dd = false;
-    while i < tail.len() {
-        let a = &tail[i];
-        if !after_dd && a == "--" {
-            after_dd = true;
-            i += 1;
-            continue;
-        }
-        if !after_dd {
-            if matches!(a.as_str(), "-r" | "-R" | "--recursive") {
-                recursive = true;
-                i += 1;
-                continue;
-            }
-            if matches!(
-                a.as_str(),
-                "--folder-conflict" | "--file-conflict" | "--resume" | "--encoding" | "--if-match"
-            ) {
-                i += 2;
-                continue;
-            }
-            if a.starts_with('-') {
-                i += 1;
-                continue;
-            }
-        }
-        positionals.push(a.as_str());
-        i += 1;
+    if snapshot.unreadable_reason().is_none()
+        && snapshot.max_effective_level() < ProjectProtection::Strict
+    {
+        return Ok(());
     }
-    match sub {
-        "cp" if positionals.len() >= 2 => {
-            let src_reach = if recursive {
-                AccessReach::Tree
-            } else {
-                AccessReach::Entry
-            };
-            for src in &positionals[..positionals.len() - 1] {
-                check_cli_target(store, snapshot, src, src_reach, AccessKind::Read)?;
-            }
-            check_transfer_dst(store, snapshot, &positionals)?;
-        }
-        "mv" if positionals.len() >= 2 => {
-            for src in &positionals[..positionals.len() - 1] {
-                check_cli_target(store, snapshot, src, AccessReach::Tree, AccessKind::Write)?;
-            }
-            check_transfer_dst(store, snapshot, &positionals)?;
-        }
-        _ => {
-            let reach = if matches!(sub, "rm" | "mv" | "replace") {
-                AccessReach::Tree
-            } else {
-                AccessReach::Entry
-            };
-            for arg in positionals {
-                check_cli_target(store, snapshot, arg, reach, AccessKind::Write)?;
-            }
-        }
+    let (target, reach) = match sub {
+        "ls" => match parse_typed::<CliLsParse>(sub, tail)? {
+            Some(a) => (a.target, AccessReach::Tree),
+            None => return Ok(()),
+        },
+        "stat" | "cat" => match parse_typed::<CliPathParse>(sub, tail)? {
+            Some(a) => (a.target, AccessReach::Entry),
+            None => return Ok(()),
+        },
+        "search" => match parse_typed::<CliSearchParse>(sub, tail)? {
+            Some(a) => (a.target, AccessReach::Tree),
+            None => return Ok(()),
+        },
+        "grep" => match parse_typed::<CliGrepParse>(sub, tail)? {
+            Some(a) => (a.args.target, AccessReach::Tree),
+            None => return Ok(()),
+        },
+        "analyze" => match parse_typed::<CliAnalyzeParse>(sub, tail)? {
+            Some(a) => (a.args.target, AccessReach::Tree),
+            None => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    if let Some(reason) = snapshot.unreadable_reason() {
+        return Err(format!(
+            "Smart Explorer Projektschutz (fail-closed): {reason} – `se {sub}` verweigert."
+        ));
     }
-    Ok(())
+    check_cli_target(store, snapshot, &target, reach, AccessKind::Read)
 }
 
 fn check_transfer_dst(
     store: &ProjectStore,
     snapshot: &ProtectionSnapshot,
-    positionals: &[&str],
+    src: &str,
+    dst: &str,
 ) -> Result<(), String> {
-    let dst = positionals[positionals.len() - 1];
     check_cli_target(store, snapshot, dst, AccessReach::Entry, AccessKind::Write)?;
-    if let Ok(dst_path) = abs_local(dst) {
-        if dst_path.is_dir() && !dst.starts_with('@') && !dst.contains("://") {
-            for src in &positionals[..positionals.len() - 1] {
+    if !is_remote_selector(dst) && !is_project_locator(dst) {
+        if let Ok(dst_path) = abs_local(dst) {
+            if dst_path.is_dir() {
                 if let Some(name) = Path::new(src).file_name() {
                     check_direct_access(
                         snapshot,
@@ -282,90 +420,6 @@ fn check_transfer_dst(
         }
     }
     Ok(())
-}
-
-fn parse_cli_project_typed(tail: &[String]) -> Result<GuardedAction, String> {
-    let mut argv = Vec::with_capacity(tail.len() + 1);
-    argv.push("project".to_string());
-    argv.extend(tail.iter().cloned());
-    let parsed = match CliProjectParse::try_parse_from(&argv) {
-        Ok(p) => p.args.command,
-        Err(err)
-            if matches!(
-                err.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) =>
-        {
-            return Ok(GuardedAction::ReadOnly);
-        }
-        Err(err) => {
-            return Err(format!(
-                "Smart Explorer Projektschutz: `se project`-Argumente nicht typisiert lesbar ({err})."
-            ));
-        }
-    };
-    Ok(match parsed {
-        ProjectCommand::List | ProjectCommand::ProtectStatus(_) => GuardedAction::ReadOnly,
-        ProjectCommand::ProtectSystem(ps) => match ps.command {
-            ProtectSystemCommand::List => GuardedAction::ReadOnly,
-            _ => GuardedAction::AdminDenied(
-                "Smart Explorer Projektschutz: `se project protect-system` darf nur direkt vom Nutzer im Terminal geändert werden."
-                    .into(),
-            ),
-        },
-        ProjectCommand::Protect(_) => GuardedAction::AdminDenied(
-            "Smart Explorer Projektschutz: `se project protect` darf nur direkt vom Nutzer im Terminal geändert werden."
-                .into(),
-        ),
-        ProjectCommand::ViewRun(_) => GuardedAction::AdminDenied(
-            "Use project view_ghost, then shell in the bound MCP session".into(),
-        ),
-        ProjectCommand::Status(_)
-        | ProjectCommand::Start(_)
-        | ProjectCommand::Submit(_)
-        | ProjectCommand::Cache(_)
-        | ProjectCommand::Cleanup => GuardedAction::SyncFlow,
-        ProjectCommand::Create(args) => {
-            if args.protect.is_some() {
-                GuardedAction::AdminDenied(
-                    "Smart Explorer Projektschutz: `--protect` bei `se project create` darf nicht über Agenten-MCP gesetzt werden."
-                        .into(),
-                )
-            } else {
-                GuardedAction::Create {
-                    folder: args.folder,
-                    work_folders: args.work,
-                }
-            }
-        }
-        ProjectCommand::Join(args) => GuardedAction::Join {
-            hub_folder: args.hub_folder,
-            folder: args.folder,
-        },
-        ProjectCommand::Leave(args) => GuardedAction::Leave {
-            project: args.project,
-        },
-        ProjectCommand::AddMember(args) => GuardedAction::AddMember {
-            project: args.project,
-            member_folder: args.folder,
-        },
-        ProjectCommand::RemoveMember(args) => GuardedAction::MutateProtected {
-            project: args.project,
-            extra_paths: Vec::new(),
-        },
-        ProjectCommand::Folders(args) => GuardedAction::MutateProtected {
-            project: args.project,
-            extra_paths: args.folders,
-        },
-        ProjectCommand::Rules(args) => GuardedAction::MutateProtected {
-            project: args.project,
-            extra_paths: Vec::new(),
-        },
-        ProjectCommand::Resolve(args) => GuardedAction::Resolve {
-            project: args.project,
-            path: args.path,
-        },
-    })
 }
 
 fn check_cli_target(
@@ -385,28 +439,28 @@ fn check_cli_target(
         let path = join_relative(Path::new(&record.root), &loc.path);
         return check_direct_access(snapshot, &path, reach, ProjectProtection::GhostOnly, access);
     }
-    if trimmed.starts_with('@') || trimmed.contains("://") {
+    if is_remote_selector(trimmed) {
         return Ok(());
     }
     let path = abs_local(trimmed)?;
     check_direct_access(snapshot, &path, reach, ProjectProtection::GhostOnly, access)
 }
 
-fn check_stdin_if_enforcing(
-    snapshot: &ProtectionSnapshot,
-    stdin: Option<&str>,
-) -> Result<(), String> {
-    let Some(text) = stdin.filter(|s| !s.is_empty()) else {
-        return Ok(());
-    };
-    if !snapshot.is_enforcing() {
-        return Ok(());
+fn requires_bound_guard(snapshot: &ProtectionSnapshot) -> bool {
+    snapshot.unreadable_reason().is_some()
+        || snapshot.max_effective_level() >= ProjectProtection::GhostOnly
+}
+
+fn resolve_base_dirs(cwd: Option<&str>) -> Result<Vec<PathBuf>, String> {
+    match cwd {
+        Some(c) if !c.trim().is_empty() => Ok(vec![abs_local(c)?]),
+        _ => Ok(std::env::current_dir().into_iter().collect()),
     }
-    if let Some(hit) = crate::masks::refers_to_any_path(text, &control_planes()) {
-        return Err(format!(
-            "Smart Explorer Projektschutz: `stdin` verweist auf geschützte Steuerdatei `{}`.",
-            hit.display()
-        ));
+}
+
+fn check_stdin(snapshot: &ProtectionSnapshot, stdin: Option<&str>) -> Result<(), String> {
+    if let Some(text) = stdin.filter(|s| !s.is_empty()) {
+        check_local_stdin(snapshot, text, None, None)?;
     }
     Ok(())
 }

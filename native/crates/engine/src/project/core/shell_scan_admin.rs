@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use super::classify::{base_program, looks_path_like, strip_file_url};
-use super::parse::{ShellDialect, MAX_SCRIPT_BYTES, MAX_SCRIPT_TOKENS};
+use super::parse::{ScanBudget, ShellDialect, MAX_SCRIPT_BYTES, MAX_SCRIPT_TOKENS};
 
 pub(super) fn expand_vars(
     text: &str,
     dialect: ShellDialect,
     vars: &BTreeMap<String, String>,
-) -> String {
-    let mut out = String::with_capacity(text.len());
+    budget: &mut ScanBudget,
+) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len().min(4096));
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -18,6 +19,7 @@ pub(super) fn expand_vars(
             if let Some(end) = text[i + 1..].find('%') {
                 let name = &text[i + 1..i + 1 + end];
                 if let Some(val) = lookup_var(vars, name, true) {
+                    budget.charge_expanded_bytes(val.len())?;
                     out.push_str(val);
                     i += end + 2;
                     continue;
@@ -32,6 +34,7 @@ pub(super) fn expand_vars(
                 let len = ident_len(rest);
                 if len > 0 {
                     if let Some(val) = lookup_var(vars, &rest[..len], true) {
+                        budget.charge_expanded_bytes(val.len())?;
                         out.push_str(val);
                         i += 5 + len;
                         continue;
@@ -41,6 +44,7 @@ pub(super) fn expand_vars(
                 if let Some(end) = text[i + 2..].find('}') {
                     let name = &text[i + 2..i + 2 + end];
                     if let Some(val) = lookup_var(vars, name, dialect != ShellDialect::Posix) {
+                        budget.charge_expanded_bytes(val.len())?;
                         out.push_str(val);
                         i += end + 3;
                         continue;
@@ -51,6 +55,7 @@ pub(super) fn expand_vars(
                 if len > 0 {
                     let name = &text[i + 1..i + 1 + len];
                     if let Some(val) = lookup_var(vars, name, dialect != ShellDialect::Posix) {
+                        budget.charge_expanded_bytes(val.len())?;
                         out.push_str(val);
                         i += 1 + len;
                         continue;
@@ -59,10 +64,11 @@ pub(super) fn expand_vars(
             }
         }
         let ch = text[i..].chars().next().unwrap();
+        budget.charge_expanded_bytes(ch.len_utf8())?;
         out.push(ch);
         i += ch.len_utf8();
     }
-    out
+    Ok(out)
 }
 
 fn ident_len(text: &str) -> usize {

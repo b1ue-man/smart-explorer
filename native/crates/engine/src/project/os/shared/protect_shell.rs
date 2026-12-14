@@ -8,6 +8,7 @@ use super::protect::{
     check_control_plane_for, check_control_plane_glob, control_planes, refusal_text, same_root,
     ProtectionSnapshot,
 };
+use super::protect_control::resolve_glob_forms;
 use crate::project::core::protect::{has_glob_meta, AccessKind, AccessReach};
 use crate::project::core::shell_scan::{
     extract_script_path_tokens, scan_shell, se_admin_refusal, CandidateKind, ShellInput,
@@ -124,19 +125,6 @@ pub fn evaluate_shell_with_env(
             report.env_taints_session,
         );
     }
-    for dir in base_dirs {
-        if let Some(reason) = check_shell_target(
-            snapshot,
-            dir,
-            AccessReach::Entry,
-            min_mode,
-            AccessKind::Write,
-            exempt_ghost_root,
-            exempt_view_work_dir,
-        ) {
-            return (Some(reason), report.env_taints_session);
-        }
-    }
     let cp_paths = control_planes();
     let prot_paths = snapshot.protected_root_paths();
     let env_check = |k: &str, v: &str| -> Option<String> {
@@ -148,7 +136,7 @@ pub fn evaluate_shell_with_env(
         }
         if matches!(
             k.to_ascii_uppercase().as_str(),
-            "GIT_DIR" | "GIT_WORK_TREE" | "PWD" | "CDPATH"
+            "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR" | "GIT_INDEX_FILE" | "PWD" | "CDPATH"
         ) {
             let p = Path::new(v);
             if p.is_absolute() {
@@ -174,7 +162,7 @@ pub fn evaluate_shell_with_env(
         for (k, v) in port_env {
             if matches!(
                 k.to_ascii_uppercase().as_str(),
-                "GIT_DIR" | "GIT_WORK_TREE" | "CDPATH"
+                "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR" | "GIT_INDEX_FILE" | "CDPATH"
             ) {
                 if let Some(reason) = env_check(k, v) {
                     return (Some(reason), report.env_taints_session);
@@ -345,59 +333,62 @@ fn check_glob_candidate(
 ) -> Option<String> {
     let expanded = path_id::expand_tilde(raw);
     let expanded_str = expanded.to_string_lossy().into_owned();
-    let patterns: Vec<String> = if expanded.is_absolute() {
-        vec![resolve_glob_static_prefix(&expanded_str)]
+    let raw_patterns: Vec<String> = if expanded.is_absolute() {
+        vec![expanded_str]
     } else {
         base_dirs
             .iter()
             .map(|b| {
-                let joined = Path::new(b).join(&expanded_str);
-                resolve_glob_static_prefix(&joined.to_string_lossy())
+                Path::new(b)
+                    .join(&expanded_str)
+                    .to_string_lossy()
+                    .into_owned()
             })
             .collect()
     };
     let is_write = access == AccessKind::Write;
-    for pat in patterns {
-        if is_write {
-            if let Err(reason) = check_control_plane_glob(&pat, reach, exempt_view_work_dir) {
-                return Some(reason);
-            }
-        }
-        for area in snapshot.matching_glob(&pat, reach, exempt_ghost_root) {
-            if !is_write {
-                if area.mode.blocks_host_read() {
+    let fold = platform::fold_case();
+    for raw_pat in raw_patterns {
+        let forms = match resolve_glob_forms(&raw_pat, fold) {
+            Ok(f) => f,
+            Err(reason) => {
+                if is_write || snapshot.blocks_host_reads() {
                     return Some(format!(
-                        "Smart Explorer Projektschutz (`strict`): Suchmuster `{raw}` erfasst geschütztes Projekt `{}`.",
-                        area.name
+                        "Smart Explorer Projektschutz: Suchmuster `{raw}` nicht sicher auflösbar ({reason})."
                     ));
                 }
-            } else if area.mode >= min_mode {
-                return Some(refusal_text(area, raw, min_mode));
+                continue;
+            }
+        };
+        for pat in forms {
+            if is_write {
+                if let Err(reason) = check_control_plane_glob(&pat, reach, exempt_view_work_dir) {
+                    return Some(reason);
+                }
+            }
+            for area in snapshot.matching_glob(&pat, reach, exempt_ghost_root) {
+                if let Some(conflict) = &area.binding_conflict {
+                    if is_write || area.mode.blocks_host_read() {
+                        return Some(format!(
+                            "Smart Explorer Projektschutz: widersprüchliche Projektbindung für `{}` ({conflict}) – Suchmuster `{raw}` verweigert.",
+                            area.name
+                        ));
+                    }
+                }
+                if !is_write {
+                    if area.mode.blocks_host_read() {
+                        return Some(format!(
+                            "Smart Explorer Projektschutz (`strict`): Suchmuster `{raw}` erfasst geschütztes Projekt `{}`.",
+                            area.name
+                        ));
+                    }
+                } else if area.mode >= min_mode {
+                    return Some(refusal_text(area, raw, min_mode));
+                }
             }
         }
     }
     None
-}
-
-fn resolve_glob_static_prefix(pattern: &str) -> String {
-    let unified = pattern.replace('\\', "/");
-    let Some(meta_pos) = unified.find(['*', '?', '[']) else {
-        return unified;
-    };
-    let slash_pos = unified[..meta_pos].rfind('/').unwrap_or(0);
-    if slash_pos == 0 {
-        return unified;
-    }
-    let static_prefix = &unified[..slash_pos];
-    let rest = &unified[slash_pos..];
-    let resolved = path_id::plain_path(&path_id::resolve_best_effort(Path::new(static_prefix)));
-    format!(
-        "{}{rest}",
-        resolved
-            .to_string_lossy()
-            .replace('\\', "/")
-            .trim_end_matches('/')
-    )
 }
 
 fn check_shell_target(
@@ -425,6 +416,15 @@ fn check_shell_target(
         }
     };
     for area in snapshot.matching_areas(&forms, reach, exempt_ghost_root) {
+        if let Some(conflict) = &area.binding_conflict {
+            if is_write || area.mode.blocks_host_read() {
+                return Some(format!(
+                    "Smart Explorer Projektschutz: widersprüchliche Projektbindung für `{}` ({conflict}) – Zugriff auf `{}` verweigert.",
+                    area.name,
+                    target.display()
+                ));
+            }
+        }
         if !is_write {
             if area.mode.blocks_host_read() {
                 return Some(format!(
@@ -454,6 +454,11 @@ pub fn inherited_path_vars() -> BTreeMap<String, String> {
         "PROGRAMDATA",
         "PROGRAMFILES",
         "PWD",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "CDPATH",
     ] {
         if let Ok(val) = std::env::var(name) {
             if !val.is_empty() {

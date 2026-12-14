@@ -81,6 +81,10 @@ pub fn scan_shell(
         return report;
     }
     let mut budget = ScanBudget::default();
+    if let Err(reason) = budget.charge_initial_vars(vars) {
+        report.uncertain = Some(reason);
+        return report;
+    }
     match input {
         ShellInput::Argv { program, args } => {
             if let Err(reason) = budget
@@ -424,7 +428,14 @@ fn analyze_cmd(
             kind: CandidateKind::EmbeddedScript,
         });
     }
+    let before_cands = report.candidates.len();
     classify_command_args(&prog, args, &arg_skip, &cmd_dirs, report);
+    classify::emit_implicit_cwd_candidate(
+        &prog,
+        report.candidates.len() > before_cands,
+        cmd_dirs,
+        report,
+    );
 }
 
 fn advance_dirs(current: &[String], target: &str) -> Vec<String> {

@@ -120,7 +120,7 @@ pub(super) struct GrepArgs {
     #[arg(
         help = "Folder to search below: local path, @label:/path, endpoint, share://…, gdrive:///…"
     )]
-    target: String,
+    pub(in crate::cli) target: String,
     #[arg(
         help = "Text to find; with --regex a regular expression, with --extended Notepad++ escapes (\\n, \\t, \\x41, …)"
     )]

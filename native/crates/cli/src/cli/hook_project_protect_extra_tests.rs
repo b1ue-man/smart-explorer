@@ -7,9 +7,10 @@ use serde_json::{json, Value};
 
 use super::hook_policy::{EventKind, HookCall, HookHost};
 use super::hook_project_protect::decide_with;
+use super::{eval_hook, Lockdown};
 use crate::project::{
     load_snapshot_with, path_id, ProjectProtection, ProjectRecord, ProjectStore,
-    ProtectedProjectEntry, Role, SystemProtection,
+    ProtectedProjectEntry, Role, SystemProtection, WorkState,
 };
 
 const ID_1: &str = "0123456789abcdef0123456789abc001";
@@ -332,4 +333,96 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
         &parse_checked(HookHost::Agy, &ok_write, EventKind::PreToolUse, Some(ot))
     )
     .is_none());
+
+    // Real PostToolUse -> Stop (Active order holds) -> Idle (Stop releases, host write STILL denied, R2-13)!
+    let life_store = ProjectStore::at(dir.path().join("life-projects"));
+    let rec_life = ProjectRecord {
+        id: ID_1.into(),
+        name: "CreativeToolsHub".into(),
+        role: Role::Hub,
+        root: path_id::plain_path(&proj).to_string_lossy().into_owned(),
+        hub_device_id: "d1".into(),
+        members: Vec::new(),
+        shared: None,
+        protection: ProjectProtection::GhostOnly,
+    };
+    life_store.save(&rec_life).unwrap();
+    life_store
+        .update_work(ID_1, |w| {
+            w.state = WorkState::Active {
+                seq: 7,
+                goal: "g".into(),
+                reason: "r".into(),
+                since_ms: 1,
+            };
+            Ok(())
+        })
+        .unwrap();
+    let snap_life = load_snapshot_with(&life_store, SystemProtection::Absent);
+    let run_life = |ev: &Value| {
+        let bytes = serde_json::to_vec(ev).unwrap();
+        eval_hook(
+            HookHost::Claude,
+            &Ok(bytes.len()),
+            &bytes,
+            &|| snap_life.clone(),
+            &Lockdown::Off,
+            &[],
+            &|c| {
+                super::hook_project::pre_tool_use_in_call(&life_store, c)
+                    .ok()
+                    .flatten()
+            },
+            &|c| {
+                super::hook_project::post_tool_use_in_call(&life_store, c)
+                    .ok()
+                    .flatten()
+            },
+            &|c| {
+                super::hook_project::stop::stop_in_call(&life_store, c)
+                    .ok()
+                    .flatten()
+            },
+        )
+    };
+    let start_input = json!({"action": "start", "project": "CreativeToolsHub"});
+    let _ = run_life(&json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": "sess-life",
+        "tool_name": "mcp__plugin_smart-explorer_se__project",
+        "tool_input": start_input,
+        "cwd": free.to_string_lossy(),
+    }));
+    let _ = run_life(&json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": "sess-life",
+        "tool_name": "mcp__plugin_smart-explorer_se__project",
+        "tool_input": start_input,
+        "cwd": free.to_string_lossy(),
+    }));
+    let stop_ev = json!({"hook_event_name": "Stop", "session_id": "sess-life"});
+    assert_eq!(
+        run_life(&stop_ev)
+            .stdout
+            .as_ref()
+            .and_then(|v| v.get("decision")),
+        Some(&json!("block")),
+        "Stop while Active order running must hold session"
+    );
+    life_store
+        .update_work(ID_1, |w| {
+            w.state = WorkState::Idle;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(run_life(&stop_ev).stdout, None, "Stop in Idle must release");
+    let (_, wp_after) = write_payload(HookHost::Claude, &proj.join("src/a.rs"), &free);
+    assert_eq!(
+        run_life(&wp_after)
+            .stdout
+            .as_ref()
+            .and_then(|v| v.pointer("/hookSpecificOutput/permissionDecision")),
+        Some(&json!("deny")),
+        "Direct write after order returns to Idle must remain blocked under GhostOnly"
+    );
 }

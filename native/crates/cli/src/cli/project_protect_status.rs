@@ -5,6 +5,9 @@
 //! `skill_shell_hook` vs `90-smart-explorer.json`, `codex` user vs
 //! `requirements.toml`, `agy` `hooks.json` incl. `enabled: false` and honest
 //! note on isolated session homes) without mutating any host config.
+#[path = "project_protect_hook_check.rs"]
+mod hook_check;
+
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -295,15 +298,7 @@ fn has_se_claude_group(groups: &[Value], expected_command: Option<&str>) -> bool
                     let Some(cmd) = h.get("command").and_then(Value::as_str) else {
                         return false;
                     };
-                    if expected_command.is_some_and(|exp| cmd == exp) {
-                        return true;
-                    }
-                    let lower = cmd.to_ascii_lowercase();
-                    lower.contains("hook claude")
-                        && (lower.contains("se ")
-                            || lower.contains("se\"")
-                            || lower.contains("se'")
-                            || lower.contains("se.exe"))
+                    hook_check::is_se_claude_command(cmd, expected_command)
                 })
             })
     })

@@ -387,21 +387,14 @@ fn run_in(
             output::emit(out, json, &status, output::status_lines)?;
         }
         ProjectCommand::Create(args) => {
+            let protection = match args.protect.as_deref() {
+                Some(raw) => project::ProjectProtection::parse(raw)?,
+                None => project::ProjectProtection::Off,
+            };
             let folder = absolute_folder(&args.folder)?;
             let env = context.env()?;
-            let mut record = members::create(&env, &args.name, &folder, args.work)?;
-            if let Some(mode_str) = args.protect.as_deref() {
-                let mode = project::ProjectProtection::parse(mode_str)?;
-                if mode.is_active() {
-                    let (_, updated) = project::set_local_protection(
-                        &env.store,
-                        &record.id,
-                        mode,
-                        &project::WeakeningAuth::default(),
-                    )?;
-                    record = updated;
-                }
-            }
+            let record =
+                members::create_with_protection(&env, &args.name, &folder, args.work, protection)?;
             output::emit(out, json, &record, |record| {
                 output::record_lines("Projekt angelegt", record)
             })?;

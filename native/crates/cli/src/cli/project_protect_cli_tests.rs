@@ -106,23 +106,25 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
     assert_eq!(unverified.system_verified, Some(false));
 
     // 4. Local weakening (`Strict -> SeOnly`) with `--system` when NO system entry existed
-    //    MUST STILL upsert the system entry (Tor 2 T2-12)!
+    //    MUST STILL upsert the system entry and verify live read-back (Tor 2 T2-12, R2-11)!
     let old_strict = entry_for_record(&rec, ProjectProtection::Strict).unwrap();
     let new_se = entry_for_record(&rec, ProjectProtection::SeOnly).unwrap();
     let local_se_digest =
         change_auth_fingerprint("local_protect", Some(&old_strict), Some(&new_se));
     let saw_upsert = std::cell::Cell::new(false);
+    let sys_state = std::cell::RefCell::new(SystemProtection::Absent);
     let both_ok = run_protect_with(
         &store,
         "Demo",
         "se-only",
         true,
         Some(&local_se_digest),
-        &|| SystemProtection::Absent,
+        &|| sys_state.borrow().clone(),
         &|action, _| {
-            saw_upsert.set(
-                matches!(action, RegistryAction::Upsert(e) if e.mode == ProjectProtection::SeOnly),
-            );
+            if let RegistryAction::Upsert(e) = action {
+                saw_upsert.set(e.mode == ProjectProtection::SeOnly);
+                *sys_state.borrow_mut() = SystemProtection::Active(vec![e.clone()]);
+            }
             Ok(RegistryMutationOutcome {
                 previous: None,
                 current: action.target_binding().cloned(),
@@ -137,6 +139,8 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
         "weakening to non-Off with --system must upsert"
     );
     assert_eq!(both_ok.status, "ok");
+    assert_eq!(both_ok.local_verified, Some(true));
+    assert_eq!(both_ok.system_verified, Some(true));
     assert!(both_ok.system_updated);
 
     // Re-strengthen to Strict for dual-weakening & warning checks.
@@ -183,18 +187,20 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
         Some(&sys_strict),
         None,
     );
+    let dual_sys = std::cell::RefCell::new(SystemProtection::Active(vec![sys_strict.clone()]));
     let dual_ok = run_protect_with(
         &store,
         "Demo",
         "off",
         true,
         Some(&pair_digest),
-        &|| SystemProtection::Active(vec![sys_strict.clone()]),
+        &|| dual_sys.borrow().clone(),
         &|_, auth| {
             assert_eq!(
                 auth.expected_old_binding,
                 binding_fingerprint(Some(&sys_strict))
             );
+            *dual_sys.borrow_mut() = SystemProtection::Absent;
             Ok(RegistryMutationOutcome {
                 previous: Some(sys_strict.clone()),
                 current: None,
@@ -205,7 +211,79 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
     )
     .unwrap();
     assert_eq!(dual_ok.status, "ok");
+    assert_eq!(dual_ok.local_verified, Some(true));
+    assert_eq!(dual_ok.system_verified, Some(true));
     assert!(dual_ok.system_updated && dual_ok.local_updated);
+
+    // 5b. Live read-back catches unreadable system state after claimed ok write -> `unverified_after_write` (R2-11)!
+    let calls = std::cell::Cell::new(0usize);
+    let unread_after = run_protect_with(
+        &store,
+        "Demo",
+        "ghost-only",
+        true,
+        None,
+        &|| {
+            let n = calls.get();
+            calls.set(n + 1);
+            if n == 0 {
+                SystemProtection::Absent
+            } else {
+                SystemProtection::Unreadable("corrupt after write".into())
+            }
+        },
+        &|action, _| {
+            Ok(RegistryMutationOutcome {
+                previous: None,
+                current: action.target_binding().cloned(),
+                verified: true,
+            })
+        },
+        &|_| Err("no tty".into()),
+    )
+    .unwrap();
+    assert_eq!(unread_after.status, "unverified_after_write");
+    assert_eq!(unread_after.system_verified, Some(false));
+    assert_eq!(unread_after.system_mode.as_deref(), Some("unreadable"));
+    assert_eq!(unread_after.effective_mode, "unknown");
+
+    // 5c. Atomic `members::create_with_protection` persists initial protection directly (R2-1)!
+    struct StubKeys;
+    impl crate::project::ProjectKeys for StubKeys {
+        fn own_id(&self) -> &str {
+            "dev-1"
+        }
+        fn own_public_key(&self) -> &str {
+            "pk-1"
+        }
+        fn sign(&self, _: &[u8]) -> String {
+            "sig".into()
+        }
+        fn public_key(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+    let atomic_root = dir.path().join("AtomicProj");
+    std::fs::create_dir_all(&atomic_root).unwrap();
+    let env = crate::project::Env::new(
+        store.clone(),
+        std::sync::Arc::new(StubKeys),
+        Vec::new(),
+        "Dev",
+    );
+    let created = crate::project::members::create_with_protection(
+        &env,
+        "Atomic",
+        &atomic_root.to_string_lossy(),
+        vec!["src".into()],
+        ProjectProtection::GhostOnly,
+    )
+    .unwrap();
+    assert_eq!(created.protection, ProjectProtection::GhostOnly);
+    assert_eq!(
+        store.read_record(&created.id).unwrap().protection,
+        ProjectProtection::GhostOnly
+    );
 
     // 6. Local weakening without `--system` while system stays stronger warns clearly!
     run_protect_with(
@@ -263,7 +341,9 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
         &|_| Err("no tty".into()),
     )
     .unwrap();
-    assert_eq!(partial_after_sys.status, "partial");
+    assert_eq!(partial_after_sys.status, "unverified_after_write");
+    assert_eq!(partial_after_sys.local_mode, "unreadable");
+    assert_eq!(partial_after_sys.local_verified, Some(false));
     assert!(partial_after_sys.system_updated);
     assert!(!partial_after_sys.local_updated);
     assert!(partial_after_sys.error.is_some());

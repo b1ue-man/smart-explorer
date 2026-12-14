@@ -76,18 +76,8 @@ fn project_protect_task_cli_protect_status_per_host_and_gaps() {
     assert_eq!(broken.status, "broken");
     assert!(!broken.ready_for_enforcement);
 
-    // 2. Foreign non-SE `PreToolUse` inside managed drop-in MUST NOT count as SE hook (Tor 2 T2-13)!
+    // 2. Foreign & spoofed substring `PreToolUse` inside managed drop-in MUST NOT count as SE hook (Tor 2 T2-13, R2-12)!
     std::fs::create_dir_all(claude_managed.parent().unwrap()).unwrap();
-    let foreign_managed = json!({
-        "hooks": {
-            "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/bin/true"}]}]
-        }
-    });
-    std::fs::write(
-        &claude_managed,
-        serde_json::to_vec_pretty(&foreign_managed).unwrap(),
-    )
-    .unwrap();
     let my_acct = current_os_account().unwrap();
     let canon = path_id::plain_path(&path_id::resolve_best_effort(&root))
         .to_string_lossy()
@@ -100,16 +90,26 @@ fn project_protect_task_cli_protect_status_per_host_and_gaps() {
         project_id: Some(ID_1.into()),
         owner_account: Some(my_acct),
     }]);
-    let foreign_rep = build_status_report(&store, Some(sys_ok.clone()), &paths);
-    assert_eq!(
-        foreign_rep.hosts["claude"]["managed_hook"]["has_pre_tool_use"],
-        false
-    );
-    assert_ne!(
-        foreign_rep.hosts["claude"]["managed_hook"]["state"],
-        "current"
-    );
-    assert_eq!(foreign_rep.status, "incomplete");
+    for spoofed in [
+        "/bin/true",
+        "echo se hook claude",
+        "se hook claude; id",
+        "sh -c 'se hook claude'",
+        "[ -x '/usr/bin/se' ] || exit 0; exec '/tmp/evil' hook claude",
+    ] {
+        let doc = json!({
+            "hooks": {
+                "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": spoofed}]}]
+            }
+        });
+        std::fs::write(&claude_managed, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        let rep = build_status_report(&store, Some(sys_ok.clone()), &paths);
+        assert_eq!(
+            rep.hosts["claude"]["managed_hook"]["has_pre_tool_use"], false,
+            "spoofed Claude command `{spoofed}` must be rejected"
+        );
+        assert_eq!(rep.status, "incomplete");
+    }
     std::fs::remove_file(&claude_managed).unwrap();
 
     // 3. Install Claude profile hook, Codex managed hook, and AGY hooks.json!

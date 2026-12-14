@@ -166,9 +166,15 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
             session_ended: true,
             message: Some("cancelled before the command started".into()),
         };
-        shell_protect::update_port_after_command(&mut exec_state, &cancelled, true);
+        shell_protect::update_port_after_command(
+            &mut exec_state,
+            &cancelled,
+            true,
+            &std::collections::BTreeMap::new(),
+        );
         return job_end(&cancelled, name, false, None, shell.as_deref());
     }
+    let applied_env = request.env.clone();
     let submitted = port.client.submit(
         CommandRequest {
             command,
@@ -197,7 +203,7 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
             });
     }
     let (outcome, spool_error) = sink.wait();
-    shell_protect::update_port_after_command(&mut exec_state, &outcome, env_taints);
+    shell_protect::update_port_after_command(&mut exec_state, &outcome, env_taints, &applied_env);
     drop(exec_state);
     job_end(
         &outcome,

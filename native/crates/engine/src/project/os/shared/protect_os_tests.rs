@@ -212,21 +212,63 @@ fn project_protect_task_binding_conflict_and_view_authorization() {
     std::fs::write(view.path().join("a.txt"), "v2-from-view\n").unwrap();
     drop(view); // detach
 
-    let _ = set_local_protection(
+    let out1 = set_local_protection(
         &default_store,
         &unique_id,
         ProjectProtection::GhostOnly,
-        &WeakeningAuth::default(),
+        &WeakeningAuth::for_initial(),
     )
     .unwrap();
-    (_, off_rec) = set_local_protection(
+    assert!(out1.verified);
+    let old_ghost = crate::project::os::protect_registry::entry_for_record(
+        &out1.record,
+        ProjectProtection::GhostOnly,
+    )
+    .unwrap();
+    let out2 = set_local_protection(
         &default_store,
         &unique_id,
         ProjectProtection::Strict,
-        &WeakeningAuth::default(),
+        &WeakeningAuth::for_previous(Some(&old_ghost)),
     )
     .unwrap();
+    assert!(out2.verified);
+    off_rec = out2.record;
     cleanup.record = off_rec.clone();
+
+    // 8. Stored vs live canonical_root mismatch marks `binding_conflict` and blocks
+    //    direct writes EVEN when mode is `SeOnly` against `min_mode = GhostOnly` (Tor 2 R2-3)!
+    let drifted = dir.path().join("drifted-root");
+    let other_real = dir.path().join("other-real");
+    std::fs::create_dir_all(&drifted).unwrap();
+    std::fs::create_dir_all(&other_real).unwrap();
+    let drifted_s = path_id::plain_path(&drifted).to_string_lossy().into_owned();
+    let other_canon = path_id::plain_path(&path_id::resolve_best_effort(&other_real))
+        .to_string_lossy()
+        .into_owned();
+    let drift_acct = crate::project::os::platform::current_os_account().unwrap();
+    let sys_drift = SystemProtection::Active(vec![ProtectedProjectEntry {
+        root: drifted_s,
+        canonical_root: Some(other_canon),
+        mode: ProjectProtection::SeOnly,
+        name: Some("Drifted".into()),
+        project_id: Some(ID_2.into()),
+        owner_account: Some(drift_acct),
+    }]);
+    let snap_drift = load_snapshot_with(&store, sys_drift);
+    assert!(snap_drift
+        .areas
+        .iter()
+        .any(|a| a.name == "Drifted" && a.binding_conflict.is_some()));
+    let drift_err = crate::project::os::protect_control::check_direct_access(
+        &snap_drift,
+        &drifted.join("file.txt"),
+        AccessReach::Entry,
+        ProjectProtection::GhostOnly,
+        crate::project::core::protect::AccessKind::Write,
+    )
+    .unwrap_err();
+    assert!(drift_err.contains("widersprüchliche"), "{drift_err}");
 
     let resumed = View::resume(&off_rec, &vid).unwrap();
     let snap_live = load_snapshot_with(&default_store, SystemProtection::Absent);
@@ -278,8 +320,11 @@ fn project_protect_task_control_planes_and_view_work_dir_exemption() {
         );
     }
 
-    // Globs against control planes blocked (Tor 2 T2-07)!
+    // Globs against control planes (including dynamic intermediate wildcards) blocked (Tor 2 T2-07/R2-7)!
     assert!(check_control_plane_glob("/tmp/repo/.agents/hook*", AccessReach::Entry, None).is_err());
+    assert!(check_control_plane_glob("/tmp/repo/*/hooks.json", AccessReach::Entry, None).is_err());
+    assert!(check_control_plane_glob("/tmp/repo/*/.agents/*", AccessReach::Entry, None).is_err());
+    assert!(check_control_plane_glob("/tmp/repo/.claude*", AccessReach::Entry, None).is_err());
     assert!(check_control_plane_glob("/tmp/free/*.txt", AccessReach::Entry, None).is_ok());
 
     // Own bound view work dir exempts ONLY `smart_explorer-views/<id>`, NEVER `<AD>/agent-views` (T2-04)!
