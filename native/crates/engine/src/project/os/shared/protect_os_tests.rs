@@ -347,6 +347,26 @@ fn project_protect_task_control_planes_and_view_work_dir_exemption() {
     assert!(check_control_plane_glob("/tmp/repo/*/.agents/*", AccessReach::Entry, None).is_err());
     assert!(check_control_plane_glob("/tmp/repo/.claude*", AccessReach::Entry, None).is_err());
     assert!(check_control_plane_glob("/tmp/free/*.txt", AccessReach::Entry, None).is_ok());
+    assert_eq!(
+        crate::project::os::protect_control::glob_static_dir("C:/*.txt", true).as_deref(),
+        Some("C:/")
+    );
+    #[cfg(windows)]
+    {
+        let drive_root = format!(
+            "{}/*.txt",
+            std::env::temp_dir()
+                .to_string_lossy()
+                .replace('\\', "/")
+                .split('/')
+                .next()
+                .unwrap_or("C:")
+        );
+        let forms = crate::project::os::protect_control::resolve_glob_forms(&drive_root, true)
+            .expect("Windows drive-root glob must resolve with C:/ preserved");
+        assert!(forms.iter().any(|f| f.ends_with("/*.txt")), "{forms:?}");
+        assert!(check_control_plane_glob(&drive_root, AccessReach::Entry, None).is_ok());
+    }
     assert!(
         check_control_plane_glob("/tmp/u/.claude/skills/*.md", AccessReach::Entry, None).is_ok()
     );

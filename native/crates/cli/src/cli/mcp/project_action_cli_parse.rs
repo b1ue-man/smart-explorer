@@ -1,5 +1,5 @@
-//! Typed clap parser wrappers for `project_action_cli.rs` (split to keep
-//! every CLI guard file well below 500 lines; Tor 2 T2-09 & R2-9).
+//! Typed clap parser wrappers and typed endpoint classification for
+//! `project_action_cli.rs` (Tor 2 T2-09, R2-9, R4-08).
 use super::super::GuardedAction;
 use crate::cli::analyze::AnalyzeArgs;
 use crate::cli::exec::ExecArgs;
@@ -8,6 +8,7 @@ use crate::cli::project_cli::protect::ProtectSystemCommand;
 use crate::cli::project_cli::{ProjectArgs, ProjectCommand};
 use crate::cli::replace::ReplaceArgs;
 use crate::cli::shell::ShellArgs;
+use crate::creds::{Protocol, SavedConnection};
 use clap::{error::ErrorKind, Parser};
 
 #[derive(Parser)]
@@ -118,6 +119,194 @@ pub(super) struct CliSearchParse {
     pub(super) json: bool,
 }
 
+/// Typed classification of one CLI target/endpoint mirroring `cli::target` &
+/// `connect::resolve_endpoint_for` without opening network sockets (Tor 2 R4-08):
+/// saved `Protocol::Share` resolves to `LocalBackend`, never `PureRemote`;
+/// unknown `@...`, unsaved URLs, and `vault://` fail closed as `Unresolved`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum EndpointClass {
+    PureRemote,
+    Local(String),
+    ProjectLocator(String),
+    Unresolved(String),
+}
+
+pub(super) fn classify_endpoint(
+    raw: &str,
+    conns_override: Option<&[SavedConnection]>,
+) -> EndpointClass {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return EndpointClass::Unresolved("leeres Ziel".into());
+    }
+    if crate::project::is_project_locator(trimmed) {
+        return EndpointClass::ProjectLocator(trimmed.to_string());
+    }
+    if trimmed.starts_with('@') {
+        return match resolve_saved_shorthand(trimmed, conns_override, false) {
+            Ok((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local(path),
+            Ok(_) => EndpointClass::PureRemote,
+            Err(why) => EndpointClass::Unresolved(why),
+        };
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    if crate::share::PeerOpenTarget::from_endpoint(&normalized).is_some()
+        || lower.starts_with("gdrive://")
+    {
+        return EndpointClass::PureRemote;
+    }
+    if lower.starts_with("vault://") || lower.starts_with("vault-store://") {
+        return EndpointClass::Unresolved(
+            "Vault-Ziel kann lokalen Speicher berühren und ist kein reines Remote-Ziel".into(),
+        );
+    }
+    if let Some(local) = strip_file_url(&normalized, &lower) {
+        return EndpointClass::Local(local);
+    }
+    if lower.contains("://") {
+        let conns = match load_connections(conns_override) {
+            Ok(c) => c,
+            Err(e) => return EndpointClass::Unresolved(e),
+        };
+        return match crate::connect::saved_location(&conns, &normalized) {
+            Some((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local(path),
+            Some(_) => EndpointClass::PureRemote,
+            None => EndpointClass::Unresolved(format!(
+                "Adresse `{trimmed}` entspricht keiner gespeicherten reinen Remote-Verbindung"
+            )),
+        };
+    }
+    EndpointClass::Local(trimmed.to_string())
+}
+
+pub(super) fn classify_exec_target(
+    target: Option<&str>,
+    conns_override: Option<&[SavedConnection]>,
+) -> EndpointClass {
+    let Some(sel) = target.map(str::trim).filter(|s| !s.is_empty()) else {
+        return EndpointClass::Local(String::new());
+    };
+    let normalized = sel.replace('\\', "/");
+    if crate::share::PeerOpenTarget::from_endpoint(&normalized).is_some() {
+        return EndpointClass::PureRemote;
+    }
+    if sel.starts_with('@') {
+        return match resolve_saved_shorthand(sel, conns_override, true) {
+            Ok((conn, _)) if conn.protocol == Protocol::Sftp => EndpointClass::PureRemote,
+            Ok((conn, path)) if conn.protocol == Protocol::Share => EndpointClass::Local(path),
+            Ok((conn, _)) => EndpointClass::Unresolved(format!(
+                "gespeicherte Verbindung `{}` ({}) unterstützt keine Remote-Shell",
+                conn.display(),
+                conn.protocol.as_str()
+            )),
+            Err(why) => EndpointClass::Unresolved(why),
+        };
+    }
+    if normalized.to_ascii_lowercase().starts_with("sftp://") {
+        let conns = match load_connections(conns_override) {
+            Ok(c) => c,
+            Err(e) => return EndpointClass::Unresolved(e),
+        };
+        return match crate::connect::saved_location(&conns, &normalized) {
+            Some((conn, _)) if conn.protocol == Protocol::Sftp => EndpointClass::PureRemote,
+            _ => EndpointClass::Unresolved(format!(
+                "SFTP-Ziel `{sel}` ist keiner gespeicherten SFTP-Verbindung zugeordnet"
+            )),
+        };
+    }
+    EndpointClass::Unresolved(format!("Ziel `{sel}` ist kein belegtes reines Remote-Ziel"))
+}
+
+fn load_connections(
+    conns_override: Option<&[SavedConnection]>,
+) -> Result<std::borrow::Cow<'_, [SavedConnection]>, String> {
+    match conns_override {
+        Some(slice) => Ok(std::borrow::Cow::Borrowed(slice)),
+        None => crate::creds::load_connections_checked().map(std::borrow::Cow::Owned),
+    }
+}
+
+fn resolve_saved_shorthand(
+    spec: &str,
+    conns_override: Option<&[SavedConnection]>,
+    allow_bare: bool,
+) -> Result<(SavedConnection, String), String> {
+    if !allow_bare && conns_override.is_none() {
+        return crate::cli::target::saved_shorthand(spec)?
+            .ok_or_else(|| format!("unknown saved connection shorthand: {spec}"));
+    }
+    let Some(rest) = spec.strip_prefix('@') else {
+        return Err(format!("not a saved connection shorthand: {spec}"));
+    };
+    let conns = load_connections(conns_override)?;
+    if allow_bare {
+        let exact: Vec<&SavedConnection> = conns
+            .iter()
+            .filter(|c| c.display() == rest || c.account() == rest)
+            .collect();
+        if exact.len() == 1 {
+            return Ok((exact[0].clone(), exact[0].root.clone()));
+        }
+        if exact.len() > 1 {
+            return Err(format!("saved connection label is ambiguous: {spec}"));
+        }
+    }
+    let mut matches: Vec<(SavedConnection, String, usize)> = Vec::new();
+    for c in conns.iter() {
+        for key in [c.display(), c.account()] {
+            let prefix = format!("{key}:");
+            if let Some(suffix) = rest.strip_prefix(&prefix) {
+                matches.push((c.clone(), join_under(&c.root, suffix)?, prefix.len()));
+            }
+        }
+    }
+    matches.sort_by_key(|(_, _, len)| std::cmp::Reverse(*len));
+    let Some((_, _, longest)) = matches.first().cloned() else {
+        return Err(format!("unknown saved connection shorthand: {spec}"));
+    };
+    matches.retain(|(_, _, len)| *len == longest);
+    matches.dedup_by(|a, b| a.0.account() == b.0.account());
+    if matches.len() > 1 {
+        return Err(format!("saved connection label is ambiguous: {spec}"));
+    }
+    matches
+        .pop()
+        .map(|(c, p, _)| (c, p))
+        .ok_or_else(|| format!("unknown saved connection shorthand: {spec}"))
+}
+
+fn join_under(root: &str, suffix: &str) -> Result<String, String> {
+    let root = root.trim().replace('\\', "/");
+    let suffix = suffix.trim().replace('\\', "/");
+    let suffix = suffix.trim_start_matches('/');
+    if suffix.split('/').any(|c| matches!(c, "." | "..")) || suffix.as_bytes().contains(&0) {
+        return Err("saved connection shorthand contains forbidden path components".into());
+    }
+    if suffix.is_empty() {
+        Ok(root)
+    } else {
+        Ok(format!("{}/{}", root.trim_end_matches('/'), suffix))
+    }
+}
+
+fn strip_file_url(normalized: &str, lower: &str) -> Option<String> {
+    if lower.starts_with("file://localhost/") {
+        Some(format!("/{}", &normalized["file://localhost/".len()..]))
+    } else if lower.starts_with("file:///") {
+        let rest = &normalized["file:///".len()..];
+        if rest.as_bytes().get(1) == Some(&b':') {
+            Some(rest.to_string())
+        } else {
+            Some(format!("/{rest}"))
+        }
+    } else if lower.starts_with("file://") {
+        Some(normalized["file://".len()..].to_string())
+    } else {
+        None
+    }
+}
+
 pub(super) fn parse_typed<P: Parser>(sub: &str, tail: &[String]) -> Result<Option<P>, String> {
     let mut argv = Vec::with_capacity(tail.len() + 1);
     argv.push(sub.to_string());
@@ -204,16 +393,6 @@ pub(super) fn parse_cli_project_typed(tail: &[String]) -> Result<GuardedAction, 
             path: args.path,
         },
     })
-}
-
-pub(super) fn is_remote_selector(s: &str) -> bool {
-    let t = s.trim();
-    t.starts_with('@') || (t.contains("://") && !crate::project::is_project_locator(t))
-}
-
-pub(super) fn is_local_or_project(s: &str) -> bool {
-    let t = s.trim();
-    !t.is_empty() && !is_remote_selector(t)
 }
 
 pub(super) fn parse_env_pairs(

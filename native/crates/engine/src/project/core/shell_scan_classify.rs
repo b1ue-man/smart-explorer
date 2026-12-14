@@ -1,10 +1,13 @@
 //! Command-argument effect classification, embedded script detection and
 //! wrapper skipping for `shell_scan.rs` (OS-free; dedicated `tar`/`adb`/
 //! archive/`cp` classifiers live in `shell_scan_special.rs`).
+#[path = "shell_scan_search.rs"]
+mod search;
 #[path = "shell_scan_special.rs"]
 mod special;
 
 use super::{CandidateKind, PathCandidate, ScanReport, ShellDialect};
+use search::classify_search_tool;
 use special::{
     classify_adb, classify_archive_extract, classify_copy, classify_tar, tar_mode, TarMode,
 };
@@ -30,6 +33,11 @@ pub(super) fn classify_command_args(
     }
     if matches!(prog, "cp" | "rsync" | "copy-item") {
         classify_copy(args, arg_skip, cmd_dirs, report);
+        return;
+    }
+    if matches!(prog, "rg" | "grep" | "egrep" | "fgrep" | "ag") {
+        let kind = default_arg_kind(prog, args);
+        classify_search_tool(prog, args, arg_skip, cmd_dirs, kind, report);
         return;
     }
     if matches!(
@@ -239,11 +247,16 @@ fn default_arg_kind(prog: &str, args: &[String]) -> CandidateKind {
         return CandidateKind::ReadTree;
     }
     if matches!(prog, "grep" | "egrep" | "fgrep")
-        && args.iter().any(|a| {
+        && args.iter().take_while(|a| a.as_str() != "--").any(|a| {
             matches!(
                 a.as_str(),
                 "-r" | "-R" | "--recursive" | "--dereference-recursive"
-            ) || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R']))
+            ) || (a.starts_with('-')
+                && !a.starts_with("--")
+                && a[1..]
+                    .chars()
+                    .take_while(|c| !matches!(c, 'e' | 'f'))
+                    .any(|c| matches!(c, 'r' | 'R')))
         })
     {
         return CandidateKind::ReadTree;

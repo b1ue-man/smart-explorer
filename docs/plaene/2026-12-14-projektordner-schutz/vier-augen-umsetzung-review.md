@@ -77,3 +77,28 @@ Maßstab: Freigegebener Tor-1-Plan (`plan.md` Rev. 4), `vier-augen-plan-review.m
 - **R3-10 (`R2-12`) · Kanonische Identitätsprüfung des Claude-Hook-Programms:** `project_protect_hook_check.rs::is_se_claude_handler` prüft Interpreter (`shell`-Feld) und kanonische Dateiidentität (`same_executable_identity`) gegen das tatsächlich vertrauenswürdige `hook_program` (lehnt nacktes `se` und gleichnamige Binaries unter anderem Pfad ab); Regressionstest in `project_protect_status_tests.rs`.
 - **R3-11 (`R2-8`) · Stabile Budget-Abbruchcodes in `shell_scan_parse.rs`:** `shell_var_budget_exceeded`, `shell_expansion_budget_exceeded` und `shell_command_budget_exceeded` direkt in den Scanner-Gründen verankert.
 - **R3-12 (`R2-13`) · Produktive Testpfade statt Doppelimplementierung:** `#[cfg(test)] check_view` in `project_guard.rs` delegiert direkt an produktives `check_local_reach`; `mcp_protect_port_tests.rs` fährt einen echten Kommando-Durchlauf über `ShellRegistry::get_or_open_with` + `port.client.submit`; `hook_project_protect_extra_tests.rs` testet echte Antigravity-`PreToolUse`/`PostToolUse`/`Stop`-Callbacks (inkl. `continuationActive: true` -> `allow`).
+
+---
+
+## Runde 4 (Stand `98746edf`, 2026-12-14)
+
+**Urteil:** `NACHBESSERN` (statisch geschlossen: `R3-03`, `R3-04`, `R3-06`, `R3-09`, `R3-11`).
+
+### P0 – freigabeblockierend
+- **R4-01 (`R3-01`/`R3-02`) · `server_copy_to_stage` ohne Pin des konkreten Stage-Elternordners:** `guarded_backend.rs` + `guarded_backend_pins.rs` lassen den Fast-Path lokal nur noch innerhalb desselben gepinnten konkreten Stage-Elternordners laufen (`mutate_backend_for_stage`); ordnerübergreifende lokale Kopien liefern `Ok(None)` für den handle-gebundenen Writer; eigener Regressionstest (inkl. Subdir-Tausch nach `server_copy_to_stage`) in `mcp_protect_worker_tests.rs`.
+
+### P1 – konkrete Restliste
+- **R4-02 (`R3-01`) · `copy_file`-Truncate & Rechteübernahme:** `guarded_backend_ext.rs::copy_file_checked` nutzt `unique_staging_path` + exklusiven Geschwister-Stage (`open_write_new`), Rechteübernahme (`unix_mode` + `finish_stage`), `flush`, frische Schutzprüfung, atomares `promote_checked` und Cleanup bei Fehler; Negativtest in `mcp_protect_worker_tests.rs`.
+- **R4-03 (`R3-02`) · `mkdir_all`/`put_tree` am tiefsten existierenden Vorfahren:** `guarded_backend_pins.rs::open_deepest_existing_ancestor` steigt schrittweise ab, bricht ausschließlich bei `NotFound` ab (propagiert Symlinks/Fehler sofort) und `mutate_backend_for_mkdir_all` nutzt das zurückgegebene konkrete Handle direkt; Test in `mcp_protect_worker_tests.rs`.
+- **R4-04 (`R3-07`) · `rg`/rekursives `grep` trennt Suchmuster und Suchwurzel:** Neue OS-freie Datei `shell_scan_search.rs` trennt Muster, Optionswerte, Musterdateien (`-f`/`--file`) und explizite Suchwurzeln; ohne explizite Wurzel wird stets implizites `.` mit `ReadTree` am effektiven `cwd` emittiert; Tests in `shell_scan_tests.rs` & `path_id_tests.rs`.
+- **R4-05 (`R3-08`) · Port-`request.cwd` aktualisiert effektives `PWD` vor Prüfung & verbietet `PWD`-Override:** `protect_shell.rs` setzt `PWD` vor Befehl/Overrides aus `dir_strings`, `shell_protect.rs` synchronisiert `call_base_env["PWD"]` vor `evaluate_shell_with_env`, verweigert explizite `PWD`-Overrides in `request.env` und taintet `open_env`/`applied_env`-`PWD`-Overrides; Tests in `mcp_protect_port_tests.rs`.
+- **R4-06 (`R3-05`) · Windows-Laufwerkswurzel `C:/` in `glob_static_dir` & `resolve_glob_forms`:** `protect_control_glob.rs` bewahrt `C:/` in beiden Extraktionen sowie beim Aufstieg der Ankerliste; Tests in `protect_os_tests.rs`.
+- **R4-07 (`R3-10`) · Interpreter- & Aufrufform-Validierung auf allen Claude-Handler-Zweigen:** `project_protect_hook_check.rs` prüft `shell`-Feld und unterstützte Aufrufform auf jedem Unix- und Windows-Zweig, entfernt den unsicheren `cmd /c`-Basisnamen-Wrapper und `project_protect_status.rs` lehnt Nicht-String-`shell`-Werte ab; Negativtests in `project_protect_status_tests.rs`.
+- **R4-08 (`Gesamtstand`) · Typisierte Endpunkt-Klassifikation in `project_action_cli.rs`/`parse.rs`:** `EndpointClass` (`PureRemote`/`Local`/`ProjectLocator`/`Unresolved`) klassifiziert vor der `Unreadable`-Sperre, sodass belegte reine Remote-Befehle auch unter `Unreadable` funktionieren (Plan:45/177), während gespeicherte `Protocol::Share`-Verbindungen (`LocalBackend`), `vault://` und unbekannte `@...`/URLs lokal bzw. fail-closed bleiben; Tests in `mcp_protect_tests.rs`.
+- **R4-09 (`R3-08` Fixture) · `path_id_tests.rs` relativer `GIT_DIR`:** Ziel aus `proj.file_name()` (`CreativeToolsHub`) abgeleitet, isoliertes `empty_base`-Env genutzt, exakten Ablehnungsgrund und freien Gegenfall `../FreeSibling` geprüft.
+- **R4-10 (`R3-12` Fixture) · `hook_project_protect_extra_tests.rs` Stop-Replay vs. Idle:** Echte Transkriptdatei für Idle-Übergang fortgeschrieben + Replay-Fall getrennt geprüft.
+- **R4-11 (`R3-12` Fixture) · `hook_project_protect_extra_tests.rs` echte Antigravity-SE-Lifecycle-Prüfung:** Eindeutiges `call_mcp_tool` (`smart-explorer`/`project`), getrennt `start` -> `continue`, `continuationActive: true` -> `allow`, `wait` -> einmal `allow` und danach erneut `continue` geprüft (ohne Maskenvertrauen aufzuweiten).
+- **R4-12 (`R3-02` Windows-Fixture) · VFS-Pfade in `mcp_protect_worker_tests.rs`:** Alle VFS-Pfade über `Targets::resolve(...).path` bezogen statt OS-Backslashes an `ConfinedLocalBackend::parts` zu reichen.
+
+### P2 – Qualität
+- **R4-13 · Begrenzte Lebensdauer der `pinned_parents`-Handles:** `guarded_backend_pins.rs` koppelt Pins an `pending_stages: BTreeSet<String>` und gibt den offenen Verzeichnis-Deskriptor nach Abschluss der letzten offenen Stage eines Ordners sofort frei (aktive Pins werden nie verdrängt); Test in `mcp_protect_worker_tests.rs`.

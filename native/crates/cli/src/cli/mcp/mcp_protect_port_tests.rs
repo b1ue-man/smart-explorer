@@ -147,6 +147,37 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
             "PWD must start synced to verified_cwd"
         );
         assert!(!st.env_tainted);
+        // R4-05: request.cwd changing into protected `proj` MUST update effective `PWD`
+        // BEFORE evaluation, AND explicit `PWD` override in request.env MUST be refused!
+        let pwd_leak_cmd = if real_dialect == Dialect::PowerShell {
+            "Set-Content $env:PWD/leak.txt hi"
+        } else {
+            "touch $PWD/leak.txt"
+        };
+        let pwd_cwd_err = port_check(
+            &port.origin,
+            &st,
+            real_dialect,
+            pwd_leak_cmd,
+            Some("../Demo"),
+        )
+        .unwrap_err();
+        assert!(pwd_cwd_err.contains("Projektschutz"), "{pwd_cwd_err}");
+        let mut pwd_override_env = BTreeMap::new();
+        pwd_override_env.insert("PWD".into(), free_s.clone());
+        let pwd_ov_err = check_port_command_locked(
+            &snap,
+            &port.origin,
+            &st,
+            real_dialect,
+            &sh("echo ok"),
+            None,
+            &pwd_override_env,
+            None,
+        )
+        .unwrap_err();
+        assert!(pwd_ov_err.contains("PWD"), "{pwd_ov_err}");
+
         let mut exported = BTreeMap::new();
         exported.insert("P".into(), proj_s.clone());
         let taints = check_port_command_locked(
@@ -182,6 +213,14 @@ fn project_protect_task_mcp_shell_port_binding_and_job_input() {
             st.verified_cwd.as_ref(),
             "PWD must stay synced to marker-verified cwd after cd"
         );
+        // Opening or updating with an explicit PWD override MUST taint the port state (R4-05)!
+        let tainted_open =
+            PortExecState::for_opened(&port.origin, Some(free_s.clone()), &pwd_override_env);
+        assert!(tainted_open.env_tainted && tainted_open.verified_env.is_none());
+        let mut st_pwd_update = st.clone();
+        update_port_after_command(&mut st_pwd_update, &live_outcome, false, &pwd_override_env);
+        assert!(st_pwd_update.env_tainted && st_pwd_update.verified_env.is_none());
+
         let leak_cmd = if real_dialect == Dialect::PowerShell {
             "Set-Content $env:P/leak.txt hi"
         } else {

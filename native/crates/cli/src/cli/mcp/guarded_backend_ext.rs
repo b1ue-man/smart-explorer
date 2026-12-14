@@ -1,10 +1,13 @@
-//! `BackendExtensions` implementation for `GuardedBackend` (split from
-//! `guarded_backend.rs` to stay well under 500 lines; Tor 2 T2-02, T2-03, R2-2).
+//! `BackendExtensions` and checked bulk/promote helpers for `GuardedBackend`
+//! (split from `guarded_backend.rs`; Tor 2 T2-02, T2-03, R2-2, R4-01..03, R4-13).
+use super::pins::{anchor_prefix, parent_prefix_of, same_parent_key};
 use super::{AnchoredDir, GuardedBackend, WriteStream};
 use crate::project::{AccessReach, Change};
 use crate::vfs::{
-    Backend, BackendExtensions, BackendHandle, VfsListing, VfsResult, VolumeIdentity,
+    Backend, BackendExtensions, BackendHandle, StageDurability, StageFinish, VfsListing, VfsResult,
+    VolumeIdentity,
 };
+use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -86,27 +89,16 @@ impl BackendExtensions for GuardedBackend {
         let b_staged = self.mutate_backend_for(staged)?;
         let _ = self.mutate_backend_for(destination)?;
         let _ = self.mutate_backend_for(retained)?;
-        let p_s = anchor_prefix(
-            Path::new(staged)
-                .parent()
-                .unwrap_or_else(|| Path::new(staged)),
-        );
-        let p_d = anchor_prefix(
-            Path::new(destination)
-                .parent()
-                .unwrap_or_else(|| Path::new(destination)),
-        );
-        let p_r = anchor_prefix(
-            Path::new(retained)
-                .parent()
-                .unwrap_or_else(|| Path::new(retained)),
-        );
-        if p_s != p_d || p_s != p_r {
+        if !same_parent_key(staged, destination) || !same_parent_key(staged, retained) {
             return Ok(false);
         }
-        b_staged.extensions().map_or(Ok(false), |e| {
+        let replaced = b_staged.extensions().map_or(Ok(false), |e| {
             e.replace_staged_reversible(staged, destination, retained)
-        })
+        })?;
+        if replaced {
+            self.release_stage_pin(staged);
+        }
+        Ok(replaced)
     }
     fn list_dir_tolerant(&self, path: &str) -> VfsResult<VfsListing> {
         self.read_backend_for(path).extensions().map_or_else(
@@ -127,11 +119,15 @@ impl BackendExtensions for GuardedBackend {
         mtime_ms: i64,
     ) -> VfsResult<WriteStream> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
-        let backend = self.mutate_backend_for(path)?;
-        backend.extensions().map_or_else(
+        let backend = self.mutate_backend_for_stage(path)?;
+        let res = backend.extensions().map_or_else(
             || backend.open_write_copy_stage_sized(path, size),
             |e| e.open_write_copy_stage_timed(path, size, mtime_ms),
-        )
+        );
+        if res.is_err() {
+            self.release_stage_pin(path);
+        }
+        res
     }
     fn creates_stages_exclusively(&self) -> bool {
         self.anchors
@@ -220,111 +216,97 @@ impl BackendExtensions for GuardedBackend {
     }
 }
 
-pub(super) fn descend_retained(
-    binding: &super::super::project_guard::LocalBinding,
-    target_dir: &std::path::Path,
-) -> VfsResult<crate::local_access::ConfinedDirectory> {
-    let mut cur = binding.parent_handle.clone();
-    let rel = target_dir
-        .strip_prefix(&binding.parent_path)
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "Smart Explorer Projektschutz: Ordner `{}` liegt nicht unter gebundenem Anker `{}`.",
-                    target_dir.display(),
-                    binding.parent_path.display()
-                ),
-            )
-        })?;
-    for comp in rel.components() {
-        match comp {
-            std::path::Component::CurDir => {}
-            std::path::Component::Normal(seg) => cur = cur.child(seg)?,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Smart Explorer Projektschutz: unzulässiger Pfadbestandteil beim Abstieg.",
-                ));
-            }
-        }
-    }
-    Ok(cur)
-}
-
 impl GuardedBackend {
-    /// Descends from retained `anchor` to the concrete immediate parent of
-    /// `path`, pins `(ConfinedDirectory, identity)` on first touch, and
-    /// verifies unchanged identity on every subsequent touch (Tor 2 R3-02).
-    pub(super) fn pin_and_open_parent(
-        &self,
-        anchor: &AnchoredDir,
-        path: &str,
-    ) -> VfsResult<(crate::local_access::ConfinedDirectory, String)> {
-        let p = std::path::Path::new(path);
-        let parent_dir = p.parent().unwrap_or(p);
-        let dir = descend_retained(&anchor.binding, parent_dir)?;
-        let live_id = dir.identity()?;
-        let key = anchor_prefix(parent_dir);
-        let mut pins = self
-            .pinned_parents
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some((pinned_handle, pinned_id)) = pins.get(&key) {
-            let held_id = pinned_handle.identity()?;
-            if &live_id != pinned_id || &held_id != pinned_id {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!(
-                        "Smart Explorer Projektschutz: Unterordner `{}` wurde zwischen Schritt und Veröffentlichung ausgetauscht.",
-                        parent_dir.display()
-                    ),
-                ));
-            }
-            return Ok((pinned_handle.clone(), key));
+    pub(super) fn rename_checked(&self, src: &str, dst: &str, replace: bool) -> VfsResult<()> {
+        self.check_mutation(&[
+            (src, Change::Tree, AccessReach::Tree),
+            (dst, Change::Entry, AccessReach::Entry),
+        ])?;
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return if replace {
+                self.fallback.rename(src, dst)
+            } else {
+                self.fallback.rename_no_replace(src, dst)
+            };
         }
-        pins.insert(key.clone(), (dir.clone(), live_id));
-        Ok((dir, key))
+        let Some(src_anc) = self.anchor_for(src) else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("Smart Explorer Projektschutz: Quelle `{src}` liegt außerhalb vorgebundener Elternverzeichnisse."),
+            ));
+        };
+        let Some(dst_anc) = self.anchor_for(dst) else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("Smart Explorer Projektschutz: Ziel `{dst}` liegt außerhalb vorgebundener Elternverzeichnisse."),
+            ));
+        };
+        let (Some(sn), Some(dn)) = (Path::new(src).file_name(), Path::new(dst).file_name()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Smart Explorer Projektschutz: Umbenennung ohne Dateinamen abgelehnt.",
+            ));
+        };
+        let (from, _) = self.open_verified_parent(src_anc, src)?;
+        let (to, _) = self.open_verified_parent(dst_anc, dst)?;
+        self.check_mutation(&[
+            (src, Change::Tree, AccessReach::Tree),
+            (dst, Change::Entry, AccessReach::Entry),
+        ])?;
+        from.rename(OsStr::new(sn), &to, OsStr::new(dn), replace)?;
+        self.release_stage_pin(src);
+        Ok(())
     }
 
-    /// Pins the deepest existing ancestor of `path` beneath `anchor` (used for
-    /// `mkdir_all` / `put_tree` before missing subfolders are created).
-    pub(super) fn pin_deepest_existing_ancestor(
-        &self,
-        anchor: &AnchoredDir,
-        path: &str,
-    ) -> VfsResult<(crate::local_access::ConfinedDirectory, String)> {
-        let mut cur = std::path::Path::new(path);
-        while cur != anchor.binding.parent_path.as_path() {
-            if let Ok(dir) = descend_retained(&anchor.binding, cur) {
-                let live_id = dir.identity()?;
-                let key = anchor_prefix(cur);
-                let mut pins = self
-                    .pinned_parents
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if let Some((pinned_handle, pinned_id)) = pins.get(&key) {
-                    let held_id = pinned_handle.identity()?;
-                    if &live_id != pinned_id || &held_id != pinned_id {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            format!(
-                                "Smart Explorer Projektschutz: Unterordner `{}` wurde während des Vorgangs ausgetauscht.",
-                                cur.display()
-                            ),
-                        ));
-                    }
-                    return Ok((pinned_handle.clone(), key));
-                }
-                pins.insert(key.clone(), (dir.clone(), live_id));
-                return Ok((dir, key));
-            }
-            match cur.parent() {
-                Some(parent) if parent != cur => cur = parent,
-                _ => break,
-            }
+    pub(super) fn copy_file_checked(&self, src: &str, dst: &str) -> VfsResult<u64> {
+        self.check_mutation(&[(dst, Change::Entry, AccessReach::Entry)])?;
+        if self.view_binding.is_some() || !self.fallback.is_local() {
+            return self.fallback.copy_file(src, dst);
         }
-        Ok((anchor.binding.parent_handle.clone(), anchor.prefix.clone()))
+        // Exclusive sibling stage inside pinned concrete parent, preserve source
+        // permissions, flush, fresh protection check, atomic promote, cleanup (R4-02).
+        let stage = crate::vfs::unique_staging_path(self, dst, "copy")?;
+        let dst_backend = self.mutate_backend_for_stage(&stage)?;
+        let mut created = false;
+        let res = (|| {
+            let src_backend = self.read_backend_for(src);
+            let src_mode = src_backend
+                .extensions()
+                .and_then(|e| e.unix_mode(src).ok().flatten());
+            let dst_mode = dst_backend
+                .extensions()
+                .and_then(|e| e.unix_mode(dst).ok().flatten());
+            let mut reader = src_backend.open_read(src)?;
+            let mut writer = dst_backend.open_write_new(&stage)?;
+            created = true;
+            let n = io::copy(&mut reader, &mut writer)?;
+            writer.flush()?;
+            drop(writer);
+            if let Some(mut mode) = src_mode {
+                if let Some(dm) = dst_mode {
+                    mode &= dm;
+                }
+                if let Some(ext) = dst_backend.extensions() {
+                    let _ = ext.finish_stage(
+                        &stage,
+                        StageFinish {
+                            mtime_ms: None,
+                            mode: Some(mode & 0o777),
+                            durability: StageDurability::NotRequired,
+                        },
+                    )?;
+                }
+            }
+            self.promote_checked(&stage, dst, None, true, false)?;
+            Ok(n)
+        })();
+        if res.is_err() {
+            if created {
+                let _ = dst_backend.remove_file(&stage);
+            }
+            self.release_stage_pin(&stage);
+        }
+        res
     }
 
     pub(super) fn promote_checked(
@@ -370,20 +352,14 @@ impl GuardedBackend {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        // Every entry must be pinned & belong to a single confined anchor; otherwise
-        // return Unsupported so the caller uses handle-bound per-file writes (R3-01).
-        let mut common_prefix: Option<String> = None;
-        let mut common_backend: Option<crate::vfs::BackendHandle> = None;
+        let mut common_parent: Option<String> = None;
+        let mut common_backend: Option<BackendHandle> = None;
         for entry in entries {
             let b = self.mutate_backend_for(&entry.path)?;
-            let parent_key = anchor_prefix(
-                std::path::Path::new(&entry.path)
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new(&entry.path)),
-            );
-            match &common_prefix {
+            let (_, parent_key) = parent_prefix_of(&entry.path)?;
+            match &common_parent {
                 None => {
-                    common_prefix = Some(parent_key);
+                    common_parent = Some(parent_key);
                     common_backend = Some(b);
                 }
                 Some(prev) if prev == &parent_key => {}
@@ -416,7 +392,7 @@ impl GuardedBackend {
             return Ok(0);
         }
         let mut common_anchor: Option<String> = None;
-        let mut confined_handle: Option<crate::vfs::BackendHandle> = None;
+        let mut confined_handle: Option<BackendHandle> = None;
         for item in plan {
             let _ = self.mutate_backend_for(&item.path)?;
             let Some(anc) = self.anchor_for(&item.path) else {
@@ -446,53 +422,5 @@ impl GuardedBackend {
                 "Smart Explorer Projektschutz: Dedupe benötigt handle-gebundene Eingrenzung.",
             )),
         }
-    }
-}
-
-pub(super) fn anchor_prefix(path: &std::path::Path) -> String {
-    let fold = crate::project::fold_case();
-    let raw = if fold {
-        path.to_string_lossy().replace('\\', "/")
-    } else {
-        path.to_string_lossy().into_owned()
-    };
-    if raw == "/" {
-        return "/".into();
-    }
-    if fold && raw.len() == 3 && raw.as_bytes()[1] == b':' && raw.ends_with('/') {
-        return raw;
-    }
-    let trimmed = raw.trim_end_matches('/');
-    if trimmed.is_empty() && raw.starts_with('/') {
-        "/".into()
-    } else if fold && trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
-        format!("{trimmed}/")
-    } else {
-        trimmed.to_string()
-    }
-}
-
-pub(super) fn prefix_matches(prefix: &str, path: &str) -> bool {
-    let fold = crate::project::fold_case();
-    let norm = if fold {
-        path.replace('\\', "/")
-    } else {
-        path.to_string()
-    };
-    if prefix == "/" {
-        return norm.starts_with('/');
-    }
-    if fold && prefix.len() == 3 && prefix.as_bytes()[1] == b':' && prefix.ends_with('/') {
-        let pl = norm.to_lowercase();
-        let pre = prefix.to_lowercase();
-        return pl.starts_with(&pre) || pl == pre.trim_end_matches('/');
-    }
-    let p = norm.trim_end_matches('/');
-    if fold {
-        let pl = p.to_lowercase();
-        let pre = prefix.to_lowercase();
-        pl == pre || pl.strip_prefix(&pre).is_some_and(|r| r.starts_with('/'))
-    } else {
-        p == prefix || p.strip_prefix(prefix).is_some_and(|r| r.starts_with('/'))
     }
 }

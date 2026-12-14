@@ -91,26 +91,21 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         .replace('\\', "/");
 
     // 1. `PreSkillShellCommand` blocked when targeting protected project, allowed when free!
+    let dec = |host: HookHost, raw: &Value, ev: EventKind, tool: Option<&str>| {
+        decide_with(&snap, &parse_checked(host, raw, ev, tool))
+    };
     let skill_bad = json!({
         "hook_event_name": "PreSkillShellCommand",
         "tool_input": {"command": format!("touch {proj_s}/x.txt")},
         "cwd": free_s
     });
-    assert!(decide_with(
-        &snap,
-        &parse_checked(HookHost::Claude, &skill_bad, EventKind::PreSkillShell, None)
-    )
-    .is_some());
+    assert!(dec(HookHost::Claude, &skill_bad, EventKind::PreSkillShell, None).is_some());
     let skill_ok = json!({
         "hook_event_name": "PreSkillShellCommand",
         "tool_input": {"command": format!("echo hi > {free_s}/ok.txt")},
         "cwd": free_s
     });
-    assert!(decide_with(
-        &snap,
-        &parse_checked(HookHost::Claude, &skill_ok, EventKind::PreSkillShell, None)
-    )
-    .is_none());
+    assert!(dec(HookHost::Claude, &skill_ok, EventKind::PreSkillShell, None).is_none());
 
     // 2. AGY `run_workflow` with REAL `toolCall`: inline `Script`, absolute `ScriptPath`,
     //    AND relative `ScriptPath` resolved against `Cwd` (Tor 2 T2-07)!
@@ -119,14 +114,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"Script": format!("open('{proj_s}/a.rs','w').write('x')"), "Cwd": free_s}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Agy,
-            &wf_inline,
-            EventKind::PreToolUse,
-            Some("run_workflow")
-        )
+    assert!(dec(
+        HookHost::Agy,
+        &wf_inline,
+        EventKind::PreToolUse,
+        Some("run_workflow")
     )
     .is_some());
     let wf_rel = agy_pre(
@@ -134,14 +126,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"ScriptPath": "../CreativeToolsHub/wf.py", "Cwd": free_s}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Agy,
-            &wf_rel,
-            EventKind::PreToolUse,
-            Some("run_workflow")
-        )
+    assert!(dec(
+        HookHost::Agy,
+        &wf_rel,
+        EventKind::PreToolUse,
+        Some("run_workflow")
     )
     .is_some());
     let wf_free = agy_pre(
@@ -149,14 +138,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"Script": "print('hello world')", "Cwd": free_s}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Agy,
-            &wf_free,
-            EventKind::PreToolUse,
-            Some("run_workflow")
-        )
+    assert!(dec(
+        HookHost::Agy,
+        &wf_free,
+        EventKind::PreToolUse,
+        Some("run_workflow")
     )
     .is_none());
 
@@ -166,14 +152,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"CommandId": "1", "Input": "rm -rf /\n"}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Agy,
-            &agy_send,
-            EventKind::PreToolUse,
-            Some("send_command_input")
-        )
+    assert!(dec(
+        HookHost::Agy,
+        &agy_send,
+        EventKind::PreToolUse,
+        Some("send_command_input")
     )
     .is_some());
     let agy_manage_send = agy_pre(
@@ -181,14 +164,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"Action": "send_input", "TaskId": "t1", "Input": "echo bad\n"}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Agy,
-            &agy_manage_send,
-            EventKind::PreToolUse,
-            Some("manage_task")
-        )
+    assert!(dec(
+        HookHost::Agy,
+        &agy_manage_send,
+        EventKind::PreToolUse,
+        Some("manage_task")
     )
     .is_some());
     let codex_stdin = host_pre(
@@ -197,14 +177,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"session_id": 1, "chars": "touch bad\n"}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Codex,
-            &codex_stdin,
-            EventKind::PreToolUse,
-            Some("write_stdin")
-        )
+    assert!(dec(
+        HookHost::Codex,
+        &codex_stdin,
+        EventKind::PreToolUse,
+        Some("write_stdin")
     )
     .is_some());
 
@@ -215,14 +192,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
             json!({"Action": action, "TaskId": "t1"}),
             &free_s,
         );
-        assert!(decide_with(
-            &snap,
-            &parse_checked(
-                HookHost::Agy,
-                &q,
-                EventKind::PreToolUse,
-                Some("manage_task")
-            )
+        assert!(dec(
+            HookHost::Agy,
+            &q,
+            EventKind::PreToolUse,
+            Some("manage_task")
         )
         .is_none());
     }
@@ -232,14 +206,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"session_id": 1, "chars": ""}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Codex,
-            &empty_stdin,
-            EventKind::PreToolUse,
-            Some("write_stdin")
-        )
+    assert!(dec(
+        HookHost::Codex,
+        &empty_stdin,
+        EventKind::PreToolUse,
+        Some("write_stdin")
     )
     .is_none());
     let free_shell = agy_pre(
@@ -247,14 +218,11 @@ fn project_protect_task_pre_skill_shell_run_workflow_and_host_continuations() {
         json!({"CommandLine": "adb devices", "Cwd": free_s}),
         &free_s,
     );
-    assert!(decide_with(
-        &snap,
-        &parse_checked(
-            HookHost::Agy,
-            &free_shell,
-            EventKind::PreToolUse,
-            Some("run_command")
-        )
+    assert!(dec(
+        HookHost::Agy,
+        &free_shell,
+        EventKind::PreToolUse,
+        Some("run_command")
     )
     .is_none());
 }
@@ -398,7 +366,14 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
             }),
         );
     }
-    let stop_ev = json!({"hook_event_name": "Stop", "session_id": "sess-life"});
+    // Use real transcript file so Idle Stop gets a new event key (distinct from 30s replay; R4-10)!
+    let transcript = dir.path().join("claude-transcript.jsonl");
+    std::fs::write(&transcript, "turn-1\n").unwrap();
+    let stop_ev = json!({
+        "hook_event_name": "Stop",
+        "session_id": "sess-life",
+        "transcript_path": transcript,
+    });
     assert_eq!(
         run_ev(HookHost::Claude, &stop_ev)
             .stdout
@@ -407,16 +382,25 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
         Some(&json!("block")),
         "Stop while Active order running must hold session"
     );
+    // Identical Stop within 30s hits replay deduplication cleanly.
+    assert_eq!(
+        run_ev(HookHost::Claude, &stop_ev)
+            .stdout
+            .as_ref()
+            .and_then(|v| v.get("decision")),
+        Some(&json!("block"))
+    );
     life_store
         .update_work(ID_1, |w| {
             w.state = WorkState::Idle;
             Ok(())
         })
         .unwrap();
+    std::fs::write(&transcript, "turn-1\nturn-2-idle\n").unwrap();
     assert_eq!(
         run_ev(HookHost::Claude, &stop_ev).stdout,
         None,
-        "Stop in Idle must release"
+        "Stop in Idle with updated transcript must release"
     );
     let (_, wp_after) = write_payload(HookHost::Claude, &proj.join("src/a.rs"), &free);
     assert_eq!(
@@ -428,7 +412,8 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
         "Direct write after order returns to Idle must remain blocked under GhostOnly"
     );
 
-    // Real AGY PostToolUse + Stop/wait lifecycle: active order emits `continue`, continuationActive emits `allow` (R3-12)!
+    // Real AGY lifecycle with unambiguous SE `call_mcp_tool` protojson (R4-11):
+    // start -> Stop emits `continue`; continuationActive -> `allow`; wait -> next Stop `allow` ONCE, then `continue`!
     life_store
         .update_work(ID_1, |w| {
             w.state = WorkState::Active {
@@ -440,47 +425,68 @@ fn project_protect_task_hook_control_planes_and_isolated_home() {
             Ok(())
         })
         .unwrap();
-    let run_agy = |ev: &Value| run_ev(HookHost::Agy, ev);
-    let agy_wait_args = json!({"action": "wait", "project": "CreativeToolsHub"});
-    let _ = run_agy(&json!({
-        "hookEventName": "PreToolUse",
-        "conversationId": "conv-agy-life",
-        "toolCall": {"id": "tc-w1", "name": "mcp_se_project", "args": agy_wait_args},
-        "cwd": free.to_string_lossy(),
-    }));
-    let _ = run_agy(&json!({
-        "hookEventName": "PostToolUse",
-        "conversationId": "conv-agy-life",
-        "toolCall": {"id": "tc-w1", "name": "mcp_se_project", "args": agy_wait_args},
-        "cwd": free.to_string_lossy(),
-    }));
-    let agy_stop_hold = run_agy(&json!({
-        "hookEventName": "Stop",
-        "conversationId": "conv-agy-life",
-        "terminationReason": "end_turn",
-        "continuationActive": false,
-    }));
+    let agy_tx = |id: &str, action: &str| {
+        let args = json!({
+            "ServerName": "smart-explorer",
+            "ToolName": "project",
+            "Arguments": {"action": action, "project": "CreativeToolsHub"}
+        });
+        for ev in ["PreToolUse", "PostToolUse"] {
+            let _ = run_ev(
+                HookHost::Agy,
+                &json!({
+                    "hookEventName": ev,
+                    "conversationId": "conv-agy-life",
+                    "toolCall": {"id": id, "name": "call_mcp_tool", "args": args},
+                    "cwd": free.to_string_lossy(),
+                }),
+            );
+        }
+    };
+    let agy_stop = |step: &str, cont: bool| {
+        run_ev(
+            HookHost::Agy,
+            &json!({
+                "hookEventName": "Stop",
+                "conversationId": "conv-agy-life",
+                "stepId": step,
+                "terminationReason": "end_turn",
+                "continuationActive": cont,
+            }),
+        )
+    };
+    agy_tx("tc-s1", "start");
     assert_eq!(
-        agy_stop_hold
+        agy_stop("s1", false)
             .stdout
             .as_ref()
             .and_then(|v| v.get("decision")),
         Some(&json!("continue")),
-        "AGY Stop during active order must emit continue: {:?}",
-        agy_stop_hold.stdout
+        "AGY Stop after SE start must emit continue"
     );
-    let agy_stop_cont = run_agy(&json!({
-        "hookEventName": "Stop",
-        "conversationId": "conv-agy-life",
-        "terminationReason": "end_turn",
-        "continuationActive": true,
-    }));
     assert_eq!(
-        agy_stop_cont
+        agy_stop("s2", true)
             .stdout
             .as_ref()
             .and_then(|v| v.get("decision")),
         Some(&json!("allow")),
         "AGY Stop with continuationActive=true must emit allow"
+    );
+    agy_tx("tc-w1", "wait");
+    assert_eq!(
+        agy_stop("s3", false)
+            .stdout
+            .as_ref()
+            .and_then(|v| v.get("decision")),
+        Some(&json!("allow")),
+        "AGY Stop directly after SE wait must allow ONCE"
+    );
+    assert_eq!(
+        agy_stop("s4", false)
+            .stdout
+            .as_ref()
+            .and_then(|v| v.get("decision")),
+        Some(&json!("continue")),
+        "Subsequent AGY Stop after wait-release was consumed must emit continue again"
     );
 }

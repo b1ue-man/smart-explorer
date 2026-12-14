@@ -202,6 +202,31 @@ fn project_protect_task_shell_scan_archives_inline_scripts_and_budget() {
         .iter()
         .any(|c| c.raw == "/arbeit" && c.kind == CandidateKind::ReadTree));
 
+    // `rg` / recursive `grep` without explicit root MUST emit implicit `.` ReadTree (R4-04)!
+    for implicit_tree in [
+        "rg secret",
+        "rg -e secret",
+        "rg -f pats.txt",
+        "rg -g '*.rs' -r repl secret",
+        "grep -rn secret",
+        "grep -rf pats.txt",
+    ] {
+        let r = scan_posix(implicit_tree, "/arbeit");
+        assert!(
+            r.candidates
+                .iter()
+                .any(|c| c.raw == "." && c.kind == CandidateKind::ReadTree),
+            "`{implicit_tree}` must emit implicit ReadTree at cwd, got: {:?}",
+            r.candidates
+        );
+    }
+    let r_rg_explicit = scan_posix("rg secret /arbeit/N", "/arbeit");
+    assert!(!r_rg_explicit.candidates.iter().any(|c| c.raw == "."));
+    assert!(r_rg_explicit
+        .candidates
+        .iter()
+        .any(|c| c.raw == "/arbeit/N" && c.kind == CandidateKind::ReadTree));
+
     // PowerShell dialect: Set-Location + Set-Content.
     let r_ps = scan_shell(
         ShellInput::Command {

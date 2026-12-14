@@ -116,6 +116,28 @@ fn project_protect_task_cli_protect_status_per_host_and_gaps() {
         );
         assert_eq!(rep.status, "incomplete");
     }
+    // Right trusted program with WRONG interpreter (`shell`) MUST ALSO be rejected (R4-07)!
+    let plain_right_cmd = format!("\"{}\" hook claude", exe.display());
+    for wrong_shell in [
+        json!("python"),
+        json!(42),
+        json!(if cfg!(windows) { "cmd" } else { "powershell" }),
+    ] {
+        let doc = json!({
+            "hooks": {
+                "PreToolUse": [{"matcher": "*", "hooks": [
+                    {"type": "command", "command": plain_right_cmd, "shell": wrong_shell}
+                ]}]
+            }
+        });
+        std::fs::write(&claude_managed, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        let rep = build_status_report(&store, Some(sys_ok.clone()), &paths);
+        assert_eq!(
+            rep.hosts["claude"]["managed_hook"]["has_pre_tool_use"], false,
+            "trusted binary with wrong shell `{wrong_shell}` must be rejected"
+        );
+        assert_eq!(rep.status, "incomplete");
+    }
     std::fs::remove_file(&claude_managed).unwrap();
 
     // 3. Install Claude profile hook, Codex managed hook, and AGY hooks.json!

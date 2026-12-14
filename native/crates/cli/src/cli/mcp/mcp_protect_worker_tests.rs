@@ -218,9 +218,12 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
     guarded_cross.backend.rename(&r_a.path, &r_b.path).unwrap();
     assert!(free_b.join("ok.txt").exists());
     // Same handle refuses renaming into unbound protected `proj`!
+    let r_proj_esc = targets
+        .resolve(&proj.join("escaped.txt").to_string_lossy())
+        .unwrap();
     let cross_err = guarded_cross
         .backend
-        .rename(&r_b.path, &proj.join("escaped.txt").to_string_lossy())
+        .rename(&r_b.path, &r_proj_esc.path)
         .unwrap_err()
         .to_string();
     assert!(
@@ -289,9 +292,9 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
         "new-token\n"
     );
 
-    // 6. Nested subdir swap with UNCHANGED root anchor (`Choice::All` replace flow, R3-02):
-    //    stage writes into `nested_root/sub/a.txt.tmp` -> attacker replaces `sub` while
-    //    `nested_root` stays unchanged -> `promote_staged` MUST fail with subdir swap error!
+    // 6. Nested subdir swap with UNCHANGED root anchor (`open_write_new` + `server_copy_to_stage`
+    //    fast-path + `copy_file` non-truncation + pin release after promote; R3-02, R4-01, R4-02, R4-12, R4-13):
+    let vfs_path = |p: &Path| targets.resolve(&p.to_string_lossy()).unwrap().path.clone();
     let nested_root = free.join("nested_root");
     let nested_sub = nested_root.join("sub");
     let nested_sub_old = nested_root.join("sub_old");
@@ -305,16 +308,45 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
     let guarded_nested = g_undo
         .guard_target(&r_nested_root, vec![bind_nested_root], None)
         .unwrap();
-    let stage_p = path_id::plain_path(&nested_sub.join("a.txt.se-tmp"))
-        .to_string_lossy()
-        .into_owned();
-    let final_p = path_id::plain_path(&nested_sub.join("a.txt"))
-        .to_string_lossy()
-        .into_owned();
+
+    // 6a. `copy_file` with failing source MUST NOT truncate existing destination (R4-02)!
+    let missing_p = vfs_path(&nested_sub.join("does-not-exist.txt"));
+    let final_p = vfs_path(&nested_sub.join("a.txt"));
+    assert!(guarded_nested
+        .backend
+        .copy_file(&missing_p, &final_p)
+        .is_err());
+    assert_eq!(
+        std::fs::read_to_string(nested_sub.join("a.txt")).unwrap(),
+        "orig\n"
+    );
+
+    // 6b. `open_write_new` -> clean `promote_staged` releases pin (`R4-13`), so recreating
+    //     `sub_clean` later does NOT trip a stale pin!
+    let clean_sub = nested_root.join("sub_clean");
+    let clean_sub_old = nested_root.join("sub_clean_old");
+    std::fs::create_dir_all(&clean_sub).unwrap();
+    let cs_stage = vfs_path(&clean_sub.join("ok.se-tmp"));
+    let cs_final = vfs_path(&clean_sub.join("ok.txt"));
+    let mut cw = guarded_nested.backend.open_write_new(&cs_stage).unwrap();
+    cw.write_all(b"clean\n").unwrap();
+    drop(cw);
+    guarded_nested
+        .backend
+        .promote_staged(&cs_stage, &cs_final)
+        .unwrap();
+    std::fs::rename(&clean_sub, &clean_sub_old).unwrap();
+    std::fs::create_dir_all(&clean_sub).unwrap();
+    let cs_next = vfs_path(&clean_sub.join("after.txt"));
+    let mut cw2 = guarded_nested.backend.open_write(&cs_next).unwrap();
+    cw2.write_all(b"after\n").unwrap();
+    drop(cw2);
+
+    // 6c. `open_write_new` -> swap `sub` -> `promote_staged` MUST fail (R3-02, R4-12)!
+    let stage_p = vfs_path(&nested_sub.join("a.txt.se-tmp"));
     let mut stage_w = guarded_nested.backend.open_write_new(&stage_p).unwrap();
     stage_w.write_all(b"updated\n").unwrap();
     drop(stage_w);
-    // Swap `sub` without touching `nested_root` (the bound anchor stays identical!).
     std::fs::rename(&nested_sub, &nested_sub_old).unwrap();
     std::fs::create_dir_all(&nested_sub).unwrap();
     std::fs::write(nested_sub.join("a.txt.se-tmp"), "decoy\n").unwrap();
@@ -328,4 +360,61 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
         "nested subdir swap between stage and publish must be refused, got: {swap_err}"
     );
     assert!(!nested_sub.join("a.txt").exists());
+
+    // 6d. `server_copy_to_stage` fast-path pins concrete stage parent (`R4-01`):
+    //     cross-parent returns `Ok(None)`, same-parent copies AND catches subdir swap!
+    let fast_sub = nested_root.join("fast_sub");
+    let fast_sub_old = nested_root.join("fast_sub_old");
+    std::fs::create_dir_all(&fast_sub).unwrap();
+    std::fs::write(fast_sub.join("src.txt"), "fast-data").unwrap();
+    let cross_stage = vfs_path(&fast_sub.join("cross.se-tmp"));
+    assert_eq!(
+        guarded_nested
+            .backend
+            .server_copy_to_stage(&vfs_path(&free.join("src.txt")), &cross_stage, 10, &cancel)
+            .unwrap(),
+        None
+    );
+    assert!(!fast_sub.join("cross.se-tmp").exists());
+    let fast_src = vfs_path(&fast_sub.join("src.txt"));
+    let fast_stage = vfs_path(&fast_sub.join("fast.se-tmp"));
+    let fast_final = vfs_path(&fast_sub.join("dst.txt"));
+    assert_eq!(
+        guarded_nested
+            .backend
+            .server_copy_to_stage(&fast_src, &fast_stage, 9, &cancel)
+            .unwrap(),
+        Some(9)
+    );
+    std::fs::rename(&fast_sub, &fast_sub_old).unwrap();
+    std::fs::create_dir_all(&fast_sub).unwrap();
+    std::fs::write(fast_sub.join("fast.se-tmp"), "decoy").unwrap();
+    let fast_swap_err = guarded_nested
+        .backend
+        .promote_staged(&fast_stage, &fast_final)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        fast_swap_err.contains("Unterordner") && fast_swap_err.contains("ausgetauscht"),
+        "server_copy_to_stage subdir swap must be refused, got: {fast_swap_err}"
+    );
+    assert!(!fast_sub.join("dst.txt").exists());
+
+    // 6e. `mkdir_all` descends from deepest existing ancestor and fails on symlinked mid-dir (`R4-03`)!
+    let fresh_deep = nested_root.join("fresh_mk").join("deep");
+    guarded_nested
+        .backend
+        .mkdir_all(&vfs_path(&fresh_deep))
+        .unwrap();
+    assert!(fresh_deep.is_dir());
+    #[cfg(unix)]
+    {
+        let link_mid = nested_root.join("sym_mid");
+        std::os::unix::fs::symlink(&proj, &link_mid).unwrap();
+        assert!(guarded_nested
+            .backend
+            .mkdir_all(&vfs_path(&link_mid.join("escape")))
+            .is_err());
+        assert!(!proj.join("escape").exists());
+    }
 }

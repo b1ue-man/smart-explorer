@@ -302,7 +302,11 @@ fn has_se_claude_group(
                     let Some(cmd) = h.get("command").and_then(Value::as_str) else {
                         return false;
                     };
-                    let shell = h.get("shell").and_then(Value::as_str);
+                    let shell = match h.get("shell") {
+                        None => None,
+                        Some(Value::String(s)) => Some(s.as_str()),
+                        Some(_) => return false,
+                    };
                     hook_check::is_se_claude_handler(cmd, shell, hook_program, expected_command)
                 })
             })

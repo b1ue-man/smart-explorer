@@ -4,7 +4,7 @@
 mod glob;
 
 pub use glob::check_control_plane_glob;
-pub(in crate::project::os) use glob::resolve_glob_forms;
+pub(in crate::project::os) use glob::{glob_static_dir, resolve_glob_forms};
 
 use std::path::{Path, PathBuf};
 

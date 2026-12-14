@@ -12,6 +12,8 @@ use crate::project::{
     ProjectStore, ProtectionSnapshot,
 };
 pub(super) use cli::check_se_cli_args;
+#[cfg(test)]
+pub(super) use cli::check_se_cli_args_with;
 use std::path::{Path, PathBuf};
 
 /// Unified classification of project actions from both MCP `project` and

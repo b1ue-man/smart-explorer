@@ -87,8 +87,11 @@ pub fn evaluate_shell_with_env(
         Some(env) => env.clone(),
         None => inherited_path_vars(),
     };
-    if base_env.is_none() && dir_strings.len() == 1 {
+    // Effective `cwd` sets `PWD` BEFORE command execution and `extra_env` overrides (R4-05).
+    if dir_strings.len() == 1 {
         vars.insert("PWD".to_string(), dir_strings[0].clone());
+    } else {
+        vars.remove("PWD");
     }
     for (k, v) in extra_env {
         vars.insert(k.clone(), v.clone());

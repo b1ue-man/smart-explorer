@@ -45,12 +45,14 @@ pub fn check_control_plane_glob(
     check_workspace_hook_glob(pattern, reach, fold)
 }
 
-fn glob_static_dir(pattern: &str, fold: bool) -> Option<String> {
+pub(in crate::project::os) fn glob_static_dir(pattern: &str, fold: bool) -> Option<String> {
     let unified = norm_sep(pattern, fold);
     let meta = unified.find(['*', '?', '['])?;
     let slash = unified[..meta].rfind('/')?;
     Some(if slash == 0 {
         "/".into()
+    } else if is_drive_prefix(&unified[..slash], fold) {
+        format!("{}/", &unified[..slash])
     } else {
         unified[..slash].to_string()
     })
@@ -95,11 +97,20 @@ fn check_workspace_hook_glob(pattern: &str, reach: AccessReach, fold: bool) -> R
         if !anchors.contains(&cur) {
             anchors.push(cur.clone());
         }
+        if is_drive_root(&cur, fold) {
+            break;
+        }
         match cur.rfind('/') {
             None => break,
             Some(0) if cur != "/" => cur = "/".into(),
             Some(0) => break,
-            Some(pos) => cur.truncate(pos),
+            Some(pos) => {
+                if is_drive_prefix(&cur[..pos], fold) {
+                    cur = format!("{}/", &cur[..pos]);
+                } else {
+                    cur.truncate(pos);
+                }
+            }
         }
     }
     for anchor in &anchors {
@@ -171,10 +182,15 @@ pub(in crate::project::os) fn resolve_glob_forms(
     if slash_pos == 0 {
         return Ok(vec![unified]);
     }
-    let static_prefix = &unified[..slash_pos];
+    let raw_prefix = &unified[..slash_pos];
+    let static_prefix: std::borrow::Cow<'_, str> = if is_drive_prefix(raw_prefix, fold) {
+        std::borrow::Cow::Owned(format!("{raw_prefix}/"))
+    } else {
+        std::borrow::Cow::Borrowed(raw_prefix)
+    };
     let rest = &unified[slash_pos..];
     let mut forms = vec![unified.clone()];
-    match path_id::resolve_path(static_prefix, None, false) {
+    match path_id::resolve_path(&static_prefix, None, false) {
         ResolveOutcome::Resolved(res) => {
             for f in res.forms() {
                 let norm = norm_sep(&f, fold);
@@ -189,13 +205,19 @@ pub(in crate::project::os) fn resolve_glob_forms(
     }
 }
 
+fn is_drive_prefix(s: &str, fold: bool) -> bool {
+    fold && s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':'
+}
+
+fn is_drive_root(s: &str, fold: bool) -> bool {
+    fold && s.len() == 3
+        && s.as_bytes()[0].is_ascii_alphabetic()
+        && s.as_bytes()[1] == b':'
+        && s.ends_with('/')
+}
+
 fn join_glob_prefix(norm: &str, rest: &str, fold: bool) -> String {
-    let is_drive_root = fold
-        && norm.len() == 3
-        && norm.as_bytes()[0].is_ascii_alphabetic()
-        && norm.as_bytes()[1] == b':'
-        && norm.ends_with('/');
-    if norm == "/" || is_drive_root {
+    if norm == "/" || is_drive_root(norm, fold) {
         format!("{norm}{}", rest.trim_start_matches('/'))
     } else {
         format!("{}{rest}", norm.trim_end_matches('/'))

@@ -8,10 +8,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use super::agent_route::Binding;
-use super::project_action_guard::{check_project_tool_action, check_se_cli_args};
+use super::project_action_guard::{
+    check_project_tool_action, check_se_cli_args, check_se_cli_args_with,
+};
 use super::project_guard::{MergeAuthority, ProjectGuard};
 use super::project_tool::project_tool_args::Action;
 use super::targets::Targets;
+use crate::creds::{AuthKind, Protocol, SavedConnection};
 use crate::project::agent::{self, View};
 use crate::project::{
     current_os_account, load_snapshot_with, path_id, AccessReach, Change, ProjectProtection,
@@ -286,46 +289,63 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
     )
     .is_err());
 
-    // Typed clap file/transfer/shell/exec checks (Tor 2 T2-09 & R2-9):
-    // - At GhostOnly: local-mutating `se cp`/`mv`/`rm`/`replace` lack `GuardedBackend` -> directed to MCP tools!
-    // - Remote-only `se put <proj> @prod:/x` reads local src (allowed at GhostOnly, blocked at Strict!).
-    // - `se replace --dry-run <proj> a b` is read-only (allowed at GhostOnly, blocked at Strict!).
+    // Typed clap + endpoint classification checks (Tor 2 T2-09, R2-9, R4-08):
+    // Saved SFTP `@prod` is provably PureRemote (even under Unreadable!); saved
+    // `Protocol::Share` `@localshare` runs on LocalBackend and MUST be refused;
+    // unknown `@unknown` & `vault://` fail closed!
     let proj_file = proj.join("a.txt").to_string_lossy().into_owned();
     let free_file = free.join("b.txt").to_string_lossy().into_owned();
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["put", &proj_file, "@prod:/tmp/x"]),
-        None
-    )
-    .is_ok());
-    let cp_local_err =
-        check_se_cli_args(&store, &snap, &args(&["cp", &proj_file, &free_file]), None).unwrap_err();
+    let conns = vec![
+        SavedConnection {
+            protocol: Protocol::Sftp,
+            host: "prod.example".into(),
+            port: 22,
+            user: "ops".into(),
+            auth: AuthKind::SshAgent,
+            root: "/".into(),
+            label: "prod".into(),
+            use_agent: false,
+        },
+        SavedConnection {
+            protocol: Protocol::Share,
+            host: String::new(),
+            port: 0,
+            user: String::new(),
+            auth: AuthKind::Password,
+            root: path_id::plain_path(&proj).to_string_lossy().into_owned(),
+            label: "localshare".into(),
+            use_agent: false,
+        },
+    ];
+    let run_cli = |st: &ProjectStore, sn: &crate::project::ProtectionSnapshot, a: &[&str]| {
+        check_se_cli_args_with(st, sn, &args(a), None, Some(&conns))
+    };
+    assert!(run_cli(&store, &snap, &["put", &proj_file, "@prod:/tmp/x"]).is_ok());
+    let cp_local_err = run_cli(&store, &snap, &["cp", &proj_file, &free_file]).unwrap_err();
     assert!(cp_local_err.contains("Handle-Guard"), "{cp_local_err}");
-    assert!(
-        check_se_cli_args(&store, &snap, &args(&["cp", &free_file, &proj_file]), None).is_err()
-    );
-    assert!(
-        check_se_cli_args(&store, &snap, &args(&["mv", &proj_file, &free_file]), None).is_err()
-    );
-    assert!(check_se_cli_args(
+    assert!(run_cli(&store, &snap, &["cp", &free_file, &proj_file]).is_err());
+    assert!(run_cli(&store, &snap, &["mv", &proj_file, &free_file]).is_err());
+    assert!(run_cli(&store, &snap, &["rm", "@localshare:a.txt"]).is_err());
+    assert!(run_cli(&store, &snap, &["put", &free_file, "@localshare:x.txt"]).is_err());
+    assert!(run_cli(&store, &snap, &["exec", "@localshare", "--", "id"]).is_err());
+    assert!(run_cli(&store, &snap, &["rm", "@unknown:/tmp/x"]).is_err());
+    assert!(run_cli(&store, &snap, &["rm", "vault://local/secret.txt"]).is_err());
+    assert!(run_cli(
         &store,
         &snap,
-        &args(&[
+        &[
             "replace",
             "--dry-run",
             &proj.to_string_lossy(),
             "old",
             "new"
-        ]),
-        None
+        ],
     )
     .is_ok());
-    assert!(check_se_cli_args(
+    assert!(run_cli(
         &store,
         &snap,
-        &args(&["replace", "--yes", &proj.to_string_lossy(), "old", "new"]),
-        None
+        &["replace", "--yes", &proj.to_string_lossy(), "old", "new"],
     )
     .is_err());
 
@@ -340,156 +360,119 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
         .unwrap();
     let strict_snap = load_snapshot_with(&strict_store, SystemProtection::Absent);
     let strict_file = strict_proj.join("a.txt").to_string_lossy().into_owned();
-    let strict_put_err = check_se_cli_args(
+    let strict_put_err = run_cli(
         &strict_store,
         &strict_snap,
-        &args(&["put", &strict_file, "@prod:/tmp/x"]),
-        None,
+        &["put", &strict_file, "@prod:/tmp/x"],
     )
     .unwrap_err();
     assert!(strict_put_err.contains("strict"), "{strict_put_err}");
-    let strict_cat_err = check_se_cli_args(
-        &strict_store,
-        &strict_snap,
-        &args(&["cat", &strict_file]),
-        None,
-    )
-    .unwrap_err();
+    let strict_cat_err = run_cli(&strict_store, &strict_snap, &["cat", &strict_file]).unwrap_err();
     assert!(strict_cat_err.contains("strict"), "{strict_cat_err}");
     // `se ls` without `-R` on parent of Strict project ALLOWED (`Entry`), with `-R` BLOCKED (`Tree`, R3-07)!
-    assert!(check_se_cli_args(
+    assert!(run_cli(
         &strict_store,
         &strict_snap,
-        &args(&["ls", &work.to_string_lossy()]),
-        None
+        &["ls", &work.to_string_lossy()]
     )
     .is_ok());
-    let strict_ls_rec = check_se_cli_args(
+    let strict_ls_rec = run_cli(
         &strict_store,
         &strict_snap,
-        &args(&["ls", "-R", &work.to_string_lossy()]),
-        None,
+        &["ls", "-R", &work.to_string_lossy()],
     )
     .unwrap_err();
     assert!(strict_ls_rec.contains("strict"), "{strict_ls_rec}");
 
-    // At `SeOnly`, MCP threshold is `GhostOnly` (Plan:42/161/177, R2-9):
-    // `se exec` / `se shell` on `SeOnly` project ALLOWED, while control-plane `--env`/`--cwd` & `--attach` BLOCKED!
+    // Under `Unreadable`: provably pure remote commands STILL pass (Plan:45/177),
+    // while local, saved Share, and unknown targets fail closed (R4-08)!
+    let unread_snap =
+        load_snapshot_with(&store, SystemProtection::Unreadable("corrupt sys".into()));
+    assert!(run_cli(&store, &unread_snap, &["rm", "@prod:/tmp/old.log"]).is_ok());
+    assert!(run_cli(
+        &store,
+        &unread_snap,
+        &["exec", "@prod", "--", "git", "status"]
+    )
+    .is_ok());
+    assert!(run_cli(&store, &unread_snap, &["ls", "share://direct/peer-1/Docs"]).is_ok());
+    assert!(run_cli(&store, &unread_snap, &["cp", "@prod:/a", "@prod:/b"]).is_ok());
+    assert!(run_cli(&store, &unread_snap, &["ls", &free.to_string_lossy()]).is_err());
+    assert!(run_cli(&store, &unread_snap, &["rm", "@localshare:a.txt"]).is_err());
+    assert!(run_cli(&store, &unread_snap, &["rm", "@unknown:/tmp/x"]).is_err());
+    assert!(run_cli(&store, &unread_snap, &["exec", "--", "echo", "hi"]).is_err());
+
+    // At `SeOnly`, MCP threshold is `GhostOnly` (Plan:42/161/177, R2-9, R3-04):
     let se_store = ProjectStore::at(dir.path().join("projects-se"));
     se_store
         .save(&record(ID_1, "SeDemo", &se_proj, ProjectProtection::SeOnly))
         .unwrap();
     let se_snap = load_snapshot_with(&se_store, SystemProtection::Absent);
-    assert!(check_se_cli_args(
+    assert!(run_cli(
         &se_store,
         &se_snap,
-        &args(&[
+        &[
             "exec",
             "--cwd",
             &se_proj.to_string_lossy(),
             "--",
             "echo",
             "hi"
-        ]),
-        None
+        ],
     )
     .is_ok());
-    assert!(check_se_cli_args(
+    assert!(run_cli(
         &se_store,
         &se_snap,
-        &args(&["shell", "--cwd", &se_proj.to_string_lossy()]),
-        None
+        &["shell", "--cwd", &se_proj.to_string_lossy()]
     )
     .is_ok());
-    assert!(check_se_cli_args(
-        &se_store,
-        &se_snap,
-        &args(&["shell", "--attach", "s1"]),
-        None
-    )
-    .is_err());
-    // At `SeOnly`, raw `se replace --undo` lacks bound journal guard -> refused (R3-04)!
-    let se_undo_err = check_se_cli_args(
-        &se_store,
-        &se_snap,
-        &args(&["replace", "--undo", "run-1"]),
-        None,
-    )
-    .unwrap_err();
+    assert!(run_cli(&se_store, &se_snap, &["shell", "--attach", "s1"]).is_err());
+    let se_undo_err = run_cli(&se_store, &se_snap, &["replace", "--undo", "run-1"]).unwrap_err();
     assert!(se_undo_err.contains("Handle-Guard"), "{se_undo_err}");
     let cp_dir = crate::support_dirs::app_data_dir()
         .join("projects")
         .to_string_lossy()
         .into_owned();
-    assert!(check_se_cli_args(
+    assert!(run_cli(
         &se_store,
         &se_snap,
-        &args(&[
+        &[
             "exec",
             "--env",
             &format!("GIT_DIR={cp_dir}"),
             "--",
             "git",
             "status"
-        ]),
-        None
+        ],
     )
     .is_err());
-    assert!(check_se_cli_args(
+    assert!(run_cli(
         &store,
         &snap,
-        &args(&[
+        &[
             "exec",
             "--env",
             &format!("GIT_DIR={}", proj.display()),
             "--",
             "git",
             "status"
-        ]),
-        None
+        ],
     )
     .is_err());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["exec", "@prod", "--", "git", "status"]),
-        None
-    )
-    .is_ok());
+    assert!(run_cli(&store, &snap, &["exec", "@prod", "--", "git", "status"]).is_ok());
 
-    // Read-only & remote commands remain allowed; admin & control-plane stdin refused!
+    // Read-only & verified remote commands remain allowed; admin & control-plane stdin refused!
     assert!(check_project_tool_action(&store, &snap, &Action::List).is_ok());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "protect-status", "--json"]),
-        None
-    )
-    .is_ok());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "protect-system", "list"]),
-        None
-    )
-    .is_ok());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "protect", "Demo", "off"]),
-        None
-    )
-    .is_err());
-    assert!(check_se_cli_args(&store, &snap, &args(&["rm", "@prod:/tmp/old.log"]), None).is_ok());
-    let cp_stdin = crate::support_dirs::app_data_dir()
-        .join("projects")
-        .to_string_lossy()
-        .into_owned();
+    assert!(run_cli(&store, &snap, &["project", "protect-status", "--json"]).is_ok());
+    assert!(run_cli(&store, &snap, &["project", "protect-system", "list"]).is_ok());
+    assert!(run_cli(&store, &snap, &["project", "protect", "Demo", "off"]).is_err());
+    assert!(run_cli(&store, &snap, &["rm", "@prod:/tmp/old.log"]).is_ok());
     assert!(check_se_cli_args(
         &store,
         &snap,
         &args(&["project", "status", "Demo"]),
-        Some(&cp_stdin)
+        Some(&cp_dir),
     )
     .is_err());
 }

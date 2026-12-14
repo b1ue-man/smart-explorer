@@ -281,25 +281,89 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         strict_ls_rec.is_some(),
         "implicit recursive `ls -R` in parent of Strict project must be blocked"
     );
+    // Implicit recursive `rg secret` / `grep -r secret` in parent of Strict project MUST block,
+    // while explicit free sibling `rg secret N` MUST stay allowed (R4-04)!
+    for implicit_search in ["rg secret", "grep -r secret", "rg -f pats.txt"] {
+        let (res, _) = evaluate_shell(
+            &strict_snap,
+            ShellInput::Command {
+                text: implicit_search,
+                dialect: ShellDialect::Posix,
+            },
+            &[work.clone()],
+            &env,
+            ProjectProtection::SeOnly,
+            false,
+            None,
+        );
+        assert!(
+            res.is_some(),
+            "implicit recursive `{implicit_search}` in parent of Strict project must be blocked"
+        );
+    }
+    let (explicit_free_rg, _) = evaluate_shell(
+        &strict_snap,
+        ShellInput::Command {
+            text: "rg secret N",
+            dialect: ShellDialect::Posix,
+        },
+        &[work.clone()],
+        &env,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+    );
+    assert!(
+        explicit_free_rg.is_none(),
+        "`rg secret N` targeting free sibling under Strict must stay allowed: {explicit_free_rg:?}"
+    );
 
-    // Relative `GIT_DIR` in env resolves against effective base dir and blocks (R3-08)!
+    // Relative `GIT_DIR` in isolated env resolves against effective base dir and blocks
+    // protected sibling while allowing free sibling (R3-08, R4-09)!
+    let proj_name = proj.file_name().unwrap().to_string_lossy();
+    let empty_base = BTreeMap::new();
     let mut rel_git = BTreeMap::new();
-    rel_git.insert("GIT_DIR".into(), "../Demo".into());
-    let (rel_git_res, _) = evaluate_shell(
+    rel_git.insert("GIT_DIR".into(), format!("../{proj_name}"));
+    let (rel_git_res, _) = evaluate_shell_with_env(
         &snap,
         ShellInput::Command {
             text: "git status",
             dialect: ShellDialect::Posix,
         },
         &[free.clone()],
+        Some(&empty_base),
         &rel_git,
         ProjectProtection::SeOnly,
         false,
         None,
+        None,
+    );
+    let rel_git_err = rel_git_res.expect("relative GIT_DIR into protected project must block");
+    assert!(
+        rel_git_err.contains("CreativeToolsHub") && rel_git_err.contains("geschützt"),
+        "expected protected-project refusal for relative GIT_DIR, got: {rel_git_err}"
+    );
+    let free_sibling = work.join("FreeSibling");
+    std::fs::create_dir_all(&free_sibling).unwrap();
+    let mut rel_free_git = BTreeMap::new();
+    rel_free_git.insert("GIT_DIR".into(), "../FreeSibling".into());
+    let (rel_free_res, _) = evaluate_shell_with_env(
+        &snap,
+        ShellInput::Command {
+            text: "git status",
+            dialect: ShellDialect::Posix,
+        },
+        &[free.clone()],
+        Some(&empty_base),
+        &rel_free_git,
+        ProjectProtection::SeOnly,
+        false,
+        None,
+        None,
     );
     assert!(
-        rel_git_res.is_some(),
-        "relative GIT_DIR=../Demo pointing to protected project must block"
+        rel_free_res.is_none(),
+        "relative GIT_DIR into unprotected sibling must be allowed: {rel_free_res:?}"
     );
 
     // Counterexamples allowed in GhostOnly!
