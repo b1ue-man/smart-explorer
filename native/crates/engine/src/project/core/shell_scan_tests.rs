@@ -280,6 +280,37 @@ fn project_protect_task_shell_scan_archives_inline_scripts_and_budget() {
         .iter()
         .any(|c| c.raw == "C:\\LocOnly\\l.txt"));
 
+    // R6-04: POSIX `cd -` tracks previous directory (`OLDPWD`) separately from `;`/`||`,
+    // never emits literal `-`, updates subsequent `$PWD`, and fails closed when unknown!
+    let r_cd_dash = scan_posix(
+        "cd /arbeit/P && cd /free && cd - && touch \"$PWD/leak.txt\"",
+        "/start",
+    );
+    assert!(r_cd_dash.uncertain.is_none(), "{:?}", r_cd_dash.uncertain);
+    assert!(
+        !r_cd_dash.candidates.iter().any(|c| c.raw == "-"),
+        "cd - must never emit literal '-': {:?}",
+        r_cd_dash.candidates
+    );
+    assert!(
+        r_cd_dash
+            .candidates
+            .iter()
+            .any(|c| c.raw == "/arbeit/P/leak.txt" && c.kind == CandidateKind::WriteEntry),
+        "cd - must return to /arbeit/P and sync $PWD: {:?}",
+        r_cd_dash.candidates
+    );
+    let r_cd_dash_unknown = scan_posix("cd - && touch \"$PWD/leak.txt\"", "/free");
+    assert!(
+        r_cd_dash_unknown.uncertain.is_some(),
+        "cd - without known previous directory must fail closed"
+    );
+    let r_oldpwd_seq = scan_posix("cd /arbeit/P; touch \"$OLDPWD/leak.txt\"", "/free");
+    assert!(
+        r_oldpwd_seq.uncertain.is_some(),
+        "ambiguous $OLDPWD after `;` must fail closed"
+    );
+
     // PowerShell dialect: Set-Location + Set-Content.
     let r_ps = scan_shell(
         ShellInput::Command {

@@ -15,9 +15,12 @@ use classify::{
     classify_command_args, embedded_script_body, is_archive_extract, looks_path_like,
     nested_shell_body, skip_wrappers, strip_file_url,
 };
-use flow::{advance_dirs, dedup_dirs, handle_dir_builtin, sync_pwd_for_dialect};
+use flow::{
+    advance_dirs, dedup_dirs, handle_dir_builtin, merge_old_dirs, sync_pwd_for_dialect, DirState,
+};
 use parse::{
-    expand_cmd, parse_raw_commands, raw_cmd_mentions_pwd, ScanBudget, Separator, SimpleCmd,
+    expand_cmd, parse_raw_commands, raw_cmd_mentions_oldpwd, raw_cmd_mentions_pwd, ScanBudget,
+    Separator, SimpleCmd,
 };
 pub use parse::{ShellDialect, MAX_DIRS, MAX_NESTING};
 use std::collections::BTreeMap;
@@ -113,14 +116,11 @@ pub fn scan_shell(
                 first_word_has_sub: false,
                 sub_commands: Vec::new(),
             };
-            let mut dir_stack = Vec::new();
-            let mut prev_dirs = dirs.clone();
+            let mut state = DirState::new(dirs, ShellDialect::Posix, vars);
             analyze_cmd(
                 &cmd,
                 ShellDialect::Posix,
-                &mut dirs,
-                &mut prev_dirs,
-                &mut dir_stack,
+                &mut state,
                 vars,
                 0,
                 &mut budget,
@@ -157,56 +157,47 @@ fn scan_command_text(
     };
     let mut env_vars = vars.clone();
     let mut ps_vars = BTreeMap::new();
-    let mut subshell_saves: Vec<(
-        Vec<String>,
-        Vec<Vec<String>>,
-        BTreeMap<String, String>,
-        BTreeMap<String, String>,
-    )> = Vec::new();
-    let mut dir_stack: Vec<Vec<String>> = Vec::new();
-    let mut prev_dirs = dirs.clone();
+    let mut subshell_saves: Vec<(DirState, BTreeMap<String, String>, BTreeMap<String, String>)> =
+        Vec::new();
+    let mut state = DirState::new(dirs.clone(), dialect, vars);
 
     for raw_cmd in &raw_commands {
         if report.uncertain.is_some() {
             return;
         }
         for _ in 0..raw_cmd.open_subshells {
-            subshell_saves.push((
-                dirs.clone(),
-                dir_stack.clone(),
-                env_vars.clone(),
-                ps_vars.clone(),
-            ));
+            subshell_saves.push((state.clone(), env_vars.clone(), ps_vars.clone()));
         }
-        match raw_cmd.sep {
-            Separator::Start | Separator::And => {}
-            Separator::Or => *dirs = prev_dirs.clone(),
-            Separator::Seq => {
-                if *dirs != prev_dirs {
-                    let mut merged = prev_dirs.clone();
-                    for d in dirs.iter() {
-                        if !merged.contains(d) {
-                            merged.push(d.clone());
-                        }
-                    }
-                    if merged.len() > MAX_DIRS {
-                        report.uncertain =
-                            Some("Zu viele mögliche Arbeitsverzeichnisse im Shell-Befehl.".into());
-                        return;
-                    }
-                    *dirs = merged;
-                }
-            }
+        if !state.apply_separator(raw_cmd.sep, report) {
+            return;
         }
-        prev_dirs = dirs.clone();
-        // Expand variables per command using live `dirs` for POSIX `PWD` / PowerShell `$PWD` (R5-05).
-        if dirs.len() > 1 && raw_cmd_mentions_pwd(raw_cmd, dialect) {
-            let start_dirs = dirs.clone();
+        if raw_cmd_mentions_oldpwd(raw_cmd, dialect)
+            && (state.old_dirs_uncertain || state.old_dirs.as_ref().is_some_and(|v| v.len() > 1))
+        {
+            report.uncertain =
+                Some("Mehrdeutiges OLDPWD kann nicht sicher statisch geprüft werden.".into());
+            return;
+        }
+        let single_old = state
+            .old_dirs
+            .as_ref()
+            .filter(|v| v.len() == 1)
+            .map(|v| v[0].as_str());
+        // Expand variables per command using live `dirs` for POSIX `PWD` / PowerShell `$PWD` (R5-05, R6-04).
+        if state.dirs.len() > 1 && raw_cmd_mentions_pwd(raw_cmd, dialect) {
+            let start_dirs = state.dirs.clone();
             let mut merged_dirs = Vec::new();
+            let mut merged_old: Option<Option<Vec<String>>> = None;
             for d in &start_dirs {
                 let mut branch_env = env_vars.clone();
                 let mut branch_ps = ps_vars.clone();
-                sync_pwd_for_dialect(dialect, Some(d), &mut branch_env, &mut branch_ps);
+                sync_pwd_for_dialect(
+                    dialect,
+                    Some(d),
+                    single_old,
+                    &mut branch_env,
+                    &mut branch_ps,
+                );
                 let cmd =
                     match expand_cmd(raw_cmd, dialect, &mut branch_env, &mut branch_ps, budget) {
                         Ok(c) => c,
@@ -215,8 +206,6 @@ fn scan_command_text(
                             return;
                         }
                     };
-                let mut branch_dirs = vec![d.clone()];
-                let mut branch_prev = branch_dirs.clone();
                 if !cmd.assignments.is_empty() {
                     report.uncertain = Some(
                         "Variablenzuweisung mit mehrdeutigem PWD kann nicht sicher statisch geprüft werden."
@@ -224,22 +213,27 @@ fn scan_command_text(
                     );
                     return;
                 }
+                let mut branch_state = state.clone();
+                branch_state.dirs = vec![d.clone()];
+                branch_state.prev_dirs = branch_state.dirs.clone();
                 analyze_cmd(
                     &cmd,
                     dialect,
-                    &mut branch_dirs,
-                    &mut branch_prev,
-                    &mut dir_stack.clone(),
+                    &mut branch_state,
                     &branch_env,
                     depth,
                     budget,
                     report,
                 );
-                for nd in branch_dirs {
+                for nd in branch_state.dirs {
                     if !merged_dirs.contains(&nd) {
                         merged_dirs.push(nd);
                     }
                 }
+                merged_old = Some(match merged_old {
+                    None => branch_state.old_dirs,
+                    Some(acc) => merge_old_dirs(&acc, &branch_state.old_dirs),
+                });
                 if merged_dirs.len() > MAX_DIRS {
                     report.uncertain =
                         Some("Zu viele mögliche Arbeitsverzeichnisse im Shell-Befehl.".into());
@@ -247,11 +241,14 @@ fn scan_command_text(
                 }
             }
             if !merged_dirs.is_empty() {
-                *dirs = merged_dirs;
+                state.dirs = merged_dirs;
+            }
+            if let Some(mo) = merged_old {
+                state.old_dirs = mo;
             }
         } else {
-            let single_pwd = (dirs.len() == 1).then(|| dirs[0].as_str());
-            sync_pwd_for_dialect(dialect, single_pwd, &mut env_vars, &mut ps_vars);
+            let single_pwd = (state.dirs.len() == 1).then(|| state.dirs[0].as_str());
+            sync_pwd_for_dialect(dialect, single_pwd, single_old, &mut env_vars, &mut ps_vars);
             let cmd = match expand_cmd(raw_cmd, dialect, &mut env_vars, &mut ps_vars, budget) {
                 Ok(c) => c,
                 Err(reason) => {
@@ -259,44 +256,33 @@ fn scan_command_text(
                     return;
                 }
             };
-            analyze_cmd(
-                &cmd,
-                dialect,
-                dirs,
-                &mut prev_dirs,
-                &mut dir_stack,
-                &env_vars,
-                depth,
-                budget,
-                report,
-            );
+            analyze_cmd(&cmd, dialect, &mut state, &env_vars, depth, budget, report);
         }
         for _ in 0..raw_cmd.close_subshells {
-            if let Some((saved_dirs, saved_stack, saved_env, saved_ps)) = subshell_saves.pop() {
-                *dirs = saved_dirs;
-                dir_stack = saved_stack;
+            if let Some((saved_state, saved_env, saved_ps)) = subshell_saves.pop() {
+                state = saved_state;
                 env_vars = saved_env;
                 ps_vars = saved_ps;
-                prev_dirs = dirs.clone();
+                state.prev_dirs = state.dirs.clone();
+                state.prev_old_dirs = state.old_dirs.clone();
             }
         }
     }
+    *dirs = state.dirs;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn analyze_cmd(
     cmd: &SimpleCmd,
     dialect: ShellDialect,
-    shell_dirs: &mut Vec<String>,
-    prev_dirs: &mut Vec<String>,
-    dir_stack: &mut Vec<Vec<String>>,
+    state: &mut DirState,
     vars: &BTreeMap<String, String>,
     depth: usize,
     budget: &mut ScanBudget,
     report: &mut ScanReport,
 ) {
     for sub in &cmd.sub_commands {
-        let mut sub_dirs = shell_dirs.clone();
+        let mut sub_dirs = state.dirs.clone();
         scan_command_text(sub, dialect, &mut sub_dirs, vars, depth + 1, budget, report);
         if report.uncertain.is_some() {
             return;
@@ -307,7 +293,7 @@ fn analyze_cmd(
         for (_, val) in &cmd.assignments {
             if looks_path_like(val) {
                 report.candidates.push(PathCandidate {
-                    base_dirs: shell_dirs.clone(),
+                    base_dirs: state.dirs.clone(),
                     raw: val.clone(),
                     kind: CandidateKind::WriteEntry,
                 });
@@ -318,7 +304,7 @@ fn analyze_cmd(
         if !redir.target.is_empty() && !redir.target.starts_with('&') && redir.target != "/dev/null"
         {
             report.candidates.push(PathCandidate {
-                base_dirs: shell_dirs.clone(),
+                base_dirs: state.dirs.clone(),
                 raw: strip_file_url(&redir.target),
                 kind: if redir.is_write {
                     CandidateKind::WriteEntry
@@ -367,7 +353,7 @@ fn analyze_cmd(
 
     if raw_prog.contains(['/', '\\']) {
         report.candidates.push(PathCandidate {
-            base_dirs: shell_dirs.clone(),
+            base_dirs: state.dirs.clone(),
             raw: strip_file_url(raw_prog),
             kind: CandidateKind::WriteEntry,
         });
@@ -390,13 +376,11 @@ fn analyze_cmd(
     ) {
         report.env_taints_session = true;
     }
-    if handle_dir_builtin(
-        &prog, args, dialect, shell_dirs, prev_dirs, dir_stack, report,
-    ) {
+    if handle_dir_builtin(&prog, args, dialect, state, report) {
         return;
     }
 
-    let mut cmd_dirs = shell_dirs.clone();
+    let mut cmd_dirs = state.dirs.clone();
     let mut arg_skip = vec![false; args.len()];
     // Search tools use `-C` for context lines, NOT chdir (Tor 2 R5-04).
     let is_search_tool = matches!(prog.as_str(), "rg" | "grep" | "egrep" | "fgrep" | "ag");

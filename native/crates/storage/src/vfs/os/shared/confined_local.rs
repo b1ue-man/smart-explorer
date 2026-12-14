@@ -60,6 +60,21 @@ impl ConfinedLocalBackend {
     ) -> io::Result<()> {
         platform::copy_permissions(source, stage, destination)
     }
+    /// Opens a local regular source file (following final links like
+    /// `LocalBackend::copy_file`) and copies its platform-native permissions
+    /// onto `stage` through the same platform adapter without expanding any
+    /// write anchor (Tor 2 R6-03).
+    pub fn copy_permissions_from_local(
+        source_vfs_path: &str,
+        stage: &File,
+        destination: Option<&File>,
+    ) -> io::Result<()> {
+        let source = crate::local_access::open_regular(
+            &super::local_platform::to_os(source_vfs_path),
+            crate::local_access::FinalLink::Follow,
+        )?;
+        platform::copy_permissions(&source, stage, destination)
+    }
     pub(super) fn from_held(held: ConfinedDirectory, root: &str) -> Self {
         let original = super::LocalBackend::new(root);
         Self {

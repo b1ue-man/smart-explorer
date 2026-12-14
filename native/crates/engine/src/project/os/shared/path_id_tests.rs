@@ -417,6 +417,40 @@ fn project_protect_task_path_id_evaluate_shell_and_mask_adapter_parity() {
         );
     }
 
+    // R6-04: POSIX `cd -` return between two real temp directories + subsequent `$PWD` resolution!
+    let free2 = work.join("FreeSibling2");
+    std::fs::create_dir_all(&free2).unwrap();
+    let free2_s = free2.to_string_lossy().into_owned();
+    let eval_cd = |text: &str, start: &Path, e: &BTreeMap<String, String>| {
+        evaluate_shell(
+            &snap,
+            ShellInput::Command {
+                text,
+                dialect: ShellDialect::Posix,
+            },
+            &[start.to_path_buf()],
+            e,
+            ProjectProtection::SeOnly,
+            false,
+            None,
+        )
+        .0
+    };
+    let leak_cmd = format!("cd {proj_s} && cd {free_s} && cd - && touch \"$PWD/leak.txt\"");
+    assert!(
+        eval_cd(&leak_cmd, &free2, &env).is_some(),
+        "cd - back to proj must block"
+    );
+    assert!(
+        eval_cd("cd - && touch \"$PWD/leak.txt\"", &free, &BTreeMap::new()).is_some(),
+        "cd - without OLDPWD must fail closed"
+    );
+    let ok_cmd = format!("cd {free_s} && cd {free2_s} && cd - && touch \"$PWD/ok.txt\"");
+    assert!(
+        eval_cd(&ok_cmd, &work, &env).is_none(),
+        "cd - between two free dirs must allow"
+    );
+
     // Symlink `L` as `cwd`/`workdir` MUST be caught via `path_id`!
     #[cfg(unix)]
     {

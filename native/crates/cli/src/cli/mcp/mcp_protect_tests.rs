@@ -374,18 +374,13 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
         assert!(e.contains("strict"), "{e}");
     }
     assert!(run_cli(&strict_store, &strict_snap, &["ls", &work_s]).is_ok());
-    // R5-06: literal backslash spelling, leading space & unsupported `file://` under Strict!
+    // R5-06 / R6-02: literal backslash spelling normalized into `StrictDemo` is refused under Strict.
     let strict_bs = format!("{}\\a.txt", strict_proj.display());
-    for c in [
-        &["cat", &strict_bs][..],
-        &["cat", "file:///etc/passwd"][..],
-        &["cat", " @prod:/tmp/x"][..],
-    ] {
-        assert!(run_cli(&strict_store, &strict_snap, c).is_err());
-    }
+    assert!(run_cli(&strict_store, &strict_snap, &["cat", &strict_bs]).is_err());
 
     // Under `Unreadable`: provably pure remote commands (including named Share peers via shared
-    // `select_target_from`, R5-07!) pass (Plan:45/177), while local/Share/unknown/ambiguous fail closed!
+    // `select_target_from`, R5-07 / R6-06!) pass (Plan:45/177), while local/Share/unknown/ambiguous,
+    // leading-space `" @prod:/tmp/x"`, and `file://` fail closed (R6-02)!
     let unread_snap =
         load_snapshot_with(&store, SystemProtection::Unreadable("corrupt sys".into()));
     let now_s = crate::share::core_now_secs();
@@ -404,17 +399,22 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
         direct_contacts: v,
         ..Default::default()
     };
-    let one_peer = profiles(vec![mk_peer("p1", "Laptop")]);
-    let two_peers = profiles(vec![mk_peer("p1", "Laptop"), mk_peer("p2", "LabBox")]);
+    let one_peer = profiles(vec![mk_peer("p1", "WorkLaptop")]);
+    let two_peers = profiles(vec![mk_peer("p1", "WorkLaptop"), mk_peer("p2", "WorkDesk")]);
     let run_peer = |p: &crate::share::ShareProfiles, a: &[&str]| {
         check_se_cli_args_with(&store, &unread_snap, &args(a), None, Some(&conns), Some(p))
     };
-    assert!(run_peer(&two_peers, &["exec", "Laptop", "--", "uname"]).is_ok());
-    assert!(run_peer(&two_peers, &["shell", "Laptop"]).is_ok());
+    assert!(run_peer(&two_peers, &["exec", "WorkLaptop", "--", "uname"]).is_ok());
+    assert!(run_peer(&two_peers, &["shell", "WorkLaptop"]).is_ok());
     assert!(run_peer(&one_peer, &["exec", "--", "uname"]).is_ok());
     assert!(run_peer(&two_peers, &["exec", "GhostBox", "--", "uname"]).is_err());
-    assert!(run_peer(&two_peers, &["exec", "La", "--", "uname"]).is_err());
+    let ambig_err = run_peer(&two_peers, &["exec", "Work", "--", "uname"]).unwrap_err();
+    assert!(
+        ambig_err.contains("peer selector is ambiguous"),
+        "expected ambiguity error for 4-char shared prefix, got: {ambig_err}"
+    );
     for ok_cmd in [
+        &["cat", "@prod:/tmp/x"][..],
         &["rm", "@prod:/tmp/old.log"][..],
         &["exec", "@prod", "--", "git", "status"][..],
         &["ls", "share://direct/peer-1/Docs"][..],
@@ -425,6 +425,8 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
     let free_s = free.to_string_lossy().into_owned();
     for err_cmd in [
         &["ls", free_s.as_str()][..],
+        &["cat", " @prod:/tmp/x"][..],
+        &["cat", "file:///etc/passwd"][..],
         &["rm", "@localshare:a.txt"][..],
         &["rm", "@unknown:/tmp/x"][..],
         &["exec", "--", "echo", "hi"][..],

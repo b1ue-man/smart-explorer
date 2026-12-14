@@ -5,12 +5,11 @@
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::Arc;
 
 use super::pins::{descend_retained, parent_prefix_of};
 use super::GuardedBackend;
 use crate::project::{AccessReach, Change};
-use crate::vfs::{BackendHandle, ConfinedLocalBackend, StageDurability, StageFinish, VfsResult};
+use crate::vfs::{BackendHandle, ConfinedLocalBackend, VfsResult};
 
 impl GuardedBackend {
     pub(super) fn rename_checked(&self, src: &str, dst: &str, replace: bool) -> VfsResult<()> {
@@ -78,8 +77,8 @@ impl GuardedBackend {
             ));
         };
         let (dst_dir, dst_prefix, reservation) = self.pin_stage_parent(dst_anc, &stage)?;
-        let dst_backend = match ConfinedLocalBackend::from_confined(dst_dir.clone(), &dst_prefix) {
-            Ok(Some(c)) => Some(Arc::new(c) as BackendHandle),
+        match ConfinedLocalBackend::from_confined(dst_dir.clone(), &dst_prefix) {
+            Ok(Some(_)) => {}
             Ok(None) => {
                 self.rollback_stage_pin(reservation);
                 return self
@@ -90,12 +89,17 @@ impl GuardedBackend {
                 self.rollback_stage_pin(reservation);
                 return Err(err);
             }
-        };
+        }
         let mut created = false;
         let res = (|| {
             let mut stage_file =
                 dst_dir.open_file(OsStr::new(stage_name), true, true, false, true)?;
             created = true;
+            let dst_existing = match dst_dir.entry(OsStr::new(dst_name)) {
+                Ok(f) => Some(f),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
             let n = if let Some(src_anc) = self.anchor_for(src) {
                 let (src_parent, _) = parent_prefix_of(src)?;
                 let Some(src_name) = Path::new(src).file_name() else {
@@ -108,11 +112,6 @@ impl GuardedBackend {
                 let mut src_file =
                     src_dir.open_file(OsStr::new(src_name), false, false, false, false)?;
                 let copied = io::copy(&mut src_file, &mut stage_file)?;
-                let dst_existing = match dst_dir.entry(OsStr::new(dst_name)) {
-                    Ok(f) => Some(f),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(e),
-                };
                 ConfinedLocalBackend::copy_permissions(
                     &src_file,
                     &stage_file,
@@ -123,49 +122,11 @@ impl GuardedBackend {
                 let src_backend = self.read_backend_for(src);
                 let mut reader = src_backend.open_read(src)?;
                 let copied = io::copy(&mut reader, &mut stage_file)?;
-                let src_mode = match src_backend.extensions() {
-                    Some(ext) => match ext.unix_mode(src) {
-                        Ok(m) => m,
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                io::ErrorKind::Unsupported
-                                    | io::ErrorKind::PermissionDenied
-                                    | io::ErrorKind::InvalidInput
-                            ) =>
-                        {
-                            None
-                        }
-                        Err(e) => return Err(e),
-                    },
-                    None => None,
-                };
-                stage_file.flush()?;
-                if let (Some(mut mode), Some(ref db)) = (src_mode, &dst_backend) {
-                    if let Some(ext) = db.extensions() {
-                        match ext.unix_mode(dst) {
-                            Ok(Some(dm)) => mode &= dm,
-                            Ok(None) => {}
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                            Err(e)
-                                if matches!(
-                                    e.kind(),
-                                    io::ErrorKind::Unsupported
-                                        | io::ErrorKind::PermissionDenied
-                                        | io::ErrorKind::InvalidInput
-                                ) => {}
-                            Err(e) => return Err(e),
-                        }
-                        let _ = ext.finish_stage(
-                            &stage,
-                            StageFinish {
-                                mtime_ms: None,
-                                mode: Some(mode & 0o777),
-                                durability: StageDurability::NotRequired,
-                            },
-                        )?;
-                    }
-                }
+                ConfinedLocalBackend::copy_permissions_from_local(
+                    src,
+                    &stage_file,
+                    dst_existing.as_ref(),
+                )?;
                 copied
             };
             stage_file.flush()?;

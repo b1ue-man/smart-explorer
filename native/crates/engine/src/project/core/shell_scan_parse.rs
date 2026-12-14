@@ -158,6 +158,19 @@ pub(super) fn raw_cmd_mentions_pwd(raw: &RawCmd, dialect: ShellDialect) -> bool 
         || raw.raw_redirs.iter().any(|(_, parts)| check_parts(parts))
 }
 
+pub(super) fn raw_cmd_mentions_oldpwd(raw: &RawCmd, dialect: ShellDialect) -> bool {
+    if dialect != ShellDialect::Posix {
+        return false;
+    }
+    let check_parts = |parts: &[WordPart]| -> bool {
+        parts
+            .iter()
+            .any(|p| p.expandable && contains_var_ref(&p.text, "OLDPWD", false, false))
+    };
+    raw.raw_words.iter().any(|(parts, _)| check_parts(parts))
+        || raw.raw_redirs.iter().any(|(_, parts)| check_parts(parts))
+}
+
 fn contains_var_ref(text: &str, name: &str, ignore_case: bool, skip_ps_env: bool) -> bool {
     let bytes = text.as_bytes();
     let mut i = 0;

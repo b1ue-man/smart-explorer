@@ -123,3 +123,19 @@ Maßstab: Freigegebener Tor-1-Plan (`plan.md` Rev. 4), `vier-augen-plan-review.m
 ### P2 – Qualität & Testtiefe
 - **R5-08 (`R4-07`) · Exakte Kleinbuchstaben-Prüfung für `hook claude`:** `project_protect_hook_check.rs` prüft exakt `["hook", "claude"]` statt `eq_ignore_ascii_case`; Negativtest (`HOOK Claude`) in `project_protect_status_tests.rs`.
 - **R5-09 (`R4-02` Fixture) · Echter Mid-Transfer-Fehler in `copy_file`:** `mcp_protect_worker_extra.rs` nutzt `MidFailBackend` (liefert zuerst Teilbytes und bricht anschließend mit `BrokenPipe` ab) und verifiziert unverändertes Original, restlose Stage-Bereinigung und vollständige Pin-Freigabe auf derselben `GuardedBackend`-Instanz.
+
+---
+
+## Runde 6 (Stand `0209c7be`, 2026-12-14)
+
+**Urteil:** `NACHBESSERN` (**0 P0**, 4 P1, 2 P2).
+
+### P1 – konkrete Restliste
+- **R6-01 (`R5-09` Fixture) · Echter Mock-Reader-Aufruf außerhalb des Ankers:** `mcp_protect_worker_extra.rs` bindet nun `mid_sub` (Anker = `mid_root`), sodass `free/outside_stream.bin` strikt außerhalb des Ankers liegt und `MidFailBackend::open_read` samt Teilbyte-Ausgabe und `BrokenPipe` über atomare Zähler (`reads_opened == 1`, `partial_sent == true`) sowie Originalerhalt, Stage-Cleanup und Pin-Freigabe auf derselben `GuardedBackend`-Instanz `g_mid` positiv nachgewiesen wird.
+- **R6-02 (`R5-06` Fixture) · `cat " @prod:/tmp/x"` & `file://` unter `Unreadable` mit `@prod`-Gegenprobe:** `mcp_protect_tests.rs` prüft `StrictDemo\a.txt` unter `Strict` und verifiziert `" @prod:/tmp/x"` sowie `"file:///etc/passwd"` gegen erlaubtes `"@prod:/tmp/x"` unter `Unreadable` (ohne den Produktivcode zu verschärfen).
+- **R6-03 (`R5-03`) · Plattformnative `copy_file`-Rechte auch für Quellen außerhalb des Zielankers:** `ConfinedLocalBackend::copy_permissions_from_local` (`confined_local.rs`) öffnet echte lokale Quellen per `local_access::open_regular(..., FinalLink::Follow)` und reicht Quelle, Stage und bestehendes Ziel direkt an `platform::copy_permissions` (Unix-Schnittmenge + Windows-`readonly`), ohne Schreibanker auszuweiten und unter Fortpflanzung echter Lesefehler; `guarded_backend_ops.rs::copy_file_checked` nutzt ausschließlich diesen Plattformadapter; Tests für verankerte UND unverankerte Quellen in `mcp_protect_worker_extra.rs`.
+- **R6-04 (`R5-05`) · POSIX-`cd -` & `OLDPWD` getrennt von Separator-`prev_dirs`:** `shell_scan_flow.rs::DirState` führt `old_dirs` + `old_dirs_uncertain` getrennt von `prev_dirs`, tauscht bei `cd -` gegen den vorigen Ordner (ohne literales `-`), synchronisiert `OLDPWD` für POSIX und schlägt bei nicht belegbarem `cd -` bzw. mehrdeutigem `$OLDPWD` fail-closed fehl; Tests in `shell_scan_tests.rs` und `path_id_tests.rs` (zwei reale Temp-Ordner, Rückkehr und `$PWD`-Auflösung).
+
+### P2 – Testtiefe
+- **R6-05 (`R5-01` Fixture) · Unmittelbarer Pin-Erhalt von `s1` nach Duplikat-Ablehnung:** `mcp_protect_worker_extra.rs` prüft `bereits aktiv reserviert` (`AlreadyExists`) und verifiziert den Pin-Erhalt von `s1` unmittelbar per Ordner-Tausch ohne zweite Registrierung; der Zweistufenfall läuft getrennt davon.
+- **R6-06 (`R5-07` Fixture) · Echter 4-Zeichen-Mehrdeutigkeitstest für Share-Peers:** `mcp_protect_tests.rs` nutzt `WorkLaptop` + `WorkDesk` und prüft für `Work` explizit die Fehlermeldung `peer selector is ambiguous`.
