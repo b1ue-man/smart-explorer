@@ -51,14 +51,13 @@ pub(in crate::cli::hook) fn stop_in_call(
 ) -> Result<Option<String>, String> {
     // AGY safety check BEFORE replay or mark consumption (plan §2.7 / R2-H):
     // terminal reasons or already-active continuation must pass untouched.
-    if call.host == HookHost::Agy {
-        if call.continuation_active
+    if call.host == HookHost::Agy
+        && (call.continuation_active
             || call
                 .termination_reason
-                .is_some_and(|r| AGY_TERMINAL_REASONS.contains(&r))
-        {
-            return Ok(None);
-        }
+                .is_some_and(|r| AGY_TERMINAL_REASONS.contains(&r)))
+    {
+        return Ok(None);
     }
     let Some(session) = session_key(call) else {
         return Ok(None);

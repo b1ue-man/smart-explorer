@@ -78,7 +78,27 @@ fn project_protect_task_binding_conflict_and_view_authorization() {
     }]);
     let snap_ok = load_snapshot_with(&store, valid_sys);
     assert!(snap_ok.areas.iter().all(|a| a.binding_conflict.is_none()));
-    assert!(check_view_authorization(&snap_ok, ID_1, &root, &root.join("a.txt"), true).is_ok());
+    check_view_authorization(&snap_ok, ID_1, &root, &root.join("a.txt"), true).unwrap();
+    #[cfg(unix)]
+    {
+        let root_alias = dir.path().join("repo-alias");
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "secret\n").unwrap();
+        std::os::unix::fs::symlink(&root, &root_alias).unwrap();
+        check_view_authorization(&snap_ok, ID_1, &root_alias, &root_alias.join("a.txt"), true)
+            .unwrap();
+        let escape = root.join("escape-link");
+        std::os::unix::fs::symlink(&outside, &escape).unwrap();
+        assert!(check_view_authorization(
+            &snap_ok,
+            ID_1,
+            &root_alias,
+            &root_alias.join("escape-link"),
+            true
+        )
+        .is_err());
+        std::fs::remove_file(&escape).unwrap();
+    }
 
     // 2. Same root + foreign project_id -> conflict & refused!
     let wrong_id = SystemProtection::Active(vec![ProtectedProjectEntry {

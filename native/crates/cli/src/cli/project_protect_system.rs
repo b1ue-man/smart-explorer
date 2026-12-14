@@ -306,7 +306,10 @@ pub(in crate::cli) fn encode_elevated_request(
 pub(in crate::cli) fn decode_elevated_request(
     text: &str,
 ) -> Result<ElevatedProtectRequest, String> {
-    if text.is_empty() || text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if text.is_empty()
+        || !text.len().is_multiple_of(2)
+        || !text.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Err("project_protect_request_invalid".into());
     }
     let bytes = (0..text.len())

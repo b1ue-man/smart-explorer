@@ -155,10 +155,10 @@ fn scan_command_text(
             return;
         }
     };
+    type SubshellSave = (DirState, BTreeMap<String, String>, BTreeMap<String, String>);
     let mut env_vars = vars.clone();
     let mut ps_vars = BTreeMap::new();
-    let mut subshell_saves: Vec<(DirState, BTreeMap<String, String>, BTreeMap<String, String>)> =
-        Vec::new();
+    let mut subshell_saves: Vec<SubshellSave> = Vec::new();
     let mut state = DirState::new(dirs.clone(), dialect, vars);
 
     for raw_cmd in &raw_commands {

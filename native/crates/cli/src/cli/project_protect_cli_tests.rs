@@ -329,15 +329,17 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
         Some(&sys_strict),
         None,
     );
+    let sys_after = std::cell::RefCell::new(SystemProtection::Active(vec![sys_strict.clone()]));
     let partial_after_sys = run_protect_with(
         &store,
         "Demo",
         "off",
         true,
         Some(&pair_off),
-        &|| SystemProtection::Active(vec![sys_strict.clone()]),
+        &|| sys_after.borrow().clone(),
         &|_, _| {
             // Simulate local store deletion before local update runs!
+            *sys_after.borrow_mut() = SystemProtection::Absent;
             let _ = store.remove(ID_1);
             Ok(RegistryMutationOutcome {
                 previous: Some(sys_strict.clone()),
@@ -348,9 +350,11 @@ fn project_protect_task_cli_protect_partial_and_unverified_errors() {
         &|_| Err("no tty".into()),
     )
     .unwrap();
-    assert_eq!(partial_after_sys.status, "unverified_after_write");
+    assert_eq!(partial_after_sys.status, "partial");
     assert_eq!(partial_after_sys.local_mode, "unreadable");
     assert_eq!(partial_after_sys.local_verified, Some(false));
+    assert_eq!(partial_after_sys.system_verified, Some(true));
+    assert_eq!(partial_after_sys.effective_mode, "unknown");
     assert!(partial_after_sys.system_updated);
     assert!(!partial_after_sys.local_updated);
     assert!(partial_after_sys.error.is_some());

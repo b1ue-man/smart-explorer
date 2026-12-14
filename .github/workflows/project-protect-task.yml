@@ -53,13 +53,13 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install fuse3 and bubblewrap for Linux ghost view tests
+      - name: Install build libs, fuse3 and bubblewrap for Linux tests
         shell: bash
         run: |
           set -Eeuo pipefail
           sudo -n true
           sudo -n apt-get update -qq
-          sudo -n apt-get install -y --no-install-recommends fuse3 bubblewrap
+          sudo -n apt-get install -y --no-install-recommends build-essential pkg-config libxcb1-dev fuse3 bubblewrap
           policy=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
           if [[ -r "$policy" && $(<"$policy") != 0 ]]; then
             (

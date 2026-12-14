@@ -6,7 +6,7 @@
 //!   against `ProtectionSnapshot` (control planes from `SeOnly`, protected
 //!   projects from `GhostOnly`, fail-closed on `Unreadable`/`Broken`).
 //! - Handle-bound parent directory OS identity (`ConfinedDirectory::open_root`
-//!   + `.identity()`, R2-C, Tor 2 T2-02) with controlled step-by-step descent
+//!   and `.identity()`, R2-C, Tor 2 T2-02) with controlled step-by-step descent
 //!   and execution via `GuardedBackend` + `ConfinedLocalBackend`.
 //! - `project://` fail-closed (local path checked before view write; missing
 //!   local path refused).

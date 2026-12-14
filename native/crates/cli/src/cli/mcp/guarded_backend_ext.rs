@@ -69,7 +69,7 @@ impl BackendExtensions for GuardedBackend {
             binding: root_binding.clone(),
             confined: Some(confined.clone()),
         });
-        anchors.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+        anchors.sort_by_key(|a| std::cmp::Reverse(a.prefix.len()));
         let mut bindings = vec![root_binding];
         for b in &self.bindings {
             let bp = anchor_prefix(&b.parent_path);

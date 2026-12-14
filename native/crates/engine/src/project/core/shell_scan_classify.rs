@@ -403,7 +403,7 @@ pub(super) fn looks_path_like(s: &str) -> bool {
     s.contains(['/', '\\'])
         || s.starts_with('~')
         || s.starts_with("file://")
-        || (s.as_bytes().len() >= 2 && s.as_bytes()[1] == b':')
+        || (s.len() >= 2 && s.as_bytes()[1] == b':')
         || s == "."
         || s == ".."
 }

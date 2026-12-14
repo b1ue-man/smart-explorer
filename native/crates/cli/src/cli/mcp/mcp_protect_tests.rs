@@ -98,7 +98,7 @@ fn project_protect_task_mcp_file_write_patch_replace_transfer_and_local_binding(
     assert!(g_ghost.check_transfer(&r_free, &r_proj_dir, false).is_err());
     assert!(g_ghost.check_transfer(&r_proj, &r_free, true).is_err());
 
-    // 3. `LocalBinding` (`ConfinedDirectory` parent identity) detects directory swap!
+    // 3. `LocalBinding` (`ConfinedDirectory` parent identity) detects or prevents directory swap!
     let swappable = work.join("swap_dir");
     let decoy = work.join("swap_dir_old");
     std::fs::create_dir_all(&swappable).unwrap();
@@ -108,9 +108,20 @@ fn project_protect_task_mcp_file_write_patch_replace_transfer_and_local_binding(
         .unwrap();
     assert!(binding.reverify(&g_ghost.fresh()).is_ok());
 
-    std::fs::rename(&swappable, &decoy).unwrap();
-    std::fs::create_dir_all(&swappable).unwrap();
-    assert!(binding.reverify(&g_ghost.fresh()).is_err());
+    #[cfg(unix)]
+    {
+        std::fs::rename(&swappable, &decoy).unwrap();
+        std::fs::create_dir_all(&swappable).unwrap();
+        assert!(binding.reverify(&g_ghost.fresh()).is_err());
+    }
+    #[cfg(windows)]
+    {
+        // `ConfinedDirectory` holds an open handle without `FILE_SHARE_DELETE`:
+        // Windows refuses directory swap while bound and allows it once released.
+        assert!(std::fs::rename(&swappable, &decoy).is_err());
+        drop(binding);
+        std::fs::rename(&swappable, &decoy).unwrap();
+    }
 
     // 4. `Unreadable` system registry fails closed even on free paths!
     let g_bad = ProjectGuard::in_store_with_system(
@@ -123,13 +134,10 @@ fn project_protect_task_mcp_file_write_patch_replace_transfer_and_local_binding(
     // 5. Real `Binding` + `MergeAuthority`: checks `view_id`, `is_ghost`, `original_identity`,
     //    AND `project_id` live (Tor 2 T2-06)!
     let default_store = ProjectStore::open_default();
-    let unique_id = format!(
-        "{:016x}{:016x}",
-        std::process::id() as u64,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |d| d.as_nanos() as u64)
-    );
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64);
+    let unique_id = format!("{:016x}{:016x}", std::process::id() as u64, now_ns);
     let merge_root = dir.path().join("merge-demo");
     std::fs::create_dir_all(&merge_root).unwrap();
     std::fs::write(merge_root.join("a.txt"), "base\n").unwrap();
@@ -146,19 +154,19 @@ fn project_protect_task_mcp_file_write_patch_replace_transfer_and_local_binding(
         view_id: None,
     };
     let view = View::create(rec, &AtomicBool::new(false)).unwrap();
-    let vid = view.id().to_string();
-    let orig_id = view.original_identity().to_string();
+    let (vid, orig_id) = (view.id().to_string(), view.original_identity().to_string());
     cleanup.view_id = Some(vid.clone());
     let bound = Arc::new(Binding::new(view).unwrap());
 
     let my_acct = current_os_account().unwrap();
+    let merge_s = path_id::plain_path(&merge_root)
+        .to_string_lossy()
+        .into_owned();
     let canon = path_id::plain_path(&path_id::resolve_best_effort(&merge_root))
         .to_string_lossy()
         .into_owned();
     let sys_bound = SystemProtection::Active(vec![ProtectedProjectEntry {
-        root: path_id::plain_path(&merge_root)
-            .to_string_lossy()
-            .into_owned(),
+        root: merge_s,
         canonical_root: Some(canon),
         mode: ProjectProtection::GhostOnly,
         name: Some("MergeDemo".into()),
@@ -175,12 +183,12 @@ fn project_protect_task_mcp_file_write_patch_replace_transfer_and_local_binding(
         view_generation: 1,
         binding: bound.clone(),
     };
+    let merge_file = merge_root.join("a.txt");
     assert!(g_bound
-        .check_local_for_merge(&merge_root.join("a.txt"), &good_auth, 1)
+        .check_local_for_merge(&merge_file, &good_auth, 1)
         .is_ok());
 
     // Tampered `view_generation`, `view_id`, `is_ghost`, `original_identity`, OR `project_id` MUST be refused with concrete reasons (R2-13)!
-    let merge_file = merge_root.join("a.txt");
     let gen_err = g_bound
         .check_local_for_merge(&merge_file, &good_auth, 2)
         .unwrap_err();
@@ -233,37 +241,35 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
     let act = |a: Action| check_project_tool_action(&store, &snap, &a);
 
     // Parity: `leave`, `folders`, `rules`, `remove_member` BLOCKED on `Demo`, ALLOWED on `Frei`!
+    let demo = || "Demo".to_string();
     for (action, cmd) in [
         (
-            Action::Leave {
-                project: "Demo".into(),
-            },
+            Action::Leave { project: demo() },
             &["project", "leave", "Demo"][..],
         ),
         (
             Action::Folders {
-                project: "Demo".into(),
+                project: demo(),
                 work_folders: vec![".".into()],
             },
             &["project", "folders", "Demo", "."][..],
         ),
         (
             Action::Rules {
-                project: "Demo".into(),
+                project: demo(),
                 rules: vec![],
             },
             &["project", "rules", "Demo", "--clear"][..],
         ),
         (
             Action::RemoveMember {
-                project: "Demo".into(),
+                project: demo(),
                 device: "d2".into(),
             },
             &["project", "remove-member", "Demo", "d2"][..],
         ),
     ] {
-        assert!(act(action).is_err());
-        assert!(cli(cmd).is_err());
+        assert!(act(action).is_err() && cli(cmd).is_err());
     }
     assert!(act(Action::Leave {
         project: "Frei".into()
@@ -273,22 +279,11 @@ fn project_protect_task_mcp_project_and_se_cli_action_parity() {
 
     // Clap multi-value parsing: `se project create Ok /free/sub --work a b` allowed without misparsing `b`!
     let free_sub = free.join("sub").to_string_lossy().into_owned();
+    let proj_s = proj.to_string_lossy().into_owned();
     assert!(cli(&["project", "create", "Ok", &free_sub, "--work", "a", "b"]).is_ok());
     // `create` overlapping protected `Demo` OR passing `--protect` refused!
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "create", "Shadow", &proj.to_string_lossy()]),
-        None
-    )
-    .is_err());
-    assert!(check_se_cli_args(
-        &store,
-        &snap,
-        &args(&["project", "create", "Ok", &free_sub, "--protect", "strict"]),
-        None
-    )
-    .is_err());
+    assert!(cli(&["project", "create", "Shadow", &proj_s]).is_err());
+    assert!(cli(&["project", "create", "Ok", &free_sub, "--protect", "strict"]).is_err());
 
     // Typed clap + endpoint classification checks (Tor 2 T2-09, R2-9, R4-08):
     // Saved SFTP `@prod` is provably PureRemote (even under Unreadable!); saved

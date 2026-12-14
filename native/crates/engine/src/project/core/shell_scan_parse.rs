@@ -399,10 +399,8 @@ fn parse_assignment(word: &str, dialect: ShellDialect) -> Option<(bool, String, 
             .or_else(|| lhs.strip_prefix("$ENV:"))
         {
             (false, n)
-        } else if let Some(n) = lhs.strip_prefix('$') {
-            (true, n)
         } else {
-            return None;
+            (true, lhs.strip_prefix('$')?)
         }
     } else {
         (false, lhs)

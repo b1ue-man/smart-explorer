@@ -259,7 +259,7 @@ fn collect_project_views(
             });
         }
     }
-    out.sort_by(|a, b| a.root.to_lowercase().cmp(&b.root.to_lowercase()));
+    out.sort_by_key(|a| a.root.to_lowercase());
     out
 }
 

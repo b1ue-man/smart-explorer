@@ -88,7 +88,7 @@ impl GuardedBackend {
                     confined,
                 });
             }
-            anchors.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+            anchors.sort_by_key(|a| std::cmp::Reverse(a.prefix.len()));
         }
         Ok(Arc::new(Self {
             anchors,

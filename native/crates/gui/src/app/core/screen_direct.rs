@@ -64,6 +64,7 @@ mod platform {
 }
 
 /// Outcome of attempting to show a held GPU picture on the GUI thread.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldShow {
     Shown,
@@ -89,7 +90,7 @@ pub trait DirectPresenter: Send + Sync {
     fn failed(&self) -> bool;
 }
 
-pub(self) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

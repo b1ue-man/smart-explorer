@@ -462,10 +462,11 @@ fi
 for target in aarch64-linux-android x86_64-linux-android; do
   rustup target list --installed | grep -qx "$target" || rustup target add "$target"
   tree="$(cd native && cargo tree --locked --target "$target" -e normal -p smart_explorer_android --prefix none --format '{p}')"
-  forbidden="$(awk '{ print $1 }' <<<"$tree" | grep -xE 'smart_explorer_gui|smart_explorer_cli|eframe|egui_extras|winit|rfd|trash|zbus' | sort -u || true)"
+  names="$(awk '{ print $1 }' <<<"$tree" | sort -u)"
+  forbidden="$(grep -xE 'smart_explorer_gui|smart_explorer_cli|eframe|egui_extras|winit|rfd|trash|zbus' <<<"$names" || true)"
   [[ -z "$forbidden" ]] || { echo "$target contains forbidden crates: $forbidden" >&2; exit 1; }
   for req in smart_explorer smart_explorer_mobile smart_explorer_engine; do
-    awk '{ print $1 }' <<<"$tree" | grep -qx "$req" || { echo "$target lacks $req" >&2; exit 1; }
+    grep -qx "$req" <<<"$names" || { echo "$target lacks $req" >&2; exit 1; }
   done
 done
 (cd native && cargo ndk -t arm64-v8a --platform 30 check --locked -p smart_explorer_android)

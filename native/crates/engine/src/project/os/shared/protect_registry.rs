@@ -172,8 +172,7 @@ pub fn apply_doc_mutation(
         }
         (None, RegistryAction::Remove { .. }) => {}
     }
-    doc.projects
-        .sort_by(|a, b| a.root.to_lowercase().cmp(&b.root.to_lowercase()));
+    doc.projects.sort_by_key(|a| a.root.to_lowercase());
     validate_doc(doc, fold_case)?;
     Ok((previous, target.cloned()))
 }

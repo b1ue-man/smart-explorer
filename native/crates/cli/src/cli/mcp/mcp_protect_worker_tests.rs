@@ -86,10 +86,20 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
     assert!(guarded.backend.rename(&guarded.path, &proj_dst).is_err());
     assert!(!proj.join("escaped.txt").exists());
 
-    // Swapping the bound parent directory at the SAME path trips `GuardedBackend` before writing!
-    std::fs::rename(&swap_dir, &swap_backup).unwrap();
-    std::fs::create_dir_all(&swap_dir).unwrap();
-    assert!(guarded.backend.open_write(&guarded.path).is_err());
+    // Swapping the bound parent directory at the SAME path fails on Unix (identity mismatch)
+    // and is refused by the Windows kernel while `guarded` retains its handle!
+    #[cfg(unix)]
+    {
+        std::fs::rename(&swap_dir, &swap_backup).unwrap();
+        std::fs::create_dir_all(&swap_dir).unwrap();
+        assert!(guarded.backend.open_write(&guarded.path).is_err());
+    }
+    #[cfg(windows)]
+    {
+        assert!(std::fs::rename(&swap_dir, &swap_backup).is_err());
+        drop(guarded);
+        std::fs::rename(&swap_dir, &swap_backup).unwrap();
+    }
 
     // 2. `LocalBinding::ensure_descend_to` creates missing free nested dirs step-by-step
     //    AND refuses if descent enters a protected directory (T2-02)!
@@ -344,24 +354,23 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
     cw2.write_all(b"after\n").unwrap();
     drop(cw2);
 
-    // 6c. `open_write_new` -> swap `sub` -> `promote_staged` MUST fail (R3-02, R4-12)!
+    // 6c. `open_write_new` pins `sub`: Unix catches subdir swap on `promote_staged`,
+    //     Windows blocks subdir rename until `promote_staged` releases the pin (R3-02, R4-12)!
     let stage_p = vfs_path(&nested_sub.join("a.txt.se-tmp"));
     let mut stage_w = guarded_nested.backend.open_write_new(&stage_p).unwrap();
     stage_w.write_all(b"updated\n").unwrap();
     drop(stage_w);
-    std::fs::rename(&nested_sub, &nested_sub_old).unwrap();
-    std::fs::create_dir_all(&nested_sub).unwrap();
-    std::fs::write(nested_sub.join("a.txt.se-tmp"), "decoy\n").unwrap();
-    let swap_err = guarded_nested
-        .backend
-        .promote_staged(&stage_p, &final_p)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        swap_err.contains("Unterordner") && swap_err.contains("ausgetauscht"),
-        "nested subdir swap between stage and publish must be refused, got: {swap_err}"
+    assert_pinned_stage_guards_swap(
+        guarded_nested.backend.as_ref(),
+        &nested_sub,
+        &nested_sub_old,
+        &stage_p,
+        &final_p,
+        "a.txt.se-tmp",
+        "a.txt",
+        "updated\n",
+        "nested subdir swap between stage and publish must be refused",
     );
-    assert!(!nested_sub.join("a.txt").exists());
 
     // 6d. `server_copy_to_stage` fast-path pins concrete stage parent (`R4-01`):
     //     cross-parent returns `Ok(None)`, same-parent copies AND catches subdir swap!
@@ -388,19 +397,17 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
             .unwrap(),
         Some(9)
     );
-    std::fs::rename(&fast_sub, &fast_sub_old).unwrap();
-    std::fs::create_dir_all(&fast_sub).unwrap();
-    std::fs::write(fast_sub.join("fast.se-tmp"), "decoy").unwrap();
-    let fast_swap_err = guarded_nested
-        .backend
-        .promote_staged(&fast_stage, &fast_final)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        fast_swap_err.contains("Unterordner") && fast_swap_err.contains("ausgetauscht"),
-        "server_copy_to_stage subdir swap must be refused, got: {fast_swap_err}"
+    assert_pinned_stage_guards_swap(
+        guarded_nested.backend.as_ref(),
+        &fast_sub,
+        &fast_sub_old,
+        &fast_stage,
+        &fast_final,
+        "fast.se-tmp",
+        "dst.txt",
+        "fast-data",
+        "server_copy_to_stage subdir swap must be refused",
     );
-    assert!(!fast_sub.join("dst.txt").exists());
 
     // 6e. `mkdir_all` descends from deepest existing ancestor and fails on symlinked mid-dir (`R4-03`)!
     let fresh_deep = nested_root.join("fresh_mk").join("deep");
@@ -422,4 +429,42 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
 
     // 7. Contract checks for R5-01, R5-02, R5-03, and R5-09:
     worker_extra::run_guarded_contract_checks(&targets, &g_undo, &free);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_pinned_stage_guards_swap(
+    backend: &dyn crate::vfs::Backend,
+    sub: &Path,
+    old: &Path,
+    stage: &str,
+    dst: &str,
+    stage_name: &str,
+    dst_name: &str,
+    expected_after_win: &str,
+    msg: &str,
+) {
+    #[cfg(unix)]
+    {
+        let _ = expected_after_win;
+        std::fs::rename(sub, old).unwrap();
+        std::fs::create_dir_all(sub).unwrap();
+        std::fs::write(sub.join(stage_name), "decoy").unwrap();
+        let err = backend.promote_staged(stage, dst).unwrap_err().to_string();
+        assert!(
+            err.contains("Unterordner") && err.contains("ausgetauscht"),
+            "{msg}, got: {err}"
+        );
+        assert!(!sub.join(dst_name).exists());
+    }
+    #[cfg(windows)]
+    {
+        let _ = stage_name;
+        assert!(std::fs::rename(sub, old).is_err(), "{msg}");
+        backend.promote_staged(stage, dst).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(sub.join(dst_name)).unwrap(),
+            expected_after_win
+        );
+        std::fs::rename(sub, old).unwrap();
+    }
 }

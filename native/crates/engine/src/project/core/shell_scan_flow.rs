@@ -384,8 +384,7 @@ pub(super) fn advance_dirs(current: &[String], target: &str, dialect: ShellDiale
     let abs = target.starts_with('/')
         || target.starts_with('~')
         || (win
-            && (target.starts_with('\\')
-                || (target.as_bytes().len() >= 2 && target.as_bytes()[1] == b':')));
+            && (target.starts_with('\\') || (target.len() >= 2 && target.as_bytes()[1] == b':')));
     if abs {
         return vec![target.to_string()];
     }

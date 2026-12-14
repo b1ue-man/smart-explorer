@@ -252,11 +252,23 @@ pub fn check_view_authorization(
         check_control_plane(target_path, AccessReach::Entry)?;
     }
     let fold = platform::fold_case();
-    let view_canon = path_id::plain_path(&path_id::resolve_best_effort(view_project_root))
+    let view_resolved = match path_id::resolve_absolute(view_project_root) {
+        ResolveOutcome::Resolved(r) => r,
+        ResolveOutcome::Unresolved { reason, .. } => {
+            return Err(format!(
+                "Smart Explorer Projektschutz: Projektwurzel `{}` nicht auflösbar ({reason}).",
+                view_project_root.display()
+            ));
+        }
+    };
+    let view_canon = path_id::plain_path(&view_resolved.canonical)
         .to_string_lossy()
         .into_owned();
-    let target_forms = match path_id::resolve_absolute(target_path) {
-        ResolveOutcome::Resolved(r) => r.forms(),
+    let view_lex = path_id::plain_path(&view_resolved.lexical)
+        .to_string_lossy()
+        .into_owned();
+    let target_resolved = match path_id::resolve_absolute(target_path) {
+        ResolveOutcome::Resolved(r) => r,
         ResolveOutcome::Unresolved { reason, .. } => {
             return Err(format!(
                 "Smart Explorer Projektschutz: Ziel `{}` nicht auflösbar ({reason}).",
@@ -264,15 +276,27 @@ pub fn check_view_authorization(
             ));
         }
     };
-    if require_target_inside
-        && !target_forms
-            .iter()
-            .all(|f| lexical_within(f, &view_canon, fold))
-    {
-        return Err(format!(
-            "Smart Explorer Projektschutz: Ziel `{}` liegt außerhalb der gebundenen Projektwurzel `{view_canon}`.",
-            target_path.display()
-        ));
+    let target_forms = target_resolved.forms();
+    if require_target_inside {
+        let target_canon = path_id::plain_path(&target_resolved.canonical)
+            .to_string_lossy()
+            .into_owned();
+        let target_lex = path_id::plain_path(&target_resolved.lexical)
+            .to_string_lossy()
+            .into_owned();
+        let dangling_ok = target_resolved.dangling_target.as_ref().is_none_or(|d| {
+            let ds = path_id::plain_path(d).to_string_lossy().into_owned();
+            lexical_within(&ds, &view_canon, fold)
+        });
+        let canon_ok = lexical_within(&target_canon, &view_canon, fold);
+        let lex_ok = lexical_within(&target_lex, &view_canon, fold)
+            || lexical_within(&target_lex, &view_lex, fold);
+        if !(canon_ok && lex_ok && dangling_ok) {
+            return Err(format!(
+                "Smart Explorer Projektschutz: Ziel `{}` liegt außerhalb der gebundenen Projektwurzel `{view_canon}`.",
+                target_path.display()
+            ));
+        }
     }
     let hits = snapshot.matching_areas(&target_forms, AccessReach::Entry, None);
     for area in hits {

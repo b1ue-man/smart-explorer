@@ -13,8 +13,8 @@ use super::super::{Cli, Command as RootCommand};
 use super::{run_in, Context, ProjectArgs, ProjectCommand};
 use crate::project::{shared_path, Env, ProjectStore, StaticKeys, DEFAULT_CACHE_MINUTES};
 
-/// The subcommands of plan C7 „CLI“ (`wait` stays an agent step).
-const SUBCOMMANDS: [&str; 14] = [
+/// Every subcommand of `se project` (`wait` stays an agent step).
+const SUBCOMMANDS: [&str; 18] = [
     "list",
     "status",
     "create",
@@ -29,6 +29,10 @@ const SUBCOMMANDS: [&str; 14] = [
     "start",
     "submit",
     "resolve",
+    "view-run",
+    "protect",
+    "protect-system",
+    "protect-status",
 ];
 
 /// Removes the setups and freeze marks of the listed projects from the real
