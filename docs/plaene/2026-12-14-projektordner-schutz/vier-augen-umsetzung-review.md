@@ -162,8 +162,17 @@ Maßstab: Freigegebener Tor-1-Plan (`plan.md` Rev. 4), `vier-augen-plan-review.m
 **Urteil:** `NACHBESSERN` (**0 P0**, 2 P1, 1 P2; statisch bestätigt: `R7-01`, produktives `R7-03`, `R7-04`).
 
 ### P1 – konkrete Restliste
-- **R8-01 (`R7-02` Zielbindung) · Vorab-Basislinie + Durchreichung bis zum finalen handle-gebundenen Rename:** `guarded_backend_ops.rs` erfasst `Absent` oder die Blattidentität (`observe_dst_leaf`) bereits **vor** `io::copy`, prüft nach `io::copy` frisch dagegen (Abbruch bei Neuentstehung/Verschwinden/Ersatz), verwendet für ursprünglich fehlende Ziele strikt `replace = false` (`no_replace`) und reicht `expected_dst_id` durch `rename_checked_with_expected` bis unmittelbar vor `from.rename(...)` nach allen Policy- und Elternprüfungen durch. `mcp_protect_worker_extra.rs` ergänzt `MutateOnReadBackend` für Änderungen **während** `io::copy` (5c Neuentstehung -> `AlreadyExists`, 5d Ersatz -> `Interrupted` + `"ersetzt"`, Ziel unverändert, Stage & Pin bereinigt).
+- **R8-01 (`R7-02` Zielbindung) · Vorab-Basislinie + Durchreichung bis zum finalen handle-gebundenen Rename:** `guarded_backend_ops.rs` erfasst `Absent` oder die Blattidentität (`observe_dst_leaf`) bereits **vor** `io::copy`, prüft nach `io::copy` frisch dagegen (Abbruch bei Neuentstehung/Verschwinden/Ersatz), verwendet für ursprünglich fehlende Ziele strikt `replace = false` (`no_replace`) und reicht `expected_dst_id` durch `rename_checked_with_expected` bis unmittelbar vor `from.rename(...)` nach allen Policy- und Elternprüfungen durch. `mcp_protect_worker_extra.rs` ergänzt `MockLocalBackend` (`MockReadMode::Hooked` + `OnFirstRead`) für Änderungen **während** `io::copy` (5c Neuentstehung -> `AlreadyExists`, 5d Ersatz -> `Interrupted` + `"ersetzt"`, Ziel unverändert, Stage & Pin bereinigt).
 - **R8-02 (`R7-03` Testisolation) · Kein Erben von Prozess-`OLDPWD` in `path_id_tests.rs`:** `eval_posix` nutzt `evaluate_shell_with_env(..., Some(&empty_base), e, ..., None, None)` statt `evaluate_shell`, sodass Fehlfälle unabhängig vom CI-Runner-Environment isoliert sind; explizite Gegenprobe mit gesetztem freiem `OLDPWD` (`cd -` und `$OLDPWD` erlaubt) ergänzt.
 
 ### P2 – Testtiefe
 - **R8-03 (`R7-05`) · Konkreter Projektbezug UND direkter Schutzgrund:** `path_id_tests.rs` verlangt für die `cd -`-Rückkehr nach `proj` sowohl `"CreativeToolsHub"` als auch `"im geschützten Projekt"` (schließt generische Unklarheitsmeldungen aus).
+
+---
+
+## Runde 9 (Stand `aeea738b`, 2026-12-14) — **FREIGEGEBEN**
+
+- **Unabhängiger Tor-2-Prüfer:** `08eb7caa-3ac6-45f4-84af-487512188241` (`codex` / `gpt-6.3-astra`, Effort `xhigh`, Read-Only-Prüfmodus)
+- **Geprüfter Code-Commit:** `aeea738bcf704327ef1f0f998f7884d08886d070` (Parent `589258b3ebd80995aa45c0b3dd1f9c3de4228da9`)
+- **Urteil:** **`FREIGEGEBEN`** — alle Befunde aus Runden 1–8 (`T2-01..18`, `R2-1..13`, `R3-01..12`, `R4-01..13`, `R5-01..09`, `R6-01..06`, `R7-01..05`, `R8-01..03`) geschlossen, **0 offene P0/P1/P2** im statischen Vier-Augen-Review.
+- **Laufzeitnachweis:** erfolgt anschließend gebündelt über den Remote-CI-Workflow `.github/workflows/project-protect-task.yml` (`linux`, `windows`, `android`) vor dem einmaligen terminalen Remote-Release (`.github/workflows/release.yml`).
