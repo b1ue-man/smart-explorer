@@ -30,13 +30,13 @@ mod label;
 /// Skipped files and folders the result names one by one.
 const SKIPPED_LISTED: usize = 50;
 
-pub(super) const DESCRIPTION: &str = "Searches file contents below the folder `target` (default: the working root), as Notepad++'s Find in Files: `mode` normal (the text), extended (Notepad++ escapes \\n, \\t, \\xHH) or regex (Rust regex plus lookaround, back references, \\R, \\< \\>); `match_case`, `whole_word`, `dot_matches_newline`; `filters` is Notepad++'s filter field (`*.rs *.toml`, `!*.min.js` leaves files out, `!\\target` a first-level folder, `!+\\node_modules` folders on every level); `folders`/`exclude_folders` are regexes on the folder path relative to `target`; `subfolders` (default true), `hidden` folders; `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore`, `.git/info/exclude` and `core.excludesFile` exclude, as ripgrep does. Binary files are skipped, links never entered. It runs where the files are: locally, in the SSH agent, on the Share peer, otherwise by reading through the connection (`searched_at`). `output` content (default: `rel:line:text`, context lines `rel-line-text` with `context_lines`), files (names only) or count (`rel:count`); `format` json gives JSON lines with `rel`, `line`, `text`, byte `ranges`. Results page via `hits_offset`; the totals (`files_searched`, `files_matched`, `hits`, `skipped`, `limited`) come with the end of the job. An invalid pattern or folder regex fails at once. With mask lists, `pattern` `⟦Label⟧` (a placeholder without its number) finds every value and variant of the entries with that label, as the masking finds them; hits show masked. Use it instead of Grep, `grep` or `rg`.";
+pub(super) const DESCRIPTION: &str = "Searches file contents below the folder `target` (default: the working root), as Notepad++'s Find in Files: `mode` normal (the text literally, no regex syntax), extended (Notepad++ escapes \\n, \\t, \\xHH) or regex (Rust regex plus lookaround, back references, \\R, \\< \\>); `match_case`, `whole_word`, `dot_matches_newline`; `filters` is Notepad++'s filter field (`*.rs *.toml`, `!*.min.js` leaves files out, `!\\target` a first-level folder, `!+\\node_modules` folders on every level); `folders`/`exclude_folders` are regexes on the folder path relative to `target`; `subfolders` (default true), `hidden` folders; `gitignore: true` leaves out what `.gitignore` (inside a Git work tree), `.ignore`, `.git/info/exclude` and `core.excludesFile` exclude, as ripgrep does. Binary files are skipped, links never entered. It runs where the files are: locally, in the SSH agent, on the Share peer, otherwise by reading through the connection (`searched_at`). `output` content (default: `rel:line:text`, context lines `rel-line-text` with `context_lines`), files (names only) or count (`rel:count`); `format` json gives JSON lines with `rel`, `line`, `text`, byte `ranges`. Results page via `hits_offset`; the totals (`files_searched`, `files_matched`, `hits`, `skipped`, `limited`) come with the end of the job. An invalid pattern or folder regex fails at once. With mask lists, `pattern` `⟦Label⟧` (a placeholder without its number) finds every value and variant of the entries with that label, as the masking finds them; hits show masked. Use it instead of Grep, `grep` or `rg`.";
 
 pub(super) fn properties(target: &str, wait: &str, max_bytes: &str) -> Value {
     json!({
         "target": {"type": "string", "description": target},
         "pattern": {"type": "string", "description": "What to find; never empty."},
-        "mode": {"type": "string", "enum": ["normal", "extended", "regex"], "description": "normal (default), extended or regex."},
+        "mode": {"type": "string", "enum": ["normal", "extended", "regex"], "description": "normal (default: the pattern literally, `.*`, `|` or `\\b` are plain characters), extended or regex."},
         "match_case": {"type": "boolean", "description": "Match case (default false)."},
         "whole_word": {"type": "boolean", "description": "Whole words only (normal and extended)."},
         "dot_matches_newline": {"type": "boolean", "description": "With regex: `.` also matches line ends."},
@@ -272,6 +272,9 @@ fn work(
                 fields.insert("bytes".into(), json!(summary.bytes));
                 fields.insert("skipped".into(), json!(summary.skipped));
                 fields.insert("limited".into(), json!(summary.limited));
+                if let Some(note) = literal_note(&request.query, summary.hits) {
+                    fields.insert("note".into(), json!(note));
+                }
             }
             JobEnd {
                 status: if job.cancel_requested() {
@@ -285,7 +288,7 @@ fn work(
         }
         (Err(error), None) => {
             let cancelled = job.cancel_requested();
-            let text = targets.io_error(target, error);
+            let text = format!("{}: {}", target.path, targets.io_error(target, error));
             JobEnd {
                 status: if cancelled {
                     JobStatus::Cancelled
@@ -297,6 +300,28 @@ fn work(
             }
         }
     }
+}
+
+/// A literal search without hits for a pattern that reads like a regex.
+pub(super) fn literal_note(query: &ContentQuery, hits: u64) -> Option<String> {
+    const SYNTAX: [&str; 12] = [
+        ".*", ".+", "\\", "|", "[", "(", "^", "$", "?", "{", "\\d", "\\s",
+    ];
+    if hits != 0 || query.mode != TextMode::Normal {
+        return None;
+    }
+    let found: Vec<&str> = SYNTAX
+        .iter()
+        .copied()
+        .filter(|s| query.pattern.contains(s))
+        .collect();
+    (!found.is_empty()).then(|| {
+        format!(
+            "mode normal searched the pattern literally; it contains regex syntax ({}). \
+             Set mode regex to search it as a regular expression.",
+            found.join(" ")
+        )
+    })
 }
 
 fn skipped_value(rel: &str, reason: &SkipReason) -> Value {

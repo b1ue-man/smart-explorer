@@ -68,11 +68,14 @@ pub(super) fn edit(
     let target = session.targets.resolve(&target_spec(args)?)?;
     check(session, &target, Reach::Entry)?;
     let binding = project.bind_local(&target, Change::Entry)?;
-    let edits = parse_edits(args.value("edits"))?;
-    let meta = target
-        .backend
-        .stat(&target.path)
-        .map_err(|error| session.targets.io_error(&target, error))?;
+    let edits = parse_edits(args.value("edits")).map_err(|e| format!("{}: {e}", target.path))?;
+    let meta = target.backend.stat(&target.path).map_err(|error| {
+        format!(
+            "{}: {}",
+            target.path,
+            session.targets.io_error(&target, error)
+        )
+    })?;
     if meta.is_symlink {
         return Err(format!(
             "{} is a link; `edit` changes files only at their real path (Smart Explorer does not write through links)",
@@ -88,14 +91,16 @@ pub(super) fn edit(
             return Ok(changed_since_read(&target.path, &current));
         }
     }
-    let size = usize::try_from(meta.size).map_err(|_| "file is too large to edit".to_string())?;
+    let size =
+        usize::try_from(meta.size).map_err(|_| format!("{} is too large to edit", target.path))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(size)
         .map_err(|_| format!("{} is too large to edit in memory", target.path))?;
     bytes.extend(
         read_range(&target, &meta, 0, size)
-            .inspect_err(|_| session.targets.after_failure(&target))?,
+            .inspect_err(|_| session.targets.after_failure(&target))
+            .map_err(|e| format!("{}: {e}", target.path))?,
     );
     if bytes.len() != size {
         return Err(format!("{} changed while it was read", target.path));
@@ -110,11 +115,16 @@ pub(super) fn edit(
     for (index, edit) in edits.iter().enumerate() {
         let count = text.matches(edit.old_text.as_str()).count();
         if count == 0 {
-            return Err(format!("edit {}: `old_text` was not found", index + 1));
+            return Err(format!(
+                "{}: edit {}: `old_text` was not found",
+                target.path,
+                index + 1
+            ));
         }
         if count > 1 && !edit.replace_all {
             return Err(format!(
-                "edit {}: `old_text` occurs {count} times; include more context or set replace_all",
+                "{}: edit {}: `old_text` occurs {count} times; include more context or set replace_all",
+                target.path,
                 index + 1
             ));
         }

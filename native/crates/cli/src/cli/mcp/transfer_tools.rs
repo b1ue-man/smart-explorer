@@ -31,8 +31,23 @@ pub(super) fn start(
     args: &Args<'_>,
     project: &ProjectGuard,
 ) -> Result<Arc<Job>, String> {
-    // Empty = the working root (an error without one).
+    // The source is always named (`.` = the working root); an empty one
+    // silently meant the whole root and failed with an unrelated error. The
+    // destination may be empty (= the working root).
     let source_spec = args.opt_string("source")?.unwrap_or_default();
+    if source_spec.trim().is_empty() {
+        return Err(format!(
+            "`source` is {}: name the file or folder to {} (relative to the working root, \
+             absolute, @remote:path or a peer path; `.` is the working root itself); \
+             `destination` is where it goes",
+            if args.value("source").is_some() {
+                "empty"
+            } else {
+                "missing"
+            },
+            kind.label()
+        ));
+    }
     let destination_spec = args.opt_string("destination")?.unwrap_or_default();
     let recursive = args.flag("recursive")?;
     let overwrite = args.flag("overwrite")?;

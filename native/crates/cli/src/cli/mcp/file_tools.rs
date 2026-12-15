@@ -51,9 +51,22 @@ pub(super) fn meta_value(path: &str, meta: &VfsMeta) -> Value {
     })
 }
 
-/// The `target` of a file tool; absent or empty = the working root.
+/// Names callers use by habit for the file or folder the tools call `target`.
+const TARGET_ALIASES: [&str; 5] = ["path", "file_path", "filePath", "file", "filename"];
+
+/// `target`; absent or empty = the working root. A call that names the
+/// entry under another field fails instead of silently meaning the root.
 pub(super) fn target_spec(args: &Args<'_>) -> Result<String, String> {
-    Ok(args.opt_string("target")?.unwrap_or_default())
+    if let Some(target) = args.opt_string("target")? {
+        return Ok(target);
+    }
+    if let Some(alias) = TARGET_ALIASES.iter().find(|key| args.value(key).is_some()) {
+        return Err(format!(
+            "unknown argument `{alias}`: this tool takes the file or folder as `target` \
+             (absent = the working root); pass `target` instead of `{alias}`"
+        ));
+    }
+    Ok(String::new())
 }
 
 pub(super) fn list(session: &Session, args: &Args<'_>) -> Result<CallToolResult, String> {
