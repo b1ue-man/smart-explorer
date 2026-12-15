@@ -165,7 +165,13 @@ Pfade absolut sein: das Arbeitsverzeichnis des Servers bestimmt der Agent-Host.
 offener Tab im Explorer. Danach nehmen alle Datei-Tools (`list`, `stat`, `read`, `write`, `edit`,
 `apply_patch`, `mkdir`, `remove`, `copy`, `move`, `search`, `grep`, `replace`) relative Pfade darunter (`src/main.rs`; `.`
 und ein leeres Ziel sind das Arbeitsziel selbst); `..` darf innerhalb klettern, aber nie darüber
-hinaus (Fehlermeldung). Ein absolutes Ziel, das das Arbeitsziel selbst oder einen Pfad darunter
+hinaus (Fehlermeldung). Das Feld heißt `target`: Nennt ein Aufruf den Eintrag stattdessen als
+`path`, `file_path`, `filePath`, `file` oder `filename`, scheitert er mit dem Hinweis auf `target`,
+statt still das Arbeitsziel zu meinen (seit 2026-12-15). `copy` und `move` verlangen eine
+genannte `source` (`.` ist das Arbeitsziel); leer oder fehlend scheitern sie mit dieser Meldung.
+Fehler von `edit` und `grep` beginnen mit dem betroffenen Pfad. `grep` im `mode` normal sucht das
+Muster wörtlich; bleibt ein Muster mit Regex-Zeichen (`.*`, `|`, `\`, Klammern) dabei ohne
+Treffer, nennt das Ergebnis das im Feld `note`. Ein absolutes Ziel, das das Arbeitsziel selbst oder einen Pfad darunter
 schreibt, wird genauso behandelt; jedes andere absolute Ziel bleibt gültig. Das Arbeitsziel selbst
 löscht `remove` nur mit `allow_root`. `exec` ohne `target` läuft auf dem SSH-Remote des
 Arbeitsziels in dessen Ordner (ein relatives `cwd` liegt darunter) bzw. auf dessen Share-Peer im
@@ -244,8 +250,13 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   Fällt der Git-Leseprozess aus, die Sicht mit `view_close` schließen und mit
   `view_ghost` und derselben `view_id` wieder öffnen. Das startet den Leser neu,
   ohne die Basis zu wechseln oder private Änderungen zu verwerfen.
-- Vorinstallierte `node_modules` sind gemeinsame Leseeingaben. Während der
-  Arbeit nicht neu installieren. Workspace-Links sind für die Shell gedacht;
+- Vorinstallierte `node_modules` sind gemeinsame Leseeingaben. Ersetzt,
+  ergänzt oder entfernt der Host Pakete während eine Sicht offen ist (etwa
+  `npm install`), zeigt die Sicht beim nächsten Nachschlagen oder Auflisten
+  den neuen Stand, auch für noch nie gelesene Dateien. Ein vorher geöffneter
+  Dateihandle liest nie Bytes einer anderen Fassung: Hat der Host die Datei
+  ersetzt oder überschrieben, endet er mit `ESTALE`; erneut öffnen.
+  Workspace-Links sind für die Shell gedacht;
   die MCP-Dateiwerkzeuge folgen keinen Links. Private Ausgaben wie ignorierte
   Buildordner und TypeScript-Inkrementalstände zählen nicht als Quelländerungen.
   Cargo kann einen neuen privaten `target`-Ordner durch Umbenennen eines
@@ -267,14 +278,25 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   laufender Dienst, eine IDE am Original oder ein fremder MCP landet nicht
   automatisch in dieser Sicht. `work_path` ist der kurzlebige Mount dieser
   Öffnung und darf nicht als dauerhafte Adresse gespeichert werden.
+- `job_cancel` und das Ende von `se mcp` beenden den ganzen PID-Namensraum
+  eines Shell-Befehls, auch Hintergrund-, `setsid`- und doppelt geforkte
+  Kinder (`docs/refs/bubblewrap-pid1.md`). SIGTERM, SIGINT und SIGHUP beenden
+  `se mcp` geordnet wie das Ende der Eingabe: laufende Jobs enden, die
+  Ghost-Mounts werden ausgehängt, die Sicht bleibt mit ihrer ID fortsetzbar.
+  Nach SIGKILL bleibt ein getrennter Mount stehen, bis `view_ghost` mit
+  derselben ID ihn aushängt.
 - Für Status und Übergabe gelten Schritte 3–5 unten, **außer** dass Ghost
   immer mit `view_ghost` und ID fortgesetzt wird. `view_discard` entfernt
   die private Datenbank und nach der letzten Sicht auch die gemeinsame
   Basis des Projekts, nicht die Sicherungen. Vorher alle Schreiber
   beenden. Ein geöffneter Schreibzugriff blockiert die Übergabe. Unsichere
-  Ersetzungen (z. B. Mehrfachlinks oder zusätzliche Zugriffslisten) werden
-  abgelehnt. Nach einem Zielkonflikt kann eine zusätzliche Entscheidung zur
-  Löschung des alten Namens erforderlich sein. Dieselben `resolutions` lassen
+  Ersetzungen werden abgelehnt; die Meldung nennt den Projektpfad und jede
+  zutreffende Bedingung: Zusatzattribute samt Namen (Zugriffslisten sind
+  `system.posix_acl_*`), Sonderbits setuid/setgid/sticky, Schreibschutz,
+  fehlendes Schreibrecht des Kontos von se, kein regulärer Eintrag,
+  Mehrfachlinks samt Linkanzahl oder ein fremder Besitzer. Nach einem
+  Zielkonflikt kann eine zusätzliche Entscheidung zur Löschung des alten
+  Namens erforderlich sein. Dieselben `resolutions` lassen
   sich hier mit `view_status` ohne Übergabe vorab prüfen, auch mit `path` oder
   `offset` für Folgeseiten. Bei einem Sichtwechsel während eines MCP-Aufrufs
   erst die aktuelle Bindung prüfen, statt den Vorgang blind zu wiederholen.
