@@ -73,10 +73,14 @@ impl Metadata {
         let Kind::Link(target) = state.attr(ino.0)?.kind else {
             return Err(Errno::EINVAL);
         };
-        if self.links.get(&ino) != Some(&target)
+        // A link listed after the opening, and after any change by the host
+        // every link, is checked against the namespace when it is followed.
+        let known = self.links.get(&ino) == Some(&target) || state.live_link(ino.0);
+        if !known
             || target.is_empty()
             || target.starts_with('/')
             || target.contains('\0')
+            || !state.link_allowed(ino.0)
         {
             return Err(Errno::EPERM);
         }

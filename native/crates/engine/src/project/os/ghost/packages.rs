@@ -139,7 +139,7 @@ impl Scan<'_> {
     }
 }
 
-fn link_text(pin: &File) -> R<Option<String>> {
+pub(super) fn link_text(pin: &File) -> R<Option<String>> {
     let mut bytes = vec![0u8; 4096];
     // SAFETY: pin is the held O_PATH | O_NOFOLLOW symlink itself. Linux's
     // empty path reads that inode, never a replaceable name or its target.
@@ -161,8 +161,28 @@ fn link_text(pin: &File) -> R<Option<String>> {
     Ok(String::from_utf8(bytes).ok())
 }
 
-pub(super) fn allowed<'a>(path: &'a str, sources: &'a Tree, packages: &'a Tree) -> bool {
-    let mut remaining: Vec<&'a str> = path.split('/').rev().collect();
+/// What a virtual path names, for [`allowed_by`].
+pub(in super::super) enum Step {
+    Link(String),
+    Dir,
+    Other,
+}
+
+pub(super) fn allowed(path: &str, sources: &Tree, packages: &Tree) -> bool {
+    allowed_by(path, |next| {
+        match packages.nodes.get(next).or_else(|| sources.nodes.get(next)) {
+            Some(Entry::Link { target, .. }) => Some(Step::Link(target.clone())),
+            Some(entry) if entry.is_dir() => Some(Step::Dir),
+            Some(_) => Some(Step::Other),
+            None => None,
+        }
+    })
+}
+
+/// Whether the link at `path` resolves inside the view, expanding every link
+/// on the way through `node` (what a virtual path names).
+pub(in super::super) fn allowed_by(path: &str, mut node: impl FnMut(&str) -> Option<Step>) -> bool {
+    let mut remaining: Vec<String> = path.split('/').rev().map(str::to_owned).collect();
     let mut prefix = String::new();
     let mut links = 0;
     let mut is_dir = true;
@@ -175,7 +195,7 @@ pub(super) fn allowed<'a>(path: &'a str, sources: &'a Tree, packages: &'a Tree) 
         if !is_dir {
             return false;
         }
-        match part {
+        match part.as_str() {
             "." | "" => continue,
             ".." => {
                 if prefix.is_empty() {
@@ -184,21 +204,17 @@ pub(super) fn allowed<'a>(path: &'a str, sources: &'a Tree, packages: &'a Tree) 
                 prefix.truncate(prefix.rfind('/').unwrap_or(0));
             }
             _ => {
-                let next = join(&prefix, part);
-                let node = packages
-                    .nodes
-                    .get(&next)
-                    .or_else(|| sources.nodes.get(&next));
-                match node {
-                    Some(Entry::Link { target, .. }) => {
+                let next = join(&prefix, &part);
+                match node(&next) {
+                    Some(Step::Link(target)) => {
                         links += 1;
                         if links > 40 || target.is_empty() || target.starts_with('/') {
                             return false;
                         }
-                        remaining.extend(target.split('/').rev());
+                        remaining.extend(target.split('/').rev().map(str::to_owned));
                     }
-                    Some(entry) => {
-                        is_dir = entry.is_dir();
+                    Some(step) => {
+                        is_dir = matches!(step, Step::Dir);
                         prefix = next;
                     }
                     None => return false,

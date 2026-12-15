@@ -6,6 +6,8 @@ mod catalog;
 mod exclusions;
 #[path = "git.rs"]
 mod git;
+#[path = "live.rs"]
+mod live;
 #[path = "packages.rs"]
 mod packages;
 
@@ -15,7 +17,9 @@ use catalog::{Catalog, Entry, Fingerprint, Tree};
 pub(super) use exclusions::Exclusions;
 use exclusions::Snapshot;
 use git::{Hint, Names, Repo};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+pub(super) use live::HostEntry;
+pub(super) use packages::{allowed_by, Step};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -273,6 +277,10 @@ pub(super) struct Basis {
     origins: Vec<Entry>,
     omitted: BTreeSet<String>,
     cache: Cache,
+    /// Package files listed after the opening (`live.rs`).
+    live: HashMap<u64, Fingerprint>,
+    /// Package directories by their identity at the last listing.
+    listed: HashMap<u64, Fingerprint>,
 }
 
 impl Basis {
@@ -389,6 +397,8 @@ impl Basis {
             origins,
             omitted,
             cache: Cache::default(),
+            live: HashMap::new(),
+            listed: HashMap::new(),
         })
     }
 
@@ -412,7 +422,7 @@ impl Basis {
     // The kernel may serve even a complete mmap from cache. Check the
     // package installation on open as well as on every backing read.
     pub(super) fn check_package(&self, ino: u64, path: &str) -> R<()> {
-        if let Some(Entry::Package { identity, .. }) = self.origins.get((ino - 1) as usize) {
+        if let Some(identity) = self.identity(ino) {
             packages::checked(&self.root, path, identity).map_err(|_| stale())?;
         }
         Ok(())
@@ -428,7 +438,7 @@ impl Basis {
         end: u64,
     ) -> R<Option<Vec<u8>>> {
         use std::os::unix::fs::FileExt;
-        let Some(Entry::Package { identity, .. }) = self.origins.get((ino - 1) as usize) else {
+        let Some(identity) = self.identity(ino) else {
             return Ok(None);
         };
         let file = packages::checked(&self.root, path, identity).map_err(|_| stale())?;

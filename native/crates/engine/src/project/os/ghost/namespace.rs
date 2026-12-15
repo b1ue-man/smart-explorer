@@ -162,10 +162,12 @@ impl State {
     }
 
     pub(in super::super) fn lookup(&mut self, parent: u64, name: &str) -> R<Attr> {
+        self.refresh(parent, Some(name))?;
         Ok(self.find(parent, name)?.attr())
     }
 
     pub(in super::super) fn list(&mut self, ino: u64) -> R<Vec<(String, Attr)>> {
+        self.refresh(ino, None)?;
         let here = self.directory(ino)?;
         let mut entries = vec![
             (".".into(), here.attr()),

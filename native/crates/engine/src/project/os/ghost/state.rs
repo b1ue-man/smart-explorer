@@ -1,6 +1,7 @@
 //! Mutable half of one mounted generation. State is serialized by the
 //! mount's mutex; no filesystem callback holds a separate copy of a node.
 use super::{basis::Basis, Attr, Class, Kind, Policy};
+use refresh::FIRST_LIVE;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -13,6 +14,8 @@ mod delta;
 mod namespace;
 #[path = "nodes.rs"]
 mod nodes;
+#[path = "refresh.rs"]
+mod refresh;
 
 use delta::{sql, Delta};
 
@@ -122,6 +125,14 @@ pub(super) struct State {
     next: u64,
     handles: HashMap<u64, Handles>,
     frozen: bool,
+    // Package entries that follow the host (`refresh.rs`), RAM only.
+    live_next: u64,
+    /// Counts namespace changes by the host since the opening.
+    changed: u64,
+    /// Links checked at `changed`.
+    link_checked: HashMap<u64, u64>,
+    /// Directories whose refresh is running (no re-entry).
+    refreshing: HashSet<u64>,
 }
 
 impl State {
@@ -138,6 +149,10 @@ impl State {
             next: recovered.next,
             handles: HashMap::new(),
             frozen: false,
+            live_next: FIRST_LIVE,
+            changed: 0,
+            link_checked: HashMap::new(),
+            refreshing: HashSet::new(),
         };
         state.recover(recovered.nodes)?;
         Ok(state)
@@ -282,6 +297,7 @@ impl State {
             if self.node(ino)?.detached {
                 let reclaim = self.node(ino)?.private;
                 self.nodes.remove(&ino);
+                self.basis.release_live(ino);
                 let tx = self.delta.db.transaction().map_err(sql)?;
                 Delta::forget(&tx, ino)?;
                 tx.commit().map_err(sql)?;
