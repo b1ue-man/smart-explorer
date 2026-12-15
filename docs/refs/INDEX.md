@@ -20,6 +20,11 @@ Lokal gesicherte API-/Lib-Syntax (Abrufdatum im Kopf jeder Datei).
   Abrufdatum in Abschnitt 2.0; Parsec- und Shadow-Hilfeseiten nur aus Suchauszügen (HTTP 403); Stand 2026-11-14,
   nichts davon in der Umsetzung, Messwerte der Stationen fehlen.
 
+- [bubblewrap: PID 1, `--die-with-parent` und Abbruch von Ghost-Jobs](bubblewrap-pid1.md): Optionen
+  `--unshare-pid`, `--as-pid-1`, `--die-with-parent`, `--new-session` (bwrap.xml/bubblewrap.c v0.9.0), Rücksetzen
+  des Todessignals beim AppArmor-Profilwechsel (`security/apparmor/lsm.c` v6.8), Signale an den Init eines
+  PID-Namensraums (`pid_namespaces(7)`), Messung auf Ubuntu 24.04; abgerufen 2026-12-15.
+
 - [Lückenschließung se shell/se exec](luecken-2026-10-16.md): rustls 0.23.46 Schlüsselaustausch-API und
   Hybrid-Muster, ml-kem 0.3.2 über russh 0.64.1, iroh 1.0.1 → 1.3.0, russh 0.61.2 → 0.64.1 (Brüche,
   Anmeldung, Agent), OpenSSH known_hosts und `PerSourcePenalties`, systemd-creds(1), Android Keystore;

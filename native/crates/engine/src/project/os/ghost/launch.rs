@@ -6,6 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
 const BWRAP: &str = "/usr/bin/bwrap";
+/// Starts bwrap with an empty environment (`env -i`), see [`wrap`].
+const ENV: &str = "/usr/bin/env";
 const SYSTEM: &[&str] = &[
     "/usr",
     "/opt",
@@ -37,22 +39,31 @@ fn launcher() -> io::Result<()> {
     if uid == 0 || gid == 0 || uid != euid || gid != egid {
         return Err(denied("Werkzeugstart nur als normaler Benutzer"));
     }
-    // Do not search PATH or accept links, replaceable parents or set-id bwrap.
-    for path in ["/", "/usr", "/usr/bin", BWRAP] {
+    // Do not search PATH or accept links, replaceable parents or set-id
+    // programs: both run outside the sandbox with se's rights.
+    for path in ["/", "/usr", "/usr/bin", ENV, BWRAP] {
         let m = fs::symlink_metadata(path).map_err(|e| {
             io::Error::new(e.kind(), format!("Ghost: {path} für bubblewrap fehlt: {e}"))
         })?;
-        let valid = if path == BWRAP {
+        let program = path == BWRAP || path == ENV;
+        let valid = if program {
             m.is_file() && m.mode() & 0o6000 == 0 && m.mode() & 0o111 != 0
         } else {
             m.is_dir()
         };
         if !valid || m.uid() != 0 || m.mode() & 0o022 != 0 {
-            return Err(denied("kein vertrauenswürdiges /usr/bin/bwrap"));
+            return Err(denied(&format!("kein vertrauenswürdiges {path}")));
+        }
+        if program {
+            no_file_caps(path)?;
         }
     }
-    // File capabilities would take effect before bwrap can drop privileges.
-    let path = std::ffi::CString::new(BWRAP)?;
+    Ok(())
+}
+
+/// File capabilities would take effect before bwrap can drop privileges.
+fn no_file_caps(program: &str) -> io::Result<()> {
+    let path = std::ffi::CString::new(program)?;
     // SAFETY: both names are NUL-terminated; size 0 only queries the length.
     let caps = unsafe {
         libc::getxattr(
@@ -63,7 +74,9 @@ fn launcher() -> io::Result<()> {
         )
     };
     if caps >= 0 {
-        return Err(denied("bubblewrap mit Dateirechten (Capabilities)"));
+        return Err(denied(&format!(
+            "{program} mit Dateirechten (Capabilities)"
+        )));
     }
     let error = io::Error::last_os_error();
     if !matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) {
@@ -244,9 +257,16 @@ pub(super) fn wrap(work: &Path, root: &Path, spec: ElevatedSpec) -> io::Result<E
     }
     launcher()?;
     let cwd = working_dir(work, root, spec.cwd.as_deref())?;
-    let mut args = Vec::new();
-    // Let the tool itself own PID 1: no lingering reaper with an inherited
-    // host environment, and no background child can outlive the job.
+    // `env -i`: bwrap, and with it its init (PID 1 in the sandbox, whose
+    // /proc/1/environ every sandboxed process can read), starts without
+    // se's environment.
+    let mut args = vec!["-i".to_owned(), BWRAP.to_owned()];
+    // No --as-pid-1: bwrap's own init is PID 1 and ends the namespace, with
+    // every child, background and re-parented process, when the tool exits
+    // and when bwrap dies (cancel, se's end). Only the init keeps the
+    // --die-with-parent SIGKILL: the tool's exec changes the AppArmor domain
+    // (Ubuntu's bwrap-userns-restrict), which resets the parent-death signal,
+    // and a tool as PID 1 ignores TERM. docs/refs/bubblewrap-pid1.md
     add(
         &mut args,
         [
@@ -261,7 +281,6 @@ pub(super) fn wrap(work: &Path, root: &Path, spec: ElevatedSpec) -> io::Result<E
             "ALL",
             "--new-session",
             "--die-with-parent",
-            "--as-pid-1",
             "--clearenv",
         ],
     );
@@ -310,7 +329,7 @@ pub(super) fn wrap(work: &Path, root: &Path, spec: ElevatedSpec) -> io::Result<E
     args.extend(user_args);
     Ok(ElevatedSpec {
         command: ElevatedCommand::Argv {
-            program: BWRAP.into(),
+            program: ENV.into(),
             args,
         },
         cwd: Some("/".into()),

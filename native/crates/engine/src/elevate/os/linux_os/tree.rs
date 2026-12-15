@@ -10,19 +10,31 @@
 //! checks under one lock that the reap has not happened yet. A late signal
 //! (the KILL after a TERM) therefore never reaches a group that took the id
 //! over.
+//!
+//! A child of the first process that is the init of its own PID namespace
+//! (bwrap of a Ghost view, `project/os/ghost/launch.rs`) is not in the group:
+//! it sits in a new session and ignores TERM. Every stop of the tree sends it
+//! KILL, which ends its whole namespace, and [`Tree::kill`] returns only once
+//! that init is gone (`docs/refs/bubblewrap-pid1.md`).
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{Child, ExitStatus};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Time between TERM and KILL when a tree is cancelled.
 const KILL_AFTER: Duration = Duration::from_secs(10);
+/// Longest wait for a killed namespace to empty: its init ends only after
+/// the kernel ended every other process in it.
+const NAMESPACE_END_WAIT: Duration = Duration::from_secs(10);
 
 pub struct Tree {
     group: libc::pid_t,
     /// `true` once the first process is reaped or no longer reserved.
     released: Arc<Mutex<bool>>,
+    /// Inits of PID namespaces that were sent KILL (pidfds), until gone.
+    namespaces: Mutex<Vec<OwnedFd>>,
 }
 
 impl Tree {
@@ -32,11 +44,14 @@ impl Tree {
         Ok(Self {
             group,
             released: Arc::new(Mutex::new(false)),
+            namespaces: Mutex::new(Vec::new()),
         })
     }
 
-    /// TERM to the group, KILL after `KILL_AFTER` unless reaped by then.
+    /// KILL to the PID namespaces the first process started, TERM to the
+    /// group, KILL after `KILL_AFTER` unless reaped by then.
     pub fn terminate(&self) {
+        self.stop_namespaces();
         let _ = self.terminate_after(KILL_AFTER);
     }
 
@@ -55,8 +70,59 @@ impl Tree {
             .ok()
     }
 
+    /// KILL to the namespaces and the group; returns once every namespace
+    /// sent KILL has ended (at most `NAMESPACE_END_WAIT`).
     pub fn kill(&self) {
+        self.stop_namespaces();
         self.signal(libc::SIGKILL);
+        self.await_namespaces(NAMESPACE_END_WAIT);
+    }
+
+    /// KILL to every child of the first process that is the init of its own
+    /// PID namespace. Only while the first process is unreaped: its children
+    /// are then still its own, not adopted ones of a process that took the id.
+    fn stop_namespaces(&self) {
+        let released = self.released.lock().unwrap_or_else(PoisonError::into_inner);
+        if *released || self.group <= 0 {
+            return;
+        }
+        for pid in namespace_inits(self.group) {
+            if let Some(fd) = kill_namespace_init(pid, self.group) {
+                self.namespaces
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(fd);
+            }
+        }
+    }
+
+    /// Waits until every init sent KILL ended; a pidfd turns readable once
+    /// its process exited, and an init exits only after its namespace is
+    /// empty.
+    fn await_namespaces(&self, limit: Duration) {
+        let inits = std::mem::take(
+            &mut *self
+                .namespaces
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let end = Instant::now() + limit;
+        for init in inits {
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let millis = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+                let mut poll = libc::pollfd {
+                    fd: init.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd for the duration of the call.
+                let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+                if ready >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    break;
+                }
+            }
+        }
     }
 
     /// Sends `signal` to the group while its id is reserved; whether the
@@ -97,6 +163,59 @@ fn signal_reserved(group: libc::pid_t, released: &Mutex<bool>, signal: libc::c_i
     // SAFETY: a negative pid addresses the process group `group`, whose id
     // the unreaped first process keeps reserved while the lock is held.
     unsafe { libc::kill(-group, signal) == 0 }
+}
+
+/// Children of `parent` that are the init (PID 1) of their own PID
+/// namespace, from `/proc/<pid>/status` (`PPid`, `NSpid`).
+fn namespace_inits(parent: libc::pid_t) -> Vec<libc::pid_t> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
+        .filter(|&pid| is_namespace_init_of(pid, parent))
+        .collect()
+}
+
+fn is_namespace_init_of(pid: libc::pid_t, parent: libc::pid_t) -> bool {
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return false;
+    };
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(|rest| rest.split_whitespace().collect::<Vec<_>>())
+    };
+    let ppid = field("PPid:");
+    let nspid = field("NSpid:");
+    matches!(ppid.as_deref(), Some([ppid]) if ppid.parse::<libc::pid_t>().ok() == Some(parent))
+        && matches!(nspid.as_deref(), Some([_, .., last]) if *last == "1")
+}
+
+/// KILL to the namespace init `pid` through a pidfd: opened first, then
+/// checked to still be that child, so a reused id never gets the signal.
+fn kill_namespace_init(pid: libc::pid_t, parent: libc::pid_t) -> Option<OwnedFd> {
+    // SAFETY: pidfd_open takes a pid and flags and returns a new descriptor.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let raw = RawFd::try_from(raw).ok().filter(|fd| *fd >= 0)?;
+    // SAFETY: `raw` is a freshly opened descriptor owned by nobody else.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    if !is_namespace_init_of(pid, parent) {
+        return None;
+    }
+    // SAFETY: a valid pidfd, a signal number, no siginfo and no flags.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    (sent == 0).then_some(fd)
 }
 
 /// Blocks until the child `pid` of this process exited, without reaping
