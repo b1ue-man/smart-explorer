@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::project::agent::{self, View};
 use crate::project::core::protect::{AccessReach, ProtectedProjectEntry};
-use crate::project::core::types::{ProjectProtection, ProjectRecord, Role};
+use crate::project::core::types::{ProjectProtection, ProjectRecord, ProjectShared, Role};
 use crate::project::os::path_id;
 use crate::project::os::platform::current_os_account;
 use crate::project::os::protect::{
@@ -21,6 +21,8 @@ const ID_2: &str = "0123456789abcdef0123456789abc002";
 const ID_3: &str = "0123456789abcdef0123456789abc003";
 
 fn record_at(id: &str, name: &str, root: &Path, protection: ProjectProtection) -> ProjectRecord {
+    let mut shared = ProjectShared::new(id.into(), name.into(), "dev-1".into(), "Dev".into());
+    shared.work_folders = vec![".".into()];
     ProjectRecord {
         id: id.into(),
         name: name.into(),
@@ -28,7 +30,7 @@ fn record_at(id: &str, name: &str, root: &Path, protection: ProjectProtection) -
         root: path_id::plain_path(root).to_string_lossy().into_owned(),
         hub_device_id: "dev-1".into(),
         members: Vec::new(),
-        shared: None,
+        shared: Some(shared),
         protection,
     }
 }

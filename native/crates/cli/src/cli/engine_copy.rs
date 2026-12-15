@@ -284,7 +284,7 @@ pub(super) fn child_paths(src: &Target, dst_path: &str) -> Result<Option<Vec<Str
 }
 
 fn side_of(target: &Target) -> Side<'_> {
-    if target.backend.is_local() {
+    if target.backend.is_local() && !target.backend.requires_backend_dispatch() {
         Side::Local
     } else {
         Side::Remote(&*target.backend)

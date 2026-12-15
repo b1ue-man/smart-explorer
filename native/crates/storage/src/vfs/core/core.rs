@@ -388,6 +388,12 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Must transfer callers dispatch every operation through this handle
+    /// instead of raw local-path shortcuts (`Side::Local`, direct `move_folder`)?
+    fn requires_backend_dispatch(&self) -> bool {
+        false
+    }
+
     /// Free content MD5 in listings (Drive `md5Checksum`, Nextcloud checksums)?
     fn provides_content_hash(&self) -> bool {
         false

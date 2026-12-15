@@ -143,22 +143,50 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
         .save(&record(ID_1, "Demo", &proj, ProjectProtection::GhostOnly))
         .unwrap();
     let observer = Arc::new(TreeObserver::default());
+    let upd_err = crate::cli::update_copy::run(
+        &src_t,
+        &guarded_proj,
+        false,
+        CopyMode::Copy,
+        &observer,
+        None,
+    )
+    .expect_err("update_copy into newly protected destination must fail via GuardedBackend");
     assert!(
-        crate::cli::update_copy::run(
-            &src_t,
-            &guarded_proj,
-            false,
-            CopyMode::Copy,
-            &observer,
-            None,
-        )
-        .is_err(),
-        "update_copy into newly protected destination must fail via GuardedBackend"
+        upd_err.contains("Projektschutz") || upd_err.contains("verweigert"),
+        "expected Projektschutz refusal from update_copy, got: {upd_err}"
     );
     assert_eq!(
         std::fs::read_to_string(proj.join("existing.txt")).unwrap(),
         "keep-protected\n"
     );
+    assert!(!proj.join("existing (1).txt").exists());
+    // Allowed `update_copy` into a free folder succeeds via `GuardedBackend` (while Move fails closed).
+    let r_free_out = targets
+        .resolve(&free.join("updated.txt").to_string_lossy())
+        .unwrap();
+    let b_free_out = g_dynamic
+        .bind_local(&r_free_out, Change::Entry)
+        .unwrap()
+        .unwrap();
+    let g_free_out = g_dynamic
+        .guard_target(&r_free_out, vec![b_free_out], None)
+        .unwrap();
+    crate::cli::update_copy::run(&src_t, &g_free_out, false, CopyMode::Copy, &observer, None)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(free.join("updated.txt")).unwrap(),
+        "from-free\n"
+    );
+    assert!(crate::cli::update_copy::run(
+        &src_t,
+        &g_free_out,
+        false,
+        CopyMode::Move,
+        &observer,
+        None
+    )
+    .is_err());
 
     // 4. `ops::move_observed_with_folders_guarded` with `KeepBoth` on a DIRECTORY
     //    hits `ops_move.rs:155-173` (`meta.is_dir`) and refuses creating the reserved

@@ -91,9 +91,13 @@ pub(super) fn run(
         return Err(format!("{} is a directory; pass --recursive", src.path));
     }
     validate_transfer_path(src, dst, &snapshot, &dst_path)?;
-    if mode == CopyMode::Move && !(src.backend.is_local() && dst.backend.is_local()) {
+    if mode == CopyMode::Move
+        && (!(src.backend.is_local() && dst.backend.is_local())
+            || src.backend.requires_backend_dispatch()
+            || dst.backend.requires_backend_dispatch())
+    {
         return Err(
-            "--conflict update moves only between local paths; copy instead, the source stays"
+            "--conflict update moves only between unguarded local paths; copy instead, the source stays"
                 .to_string(),
         );
     }

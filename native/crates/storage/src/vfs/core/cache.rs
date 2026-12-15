@@ -370,6 +370,9 @@ impl Backend for CachingBackend {
     fn is_local(&self) -> bool {
         self.inner.is_local()
     }
+    fn requires_backend_dispatch(&self) -> bool {
+        self.inner.requires_backend_dispatch()
+    }
     fn provides_content_hash(&self) -> bool {
         self.inner.provides_content_hash()
     }

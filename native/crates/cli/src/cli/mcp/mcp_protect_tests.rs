@@ -18,13 +18,15 @@ use crate::creds::{AuthKind, Protocol, SavedConnection};
 use crate::project::agent::{self, View};
 use crate::project::{
     current_os_account, load_snapshot_with, path_id, AccessReach, Change, ProjectProtection,
-    ProjectRecord, ProjectStore, ProtectedProjectEntry, Role, SystemProtection,
+    ProjectRecord, ProjectShared, ProjectStore, ProtectedProjectEntry, Role, SystemProtection,
 };
 
 const ID_1: &str = "0123456789abcdef0123456789abc001";
 const ID_2: &str = "0123456789abcdef0123456789abc002";
 
 fn record(id: &str, name: &str, root: &Path, protection: ProjectProtection) -> ProjectRecord {
+    let mut shared = ProjectShared::new(id.into(), name.into(), "dev-1".into(), "Dev".into());
+    shared.work_folders = vec![".".into()];
     ProjectRecord {
         id: id.into(),
         name: name.into(),
@@ -32,7 +34,7 @@ fn record(id: &str, name: &str, root: &Path, protection: ProjectProtection) -> P
         root: path_id::plain_path(root).to_string_lossy().into_owned(),
         hub_device_id: "dev-1".into(),
         members: Vec::new(),
-        shared: None,
+        shared: Some(shared),
         protection,
     }
 }

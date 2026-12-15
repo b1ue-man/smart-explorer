@@ -163,6 +163,8 @@ fn move_observed_in_job_guarded(
         && folders != crate::transfer::FolderConflict::Merge
         && src.backend.is_local()
         && dst.backend.is_local()
+        && !src.backend.requires_backend_dispatch()
+        && !dst.backend.requires_backend_dispatch()
         && src.same_namespace(dst)
         && src.can_rename_with(dst)
     {

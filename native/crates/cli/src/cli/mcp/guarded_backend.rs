@@ -352,14 +352,7 @@ impl Backend for GuardedBackend {
     }
     fn open_write_fresh(&self, path: &str, size: u64) -> VfsResult<Option<WriteStream>> {
         self.check_mutation(&[(path, Change::Entry, AccessReach::Entry)])?;
-        let (backend, reservation) = self.mutate_backend_for_stage(path)?;
-        let res = backend.open_write_fresh(path, size);
-        if !matches!(res, Ok(Some(_))) {
-            if let Some(r) = reservation {
-                self.rollback_stage_pin(r);
-            }
-        }
-        res
+        self.mutate_backend_for(path)?.open_write_fresh(path, size)
     }
     fn copy_file(&self, src: &str, dst: &str) -> VfsResult<u64> {
         self.copy_file_checked(src, dst)
@@ -444,6 +437,9 @@ impl Backend for GuardedBackend {
     }
     fn is_local(&self) -> bool {
         self.fallback.is_local()
+    }
+    fn requires_backend_dispatch(&self) -> bool {
+        true
     }
     fn put_tree(&self, src: &Path, root: &str) -> VfsResult<u64> {
         self.check_mutation(&[(root, Change::Tree, AccessReach::Tree)])?;

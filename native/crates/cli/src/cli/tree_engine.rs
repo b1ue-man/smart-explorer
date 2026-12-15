@@ -41,7 +41,11 @@ fn applicable(src: &Target, dst: &Target, request: &TreeRequest<'_>) -> bool {
     if request.resume || !engine_copy::enabled_now() {
         return false;
     }
-    src.backend.is_local() && dst.backend.is_local() && request.expected_root.is_some()
+    src.backend.is_local()
+        && dst.backend.is_local()
+        && !src.backend.requires_backend_dispatch()
+        && !dst.backend.requires_backend_dispatch()
+        && request.expected_root.is_some()
 }
 
 /// Copies (`CopyMode::Copy`) or moves (`CopyMode::Move`) `src` to `dst_path`

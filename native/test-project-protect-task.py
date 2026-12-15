@@ -396,6 +396,8 @@ def stage_unit_and_privileged(results: Results, log_root: Path) -> None:
             cmd = [str(binary), filt]
             if skip_new:
                 cmd.extend(["--skip", "project_protect_task_"])
+            if "project" in label:
+                cmd.append("--test-threads=1")
             r = run_cmd(cmd, NATIVE, log_root / f"reg-{slug}.log", env=test_env)
             passed = count_passed_tests(r.stdout)
             missing = verify_test_names(r.stdout, required_names) if required_names else []
