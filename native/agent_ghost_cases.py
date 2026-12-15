@@ -439,10 +439,14 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     (wa / "change").write_text("FIRST\nmiddle\nlast\n")
     (wb / "change").write_text("first\nmiddle\nLAST\n")
     (root / "late").chmod(0o400)
-    view(a, "merge", aa, fail=True)
+    # The refusal names the entry and the condition (2026-12-15 batch).
+    refusal = view(a, "merge", aa, fail=True)["error"]
+    assert "für Datei late: schreibgeschützt (Modus 0400" in refusal, refusal
     assert (root / "change").read_text() == ORIGINAL and not (root / "created").exists()
     (root / "late").chmod(0o460)  # owner r--, group rw- is not owner write
-    view(a, "merge", aa, fail=True)
+    refusal = view(a, "merge", aa, fail=True)["error"]
+    assert "für Datei late: kein Schreibrecht für das Konto von se" in refusal, refusal
+    assert "Modus 0460" in refusal, refusal
     assert (root / "change").read_text() == ORIGINAL and not (root / "created").exists()
     (root / "late").chmod(0o644)
     assert view(a, "merge", aa)["merged"]
@@ -496,8 +500,12 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     wd = Path(dd["work_path"])
     cache_boundaries(wd)
     assert (wd / "node_modules/check").read_bytes() == b"shared"
-    (root / "node_modules/check").write_bytes(b"mutated")
-    refused(lambda: (wd / "node_modules/check").read_bytes())
+    with (wd / "node_modules/check").open("rb", buffering=0) as held:
+        (root / "node_modules/check").write_bytes(b"mutated")
+        # An open handle never serves bytes the host rewrote in place.
+        refused(held.read)
+    # A new open follows the host (npm rewrites and replaces packages).
+    assert (wd / "node_modules/check").read_bytes() == b"mutated"
     # A stale handle must not acquire authority over a later mount.
     fd = os.open(wd, os.O_PATH | os.O_DIRECTORY)
     try:
@@ -521,6 +529,9 @@ def exercise(binary, launcher, temp, stack, mcp, call, view):
     assert not shared.exists() and not mounts(temp)
     print("Ghost handoff: stale choice, package replacement, stale mount descriptor, disposal", flush=True)
     rename_contract(a, root, view)
+    from agent_ghost_fixes import run as batch_cases
+    batch_cases(connect, view, call, root)
+    assert not shared.exists() and not mounts(temp)
     relay_contract(binary, launcher, temp, client, connect, view, call, root)
     assert not mounts(temp)
 
