@@ -55,3 +55,7 @@ pub(super) fn configure_child(command: &mut std::process::Command) {
 pub(super) fn request_child_stop(_child: &std::process::Child) -> bool {
     false
 }
+
+pub(super) fn termination() -> io::Result<impl std::future::Future<Output = &'static str> + Send> {
+    Ok(std::future::pending())
+}

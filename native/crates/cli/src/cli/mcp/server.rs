@@ -488,6 +488,7 @@ pub(super) fn serve() -> Result<i32, String> {
                 );
                 Ok(())
             }
+            signal = super::os::termination()? => super::update_stop::signalled(signal),
         }
     });
     session.close(CLOSE_GRACE);

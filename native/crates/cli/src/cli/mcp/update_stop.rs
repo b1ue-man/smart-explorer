@@ -97,3 +97,22 @@ mod tests {
         assert!(!is_new_request(Some(old), None));
     }
 }
+
+/// After a termination signal the orderly end (jobs, shells, Ghost unmount)
+/// has this long; then the process exits anyway, as the signal asked.
+const SIGNAL_EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Reports a termination signal and bounds the orderly end that follows.
+pub(super) fn signalled(signal: &str) -> Result<(), String> {
+    eprintln!("se mcp: {signal} received; the session closes and unmounts its Ghost views.");
+    let _ = std::thread::Builder::new()
+        .name("se-mcp-exit-limit".into())
+        .spawn(|| {
+            std::thread::sleep(SIGNAL_EXIT_LIMIT);
+            eprintln!(
+                "se mcp: the session did not close within {SIGNAL_EXIT_LIMIT:?} after the signal; exiting."
+            );
+            std::process::exit(1);
+        });
+    Ok(())
+}

@@ -24,3 +24,14 @@ pub(super) fn configure_child(command: &mut std::process::Command) {
 pub(super) fn request_child_stop(child: &std::process::Child) -> bool {
     platform::request_child_stop(child)
 }
+
+/// Resolves with the signal's name once the process is asked to end
+/// (Unix: SIGTERM, SIGINT, SIGHUP); Windows has no such request and never
+/// resolves. `serve` registers it right after the protocol handshake, before
+/// a tool call can have mounted a view. Without it such a signal ended the
+/// process before its Ghost views were unmounted and left a disconnected FUSE
+/// mount behind.
+pub(super) fn termination() -> Result<impl std::future::Future<Output = &'static str> + Send, String>
+{
+    platform::termination().map_err(|e| format!("cannot watch for termination signals: {e}"))
+}

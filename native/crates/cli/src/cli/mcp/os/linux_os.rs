@@ -28,3 +28,17 @@ pub(super) fn request_child_stop(child: &std::process::Child) -> bool {
     // SAFETY: signals only the child this server started and still owns.
     unsafe { libc::kill(pid, libc::SIGINT) == 0 }
 }
+
+pub(super) fn termination() -> io::Result<impl std::future::Future<Output = &'static str> + Send> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => "SIGTERM",
+            _ = interrupt.recv() => "SIGINT",
+            _ = hangup.recv() => "SIGHUP",
+        }
+    })
+}
