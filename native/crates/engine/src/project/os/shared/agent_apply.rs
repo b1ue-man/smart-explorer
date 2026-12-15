@@ -137,7 +137,7 @@ pub(super) fn publish(
             }
             ghost::preflight(live, &w.path, w.before.is_some())?;
             if let Some(old) = &previous {
-                ghost::check_target(&parent, &tree::open(live, &w.path)?, old)?;
+                ghost::check_target(&w.path, &parent, &tree::open(live, &w.path)?, old)?;
             }
         }
         Ok(())
@@ -153,7 +153,7 @@ pub(super) fn publish(
                 io::copy(&mut tree::open(mine, &w.path)?, &mut out)?;
             }
             if view.is_ghost() {
-                ghost::prepare(&out, original.as_ref(), &parent, after.exec)?;
+                ghost::prepare(&w.path, &out, original.as_ref(), &parent, after.exec)?;
             } else {
                 let meta = if w.before.is_some() {
                     tree::open(live, &w.path)?.metadata()?

@@ -70,15 +70,15 @@ impl Runtime {
         unsupported()
     }
 }
-pub(super) fn prepare(_: &File, _: Option<&File>, _: &Dir, _: u32) -> Result<()> {
+pub(super) fn prepare(_: &str, _: &File, _: Option<&File>, _: &Dir, _: u32) -> Result<()> {
     unsupported()
 }
 pub(super) fn preflight(_: &Dir, _: &str, _: bool) -> Result<()> {
     unsupported()
 }
-pub(super) fn check_target(_: &Dir, _: &File, _: &Metadata) -> Result<()> {
+pub(super) fn check_target(_: &str, _: &Dir, _: &File, _: &Metadata) -> Result<()> {
     unsupported()
 }
-pub(super) fn make_dir(_: &Dir, _: &std::ffi::OsStr) -> Result<Dir> {
+pub(super) fn make_dir(_: &Dir, _: &std::ffi::OsStr, _: &str) -> Result<Dir> {
     unsupported()
 }

@@ -73,16 +73,18 @@ pub(super) fn publishing_parent<'a>(
 ) -> io::Result<(Dir, &'a OsStr)> {
     let mut parts = path.split('/').peekable();
     let mut dir = root.clone();
+    let mut walked = 0;
     while let Some(part) = parts.next() {
         component(part)?;
         let name = OsStr::new(part);
         if parts.peek().is_none() {
             return Ok((dir, name));
         }
+        walked += part.len() + usize::from(walked != 0);
         dir = match dir.child(name) {
             Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
                 if ghost {
-                    super::ghost::make_dir(&dir, name)?
+                    super::ghost::make_dir(&dir, name, &path[..walked])?
                 } else {
                     dir.create_dir(name)?
                 }
