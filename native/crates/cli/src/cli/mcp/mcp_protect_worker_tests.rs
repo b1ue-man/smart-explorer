@@ -189,10 +189,11 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
     .is_err());
 
     // 4. `ops::move_observed_with_folders_guarded` with `KeepBoth` on a DIRECTORY
-    //    hits `ops_move.rs:155-173` (`meta.is_dir`) and refuses creating the reserved
-    //    copy directory inside newly protected `proj` with concrete Projektschutz error (R2-13)!
+    //    hits `ops_move.rs:155-215` (`meta.is_dir`) and refuses creating the reserved
+    //    copy directory inside newly protected `proj/sub` with concrete Projektschutz error (R2-13)!
     let src_dir = free.join("move_dir");
-    let dst_existing_dir = proj.join("move_dir");
+    let proj_sub = proj.join("sub");
+    let dst_existing_dir = proj_sub.join("move_dir");
     std::fs::create_dir_all(&src_dir).unwrap();
     std::fs::write(src_dir.join("inner.txt"), "payload\n").unwrap();
     std::fs::create_dir_all(&dst_existing_dir).unwrap();
@@ -202,22 +203,20 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
     let g_dir_dyn =
         ProjectGuard::in_store_with_system(store.clone(), SystemProtection::Absent, None);
     let r_src_dir = targets.resolve(&src_dir.to_string_lossy()).unwrap();
-    let r_proj_root = targets.resolve(&proj.to_string_lossy()).unwrap();
+    let r_proj_sub = targets.resolve(&proj_sub.to_string_lossy()).unwrap();
     let b_src_dir = g_dir_dyn
         .bind_local(&r_src_dir, Change::Tree)
         .unwrap()
         .unwrap();
     let b_dst_dir = g_dir_dyn
-        .bind_local(&r_proj_root, Change::Tree)
+        .bind_local(&r_proj_sub, Change::Entry)
         .unwrap()
         .unwrap();
     let combined = vec![b_src_dir, b_dst_dir];
     let guarded_src_dir = g_dir_dyn
         .guard_target(&r_src_dir, combined.clone(), None)
         .unwrap();
-    let guarded_dst_dir = g_dir_dyn
-        .guard_target(&r_proj_root, combined, None)
-        .unwrap();
+    let guarded_dst_dir = g_dir_dyn.guard_target(&r_proj_sub, combined, None).unwrap();
     store
         .save(&record(ID_1, "Demo", &proj, ProjectProtection::GhostOnly))
         .unwrap();
@@ -237,7 +236,7 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
         "expected Projektschutz refusal on KeepBoth directory move, got: {move_err}"
     );
     assert!(src_dir.join("inner.txt").exists());
-    assert!(!proj.join("move_dir (1)").exists());
+    assert!(!proj_sub.join("move_dir (1)").exists());
 
     // Multi-anchor cross-folder rename between two FREE directories succeeds via retained anchors (R2-2)!
     let free_a = free.join("dir_a");
