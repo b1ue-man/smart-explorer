@@ -34,7 +34,7 @@ pub(super) mod project_tool_args;
 mod tests;
 
 pub(super) const DESCRIPTION: &str = "\
-Project Sync & Projektschutz: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal (bei geschützten Projekten mit `ghost-only`/`strict` nur über geöffnete Ghost-/Agentensicht und `view_merge`, kein direkter Schreibzugriff). \
+Project Sync & Projektschutz: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal (geschützt mit `ghost-only`/`strict`: nur über Ghost-/Agentensicht und `view_merge`). \
 Je Sitzung: Kopie `view_open`/`view_resume` (Shell relativ, keine Sandbox) oder Linux-Git \
 `view_ghost` (neu ohne view_id, sonst fortsetzen). `view_status`, `view_merge` (resolutions), \
 `view_close` trennt, `view_list`, `view_discard` verwirft. Kein Ersatz für start/submit. \
