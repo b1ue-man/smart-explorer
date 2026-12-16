@@ -12,6 +12,9 @@ use std::time::SystemTime;
 
 #[path = "delta.rs"]
 mod delta;
+#[cfg(windows)]
+#[path = "windows/names.rs"]
+mod names;
 #[path = "namespace.rs"]
 mod namespace;
 #[path = "nodes.rs"]
@@ -127,6 +130,10 @@ pub(super) struct State {
     next: u64,
     handles: HashMap<u64, Handles>,
     frozen: bool,
+    #[cfg(windows)]
+    directory_writers: usize,
+    #[cfg(windows)]
+    pub(super) fault: Option<String>,
     // Package entries that follow the host (`refresh.rs`), RAM only.
     live_next: u64,
     /// Counts namespace changes by the host since the opening.
@@ -151,12 +158,18 @@ impl State {
             next: recovered.next,
             handles: HashMap::new(),
             frozen: false,
+            #[cfg(windows)]
+            directory_writers: 0,
+            #[cfg(windows)]
+            fault: None,
             live_next: FIRST_LIVE,
             changed: 0,
             link_checked: HashMap::new(),
             refreshing: HashSet::new(),
         };
         state.recover(recovered.nodes)?;
+        #[cfg(windows)]
+        state.validate_names()?;
         Ok(state)
     }
 
@@ -230,6 +243,16 @@ impl State {
     }
 
     pub(super) fn freeze(&mut self) -> R<()> {
+        #[cfg(windows)]
+        if let Some(reason) = &self.fault {
+            return Err(io::Error::other(format!(
+                "Ghost: Fehler beim Schließen: {reason}"
+            )));
+        }
+        #[cfg(windows)]
+        if self.directory_writers != 0 {
+            return Err(err(libc::EBUSY));
+        }
         if self.handles.values().any(|h| h.writers != 0) {
             return Err(err(libc::EBUSY));
         }

@@ -5,7 +5,6 @@ use super::{
     cancelled, directory, invalid, parent, stale, Class, Dir, Policy, MAX_DEPTH, MAX_FILE, R,
 };
 use std::fs::File;
-#[cfg(unix)]
 use std::io;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;

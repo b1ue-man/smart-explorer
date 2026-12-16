@@ -118,7 +118,7 @@ pub(super) fn dos(file: &File) -> io::Result<String> {
             file.as_raw_handle(),
             buf.as_mut_ptr(),
             buf.len() as u32,
-            FILE_NAME_OPENED,
+            FILE_NAME_NORMALIZED,
         )
     } as usize;
     if len == 0 || len >= buf.len() {

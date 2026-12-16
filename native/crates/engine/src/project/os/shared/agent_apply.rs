@@ -115,6 +115,12 @@ pub(super) fn publish(
     } else {
         None
     };
+    #[cfg(windows)]
+    let previous = original
+        .as_ref()
+        .map(|f| ghost::snapshot(&w.path, f))
+        .transpose()?;
+    #[cfg(not(windows))]
     let previous = original.as_ref().map(|f| f.metadata()).transpose()?;
     let mut note = Receipt {
         path: w.path.clone(),
@@ -171,6 +177,8 @@ pub(super) fn publish(
             unchanged(live, &w.path, &w.before)?;
             cancelled(cancel)?;
             recheck()?;
+            #[cfg(windows)]
+            drop(original);
             parent.rename(stage, &parent, name, w.before.is_some())
         })();
         if result.is_err() {
@@ -182,6 +190,8 @@ pub(super) fn publish(
         unchanged(live, &w.path, &w.before)?;
         cancelled(cancel)?;
         recheck()?;
+        #[cfg(windows)]
+        drop(original);
         parent.remove(name, false)?;
     }
     platform::flush_parent(&parent)?;

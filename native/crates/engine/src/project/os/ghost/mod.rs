@@ -4,15 +4,26 @@ mod basis;
 #[cfg(windows)]
 #[path = "windows/host.rs"]
 mod host;
+#[cfg(windows)]
+#[path = "windows/volume.rs"]
+mod volume;
+#[cfg(windows)]
+pub(in crate::project::os) use volume::recover;
+#[cfg(unix)]
 mod epoch;
+#[cfg(unix)]
 pub(in crate::project::os) use epoch::recover;
+#[cfg(unix)]
 mod fs;
+#[cfg(unix)]
 mod launch;
 mod moves;
+#[cfg_attr(windows, path = "windows/rights.rs")]
 mod rights;
 mod state;
 
 use super::agent::tree::{self, Stamp, Tree};
+#[cfg(unix)]
 use super::store::new_project_id;
 use crate::elevate::ElevatedSpec;
 use crate::local_access::ConfinedDirectory as Dir;
@@ -25,6 +36,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::SystemTime;
 
+#[cfg(windows)]
+pub(super) use rights::snapshot;
 pub(super) use rights::{check_target, make_dir, preflight, prepare};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -148,9 +161,14 @@ fn package(path: &str) -> Option<(&str, &str)> {
 pub(in crate::project::os) struct Runtime {
     path: PathBuf,
     identity: String,
+    #[cfg(unix)]
     bare: String,
+    #[cfg(unix)]
     receipt: PathBuf,
     state: Arc<Mutex<Option<State>>>,
+    #[cfg(windows)]
+    session: Option<volume::Volume>,
+    #[cfg(unix)]
     session: Option<fuser::BackgroundSession>,
     backend: Option<crate::vfs::BackendHandle>,
 }
@@ -166,13 +184,17 @@ impl Runtime {
         cancel: &AtomicBool,
     ) -> Result<(Self, String)> {
         let root = Path::new(&record.root);
-        if root.canonicalize()? != root || !crate::project::is_project_id(&record.id) {
+        #[cfg(windows)]
+        let canonical = volume::canonical(root)?;
+        #[cfg(unix)]
+        let canonical = root.canonicalize()? == root;
+        if !canonical || !crate::project::is_project_id(&record.id) {
             return Err(io::Error::other(
                 "Ghost benötigt einen kanonischen lokalen Projektpfad",
             ));
         }
         let receipt = home.join("mount.json");
-        epoch::recover(&receipt, carrier)?;
+        recover(&receipt, carrier)?;
         let shared = private::app_data_dir().join("ghost-bases").join(&record.id);
         private::ensure_private_dir(&shared)?;
         let mut policy = Policy::new(record)?;
@@ -186,44 +208,49 @@ impl Runtime {
             state.freeze()?;
         }
         let state = Arc::new(Mutex::new(Some(state)));
-        let (probe, lookup) = crate::vfs::GhostMountProbe::pair()?;
-        let path = carrier.join(new_project_id().map_err(io::Error::other)?);
-        std::fs::create_dir(&path)?;
-        private::ensure_private_dir(&path)?;
-        let bare = Dir::open_root(&path)?.identity()?;
-        let session = fs::mount(&path, state.clone(), lookup).map_err(|e| {
-            let _ = std::fs::remove_dir(&path);
-            io::Error::other(format!("Ghost: FUSE-Mount nicht möglich: {e}"))
-        })?;
-        let mut runtime = Self {
-            path,
-            receipt,
-            bare,
-            identity: String::new(),
-            state,
-            session: Some(session),
-            backend: None,
-        };
-        let mounted = Dir::open_root(&runtime.path)?;
-        runtime.identity = mounted.identity()?;
-        if !mounted.has_mount_identity() || runtime.identity == runtime.bare {
-            return Err(io::Error::other("Keine eindeutige FUSE-Mountkennung"));
+        #[cfg(windows)]
+        return volume::mount(state, home).map(|runtime| (runtime, key));
+        #[cfg(unix)]
+        {
+            let (probe, lookup) = crate::vfs::GhostMountProbe::pair()?;
+            let path = carrier.join(new_project_id().map_err(io::Error::other)?);
+            std::fs::create_dir(&path)?;
+            private::ensure_private_dir(&path)?;
+            let bare = Dir::open_root(&path)?.identity()?;
+            let session = fs::mount(&path, state.clone(), lookup).map_err(|e| {
+                let _ = std::fs::remove_dir(&path);
+                io::Error::other(format!("Ghost: FUSE-Mount nicht möglich: {e}"))
+            })?;
+            let mut runtime = Self {
+                path,
+                receipt,
+                bare,
+                identity: String::new(),
+                state,
+                session: Some(session),
+                backend: None,
+            };
+            let mounted = Dir::open_root(&runtime.path)?;
+            runtime.identity = mounted.identity()?;
+            if !mounted.has_mount_identity() || runtime.identity == runtime.bare {
+                return Err(io::Error::other("Keine eindeutige FUSE-Mountkennung"));
+            }
+            let prefix = runtime
+                .path
+                .to_str()
+                .ok_or_else(|| io::Error::other("Ghost: kein UTF-8-Pfad"))?;
+            if prefix.contains('\\') {
+                return Err(io::Error::other("Ghost: mehrdeutiger Mountpfad"));
+            }
+            runtime.backend = Some(Arc::new(probe.bind(mounted, prefix)?));
+            epoch::record(
+                &runtime.receipt,
+                &runtime.path,
+                &runtime.bare,
+                &runtime.identity,
+            )?;
+            Ok((runtime, key))
         }
-        let prefix = runtime
-            .path
-            .to_str()
-            .ok_or_else(|| io::Error::other("Ghost: kein UTF-8-Pfad"))?;
-        if prefix.contains('\\') {
-            return Err(io::Error::other("Ghost: mehrdeutiger Mountpfad"));
-        }
-        runtime.backend = Some(Arc::new(probe.bind(mounted, prefix)?));
-        epoch::record(
-            &runtime.receipt,
-            &runtime.path,
-            &runtime.bare,
-            &runtime.identity,
-        )?;
-        Ok((runtime, key))
     }
 
     pub(in crate::project::os) fn path(&self) -> &Path {
@@ -258,7 +285,13 @@ impl Runtime {
         root: &Path,
         spec: ElevatedSpec,
     ) -> Result<ElevatedSpec> {
-        launch::wrap(&self.path, root, spec)
+        #[cfg(unix)]
+        return launch::wrap(&self.path, root, spec);
+        #[cfg(windows)]
+        self.session
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Ghost getrennt"))?
+            .command(&self.path, root, spec)
     }
 
     pub(in crate::project::os) fn freeze(&self) -> Result<Freeze<'_>> {
@@ -355,13 +388,18 @@ impl Runtime {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.backend.take();
         drop(session);
-        if Dir::open_root(&self.path)?.identity()? != self.bare {
-            return Err(io::Error::other(
-                "Ghost: Mount noch belegt; Sicht bleibt gespeichert",
-            ));
+        #[cfg(windows)]
+        return Ok(());
+        #[cfg(unix)]
+        {
+            if Dir::open_root(&self.path)?.identity()? != self.bare {
+                return Err(io::Error::other(
+                    "Ghost: Mount noch belegt; Sicht bleibt gespeichert",
+                ));
+            }
+            std::fs::remove_dir(&self.path)?;
+            std::fs::remove_file(&self.receipt)
         }
-        std::fs::remove_dir(&self.path)?;
-        std::fs::remove_file(&self.receipt)
     }
 }
 

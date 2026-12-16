@@ -222,7 +222,7 @@ impl State {
         Ok(attr)
     }
 
-    fn removable(&self, node: &Node, dir: bool) -> R<()> {
+    pub(super) fn removable(&self, node: &Node, dir: bool) -> R<()> {
         self.can_edit(node)?;
         match node.kind {
             Kind::Dir if !dir => Err(err(libc::EISDIR)),
