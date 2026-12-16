@@ -158,7 +158,15 @@ pub(super) fn git(dir: &Dir) -> io::Result<Command> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or_else(|| io::Error::other("ProgramFiles fehlt"))?;
-    let bin = base.join(r"Git\mingw64\bin");
+    // Keep cat-file as our direct child: cmd\git.exe is a wrapper, so
+    // killing it would not reliably stop the reader holding the pipe.
+    // Git for Windows moved the x64 binary to ucrt64 in the 2.56 line.
+    let current = base.join(r"Git\ucrt64\bin");
+    let bin = if current.join("git.exe").try_exists()? {
+        current
+    } else {
+        base.join(r"Git\mingw64\bin")
+    };
     let exe = bin.join("git.exe");
     let full = exe.canonicalize().map_err(|e| {
         io::Error::new(

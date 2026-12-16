@@ -57,7 +57,10 @@ def wait_until(predicate):
 def reader(session, stop=False):
     # This fixture's own direct Git child only. Never kill a machine-wide git.exe.
     script = (f"$p=@(Get-CimInstance Win32_Process -Filter 'ParentProcessId={session.process.pid}' | "
-              "Where-Object { $_.Name -eq 'git.exe' -and $_.CommandLine -match 'cat-file --batch' });")
+              "Where-Object { $_.Name -eq 'git.exe' -and $_.CommandLine -match 'cat-file --batch' });"
+              "foreach ($item in $p) { if ($item.ExecutablePath -notin @("
+              r'"$env:ProgramFiles\Git\ucrt64\bin\git.exe", "$env:ProgramFiles\Git\mingw64\bin\git.exe"'
+              ")) { throw ('Unexpected Git reader: ' + $item.ExecutablePath) } };")
     if stop:
         script += ("if ($p.Count -ne 1) {throw 'expected exactly one fixture reader'};"
                    "Stop-Process -Id $p[0].ProcessId -Force -ErrorAction Stop;")

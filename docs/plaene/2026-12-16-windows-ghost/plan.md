@@ -204,3 +204,18 @@ Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
 * A-14 (P2-2): Windows-Home und Temp sind pro Start getrennt. Wie die
   Build-Caches bleiben sie absichtlich privat bis view_discard. Keine
   rekursive Löschung aus vom Werkzeug beeinflussbaren Pfaden im Helfer.
+
+## Nachbesserungen nach Tor 2
+
+* A-15 (UA-06, 16.12.2026): [Lauf 49751677558](https://github.com/b1ue-man/smart-explorer/actions/runs/49751677558)
+  auf aa58e2ee: Linux erfolgreich, Windows-Setup vor der Suite mit Exit 1
+  abgebrochen. Git 2.56.1.windows.2 ist installiert, aber der erwartete Pfad
+  `Git\mingw64\bin\git.exe` fehlt. Laut [Versionshinweisen](https://github.com/git-for-windows/build-extra/blob/main/ReleaseNotes.md?plain=1)
+  ist das x64-Programm nun unter `ucrt64` installiert. Ghost sucht dort vor
+  `mingw64`, ausschließlich unter Program Files; Identitätsprüfung und
+  eingeschränkte Umgebung bleiben unverändert. Die CI-Vorbereitung fragt
+  nur den [stabilen Starter](https://gitforwindows.org/git-wrapper.html) ab.
+  Für den abbruchfähigen Leser darf dieser Starter nicht dazwischenstehen.
+  Bestätigung im selben Einstieg: `test_windows_git_basis_reader_crash_and_ignores`
+  prüft den nativen Programmpfad des direkten Kindes, beendet den Leser,
+  verlangt einen Lesefehler statt Neustart und öffnet die Sicht erneut.

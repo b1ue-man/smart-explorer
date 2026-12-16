@@ -91,7 +91,11 @@ jobs:
           & ./native/fetch-dokany-runtime.ps1 -OutputPath $msi
           $setup = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -PassThru -Wait
           if ($setup.ExitCode -ne 0) { throw "Dokany setup: $($setup.ExitCode)" }
-          Get-Item "$env:ProgramFiles/Git/mingw64/bin/git.exe", "$env:SystemRoot/System32/dokan2.dll"
+          Get-Item "$env:SystemRoot/System32/dokan2.dll"
+          # Only check the stable launcher here. The reader-crash scenario
+          # verifies the actual native Git process chosen by se.
+          & "$env:ProgramFiles/Git/cmd/git.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "Git for Windows: $LASTEXITCODE" }
       - name: Exercise local project handoff through isolated MCP processes
         timeout-minutes: 160
         run: python native/test-agent-views-task.py
