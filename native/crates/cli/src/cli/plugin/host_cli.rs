@@ -43,11 +43,12 @@ impl Output {
     }
 }
 
-/// Runs a host command without a terminal (standard input closed).
+/// Runs a host command without a terminal or visible Windows console window.
 pub(super) fn run(program: &Path, args: &[&str]) -> Result<Output, String> {
-    let output = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null());
+    crate::host::hide_console(&mut command);
+    let output = command
         .output()
         .map_err(|error| format!("cannot run {}: {error}", program.display()))?;
     Ok(Output {

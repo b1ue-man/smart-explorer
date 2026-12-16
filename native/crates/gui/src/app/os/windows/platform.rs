@@ -172,10 +172,10 @@ pub(in crate::app) fn open_terminal_at(path: &str) {
 }
 
 pub(in crate::app) fn spawn_updated_app(exe: &Path) -> std::io::Result<()> {
-    std::process::Command::new(exe)
-        .arg("--updated")
-        .spawn()
-        .map(|_| ())
+    let mut command = std::process::Command::new(exe);
+    command.arg("--updated");
+    hide_child_console(&mut command);
+    command.spawn().map(|_| ())
 }
 
 pub(in crate::app) fn update_payload_name() -> &'static str {

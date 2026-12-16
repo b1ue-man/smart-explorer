@@ -75,6 +75,8 @@ mod update_copy;
 mod vault;
 mod view_cmds;
 
+pub use elevated::run_hidden_elevated_if_requested;
+
 /// Registers the CLI's panels in the explorer window (crate `smart_explorer_gui`
 /// cannot name this crate): the saved terminal/MCP commands of the recovery
 /// section. The programs call it before `run_gui`.

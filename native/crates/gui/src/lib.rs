@@ -34,6 +34,13 @@ pub fn run_gui() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if let Some(result) = net::run_uplink_helper_if_requested(&raw_args) {
+        if let Err(error) = result {
+            eprintln!("LAN uplink helper: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     install_panic_logger();
     // The headless read helper must precede ordinary GUI/daemon side effects.
     if let Some(result) = local_access::run_helper_if_requested(&raw_args) {

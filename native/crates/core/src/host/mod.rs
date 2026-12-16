@@ -32,6 +32,12 @@ pub mod sensors;
 #[cfg(windows)]
 #[path = "os/windows_file_proof.rs"]
 mod windows_file_proof;
+#[cfg(windows)]
+#[path = "os/windows_process.rs"]
+mod process_window;
+#[cfg(not(windows))]
+#[path = "os/unix_process.rs"]
+mod process_window;
 
 #[cfg(test)]
 #[path = "core/compress_policy_tests.rs"]
@@ -47,5 +53,10 @@ pub use local_replace::replace_file as replace_local_file;
 pub use local_replace::wide as wide_local_path;
 pub use memory::{memory_budget, reserve_memory, try_reserve_memory, MemoryReservation};
 pub use platform::{available_memory, physical_memory};
+pub use process_window::{hide_console, windows_gui_sibling};
+#[cfg(windows)]
+pub use process_window::{
+    detached_no_window_flags, run_elevated_hidden, windows_command_line, windows_quote_arg,
+};
 #[cfg(windows)]
 pub use windows_file_proof::{same_file_object, stable_handle_identity};

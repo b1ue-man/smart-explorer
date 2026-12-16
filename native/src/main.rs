@@ -7,6 +7,13 @@ fn main() -> eframe::Result<()> {
     if let Some(result) = smart_explorer::mount::run_host_if_requested(&arguments) {
         exit_mount_host(result);
     }
+    if let Some(result) = smart_explorer::net::run_uplink_helper_if_requested(&arguments) {
+        exit_uplink_helper(result);
+    }
+    #[cfg(not(target_os = "android"))]
+    if let Some(code) = smart_explorer::cli::run_hidden_elevated_if_requested(&arguments) {
+        std::process::exit(code);
+    }
     smart_explorer::run_gui()
 }
 
@@ -31,6 +38,16 @@ fn exit_mount_host(result: Result<(), String>) -> ! {
         Ok(()) => std::process::exit(0),
         Err(error) => {
             eprintln!("smart-explorer: internal mount host failed: {error}");
+            std::process::exit(1)
+        }
+    }
+}
+
+fn exit_uplink_helper(result: std::io::Result<()>) -> ! {
+    match result {
+        Ok(()) => std::process::exit(0),
+        Err(error) => {
+            eprintln!("smart-explorer: LAN uplink helper failed: {error}");
             std::process::exit(1)
         }
     }

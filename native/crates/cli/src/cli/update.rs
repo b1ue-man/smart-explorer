@@ -332,12 +332,15 @@ fn run_completion(
     } else {
         &[]
     };
-    let mut child = Command::new(target)
+    let mut command = Command::new(target);
+    command
         .args(["update", "--complete-install", version])
         .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    crate::host::hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|error| format!("start {}: {error}", target.display()))?;
     let deadline = Instant::now() + COMPLETION_TIMEOUT;

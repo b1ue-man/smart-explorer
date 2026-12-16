@@ -118,17 +118,14 @@ fn spawn_child(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         let mut command = configured_command(exe, args, ack.as_ref());
-        command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        command.creation_flags(smart_explorer::host::detached_no_window_flags(true));
         match command.spawn() {
             Ok(child) => Ok(child),
             Err(_) => {
                 validate_before_spawn(exe, expected_sha256)?;
                 let mut retry = configured_command(exe, args, ack.as_ref());
-                retry.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+                retry.creation_flags(smart_explorer::host::detached_no_window_flags(false));
                 retry.spawn()
             }
         }

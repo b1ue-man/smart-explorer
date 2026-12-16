@@ -370,6 +370,7 @@ pub(in crate::mcp_launcher) fn spawn_legacy(
         .stdin(if input { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::host::hide_console(&mut command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let mut duplicate = std::ptr::null_mut();
     let own = unsafe { GetCurrentProcess() };

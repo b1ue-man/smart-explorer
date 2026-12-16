@@ -199,11 +199,14 @@ pub(super) fn is_elevated_context() -> bool {
 /// `se update`), within `WORKER_START_LIMIT`.
 fn restart_worker(cli: &std::path::Path, version: &str) -> Result<(), String> {
     const WORKER_START_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
-    let mut child = std::process::Command::new(cli)
+    let mut command = std::process::Command::new(cli);
+    command
         .args(["update", "--complete-install", version, "--restart-worker"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    smart_explorer::host::hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|error| format!("worker restart: start {}: {error}", cli.display()))?;
     let deadline = std::time::Instant::now() + WORKER_START_LIMIT;

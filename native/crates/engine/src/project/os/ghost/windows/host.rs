@@ -191,6 +191,7 @@ pub(super) fn git(dir: &Dir) -> io::Result<Command> {
             "PATH",
             std::env::join_paths([bin, sys.join("System32")]).map_err(io::Error::other)?,
         );
+    crate::host::hide_console(&mut cmd);
     Ok(cmd)
 }
 

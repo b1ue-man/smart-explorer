@@ -31,3 +31,75 @@ pub(super) fn run(args: ElevatedArgs) -> Result<i32, String> {
         _ => crate::elevate::run_helper(&args.args),
     }
 }
+
+/// Dispatches hidden elevated CLI entrypoints (`elevated <verb> …` and
+/// `rdp host-setup --system <step> …`) when invoked on the GUI-subsystem
+/// binary (`Smart Explorer.exe`) on Windows so UAC never starts a console
+/// executable. Returns `None` for any normal GUI launch or folder path.
+pub fn run_hidden_elevated_if_requested(arguments: &[std::ffi::OsString]) -> Option<i32> {
+    let words: Vec<String> = arguments
+        .iter()
+        .map(|arg| arg.to_str().map(str::to_string))
+        .collect::<Option<Vec<_>>>()?;
+    match words.as_slice() {
+        [first, verb, ..]
+            if first == "elevated"
+                && matches!(
+                    verb.as_str(),
+                    "exec" | "confirm" | "run" | "managed-hooks" | "project-protect" | "ask-password"
+                ) =>
+        {
+            match run(ElevatedArgs {
+                args: words[1..].to_vec(),
+            }) {
+                Ok(code) => Some(code),
+                Err(error) => {
+                    eprintln!("se: {error}");
+                    Some(1)
+                }
+            }
+        }
+        [first, second, rest @ ..]
+            if first == "rdp" && second == "host-setup" && !rest.is_empty() =>
+        {
+            let (steps, user_sid) = parse_host_setup_args(rest)?;
+            let (lines, code) =
+                crate::rdp::host_setup::run_system_steps(&steps, user_sid.as_deref());
+            for line in lines {
+                println!("{line}");
+            }
+            Some(code)
+        }
+        _ => None,
+    }
+}
+
+fn parse_host_setup_args(rest: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    let mut steps = Vec::new();
+    let mut user_sid = None;
+    let mut index = 0usize;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--system" => {
+                let value = rest.get(index + 1)?;
+                steps.push(value.clone());
+                index += 2;
+            }
+            "--user-sid" => {
+                let value = rest.get(index + 1)?;
+                user_sid = Some(value.clone());
+                index += 2;
+            }
+            other if other.starts_with("--system=") => {
+                steps.push(other["--system=".len()..].to_string());
+                index += 1;
+            }
+            other if other.starts_with("--user-sid=") => {
+                user_sid = Some(other["--user-sid=".len()..].to_string());
+                index += 1;
+            }
+            _ => return None,
+        }
+    }
+    (!steps.is_empty()).then_some((steps, user_sid))
+}

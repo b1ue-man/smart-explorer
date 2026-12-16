@@ -54,7 +54,10 @@ pub fn autopause_conditions_supported() -> (bool, bool) {
 }
 
 pub fn run_shell_command(cmd: &str) -> std::io::Result<std::process::ExitStatus> {
-    std::process::Command::new("cmd").args(["/C", cmd]).status()
+    let mut command = std::process::Command::new("cmd");
+    command.args(["/C", cmd]);
+    crate::host::hide_console(&mut command);
+    command.status()
 }
 
 /// The Windows IPC listener keeps its 100 ms poll; `timeout` is not used.

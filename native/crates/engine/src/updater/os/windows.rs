@@ -165,20 +165,17 @@ pub(super) fn process_alive(_pid: u32) -> bool {
 pub(super) fn spawn_background(cli: &Path, args: &[&str]) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let start = |flags: u32| {
+    let start = |breakaway: bool| {
         std::process::Command::new(cli)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(flags)
+            .creation_flags(crate::host::detached_no_window_flags(breakaway))
             .spawn()
     };
-    start(DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
-        .or_else(|_| start(DETACHED_PROCESS | CREATE_NO_WINDOW))
+    start(true)
+        .or_else(|_| start(false))
         .map(|_| ())
         .map_err(|error| format!("se update --background starten: {error}"))
 }
@@ -190,15 +187,12 @@ pub(super) fn spawn_update_helper(
     from_terminal: bool,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
     verify_sha256(helper, helper_sha256)?;
     let mut command = std::process::Command::new(helper);
     command
         .args(args)
-        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        .creation_flags(crate::host::detached_no_window_flags(true));
     if from_terminal {
         detach_standard_handles(&mut command);
     }
@@ -209,7 +203,7 @@ pub(super) fn spawn_update_helper(
             let mut retry = std::process::Command::new(helper);
             retry
                 .args(args)
-                .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+                .creation_flags(crate::host::detached_no_window_flags(false));
             if from_terminal {
                 detach_standard_handles(&mut retry);
             }
