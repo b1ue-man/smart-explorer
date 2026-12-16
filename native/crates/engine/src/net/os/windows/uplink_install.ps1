@@ -178,6 +178,7 @@ try {
     $definition.Settings.MultipleInstances = 2
     $definition.Settings.ExecutionTimeLimit = 'PT2M'
     $definition.Settings.AllowDemandStart = $true
+    $definition.Settings.Hidden = $true
     $action = $definition.Actions.Create(0)
     $action.Path = $Helper
     $action.Arguments = '--lan-uplink-helper'

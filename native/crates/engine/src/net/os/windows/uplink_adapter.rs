@@ -24,6 +24,27 @@ impl WindowsIcsAdapter {
     }
 
     fn probe_now(setup_done: bool) -> Facility {
+        // Avoid spawning PowerShell every 60 s in the background daemon when
+        // uplink sharing has never been configured and no helper directory
+        // exists on disk.
+        if !setup_done {
+            match super::uplink_install::helper_installed_root_exists() {
+                Ok(false) => {
+                    return match ics::shared_access_startup() {
+                        Ok(_) => Facility::Unavailable(
+                            "einmalige Einrichtung (Windows-UAC) noch nicht durchgefuehrt".into(),
+                        ),
+                        Err(error) => {
+                            Facility::Unavailable(format!("ICS-Dienst nicht abfragbar: {error}"))
+                        }
+                    };
+                }
+                Ok(true) => {}
+                Err(error) => {
+                    return Facility::Unavailable(format!("ICS nicht abfragbar: {error}"));
+                }
+            }
+        }
         let task_ready = match uplink_helper::task_registered() {
             Ok(ready) => ready,
             Err(error) => {

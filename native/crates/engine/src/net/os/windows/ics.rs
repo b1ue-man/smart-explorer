@@ -43,9 +43,25 @@ pub fn sharing_installed() -> io::Result<bool> {
 }
 
 /// `Disabled`, `Manual`, `Automatic`, or an error when the ICS service is
-/// missing.
+/// missing. Reads the Windows Service Control Manager registry key directly
+/// without spawning PowerShell.
 pub fn shared_access_startup() -> io::Result<String> {
-    run_powershell("(Get-Service -Name SharedAccess -ErrorAction Stop).StartType.ToString()")
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Services\SharedAccess",
+        KEY_READ,
+    )?;
+    let start: u32 = key.get_value("Start")?;
+    let label = match start {
+        0 => "Boot",
+        1 => "System",
+        2 => "Automatic",
+        3 => "Manual",
+        4 => "Disabled",
+        other => return Err(io::Error::other(format!("Unbekannter SharedAccess-Starttyp {other}"))),
+    };
+    Ok(label.to_string())
 }
 
 fn connection_script(guid: &str, variable: &str) -> String {

@@ -45,6 +45,7 @@ pub fn powershell(program: &str) -> io::Result<std::process::Output> {
             "-Command",
             &program,
         ])
+        .stdin(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
 }
@@ -69,25 +70,17 @@ struct Context {
 }
 
 fn context() -> io::Result<Context> {
-    let output = powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)")?;
-    if !output.status.success() {
-        return Err(io::Error::other(
-            "Windows installation context is unavailable",
-        ));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let sid = lines.next().unwrap_or_default().to_owned();
-    let program_files = lines.next().unwrap_or_default();
-    if !sid.starts_with("S-1-5-")
-        || !sid
+    let sid = crate::share::platform_exec::exec_account_security::current_user_sid()?.text()?;
+    let program_files = std::env::var("ProgramFiles")
+        .map_err(|_| io::Error::other("Windows ProgramFiles directory is unavailable"))?;
+    let valid_sid = (sid.starts_with("S-1-5-") || sid.starts_with("S-1-12-1-"))
+        && sid
             .bytes()
-            .all(|c| c.is_ascii_digit() || c == b'S' || c == b'-')
-        || !Path::new(program_files).is_absolute()
-    {
+            .all(|c| c.is_ascii_digit() || c == b'S' || c == b'-');
+    if !valid_sid || !Path::new(&program_files).is_absolute() {
         return Err(io::Error::other("Invalid Windows installation context"));
     }
-    let root = Path::new(program_files)
+    let root = Path::new(&program_files)
         .join("Smart Explorer LAN-Uplink")
         .join(&sid);
     let request = crate::support_dirs::app_data_dir().join("lan_uplink");
@@ -97,6 +90,12 @@ fn context() -> io::Result<Context> {
         root: checked_text(&root)?.to_owned(),
         request_directory: checked_text(&request)?.to_owned(),
     })
+}
+
+/// Checks without spawning PowerShell whether this account's protected uplink
+/// helper directory exists on disk.
+pub fn helper_installed_root_exists() -> io::Result<bool> {
+    Ok(Path::new(&context()?.root).exists())
 }
 
 fn program(context: &Context, mode: &str, source: &str, hash: &str) -> String {
@@ -115,7 +114,10 @@ pub fn task_name() -> io::Result<String> {
 }
 
 fn executable_snapshot() -> io::Result<(std::fs::File, PathBuf, String)> {
-    let exe = std::env::current_exe()?;
+    let current = std::env::current_exe()?;
+    // Prefer the GUI-subsystem sibling (`Smart Explorer.exe`) so Windows Task
+    // Scheduler (`LogonType = 3`) never allocates a visible console window.
+    let exe = crate::host::windows_gui_sibling(&current).unwrap_or(current);
     let mut source = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
@@ -158,15 +160,21 @@ pub fn elevated(program: &str) -> io::Result<()> {
     let bytes: Vec<_> = program.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     let engine = system_powershell()?;
-    let launch = format!("$p=Start-Process -FilePath {} -Verb RunAs -Wait -WindowStyle Hidden -PassThru -ArgumentList {}; exit $p.ExitCode",
-        quote(checked_text(&engine)?), quote(&format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}")));
-    if launch.encode_utf16().count() > 30000 {
-        return Err(io::Error::other(
-            "Uplink setup command exceeds Windows limit",
-        ));
-    }
-    let output = powershell(&launch)?;
-    if !output.status.success() {
+    let args = vec![
+        "-NoProfile".to_string(),
+        "-NonInteractive".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-EncodedCommand".to_string(),
+        encoded,
+    ];
+    let code = crate::host::run_elevated_hidden(&engine, &args).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("UAC-Freigabe abgelehnt oder Einrichtung fehlgeschlagen: {error}"),
+        )
+    })?;
+    if code != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "UAC-Freigabe abgelehnt oder Einrichtung fehlgeschlagen; Reparatur erneut versuchen",
