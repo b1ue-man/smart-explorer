@@ -15,7 +15,7 @@ impl Repo {
     ) -> R<String> {
         self.check()?;
         cancelled(cancel)?;
-        let mut cmd = command(&self.root);
+        let mut cmd = command(&self.root)?;
         if let Some(tree) = work {
             cmd.env("GIT_WORK_TREE", tree);
         }

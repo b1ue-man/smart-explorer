@@ -80,6 +80,9 @@ memchr.workspace = true
 openh264.workspace = true
 openh264-sys2.workspace = true
 bzip2.workspace = true
+# Transactional Ghost deltas use the same bundled SQLite as storage.
+rusqlite.workspace = true
+ignore.workspace = true
 libloading.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -92,9 +95,6 @@ libc.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 resvg.workspace = true
 zbus.workspace = true
-# Private transactional deltas only; same bundled SQLite as storage.
-rusqlite.workspace = true
-ignore.workspace = true
 fuser.workspace = true
 x11rb.workspace = true
 wayland-client.workspace = true

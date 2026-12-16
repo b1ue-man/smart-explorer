@@ -1,12 +1,14 @@
 //! Only overlay rows live here, never a copy of the basis inventory. The
 //! in-memory namespace is updated *after* the corresponding transaction.
+#[cfg(windows)]
+use super::super::host::errors as libc;
 use super::{err, Node, FIRST_PRIVATE, R};
 use crate::support_dirs as private;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::time::Duration;
@@ -50,9 +52,12 @@ impl Delta {
         let owner = home
             .file_name()
             .ok_or_else(|| err(libc::EINVAL))?
-            .as_bytes();
+            .as_encoded_bytes();
         if fresh {
-            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.create(&dir)?;
             private::ensure_private_dir(&dir)?;
             private::create_private_file(&guard)?;
         } else if !fs::symlink_metadata(&dir)?.is_dir() {

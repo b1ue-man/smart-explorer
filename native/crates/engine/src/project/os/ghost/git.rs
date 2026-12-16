@@ -5,10 +5,15 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+#[path = "git_poll.rs"]
+mod poll;
+#[cfg(unix)]
+use poll::wait;
 
 #[path = "git_check.rs"]
 mod check;
@@ -24,14 +29,23 @@ pub(super) fn oid(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn command(root: &Dir) -> Command {
-    let mut git = Command::new("/usr/bin/git");
-    git.current_dir(format!("/proc/self/fd/{}", root.file().as_raw_fd()))
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("LC_ALL", "C")
+fn command(root: &Dir) -> R<Command> {
+    #[cfg(windows)]
+    let mut git = super::super::host::git(root)?;
+    #[cfg(unix)]
+    let mut git = {
+        let mut git = Command::new("/usr/bin/git");
+        git.current_dir(format!("/proc/self/fd/{}", root.file().as_raw_fd()))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin");
+        git
+    };
+    git.env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -55,12 +69,17 @@ fn command(root: &Dir) -> Command {
         "maintenance.auto=false",
         "gc.auto=0",
     ] {
-        git.args(["-c", setting]);
+        let setting = if cfg!(windows) {
+            setting.replace("/dev/null", "NUL")
+        } else {
+            setting.to_owned()
+        };
+        git.args(["-c", &setting]);
     }
     git.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    git
+    Ok(git)
 }
 
 struct Pipe {
@@ -89,29 +108,10 @@ impl Pipe {
     fn ready(&mut self, cancel: &AtomicBool) -> R<&[u8]> {
         cancelled(cancel)?;
         if self.out.buffer().is_empty() {
-            let start = Instant::now();
-            let mut fd = libc::pollfd {
-                fd: self.out.get_ref().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            loop {
-                // SAFETY: fd describes the live stdout pipe and is writable for one pollfd.
-                let rc = unsafe { libc::poll(&mut fd, 1, 100) };
-                if rc > 0 {
-                    break;
-                }
-                if rc < 0 {
-                    let e = io::Error::last_os_error();
-                    if e.kind() != io::ErrorKind::Interrupted {
-                        return Err(e);
-                    }
-                }
-                cancelled(cancel)?;
-                if start.elapsed() > Duration::from_secs(30) {
-                    return Err(io::Error::from_raw_os_error(libc::ETIMEDOUT));
-                }
-            }
+            #[cfg(windows)]
+            super::super::host::wait(self.out.get_ref(), cancel)?;
+            #[cfg(unix)]
+            wait(self.out.get_ref(), cancel)?;
         }
         self.out.fill_buf()
     }
@@ -136,7 +136,7 @@ impl Pipe {
 
 fn run(root: &Dir, args: &[&str], cancel: &AtomicBool) -> R<String> {
     cancelled(cancel)?;
-    let pipe = Pipe::spawn(command(root).args(args))?;
+    let pipe = Pipe::spawn(command(root)?.args(args))?;
     let (data, status) = output(pipe, cancel)?;
     if status != Some(0) {
         return Err(io::Error::other(format!(
@@ -261,11 +261,12 @@ impl Repo {
     }
 
     fn config(dir: &Dir) -> R<Fingerprint> {
-        let meta = dir.entry("config".as_ref())?.metadata()?;
+        let pin = dir.entry("config".as_ref())?;
+        let meta = pin.metadata()?;
         if !meta.is_file() || meta.len() > 1024 * 1024 {
             return Err(invalid("Ungültige lokale Git-Konfiguration"));
         }
-        Ok(Fingerprint::from(&meta))
+        Fingerprint::capture(&pin)
     }
 
     fn check(&self) -> R<()> {
@@ -283,7 +284,7 @@ impl Repo {
 
     pub fn batch(&self) -> R<Batch> {
         self.check()?;
-        let mut cmd = command(&self.root);
+        let mut cmd = command(&self.root)?;
         cmd.args(["cat-file", "--batch"]).stdin(Stdio::piped());
         Ok(Batch(Pipe::spawn(&mut cmd)?))
     }

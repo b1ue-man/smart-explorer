@@ -5,7 +5,9 @@ use super::{
     cancelled, directory, invalid, parent, stale, Class, Dir, Policy, MAX_DEPTH, MAX_FILE, R,
 };
 use std::fs::File;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::sync::atomic::AtomicBool;
 
@@ -86,11 +88,12 @@ impl Scan<'_> {
         }
         let meta = pin.metadata()?;
         let modified = meta.modified()?;
-        let identity = Fingerprint::from(&meta);
+        let identity = Fingerprint::capture(&pin)?;
         let (_, name) = parent(&path);
-        let item = if meta.is_dir() {
+        let link = crate::local_access::classify_open_file(&pin)?.link_like;
+        let item = if !link && meta.is_dir() {
             let child = dir.child(name.as_ref())?;
-            identity.check(&child.file().metadata()?)?;
+            identity.check(child.file())?;
             let modules = name == "node_modules";
             for item in child.list()? {
                 cancelled(self.cancel)?;
@@ -109,7 +112,7 @@ impl Scan<'_> {
                 let entry = child.entry(&item.name)?;
                 self.add(&child, next, entry)?;
             }
-            identity.check(&child.file().metadata()?)?;
+            identity.check(child.file())?;
             // FUSE needs writable parents for private scratch children. The
             // namespace policy, not mode alone, forbids changing package data.
             Entry::Dir {
@@ -118,17 +121,17 @@ impl Scan<'_> {
             }
         } else if self.policy.classify(&path, false) != Class::Package {
             return Ok(());
-        } else if meta.is_file() {
+        } else if !link && meta.is_file() {
             if meta.len() > MAX_FILE {
                 return Err(invalid("Paketdatei zu groß für eine Ghost-Sicht"));
             }
             Entry::Package { identity, modified }
-        } else if meta.is_symlink() {
-            let Some(target) = link_text(&pin)? else {
+        } else if link {
+            let Some(target) = link_text(&pin, &path)? else {
                 self.tree.omitted.insert(path);
                 return Ok(());
             };
-            identity.check(&pin.metadata()?)?;
+            identity.check(&pin)?;
             Entry::Link { target, modified }
         } else {
             self.tree.omitted.insert(path);
@@ -139,7 +142,11 @@ impl Scan<'_> {
     }
 }
 
-pub(super) fn link_text(pin: &File) -> R<Option<String>> {
+#[cfg(windows)]
+pub(super) use super::super::host::link_text;
+
+#[cfg(unix)]
+pub(super) fn link_text(pin: &File, _: &str) -> R<Option<String>> {
     let mut bytes = vec![0u8; 4096];
     // SAFETY: pin is the held O_PATH | O_NOFOLLOW symlink itself. Linux's
     // empty path reads that inode, never a replaceable name or its target.
@@ -235,6 +242,6 @@ pub(super) fn checked(root: &Dir, path: &str, expected: &Fingerprint) -> R<File>
     if !meta.is_file() {
         return Err(stale());
     }
-    expected.check(&meta)?;
+    expected.check(&file)?;
     Ok(file)
 }

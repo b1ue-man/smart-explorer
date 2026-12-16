@@ -11,6 +11,8 @@ mod live;
 #[path = "packages.rs"]
 mod packages;
 
+#[cfg(windows)]
+use super::host::errors as libc;
 use super::{Attr, Class, Kind, Policy};
 use crate::local_access::ConfinedDirectory as Dir;
 use catalog::{Catalog, Entry, Fingerprint, Tree};
@@ -20,7 +22,7 @@ use git::{Hint, Names, Repo};
 pub(super) use live::HostEntry;
 pub(super) use packages::{allowed_by, Step};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,15 +70,19 @@ fn directory(root: &Dir, path: &str) -> R<Dir> {
 
 fn open(path: &Path) -> R<Dir> {
     let root = Dir::open_root(path)?;
+    #[cfg(unix)]
     if !root.has_mount_identity() {
         return Err(invalid("Ghost benötigt eindeutige Linux-Mountkennungen"));
     }
+    #[cfg(unix)]
     root.verify_reopen_support()?;
+    #[cfg(windows)]
+    super::host::local(&root)?;
     Ok(root)
 }
 
 fn read_checked(mut file: File, id: &Fingerprint, cancel: &AtomicBool) -> R<Vec<u8>> {
-    id.check(&file.metadata()?)?;
+    id.check(&file)?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(id.size as usize)
@@ -86,7 +92,7 @@ fn read_checked(mut file: File, id: &Fingerprint, cancel: &AtomicBool) -> R<Vec<
         cancelled(cancel)?;
         file.read_exact(chunk)?;
     }
-    id.check(&file.metadata()?)?;
+    id.check(&file)?;
     Ok(bytes)
 }
 
@@ -99,12 +105,14 @@ struct Work {
 }
 
 impl Work {
-    fn new(meta: &Metadata) -> R<Self> {
+    fn new(file: &File) -> R<Self> {
+        let meta = file.metadata()?;
+        let link = crate::local_access::classify_open_file(file)?.link_like;
         Ok(Self {
-            id: Fingerprint::from(meta),
+            id: Fingerprint::capture(file)?,
             modified: meta.modified()?,
-            dir: meta.is_dir(),
-            regular: meta.is_file(),
+            dir: !link && meta.is_dir(),
+            regular: !link && meta.is_file(),
         })
     }
 }
@@ -133,7 +141,7 @@ fn inspect(
         }
     }
     let mut work = BTreeMap::new();
-    work.insert(String::new(), Work::new(&root.file().metadata()?)?);
+    work.insert(String::new(), Work::new(root.file())?);
     let mut untracked = 0;
     let mut total_names = 0;
     for (path, hint) in candidates {
@@ -146,14 +154,14 @@ fn inspect(
             continue;
         }
         let dir = directory(root, prefix)?;
-        work[prefix].id.check(&dir.file().metadata()?)?;
+        work[prefix].id.check(dir.file())?;
         let pin = match dir.entry(name.as_ref()) {
             Ok(pin) => pin,
             // A tracked path can be genuinely absent from the working tree.
             Err(e) if e.kind() == io::ErrorKind::NotFound && hint != Hint::Other => continue,
             Err(e) => return Err(e),
         };
-        let item = Work::new(&pin.metadata()?)?;
+        let item = Work::new(&pin)?;
         if policy.classify(path, item.dir) != Class::Source {
             continue;
         }
@@ -200,7 +208,7 @@ fn sources(
         } else if item.regular {
             let (prefix, name) = parent(path);
             let dir = directory(root, prefix)?;
-            work[prefix].id.check(&dir.file().metadata()?)?;
+            work[prefix].id.check(dir.file())?;
             let file = dir.open_file(name.as_ref(), false, false, false, false)?;
             let bytes = read_checked(file, &item.id, cancel)?;
             let hash = catalog::hash(&bytes);
@@ -437,14 +445,16 @@ impl Basis {
         start: u64,
         end: u64,
     ) -> R<Option<Vec<u8>>> {
-        use std::os::unix::fs::FileExt;
         let Some(identity) = self.identity(ino) else {
             return Ok(None);
         };
         let file = packages::checked(&self.root, path, identity).map_err(|_| stale())?;
         let mut data = vec![0; (end - start) as usize];
-        file.read_exact_at(&mut data, start)?;
-        identity.check(&file.metadata()?)?;
+        use std::io::{Seek, SeekFrom};
+        let mut reader = &file;
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut data)?;
+        identity.check(&file)?;
         packages::checked(&self.root, path, identity).map_err(|_| stale())?;
         Ok(Some(data))
     }

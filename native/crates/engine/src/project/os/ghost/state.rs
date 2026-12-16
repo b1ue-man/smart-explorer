@@ -1,5 +1,7 @@
 //! Mutable half of one mounted generation. State is serialized by the
 //! mount's mutex; no filesystem callback holds a separate copy of a node.
+#[cfg(windows)]
+use super::host::errors as libc;
 use super::{basis::Basis, Attr, Class, Kind, Policy};
 use refresh::FIRST_LIVE;
 use serde::{Deserialize, Serialize};

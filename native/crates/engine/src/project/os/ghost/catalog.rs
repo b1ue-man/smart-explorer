@@ -5,8 +5,11 @@ use crate::support_dirs as private;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+#[cfg(unix)]
 use std::fs::Metadata;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::SystemTime;
@@ -24,6 +27,7 @@ pub(super) struct Fingerprint {
     pub mode: u32,
 }
 
+#[cfg(unix)]
 impl From<&Metadata> for Fingerprint {
     fn from(meta: &Metadata) -> Self {
         Self {
@@ -38,8 +42,26 @@ impl From<&Metadata> for Fingerprint {
 }
 
 impl Fingerprint {
-    pub fn check(&self, meta: &Metadata) -> R<()> {
-        if *self != Self::from(meta) {
+    pub fn capture(file: &File) -> R<Self> {
+        #[cfg(unix)]
+        return Ok(Self::from(&file.metadata()?));
+        #[cfg(windows)]
+        {
+            let (device, inode, high, changed, modified) = super::super::host::facts(file)?;
+            let meta = file.metadata()?;
+            Ok(Self {
+                device,
+                inode,
+                changed: (changed, high),
+                modified: (modified, 0),
+                size: meta.len(),
+                mode: if meta.is_dir() { 0o755 } else { 0o644 },
+            })
+        }
+    }
+
+    pub fn check(&self, file: &File) -> R<()> {
+        if *self != Self::capture(file)? {
             return Err(stale());
         }
         Ok(())

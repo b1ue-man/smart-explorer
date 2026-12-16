@@ -1,6 +1,8 @@
 //! Sparse data. Missing pages read through the surviving basis prefix and
 //! then as zeroes. A changed page masks the *whole* page, including its
 //! implicit zero tail. Data and logical size always commit together.
+#[cfg(windows)]
+use super::super::host::errors as libc;
 use super::delta::{number, unsigned};
 use super::{err, sql, Attr, Class, Delta, Kind, Node, State, R};
 use rusqlite::{params, Connection};

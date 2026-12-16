@@ -1,5 +1,7 @@
 //! Policy and atomic name operations. Relative names are keys, never
 //! arguments to host path APIs. An inode can outlive its last name.
+#[cfg(windows)]
+use super::super::host::errors as libc;
 use super::super::tree;
 use super::{err, sql, Attr, Class, Delta, Kind, Node, State, FIRST_PRIVATE, R};
 use std::collections::{BTreeSet, HashSet};

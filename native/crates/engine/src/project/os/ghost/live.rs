@@ -5,6 +5,8 @@
 //! appeared after the opening is read under the identity it had when it was
 //! listed. Every access still goes through the confined ancestors
 //! (`packages::checked`); nothing here follows a host symlink.
+#[cfg(windows)]
+use super::super::host::errors as libc;
 use super::catalog::Fingerprint;
 use super::packages::link_text;
 use super::{directory, Basis, Class, Dir, Kind, Policy, MAX_FILE, R};
@@ -42,7 +44,7 @@ impl Basis {
             }
             Err(e) => return Err(e),
         };
-        let id = Fingerprint::from(&dir.file().metadata()?);
+        let id = Fingerprint::capture(dir.file())?;
         if self.listed.get(&ino) == Some(&id) {
             return Ok(None);
         }
@@ -61,7 +63,7 @@ impl Basis {
             }
         }
         // A change during the listing is read again on the next access.
-        if Fingerprint::from(&dir.file().metadata()?) == id {
+        if Fingerprint::capture(dir.file())? == id {
             self.listed.insert(ino, id);
         } else {
             self.listed.remove(&ino);
@@ -142,17 +144,18 @@ fn host_entry(dir: &Dir, path: &str, name: &str, policy: &Policy) -> R<Option<Ho
     if policy.classify(&child, meta.is_dir()) != Class::Package {
         return Ok(None);
     }
-    let id = Fingerprint::from(&meta);
+    let id = Fingerprint::capture(&pin)?;
     let modified = meta.modified()?;
-    let (kind, perm, size) = if meta.is_dir() {
+    let link = crate::local_access::classify_open_file(&pin)?.link_like;
+    let (kind, perm, size) = if !link && meta.is_dir() {
         (Kind::Dir, 0o755, 0)
-    } else if meta.is_file() {
+    } else if !link && meta.is_file() {
         if meta.len() > MAX_FILE {
             return Ok(None);
         }
         (Kind::File, id.mode & 0o555, id.size)
-    } else if meta.is_symlink() {
-        let Some(target) = link_text(&pin)? else {
+    } else if link {
+        let Some(target) = link_text(&pin, &child)? else {
             return Ok(None);
         };
         if target.is_empty() || target.starts_with('/') {

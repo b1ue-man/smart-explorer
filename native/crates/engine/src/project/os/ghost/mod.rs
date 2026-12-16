@@ -1,6 +1,9 @@
 //! A mount lives for one lease only. Its name is not a resume token.
 //! Nothing under the mountpoint is ever used as delta storage.
 mod basis;
+#[cfg(windows)]
+#[path = "windows/host.rs"]
+mod host;
 mod epoch;
 pub(in crate::project::os) use epoch::recover;
 mod fs;

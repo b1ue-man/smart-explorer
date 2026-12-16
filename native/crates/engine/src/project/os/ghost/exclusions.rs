@@ -23,19 +23,20 @@ const MAX_RULE_FILES: usize = 4096;
 fn read(root: &Dir, path: &str, cancel: &AtomicBool) -> R<Option<String>> {
     let (prefix, name) = parent(path);
     let entry = directory(root, prefix).and_then(|dir| {
-        let meta = dir.entry(name.as_ref())?.metadata()?;
-        Ok((dir, meta))
+        let pin = dir.entry(name.as_ref())?;
+        Ok((dir, pin))
     });
-    let (dir, meta) = match entry {
+    let (dir, pin) = match entry {
         Ok(pair) => pair,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    let meta = pin.metadata()?;
     if !meta.is_file() || meta.len() > MAX_RULE_FILE {
         return Err(invalid("Ungültige oder zu große Git-Ausschlussdatei"));
     }
     let file = dir.open_file(name.as_ref(), false, false, false, false)?;
-    let bytes = read_checked(file, &Fingerprint::from(&meta), cancel)?;
+    let bytes = read_checked(file, &Fingerprint::capture(&pin)?, cancel)?;
     String::from_utf8(bytes)
         .ok()
         .filter(|s| !s.contains('\0'))
