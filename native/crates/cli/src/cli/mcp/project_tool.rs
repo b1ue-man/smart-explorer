@@ -34,26 +34,28 @@ pub(super) mod project_tool_args;
 mod tests;
 
 pub(super) const DESCRIPTION: &str = "\
-Project Sync & Projektschutz: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal (geschützt mit `ghost-only`/`strict`: nur über Ghost-/Agentensicht und `view_merge`). \
-Je Sitzung: Kopie `view_open`/`view_resume` (Shell relativ, keine Sandbox) oder Linux-Git \
-`view_ghost` (neu ohne view_id, sonst fortsetzen). `view_status`, `view_merge` (resolutions), \
+Project Sync & Projektschutz: `project://<Projekt>/<Pfad>`, list/stat/read vereinen Geräte; Schreiben lokal (`ghost-only`/`strict`: nur über Ghost-/Agentensicht und `view_merge`). \
+Je Sitzung: Kopie `view_open`/`view_resume` (keine Sandbox) oder Linux-Git \
+`view_ghost` (ohne view_id neu, sonst fortsetzen). `view_status`, `view_merge` (resolutions), \
 `view_close` trennt, `view_list`, `view_discard` verwirft. Kein Ersatz für start/submit. \
-Aktionen (`action`): `list`, `status`, `create` (`name`, `folder`, `work_folders`), `join` \
+`action`: `list`, `status`, `create` (`name`, `folder`, `work_folders`), `join` \
 (`hub`, `hub_folder`, `folder`), `add_member` (`contact`, `member_folder`), `remove_member` \
 (`device`), `leave`, `folders` (`work_folders`), `rules` (`rules`), `cache` (`minutes`), \
 `cleanup`, `start` (`goal`, `reason`), `submit`, `resolve` (`path`, `keep`, `device`), `wait` \
 (`question`). `project` (Name/ID) außer bei list, create, join und cleanup. 1. Vor Änderungen im Projekt `start` mit Ziel (`goal`) und Grund \
-(`reason`). 2. Während des Auftrags nur in den Arbeitsordnern schreiben; Schreiben anderswo im \
+(`reason`). 2. Im Auftrag nur in den Arbeitsordnern schreiben; anderswo im \
 Projekt lehnen die se-Werkzeuge ab. 3. Am Ende `submit`. 4. Offene Konflikte mit `resolve` \
-lösen: `keep` ist `this` (Fassung dieses Geräts), `other` (die des anderen Geräts) oder `both`. \
-5. Brauchst du den Nutzer: `wait` mit der Frage (`question`), dann seine Antwort abwarten. \
+lösen: `keep` ist `this` (dieses Gerät), `other` (das andere Gerät) oder `both`. \
+5. Nutzer fragen: `wait` mit `question`, dann seine Antwort abwarten. \
 6. Sicherheitsstopps (`blocked`) bestätigt nur der Nutzer im Fenster „Sync-Setups“; umgehe sie \
 nie. `start`, `submit` und `resolve` können länger als 60 s dauern; nach einer Zeitüberschreitung \
-des Aufrufs erst `status` lesen, nicht wiederholen. Eine Sitzung, die an einem laufenden Auftrag \
+erst `status` lesen, nicht wiederholen. Eine Sitzung, die an einem laufenden Auftrag \
 schreibt, endet erst nach `submit` oder \
 `wait`. Schreiben ohne Auftrag in einen Arbeitsordner wird ausgeführt, trägt aber einen \
 Unterbrechungshinweis: ohne Auftrag nur zum Lösen von Konflikten. Lesen ist immer frei; \
-geschützte Projekte (`se project protect` / `protect-system`) sperren direkte Host- und lokale Shell-Änderungen außerhalb einer Ghost-Sicht.";
+Shell-Befehle (`shell`, `exec`) prüft Project Sync nicht, auch nicht auf einem anderen Gerät \
+während dessen Auftrags: dort mit ihnen nichts in Arbeitsordnern ändern. Geschützte Projekte \
+(`se project protect`) sperren lokale Shell-Änderungen außerhalb einer Ghost-Sicht.";
 
 /// What `wait` tells the agent besides the question (C6: the stop hook
 /// lets this session stop once).
