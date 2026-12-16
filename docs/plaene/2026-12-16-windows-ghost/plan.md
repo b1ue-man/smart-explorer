@@ -256,3 +256,22 @@ Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
   `test_windows_dokany_lifecycle_freeze_and_recovery` prüft das Entfernen
   nach hartem Ende des MCP-Prozesses. Ein gleichzeitiger Ausfall des
   Profilhelfers und des Hosts kann ein verwaistes Windows-Profil hinterlassen.
+* A-18 (UA-01/05, 16.12.2026): [Lauf 49776356305](https://github.com/b1ue-man/smart-explorer/actions/runs/49776356305)
+  auf 44d5a56c bestätigte Linux sowie unter Windows den Werkzeugstart,
+  Abbruch, Profilabbau, das Wiederöffnen und die Zustandswiederherstellung
+  nach Prozessende (A-17). In `test_windows_publish_rights_and_delete`
+  verweigerte der erste Merge den Schreibzugriff, aber die Prüfung auf
+  `late` scheiterte. Die Antwort stand nicht im Log. Hypothese: Ein früher
+  sortiertes Ziel wie `large` scheitert bereits an der Rechteprüfung.
+  [CPython 3.12.10](https://github.com/python/cpython/blob/v3.12.10/Modules/posixmodule.c#L5024-L5040)
+  erzeugt den temporären Elternordner mit geschützter DACL. Die Suite
+  setzt nur am leeren Testprojekt vor der Dateianlage mit
+  [icacls /reset](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls)
+  die Standardvererbung. Sie prüft danach die geerbten Rechte auf den
+  drei zu ersetzenden Dateien und vergleicht Besitzer, Gruppe und DACL
+  mit dem Zustand nach erfolgreichem Merge. Vor dem ersten Merge muss
+  `view_status` nach Resume genau die sieben erwarteten Pfadaktionen
+  liefern. Schreibschutz, Systemattribut, Hardlink, Zusatzstream und
+  geschützte DACL müssen jeweils Datei und Ablehnungsgrund nennen;
+  bei Abweichung wird die MCP-Antwort protokolliert. Keine Änderung
+  der Rechteprüfung im Produkt. Bestätigung über dieselbe Remote-Suite.

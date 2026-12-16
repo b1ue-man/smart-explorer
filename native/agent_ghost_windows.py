@@ -26,7 +26,12 @@ def refused(operation):
 
 
 def fixture(root):
-    (root / "src").mkdir(parents=True)
+    root.mkdir()
+    # TemporaryDirectory supplies a protected Windows DACL. Establish the
+    # project's default inheritance before creating any files or junctions.
+    # Never reset the temp parent, existing project files or link targets.
+    run("icacls.exe", root, "/reset")
+    (root / "src").mkdir()
     (root / "src/main.txt").write_bytes(BASE)
     for name in ("late", "cold", "removed", "renamed"):
         (root / name).write_bytes(name.encode())
@@ -342,14 +347,50 @@ def exercise(binary, temp, stack, mcp, call, view):
     def test_windows_publish_rights_and_delete():
         original = root / "late"
         before = (root / ".git/index").read_bytes()
+        status = view(a, "status")
+        expected = {"Different": "create", "child.txt": "create", "large": "update",
+                    "late": "update", "removed": "delete", "renamed": "delete",
+                    "src/main.txt": "update"}
+        assert {c["path"]: c["action"] for c in status["changes"]} == expected, status
+
+        def inherited_rights():
+            # Inspect the real originals, not the Dokany ACL. Compare owner,
+            # group and DACL again after the successful replacements.
+            script = """
+                $ErrorActionPreference = 'Stop'
+                $rows = foreach ($file in 'large','late','src/main.txt') {
+                    $acl = Get-Acl -LiteralPath $file
+                    $direct = @($acl.Access | Where-Object { -not $_.IsInherited })
+                    [pscustomobject]@{
+                        path = $file
+                        descriptor = $acl.Sddl
+                        inherited = (!$acl.AreAccessRulesProtected -and
+                                      $acl.Access.Count -gt 0 -and $direct.Count -eq 0)
+                    }
+                }
+                $rows | ConvertTo-Json -Compress
+            """
+            records = json.loads(run("pwsh.exe", "-NoProfile", "-NonInteractive",
+                                     "-Command", script, cwd=root))
+            assert len(records) == 3, records
+            assert all(r["inherited"] and r["descriptor"] for r in records), records
+            return {r["path"]: r["descriptor"] for r in records}
+
+        def denied_late(reason):
+            problem = view(a, "merge", aa, fail=True)
+            error = problem.get("error", "")
+            assert "late" in error and reason in error, problem
+            assert original.read_bytes() == b"late" and not (root / "Different").exists()
+
+        rights = inherited_rights()
         try:
             original.chmod(0o400)
-            assert "late" in str(view(a, "merge", aa, fail=True))
+            denied_late("schreibgeschützt")
         finally:
             original.chmod(0o600)
         run("attrib.exe", "+S", original)
         try:
-            assert "Systemdatei" in str(view(a, "merge", aa, fail=True))
+            denied_late("Systemdatei")
         finally:
             run("attrib.exe", "-S", original)
         # Replacing an ancestor with a junction must never authorize a
@@ -368,21 +409,29 @@ def exercise(binary, temp, stack, mcp, call, view):
             (root / "held-src").rename(root / "src")
         alias = temp / "hardlink"
         os.link(original, alias)
-        view(a, "merge", aa, fail=True)
-        alias.unlink()
+        try:
+            denied_late("Mehrfachlink")
+        finally:
+            alias.unlink()
         stream = Path(str(original) + ":extra")
         stream.write_bytes(b"stream")
-        view(a, "merge", aa, fail=True)
-        assert stream.read_bytes() == b"stream"
-        stream.unlink()
+        try:
+            denied_late("Zusatzdatenströme")
+            assert stream.read_bytes() == b"stream"
+        finally:
+            stream.unlink()
         run("icacls.exe", original, "/inheritance:d")
         try:
-            view(a, "merge", aa, fail=True)
+            denied_late("keine vererbte DACL")
         finally:
             run("icacls.exe", original, "/reset")
         assert original.read_bytes() == b"late" and (root / "removed").exists()
         assert not (root / "Different").exists()
         assert view(a, "merge", aa)["merged"]
+        assert inherited_rights() == rights
+        assert (root / "child.txt").read_bytes() == b"private"
+        assert (root / "src/main.txt").read_bytes() == b"FIRST\nmiddle\nlast\n"
+        assert (root / "large").read_bytes() == b"abcd\0\0\0\0!"
         assert not (root / "removed").exists() and not (root / "renamed").exists()
         assert (root / "Different").read_bytes() == b"renamed" and original.read_bytes() == b"after"
         assert (root / ".git/index").read_bytes() == before and not (root / "coverage").exists()
