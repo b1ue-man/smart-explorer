@@ -5,6 +5,16 @@ fn main() {
     #[cfg(windows)]
     quiet_critical_errors();
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if is_internal_invocation(&arguments, "--project-ghost-tool") {
+        match smart_explorer::project::agent::run_ghost_tool() {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("se: Ghost: {error}");
+                std::process::exit(125);
+            }
+        }
+    }
     if let Some(result) = smart_explorer::run_login_service_if_requested(&arguments) {
         match result {
             Ok(()) => std::process::exit(0),

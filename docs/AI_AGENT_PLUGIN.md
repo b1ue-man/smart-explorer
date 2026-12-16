@@ -209,7 +209,7 @@ Ordner eines registrierten Projekts öffnen. Jede Sitzung braucht einen eigenen
 MCP-Serverprozess (bei der HTTP-Bridge getrennte Sessions). Es werden weder
 Branches noch Worktrees angelegt. Es gibt zwei ausdrücklich getrennte Wege.
 
-### Ghost-Sicht (Linux)
+### Ghost-Sicht (Linux und Windows)
 
 `{"action":"view_ghost","project":"Demo"}` öffnet eine neue Sicht, derselbe
 Aufruf **mit** `view_id` setzt sie nach `view_close` oder einem Abbruch fort.
@@ -219,14 +219,29 @@ endet die Relaisverbindung nach einem Ghost-Aufruf absichtlich. In einer
 neuen Verbindung zuerst die Bindung mit der ID wiederherstellen. Der
 Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
 
-- Voraussetzung: regulärer lokaler Git-Projektordner mit gültigem Commit,
-  Git im System, FUSE 3 samt Zugriffsrecht und für die Shell bubblewrap mit
+- Beide Systeme benötigen ein lokales Git-Projekt mit gültigem Commit.
+- Windows: lokales NTFS oder ReFS, Git for Windows im Standardpfad unter
+  `Program Files`, Dokany 2.3.1 (`se drive install-runtime`) und ein freier
+  Laufwerksbuchstabe. Eine Öffnung erhält einen eigenen Ordner auf einem
+  sitzungslokalen Laufwerk. Beispiel nach `view_close`:
+  `se project view-run Demo SICHT-ID -- cmd.exe /D /C type src\main.rs`.
+  Für Werkzeuge nutzt SE einen AppContainer ohne Netzwerkfähigkeiten, mit
+  privatem Home und Temp unter `.cache` der Sicht. Installierte Programme
+  müssen dem AppContainer zugänglich sein. Kein Fallback auf die Host-Shell.
+  Für Skripte und Kindprozesse relative Namen oder den aktuellen `work_path`
+  verwenden. SE übersetzt beim Start wörtliche Projektpfade in Argumenten,
+  Shell-Zeile und Umgebungswerten. Windows leitet später im Programm gebildete
+  absolute Pfade nicht um. Bei lesbarem Originalordner verweigert SE den Start.
+  Keine Übergabe über Geräte- oder Kurznamen, abweichende Schreibweisen,
+  Umleitungen, Mehrfachlinks, Zusatzdatenströme oder abweichende Besitzer und
+  Rechte. Reine Änderungen der Groß-/Kleinschreibung sind nicht unterstützt.
+- Linux: Git im System, FUSE 3 samt Zugriffsrecht und für die Shell bubblewrap mit
   erlaubten Benutzer- und Mount-Namensräumen. Werkzeugstart nur als regulärer
   Benutzer (kein root, kein Setuid-bwrap) über `/usr/bin/bwrap`, ohne Netzwerk,
   mit privatem Home und Temp. Systemwerkzeuge unter `/usr` und `/opt` und
   unterstützte Rust-Toolchains sind nur lesbar. Keine vorhandenen Cargo-Caches,
   Host-Zugangsdaten oder Hintergrunddienste einplanen.
-  Keine Submodule, ausgelagerten Git-Verzeichnisse
+- Beide Systeme: keine Submodule, ausgelagerten Git-Verzeichnisse
   oder Teilklone. Vor der Aufnahme Schreibvorgänge am Original anhalten.
   Obergrenzen: 256 MiB je Datei, 16 384 unversionierte Eingabepfade
   (zusammen höchstens 64 MiB unversionierte Dateien), 250 000 Quellpfade
@@ -270,15 +285,17 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   prüft SE die betroffenen Namen auch mit den vorgeschlagenen Regeln.
   Bei Widerspruch bleibt die Übergabe gesperrt: die private Ausgabe entfernen
   oder die Regeländerung korrigieren, dann den Status erneut lesen.
-- Dateien, Einzelbefehle und ihre Kinder benutzen die Sicht. **Nur im durch
-  Smart Explorer gestarteten Werkzeugprozess** bezeichnet der gewöhnliche
+- Dateien, Einzelbefehle und ihre Kinder benutzen die Sicht. **Nur im unter Linux
+  durch Smart Explorer gestarteten Werkzeugprozess** bezeichnet der gewöhnliche
   absolute Projektpfad die private Sicht. Beispiel für eine getrennte Sicht
   ohne aktive MCP-Lease: `se project view-run Demo SICHT-ID -- node node_modules/typescript/bin/tsc --noEmit`.
   Der Prozess gibt weder Änderungen ab noch verwirft er sie. Ein bereits
   laufender Dienst, eine IDE am Original oder ein fremder MCP landet nicht
   automatisch in dieser Sicht. `work_path` ist der kurzlebige Mount dieser
   Öffnung und darf nicht als dauerhafte Adresse gespeichert werden.
-- `job_cancel` und das Ende von `se mcp` beenden den ganzen PID-Namensraum
+- Windows bindet den Werkzeugbaum an einen Job mit Abbruch beim Schließen.
+  Nach der Trennung gilt nur die ID, nicht der Laufwerksbuchstabe.
+- Linux: `job_cancel` und das Ende von `se mcp` beenden den ganzen PID-Namensraum
   eines Shell-Befehls, auch Hintergrund-, `setsid`- und doppelt geforkte
   Kinder (`docs/refs/bubblewrap-pid1.md`). SIGTERM, SIGINT und SIGHUP beenden
   `se mcp` geordnet wie das Ende der Eingabe: laufende Jobs enden, die

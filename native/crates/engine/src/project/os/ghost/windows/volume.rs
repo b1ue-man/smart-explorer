@@ -5,14 +5,11 @@ use crate::mount::os::windows::{
     DokanOperations, DokanOptions, DokanyFileSystem, DokanyRuntime, OPTION_CURRENT_SESSION,
 };
 use crate::share::platform_exec::exec_account_security::{
-    current_user_sid, wide, SecurityDescriptor, Sid,
+    current_user_sid, wide, SecurityDescriptor,
 };
-use std::ptr::null_mut;
+use crate::share::platform_exec::exec_ghost;
 use windows_sys::Win32::{
-    Security::{
-        FreeSid, GetSecurityDescriptorLength, Isolation::DeriveAppContainerSidFromAppContainerName,
-    },
-    Storage::FileSystem::GetLogicalDrives,
+    Security::GetSecurityDescriptorLength, Storage::FileSystem::GetLogicalDrives,
 };
 
 #[path = "callbacks.rs"]
@@ -58,14 +55,7 @@ unsafe impl Sync for Volume {}
 
 fn descriptor(token: &str) -> Result<Vec<u8>> {
     let owner = current_user_sid()?.text()?;
-    let mut raw = null_mut();
-    let hr = unsafe { DeriveAppContainerSidFromAppContainerName(wide(token).as_ptr(), &mut raw) };
-    if hr < 0 {
-        return Err(io::Error::from_raw_os_error(hr));
-    }
-    let sid = unsafe { Sid::copy_from(raw) };
-    unsafe { FreeSid(raw) };
-    let sid = sid?.text()?;
+    let sid = exec_ghost::package(token)?.text()?;
     let sd = SecurityDescriptor::from_sddl(&format!(
         "O:{owner}G:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;{sid})S:(ML;;NW;;;LW)"
     ))?;
@@ -156,7 +146,16 @@ impl Volume {
         if !self.fs.is_running() {
             return Err(io::Error::other("Ghost: Laufwerk getrennt"));
         }
-        let _ = (work, root, spec, &self.context.token);
-        Err(io::Error::other("Ghost: isolierter Werkzeugstart noch nicht verfügbar"))
+        {
+            let state = self
+                .context
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("Ghost: Volume-Fehler"))?;
+            if !state.as_ref().is_some_and(State::private_cache) {
+                return Err(io::Error::other("Ghost: .cache ist nicht privat"));
+            }
+        }
+        super::launch::wrap(work, root, spec, &self.context.token)
     }
 }

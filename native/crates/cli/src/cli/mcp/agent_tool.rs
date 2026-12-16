@@ -17,6 +17,9 @@ use std::sync::atomic::AtomicBool;
 
 const NOTE:&str = "Eigene lokale Arbeitskopie. MCP-Dateiziele und Shell-cwd zeigen dorthin. Nur relative Shell-Pfade oder work_path verwenden, auch mit externen Werkzeugen. Keine Sandbox: absolute Pfade in Befehlen zeigen weiterhin direkt aufs System. Keine Git- oder Projektmetadaten. Vor view_merge alle Schreiber anhalten, view_status prüfen. view_close trennt, view_resume mit view_id verbindet wieder.";
 
+#[cfg(windows)]
+const GHOST: &str = "Windows-Ghost: privates Dokany-Laufwerk. In der SE-Shell (AppContainer) relativ oder mit work_path arbeiten. Keine globale Umleitung. work_path gilt nur bis zur Trennung. Danach view_ghost mit view_id, erst view_merge ändert das Original.";
+#[cfg(not(windows))]
 const GHOST:&str="Linux-Ghost-Sicht: MCP und SE-Shell sehen denselben Stand. In der SE-Shell gilt der normale absolute Projektpfad auch für Kinder. Außerhalb dieser Shell keine Umleitung! work_path gilt nur während dieser Öffnung. Nach view_close über view_ghost mit view_id fortsetzen. Änderungen erst durch view_merge, kein Git-Index. Nach Verbindungsverlust keine weiteren Projektzugriffe vor Wiederaufnahme.";
 
 fn info(view: &View) -> Value {

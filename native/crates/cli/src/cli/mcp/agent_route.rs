@@ -62,6 +62,18 @@ impl Binding {
                 .into_iter()
                 .find_map(|s| {
                     let base = s.trim_end_matches('/');
+                    #[cfg(windows)]
+                    {
+                        use crate::mount::windows_ordinal_key as key;
+                        let mut parts = spec.split('/');
+                        for segment in base.split('/') {
+                            if key(parts.next()?) != key(segment) {
+                                return None;
+                            }
+                        }
+                        Some(parts.collect::<Vec<_>>().join("/"))
+                    }
+                    #[cfg(not(windows))]
                     if spec == base {
                         Some(String::new())
                     } else {

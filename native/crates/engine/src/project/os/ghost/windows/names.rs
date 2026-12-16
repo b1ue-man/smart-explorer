@@ -22,6 +22,10 @@ fn valid(name: &str) -> R<()> {
 }
 
 impl State {
+    pub(in super::super) fn private_cache(&self) -> bool {
+        self.policy.classify(".cache", true) == super::Class::Scratch
+    }
+
     pub(super) fn validate_names(&self) -> R<()> {
         let mut folded = HashSet::new();
         for path in self

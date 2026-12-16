@@ -40,6 +40,8 @@ mod exec_account_unit_tests;
 mod exec_conpty;
 #[path = "exec_handles.rs"]
 mod exec_handles;
+#[path = "exec_ghost.rs"]
+pub(crate) mod exec_ghost;
 #[path = "exec_job_object.rs"]
 mod exec_job_object;
 #[cfg(debug_assertions)]

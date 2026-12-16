@@ -2,7 +2,7 @@
 
 Ergänzung 2026-12-13: [Lokale Agentensichten](../AI_AGENT_PLUGIN.md#agentensichten-im-projektordner)
 öffnen im MCP-Werkzeug `project` je Sitzung eine Kopie (`view_open`) oder
-unter Linux eine Ghost-Sicht (`view_ghost`, Fortsetzung mit `view_id`).
+unter Linux und Windows eine Ghost-Sicht (`view_ghost`, Fortsetzung mit `view_id`).
 `se project view-run PROJEKT SICHT-ID -- PROGRAMM ...` übernimmt eine freie
 Ghost-Sicht für einen Werkzeugprozess. Erst `view_merge` übergibt Dateien
 lokal. Das ersetzt weder den Auftrag noch `submit` und ändert die Bedeutung

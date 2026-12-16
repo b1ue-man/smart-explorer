@@ -44,10 +44,12 @@ Läuft auf einem Gerät ein Auftrag, sind seine Arbeitsordner nur gegen Schreibe
 
 Je Agent eine eigene MCP-Sitzung. Nach dem gemeinsamen `start` eine Sicht wählen:
 
-* Linux, lokales Git, FUSE und bubblewrap: im Werkzeug `project` mit `project`
+* Lokales Git, unter Linux FUSE und bubblewrap, unter Windows Dokany 2.3.1
+  und Git for Windows: im Werkzeug `project` mit `project`
   (Name oder ID) **`view_ghost`** ohne `view_id` für eine neue Sicht, mit ID
   zum Fortsetzen. ID sichern. Nur in dieser Sitzung und ihrer `shell` arbeiten;
-  dort sehen auch Kindprogramme unter dem absoluten Projektpfad die Sicht.
+  unter Windows im AppContainer relativ oder mit dem aktuellen `work_path`
+  arbeiten. Nur Linux leitet den Projektpfad im ganzen Prozessbaum um.
   Außen gilt weiter das Original. Nach Abbruch vor jedem Zugriff erneut
   `view_ghost` mit der ID aufrufen. Kein Ausweichen auf Original oder Kopie.
 * Für eine vollständige Arbeitskopie stattdessen im Werkzeug

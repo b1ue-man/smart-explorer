@@ -15,8 +15,10 @@ mod epoch;
 pub(in crate::project::os) use epoch::recover;
 #[cfg(unix)]
 mod fs;
-#[cfg(unix)]
+#[cfg_attr(windows, path = "windows/launch.rs")]
 mod launch;
+#[cfg(windows)]
+pub use launch::run_ghost_tool;
 mod moves;
 #[cfg_attr(windows, path = "windows/rights.rs")]
 mod rights;

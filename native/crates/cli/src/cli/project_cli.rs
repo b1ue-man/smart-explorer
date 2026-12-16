@@ -91,7 +91,7 @@ pub(in crate::cli) enum ProjectCommand {
     #[command(about = "Einen Konflikt lösen: this, other oder both behalten")]
     Resolve(ResolveArgs),
     #[command(
-        about = "Werkzeug in getrennter Linux-Ghost-Sicht starten: PROJEKT SICHT-ID -- PROGRAMM ..."
+        about = "Werkzeug in getrennter Ghost-Sicht (Linux/Windows) starten: PROJEKT SICHT-ID -- PROGRAMM ..."
     )]
     ViewRun(ghost::Arguments),
     #[command(about = "Projektschutz für ein Projekt setzen (lokal und optional systemweit)")]
