@@ -138,9 +138,16 @@ unsafe extern "system" fn open(
         if options & 0x2000 != 0 || disp > 5 || attrs & (0x400 | 0x4000) != 0 {
             return Err(error(e::EINVAL));
         }
-        let write = access & (GENERIC_WRITE | GENERIC_ALL | 0x0001_0116) != 0
-            || options & 0x1000 != 0
-            || matches!(disp, 0 | 4 | 5);
+        // Reject inconsistent directory flags *before* inserting any node.
+        if options & 1 != 0 && (options & 0x40 != 0 || matches!(disp, 0 | 4 | 5)) {
+            return Err(error(e::EINVAL));
+        }
+        let delete_on_close = options & 0x1000 != 0;
+        // Includes DELETE, DELETE_CHILD and MAXIMUM_ALLOWED. Even a CREATE
+        // asking only for attributes mutates the namespace.
+        let write = access & (GENERIC_WRITE | GENERIC_ALL | 0x0201_0156) != 0
+            || delete_on_close
+            || disp != 1;
         let Some(path) = path(name, ctx)? else {
             if write || disp != 1 {
                 return Err(error(e::EACCES));
@@ -151,19 +158,22 @@ unsafe extern "system" fn open(
         };
         let (parent, leaf, old) =
             s.resolve(&path, !write && info.process_id != ctx.issuer && disp == 1)?;
+        if delete_on_close && old.as_ref().is_some_and(|a| a.ino == 1) {
+            return Err(error(e::EACCES));
+        }
         let existed = old.is_some();
         let attr = match old {
             Some(_) if disp == 2 => return Err(error(e::EEXIST)),
             Some(a) => a,
             None if matches!(disp, 1 | 4) => return Err(error(e::ENOENT)),
             None => {
-                if !write && disp == 3 && options & 1 == 0 {
-                    return Err(error(e::EACCES));
-                }
                 let dir = options & 1 != 0;
                 s.create(parent, &leaf, if dir { 0o755 } else { 0o644 }, dir)?
             }
         };
+        if delete_on_close {
+            s.unlink(attr.ino, false)?;
+        }
         let dir = attr.kind == Kind::Dir;
         if dir && (options & 0x40 != 0 || matches!(disp, 0 | 4 | 5)) {
             return Ok(STATUS_FILE_IS_A_DIRECTORY);

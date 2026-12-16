@@ -289,6 +289,17 @@ pub(crate) fn current_user_sid() -> io::Result<Sid> {
     token_user(process_token(TOKEN_QUERY)?.raw())
 }
 
+/// Default owner Windows assigns to a file created with this process token.
+/// Unlike TokenUser this can be the Administrators group on an elevated host.
+pub(crate) fn default_owner_sid() -> io::Result<Sid> {
+    use windows_sys::Win32::Security::{TokenOwner, TOKEN_OWNER};
+    let token = process_token(TOKEN_QUERY)?;
+    let buffer = token_information(token.raw(), TokenOwner)?;
+    let owner = buffer.as_ptr().cast::<TOKEN_OWNER>();
+    // SAFETY: the aligned token information holds both TOKEN_OWNER and its SID.
+    unsafe { Sid::copy_from((*owner).Owner) }
+}
+
 /// This process has administrator rights (an elevated token).
 pub(super) fn process_is_elevated() -> bool {
     process_token(TOKEN_QUERY)

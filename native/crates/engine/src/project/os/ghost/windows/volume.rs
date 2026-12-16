@@ -2,7 +2,8 @@
 //! pinned until DokanCloseHandle has drained the dispatchers.
 use super::{host, io, Arc, Dir, ElevatedSpec, Mutex, Path, PathBuf, Result, Runtime, State};
 use crate::mount::os::windows::{
-    DokanOperations, DokanOptions, DokanyFileSystem, DokanyRuntime, OPTION_CURRENT_SESSION,
+    DokanOperations, DokanOptions, DokanyCreateError, DokanyFileSystem, DokanyRuntime,
+    OPTION_CURRENT_SESSION,
 };
 use crate::share::platform_exec::exec_account_security::{
     current_user_sid, wide, SecurityDescriptor,
@@ -70,13 +71,6 @@ pub(super) fn mount(state: Arc<Mutex<Option<State>>>, home: &Path) -> Result<Run
             "Ghost: Dokany 2.3.1 erforderlich (se drive install-runtime): {e}"
         ))
     })?;
-    let used = unsafe { GetLogicalDrives() };
-    let letter = (b'D'..=b'Z')
-        .rev()
-        .find(|c| used & (1u32 << (*c - b'A')) == 0)
-        .ok_or_else(|| io::Error::other("Kein freier Ghost-Laufwerksbuchstabe"))?
-        as char;
-    let drive = wide(format!("{letter}:\\"));
     let token = super::super::store::new_project_id().map_err(io::Error::other)?;
     let serial = u32::from_str_radix(&token[..8], 16).map_err(io::Error::other)? | 1;
     let token = format!("se.ghost.{token}");
@@ -89,9 +83,7 @@ pub(super) fn mount(state: Arc<Mutex<Option<State>>>, home: &Path) -> Result<Run
         issuer: std::process::id(),
     });
     let mut options = Box::<DokanOptions>::default();
-    options.options = OPTION_CURRENT_SESSION;
     options.global_context = (&*context as *const Context) as usize as u64;
-    options.mount_point = drive.as_ptr();
     options.timeout = 60000;
     options.allocation_unit_size = 4096;
     options.sector_size = 512;
@@ -107,8 +99,25 @@ pub(super) fn mount(state: Arc<Mutex<Option<State>>>, home: &Path) -> Result<Run
         *out = b as i8
     }
     let mut methods = Box::new(callbacks::operations());
-    let fs = unsafe { driver.create_file_system_raw(&mut *options, &mut *methods) }
-        .map_err(io::Error::other)?;
+    let mut letters = (b'D'..=b'Z').rev();
+    let (fs, drive, letter) = loop {
+        let used = unsafe { GetLogicalDrives() };
+        if used == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let letter = letters
+            .find(|c| used & (1u32 << (*c - b'A')) == 0)
+            .ok_or_else(|| io::Error::other("Kein freier Ghost-Laufwerksbuchstabe"))?
+            as char;
+        let drive = wide(format!("{letter}:\\"));
+        options.mount_point = drive.as_ptr();
+        options.options = OPTION_CURRENT_SESSION;
+        match unsafe { driver.create_file_system_raw(&mut *options, &mut *methods) } {
+            Ok(fs) => break (fs, drive, letter),
+            Err(DokanyCreateError::InvalidDriveLetter) => continue,
+            Err(e) => return Err(io::Error::other(e)),
+        }
+    };
     let path = PathBuf::from(format!("{letter}:\\{}", context.token));
     let session = Volume {
         fs,

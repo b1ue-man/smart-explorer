@@ -1,6 +1,6 @@
 //! Translate launch-time paths, not the global Windows namespace. Descendants
 //! inherit the same drive, current directory, job and lowbox token.
-use super::{io, Dir, ElevatedSpec, Path, Result};
+use super::{host::relative, io, Dir, ElevatedSpec, Path, Result};
 use crate::elevate::ElevatedCommand;
 use crate::mount::windows_ordinal_key as key;
 use crate::share::platform_exec::exec_ghost;
@@ -110,7 +110,7 @@ fn executable(name: &str, roots: &[PathBuf], work: &Path, cwd: &Path) -> Result<
     } else {
         p = cwd.join(p);
     }
-    if !p.starts_with(work) && !roots.iter().any(|d| p.starts_with(d)) {
+    if relative(&p, work).is_none() && !roots.iter().any(|d| relative(&p, d).is_some()) {
         return Err(io::Error::other(
             "Ghost: Programm nur aus Sicht oder Systeminstallation",
         ));
@@ -129,7 +129,7 @@ pub(super) fn wrap(
     let map = mapper(&root, &path)?;
     let cwd = map(spec.cwd.as_deref().unwrap_or(&path)).replace('/', r"\");
     let cwd = Path::new(&cwd);
-    let rel = cwd.strip_prefix(work).map_err(|_| invalid())?;
+    let rel = relative(cwd, work).ok_or_else(invalid)?;
     let held = Dir::open_root(work)?;
     let mut here = held.clone();
     for part in rel.components() {
@@ -167,7 +167,7 @@ pub(super) fn wrap(
         }
         ElevatedCommand::CmdLine(line) => (
             cmd.clone(),
-            format!("{} /D /S /C {}", quote(&cmd), map(&line)),
+            format!("{} /D /S /C \"{}\"", quote(&cmd), map(&line)),
         ),
     };
     if line.contains('\0') {

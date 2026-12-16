@@ -83,6 +83,8 @@ fn command(root: &Dir) -> R<Command> {
 }
 
 struct Pipe {
+    #[cfg(windows)]
+    binding: (Dir, std::path::PathBuf),
     child: Child,
     out: BufReader<ChildStdout>,
 }
@@ -95,13 +97,26 @@ impl Drop for Pipe {
 }
 
 impl Pipe {
-    fn spawn(command: &mut Command) -> R<Self> {
+    fn spawn(command: &mut Command, _root: &Dir) -> R<Self> {
+        #[cfg(windows)]
+        let binding = (
+            _root.clone(),
+            command.get_current_dir().ok_or_else(stale)?.to_owned(),
+        );
         let mut child = command.spawn()?;
         let out = child.stdout.take().ok_or_else(stale)?;
         Ok(Self {
+            #[cfg(windows)]
+            binding,
             child,
             out: BufReader::with_capacity(64 * 1024, out),
         })
+    }
+
+    fn verify(&self) -> R<()> {
+        #[cfg(windows)]
+        super::super::host::check_git(&self.binding.0, &self.binding.1)?;
+        Ok(())
     }
 
     // Do not wait indefinitely on a broken repository or a blocked git process.
@@ -136,7 +151,7 @@ impl Pipe {
 
 fn run(root: &Dir, args: &[&str], cancel: &AtomicBool) -> R<String> {
     cancelled(cancel)?;
-    let pipe = Pipe::spawn(command(root)?.args(args))?;
+    let pipe = Pipe::spawn(command(root)?.args(args), root)?;
     let (data, status) = output(pipe, cancel)?;
     if status != Some(0) {
         return Err(io::Error::other(format!(
@@ -162,6 +177,7 @@ fn output(mut pipe: Pipe, cancel: &AtomicBool) -> R<(String, Option<i32>)> {
         pipe.out.consume(n);
     }
     let status = pipe.child.wait()?.code();
+    pipe.verify()?;
     let text = String::from_utf8(data).map_err(|_| invalid("Git-Dateiliste ist kein UTF-8"))?;
     Ok((text, status))
 }
@@ -286,7 +302,9 @@ impl Repo {
         self.check()?;
         let mut cmd = command(&self.root)?;
         cmd.args(["cat-file", "--batch"]).stdin(Stdio::piped());
-        Ok(Batch(Pipe::spawn(&mut cmd)?))
+        let pipe = Pipe::spawn(&mut cmd, &self.root)?;
+        pipe.verify()?;
+        Ok(Batch(pipe))
     }
 
     pub fn tree(&self, commit: &str, cancel: &AtomicBool) -> R<BTreeMap<String, String>> {
@@ -435,6 +453,7 @@ impl Batch {
             return Err(stale());
         }
         let pipe = &mut self.0;
+        pipe.verify()?;
         cancelled(cancel)?;
         writeln!(pipe.child.stdin.as_mut().ok_or_else(stale)?, "{id}")?;
         let line = pipe.line(cancel)?;
@@ -459,6 +478,7 @@ impl Batch {
         if !pipe.line(cancel)?.is_empty() {
             return Err(stale());
         }
+        pipe.verify()?;
         let header = format!("blob {len}\0");
         let actual = if id.len() == 40 {
             let digest = Sha1::new()

@@ -97,11 +97,15 @@ impl Policy {
         {
             return Class::Deny;
         }
+        // Fold fixed Windows names only; filter and Git rules get the original path.
+        let special = if cfg!(windows) { key.as_str() } else { path };
         if let Some((before, after)) = package(path) {
             if !before.is_empty() && self.classify(before, true) != Class::Source {
                 return Class::Deny;
             }
             let mut modules = true;
+            #[cfg(windows)]
+            let after = after.to_ascii_lowercase();
             for part in after.split('/') {
                 if modules && matches!(part, ".vite" | ".vite-temp" | ".cache") {
                     return Class::Scratch;
@@ -110,7 +114,7 @@ impl Policy {
             }
             return Class::Package;
         }
-        let name = path.rsplit('/').next().unwrap_or("");
+        let name = special.rsplit('/').next().unwrap_or("");
         if name.ends_with(".tsbuildinfo") {
             return Class::Scratch;
         }
@@ -125,7 +129,7 @@ impl Policy {
             return Class::Source;
         }
         // Do not exclude src/**/build etc. from merge just by name.
-        if path.split('/').any(|part| {
+        if special.split('/').any(|part| {
             matches!(
                 part,
                 "target"
@@ -149,7 +153,7 @@ impl Policy {
 fn package(path: &str) -> Option<(&str, &str)> {
     let mut at = 0;
     for part in path.split('/') {
-        if part == "node_modules" {
+        if part == "node_modules" || cfg!(windows) && part.eq_ignore_ascii_case("node_modules") {
             return Some((
                 path[..at].trim_end_matches('/'),
                 path[at + part.len()..].trim_start_matches('/'),

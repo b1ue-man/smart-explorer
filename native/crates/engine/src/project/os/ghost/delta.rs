@@ -54,10 +54,10 @@ impl Delta {
             .ok_or_else(|| err(libc::EINVAL))?
             .as_encoded_bytes();
         if fresh {
-            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            builder.mode(0o700);
-            builder.create(&dir)?;
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            #[cfg(windows)]
+            fs::create_dir(&dir)?;
             private::ensure_private_dir(&dir)?;
             private::create_private_file(&guard)?;
         } else if !fs::symlink_metadata(&dir)?.is_dir() {

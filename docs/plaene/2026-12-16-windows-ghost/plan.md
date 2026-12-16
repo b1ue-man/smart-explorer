@@ -168,3 +168,39 @@ Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
   Restart-Fall für das installierte Relais bleibt auf Linux, da seine
   Prozesssuche /proc voraussetzt. Windows prüft eigenen Laufwerksverlust
   und Wiederaufnahme nach hartem Prozessende separat. UA-05/07.
+
+## Tor 2 · Befunde Runde 1 zu da76a630 und Korrekturen
+
+* A-05 (P0-1, UA-07): Katalogtext auf 2038 UTF-8-Bytes gekürzt, Limit 2048.
+* A-06 (P0-2, UA-01): Windows-Standardbesitzer des Erzeugertokens
+  (TokenOwner) für Dateien statt Kontokennung. Volume-Zugriff weiter nur
+  Benutzer und Lease. Besitzer, Gruppe und DACL müssen unverändert zur Stufe
+  passen. Systemattribut und umgeleiteter Zielvorfahr zusätzlich geprüft (P2-3).
+* A-07 (P0-3, UA-04): eigene äußere Anführungszeichen für cmd /S /C, damit
+  ein zitiertes Programm am Anfang seinen Pfad behält. Test beginnt mit cmd-Pfad.
+* A-08 (P0-4, UA-06): DOS-Startpfad an die Pipe binden, nach jedem Git-Befehl
+  einschließlich check-ignore sowie vor und nach jedem Batch-Blob die
+  Verzeichniskennung gegen den offenen Ursprung vergleichen.
+* A-09 (P0-5, UA-05): widersprüchliche Verzeichnisoptionen vor create sperren,
+  Löschbarkeit vor Delete-on-close prüfen, Öffnungen mit Erstellrecht, maximalem
+  Zugriff und DELETE_CHILD bis zum Close als Schreiber zählen. Erneutes Cleanup
+  eines bereits gelöschten Inodes ist folgenlos. Bei Buchstabenkollision den
+  nächsten freien Kandidaten versuchen (P2-1).
+* A-10 (P1-1, UA-02/06): feste Scratch-Tokens unabhängig von Großschreibung
+  erkennen. Neue Regeldatei immer als .gitignore speichern, mehrdeutige Basis
+  verweigern. Regeländerung über .GITIGNORE mit widersprechendem neuen Pfad
+  im GIT_WORK_TREE der Sicht als Negativfall.
+* A-11 (P1-2, UA-03): Paketverzeichnis bei fehlendem Namen und expliziter
+  Auflistung auch bei gleicher Zeitkennung erneuern. Test ergänzt einen Ordner.
+* A-12 (P1-3, UA-03/04): Komponentengrenzen ordinal prüfen, Endnamen erhalten,
+  Paketziele in beiden Katalogphasen und bei der Aktualisierung gefaltet
+  suchen, Verzeichnisangaben der tatsächlichen virtuellen Linkziele verwenden.
+  Ein zwischenzeitlicher Windows-Check schlug mit E0618 in windows/host.rs
+  fehl (lokaler bool gleicher Name wie Hilfsfunktion). Nach Umbenennung
+  gezielter Check für se unter windows-gnu mit Exit 0; kein Funktionstest.
+* A-13 (P1-4, UA-04/05): zusätzlich zum Jobstatus einen offenen Prozesshandle
+  des Werkzeugkindes vor Abbruch und nach Jobabbruch bzw. Elternende prüfen.
+  Kontroll- und Paketfälle ergänzt wie in A-10 und A-11.
+* A-14 (P2-2): Windows-Home und Temp sind pro Start getrennt. Wie die
+  Build-Caches bleiben sie absichtlich privat bis view_discard. Keine
+  rekursive Löschung aus vom Werkzeug beeinflussbaren Pfaden im Helfer.

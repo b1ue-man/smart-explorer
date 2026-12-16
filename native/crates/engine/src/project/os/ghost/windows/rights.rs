@@ -1,7 +1,7 @@
 //! Publication is stricter than ordinary copy. A replacement must have
 //! precisely the same owner and DACL as its predecessor, not just its bytes.
 use super::{host, tree, Dir};
-use crate::share::platform_exec::exec_account_security::current_user_sid;
+use crate::share::platform_exec::exec_account_security::default_owner_sid;
 use std::{
     ffi::OsStr,
     fs::File,
@@ -43,7 +43,7 @@ fn permissions(path: &str, file: &File) -> Result<Vec<u8>> {
         {
             return Err(io::Error::last_os_error());
         }
-        if owner.is_null() || EqualSid(owner, current_user_sid()?.as_psid()) == 0 {
+        if owner.is_null() || EqualSid(owner, default_owner_sid()?.as_psid()) == 0 {
             return Err(denied(path, "abweichender Besitzer"));
         }
         if present == 0 || acl.is_null() || control & SE_DACL_PROTECTED != 0 {

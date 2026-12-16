@@ -131,11 +131,29 @@ pub(super) fn dos(file: &File) -> io::Result<String> {
         .ok_or_else(|| io::Error::other("Ghost: kein lokaler Laufwerkspfad"))
 }
 
-pub(super) fn git(dir: &Dir) -> io::Result<Command> {
-    let cwd = PathBuf::from(dos(dir.file())?);
-    if Dir::open_root(&cwd)?.identity()? != dir.identity()? {
+// Compare components without losing the original spelling of the suffix.
+pub(super) fn relative(path: &Path, base: &Path) -> Option<PathBuf> {
+    use crate::mount::windows_ordinal_key as key;
+    let mut parts = path.components();
+    for segment in base.components() {
+        let actual = parts.next()?;
+        if key(segment.as_os_str().to_str()?) != key(actual.as_os_str().to_str()?) {
+            return None;
+        }
+    }
+    Some(parts.as_path().to_path_buf())
+}
+
+pub(super) fn check_git(dir: &Dir, cwd: &Path) -> io::Result<()> {
+    if Dir::open_root(cwd)?.identity()? != dir.identity()? {
         return Err(io::Error::other("Ghost: Git-Wurzel ausgetauscht"));
     }
+    Ok(())
+}
+
+pub(super) fn git(dir: &Dir) -> io::Result<Command> {
+    let cwd = PathBuf::from(dos(dir.file())?);
+    check_git(dir, &cwd)?;
     let base = std::env::var_os("ProgramFiles")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -148,8 +166,9 @@ pub(super) fn git(dir: &Dir) -> io::Result<Command> {
             format!("Ghost benötigt Git for Windows unter Program Files: {e}"),
         )
     })?;
-    if full.starts_with(cwd.canonicalize()?)
-        || full != PathBuf::from(format!(r"\\?\{}", exe.display()))
+    let installed = PathBuf::from(format!(r"\\?\{}", exe.display()));
+    if relative(&full, &cwd.canonicalize()?).is_some()
+        || !relative(&full, &installed).is_some_and(|p| p.as_os_str().is_empty())
     {
         return Err(io::Error::other("Ghost: ungeeignete Git-Installation"));
     }
@@ -231,7 +250,7 @@ pub(in crate::project::os::ghost) fn link_text(
         return Ok(None);
     }
     let word = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]) as usize;
-    let (base, relative) = match word(0) | (word(2) << 16) {
+    let (base, is_relative) = match word(0) | (word(2) << 16) {
         0xa0000003 => (16, false),
         0xa000000c if data.len() >= 20 => (20, data[16] & 1 != 0),
         _ => return Ok(None),
@@ -250,7 +269,7 @@ pub(in crate::project::os::ghost) fn link_text(
     let Ok(target) = String::from_utf16(&units) else {
         return Ok(None);
     };
-    let rel = if relative {
+    let rel = if is_relative {
         target
     } else {
         let Some(target) = target.strip_prefix(r"\??\") else {
@@ -264,7 +283,7 @@ pub(in crate::project::os::ghost) fn link_text(
             };
             root = parent;
         }
-        let Ok(tail) = Path::new(target).strip_prefix(root) else {
+        let Some(tail) = relative(Path::new(target), root) else {
             return Ok(None);
         };
         format!(

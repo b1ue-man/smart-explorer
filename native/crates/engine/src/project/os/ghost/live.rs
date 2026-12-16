@@ -35,6 +35,7 @@ impl Basis {
         ino: u64,
         path: &str,
         policy: &Policy,
+        force: bool,
     ) -> R<Option<BTreeMap<String, HostEntry>>> {
         let dir = match directory(&self.root, path) {
             Ok(dir) => dir,
@@ -45,11 +46,13 @@ impl Basis {
             Err(e) => return Err(e),
         };
         let id = Fingerprint::capture(dir.file())?;
-        if self.listed.get(&ino) == Some(&id) {
+        if !force && self.listed.get(&ino) == Some(&id) {
             return Ok(None);
         }
         let modules = path == "node_modules" || path.ends_with("/node_modules");
         let mut entries = BTreeMap::new();
+        #[cfg(windows)]
+        let mut folded = std::collections::BTreeSet::new();
         for item in dir.list()? {
             let item = item?;
             let Some(name) = item.name.to_str() else {
@@ -59,6 +62,10 @@ impl Basis {
                 continue;
             }
             if let Some(entry) = host_entry(&dir, path, name, policy)? {
+                #[cfg(windows)]
+                if !folded.insert(crate::mount::windows_ordinal_key(name)) {
+                    return Err(super::invalid("Mehrdeutige Paketnamen"));
+                }
                 entries.insert(name.to_owned(), entry);
             }
         }

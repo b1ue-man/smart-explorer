@@ -23,7 +23,7 @@ impl Repo {
         if new {
             cmd.arg("--no-index");
         }
-        let mut pipe = Pipe::spawn(cmd.stdin(Stdio::piped()))?;
+        let mut pipe = Pipe::spawn(cmd.stdin(Stdio::piped()), &self.root)?;
         pipe.child
             .stdin
             .take()

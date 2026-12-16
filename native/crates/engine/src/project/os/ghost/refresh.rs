@@ -31,11 +31,15 @@ impl State {
             return Ok(());
         }
         let path = dir.path.clone();
-        let result = match self.basis.host_listing(ino, &path, &self.policy) {
-            Ok(Some(host)) => self.apply(ino, &path, host),
-            Ok(None) => name.map_or(Ok(()), |name| self.refresh_file(ino, &path, name)),
-            Err(e) => Err(e),
-        };
+        let result =
+            match self
+                .basis
+                .host_listing(ino, &path, &self.policy, cfg!(windows) && name.is_none())
+            {
+                Ok(Some(host)) => self.apply(ino, &path, host),
+                Ok(None) => name.map_or(Ok(()), |name| self.refresh_file(ino, &path, name)),
+                Err(e) => Err(e),
+            };
         self.refreshing.remove(&ino);
         result
     }
@@ -223,6 +227,7 @@ impl State {
         allowed
     }
 
+    #[cfg(unix)]
     /// Whether `ino` is a link listed after the opening.
     pub(in super::super) fn live_link(&self, ino: u64) -> bool {
         ino >= FIRST_LIVE
@@ -237,6 +242,11 @@ impl State {
     fn step(&mut self, path: &str) -> Option<Step> {
         let mut ino = 1;
         for part in path.split('/') {
+            #[cfg(windows)]
+            let name = self.actual(ino, part).ok()??;
+            #[cfg(windows)]
+            let part = name.as_str();
+            #[cfg(unix)]
             self.refresh(ino, Some(part)).ok()?;
             ino = self.children.get(&ino)?.get(part).copied()?;
         }

@@ -137,7 +137,7 @@ impl State {
         self.children.get(&parent)?.get(name).copied()
     }
 
-    fn find(&self, parent: u64, name: &str) -> R<&Node> {
+    pub(super) fn find(&self, parent: u64, name: &str) -> R<&Node> {
         self.directory(parent)?;
         tree::component(name).map_err(|_| err(libc::EINVAL))?;
         self.node(self.child(parent, name).ok_or_else(|| err(libc::ENOENT))?)
@@ -163,6 +163,7 @@ impl State {
         Ok(class)
     }
 
+    #[cfg(unix)]
     pub(in super::super) fn lookup(&mut self, parent: u64, name: &str) -> R<Attr> {
         self.refresh(parent, Some(name))?;
         Ok(self.find(parent, name)?.attr())

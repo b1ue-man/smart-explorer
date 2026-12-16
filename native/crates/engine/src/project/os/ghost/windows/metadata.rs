@@ -81,7 +81,11 @@ pub(super) unsafe extern "system" fn list(_: *const u16, fill: Fill, raw: *mut I
                 if i.process_id == ctx.issuer || !s.link_allowed(a.ino) {
                     continue;
                 }
-                a.kind = Kind::Dir;
+                let Ok(target) = s.link_target(a.ino) else {
+                    continue;
+                };
+                a = target;
+                a.perm &= !0o222;
             }
             let mut item: WIN32_FIND_DATAW = unsafe { zeroed() };
             item.dwFileAttributes = flags(&a);

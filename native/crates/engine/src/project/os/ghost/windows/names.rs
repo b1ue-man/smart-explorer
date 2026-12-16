@@ -35,7 +35,11 @@ impl State {
             .chain(self.basis.omitted().iter())
             .filter(|p| !p.is_empty())
         {
-            valid(path.rsplit('/').next().ok_or_else(|| err(libc::EINVAL))?)?;
+            let leaf = path.rsplit('/').next().ok_or_else(|| err(libc::EINVAL))?;
+            valid(leaf)?;
+            if leaf.eq_ignore_ascii_case(".gitignore") && leaf != ".gitignore" {
+                return Err(err(libc::EINVAL));
+            }
             if !folded.insert(key(path)) {
                 return Err(err(libc::EEXIST));
             }
@@ -43,19 +47,28 @@ impl State {
         Ok(())
     }
 
-    fn actual(&mut self, parent: u64, requested: &str) -> R<Option<String>> {
-        valid(requested)?;
-        self.refresh(parent, None)?;
-        if let Some(children) = self.children.get(&parent) {
-            if children.contains_key(requested) {
-                return Ok(Some(requested.into()));
-            }
-            let wanted = key(requested);
-            if let Some(name) = children.keys().find(|n| key(n) == wanted) {
-                return Ok(Some(name.clone()));
-            }
+    fn known(&self, parent: u64, requested: &str) -> Option<String> {
+        let children = self.children.get(&parent)?;
+        if children.contains_key(requested) {
+            return Some(requested.into());
         }
-        Ok(None)
+        let wanted = key(requested);
+        children.keys().find(|n| key(n) == wanted).cloned()
+    }
+
+    pub(super) fn actual(&mut self, parent: u64, requested: &str) -> R<Option<String>> {
+        valid(requested)?;
+        let known = self.known(parent, requested);
+        // No known name: force a fresh listing even when NTFS coalesces
+        // directory timestamp changes. A hit checks just the named file.
+        self.refresh(parent, known.as_deref())?;
+        Ok(self.known(parent, requested))
+    }
+
+    pub(in super::super) fn link_target(&mut self, ino: u64) -> R<Attr> {
+        let path = self.node(ino)?.path.replace('/', r"\");
+        let (_, _, target) = self.resolve(&path, true)?;
+        target.ok_or_else(|| err(libc::ENOENT))
     }
 
     // Only the last component may be absent. Return the parent, canonical
@@ -84,6 +97,13 @@ impl State {
                 if !parts.is_empty() || links > 0 {
                     return Err(err(libc::ENOENT));
                 }
+                // One spelling for new control files: check_names must not miss
+                // a rule in a previously empty directory.
+                let name = if name.eq_ignore_ascii_case(".gitignore") {
+                    String::from(".gitignore")
+                } else {
+                    name
+                };
                 let dir = &self.node(parent)?.path;
                 let path = if dir.is_empty() {
                     name.clone()
@@ -107,7 +127,7 @@ impl State {
                 }
                 return Ok((parent, name, None));
             };
-            let attr = self.lookup(parent, &actual)?;
+            let attr = self.find(parent, &actual)?.attr();
             if let Kind::Link(target) = &attr.kind {
                 links += 1;
                 if !follow || links > 40 || !self.link_allowed(attr.ino) {
@@ -143,6 +163,11 @@ impl State {
     }
 
     pub(in super::super) fn unlink(&mut self, ino: u64, commit: bool) -> R<()> {
+        // Second Cleanup of the same deleted inode is idempotent. IDs are
+        // never recycled; never look the old name up to perform this check.
+        if commit && self.nodes.get(&ino).is_none_or(|n| n.detached) {
+            return Ok(());
+        }
         let n = self.node(ino)?;
         if ino == 1 || n.detached {
             return Err(err(libc::EACCES));

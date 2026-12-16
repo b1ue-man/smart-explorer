@@ -41,14 +41,16 @@ pub(super) fn capture(root: &Dir, policy: &Policy, sources: &Tree, cancel: &Atom
     // Wait until all workspaces have been seen. A .bin link can pass through
     // another internal package link, including a pnpm package directory.
     let mut omitted = Vec::new();
+    let allowed = link_checker(sources, &scan.tree);
     for (path, entry) in &scan.tree.nodes {
         if matches!(entry, Entry::Link { .. }) {
             cancelled(cancel)?;
-            if !allowed(path, sources, &scan.tree) {
+            if !allowed(path) {
                 omitted.push(path.to_owned());
             }
         }
     }
+    drop(allowed);
     for path in omitted {
         scan.tree.nodes.remove(&path);
         scan.tree.omitted.insert(path);
@@ -174,15 +176,33 @@ pub(in super::super) enum Step {
     Other,
 }
 
-pub(super) fn allowed(path: &str, sources: &Tree, packages: &Tree) -> bool {
-    allowed_by(path, |next| {
-        match packages.nodes.get(next).or_else(|| sources.nodes.get(next)) {
-            Some(Entry::Link { target, .. }) => Some(Step::Link(target.clone())),
-            Some(entry) if entry.is_dir() => Some(Step::Dir),
-            Some(_) => Some(Step::Other),
-            None => None,
-        }
-    })
+pub(super) fn link_checker<'a>(
+    sources: &'a Tree,
+    packages: &'a Tree,
+) -> impl Fn(&str) -> bool + 'a {
+    #[cfg(windows)]
+    let folded: std::collections::HashMap<_, _> = sources
+        .nodes
+        .iter()
+        .chain(&packages.nodes)
+        .map(|(name, item)| (crate::mount::windows_ordinal_key(name), item))
+        .collect();
+    move |path| {
+        allowed_by(path, |next| {
+            #[cfg(windows)]
+            let entry = folded
+                .get(&crate::mount::windows_ordinal_key(next))
+                .copied();
+            #[cfg(unix)]
+            let entry = packages.nodes.get(next).or_else(|| sources.nodes.get(next));
+            match entry {
+                Some(Entry::Link { target, .. }) => Some(Step::Link(target.clone())),
+                Some(entry) if entry.is_dir() => Some(Step::Dir),
+                Some(_) => Some(Step::Other),
+                None => None,
+            }
+        })
+    }
 }
 
 /// Whether the link at `path` resolves inside the view, expanding every link

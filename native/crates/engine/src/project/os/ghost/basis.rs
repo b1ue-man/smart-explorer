@@ -345,13 +345,13 @@ impl Basis {
         catalog: Catalog,
         policy: &Policy,
     ) -> R<Self> {
+        let allowed = packages::link_checker(&catalog.sources, &catalog.packages);
         for (path, item) in &catalog.packages.nodes {
-            if matches!(item, Entry::Link { .. })
-                && !packages::allowed(path, &catalog.sources, &catalog.packages)
-            {
+            if matches!(item, Entry::Link { .. }) && !allowed(path) {
                 return Err(stale());
             }
         }
+        drop(allowed);
         let mut entries = BTreeMap::<String, Attr>::new();
         let mut origins = Vec::new();
         let mut omitted = BTreeSet::new();

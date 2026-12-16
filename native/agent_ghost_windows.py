@@ -1,5 +1,7 @@
 """Real Windows branch of test-agent-views-task.py; never a separate entrypoint."""
 from contextlib import closing
+import ctypes
+from ctypes import wintypes
 import json
 import mmap
 import os
@@ -62,6 +64,35 @@ def reader(session, stop=False):
     return int(run("pwsh.exe", "-NoProfile", "-Command", script + "$p.Count"))
 
 
+def child_marker(work, name):
+    # The *child* writes its own PID; hold that exact process, not a name
+    # or a PID that could be recycled while waiting for the job to die.
+    marker = work / (name + ".tmp")
+
+    def hold():
+        if not marker.exists() or not marker.read_bytes().strip():
+            return False
+        return True
+
+    wait_until(hold)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.OpenProcess(0x100000, False, int(marker.read_bytes()))
+    assert handle and kernel.WaitForSingleObject(handle, 0) == 258
+
+    def stopped():
+        try:
+            assert kernel.WaitForSingleObject(handle, 30000) == 0, "orphaned Ghost process"
+        finally:
+            kernel.CloseHandle(handle)
+
+    return stopped
+
+
 def exercise(binary, temp, stack, mcp, call, view):
     root = temp / "Project folder"
     fixture(root)
@@ -82,6 +113,13 @@ def exercise(binary, temp, stack, mcp, call, view):
 
     a, b = connect("first"), connect("second")
     call(a, "project", action="create", name="Demo", folder=str(root), work_folders=["."])
+
+    def background(session, work, name):
+        child = (f"[IO.File]::WriteAllText('{work}\\{name}.tmp',[string]$PID); "
+                 "Start-Sleep -Seconds 180")
+        job = call(session, "shell", shell="cmd", background=True,
+                   command=f'pwsh.exe -NoProfile -NonInteractive -Command "{child}"')
+        return job, child_marker(work, name)
 
     def test_windows_protection_and_relay():
         legacy = connect("legacy", SE_MCP_RELAY_CHILD="1")
@@ -133,7 +171,15 @@ def exercise(binary, temp, stack, mcp, call, view):
         view(a, "merge", aa, fail=True)
         assert not (root / "public").exists()
         (root / ".gitignore").write_bytes(rules)
+        # A proposed (not yet published) control file is checked in the
+        # mounted work tree, including a non-canonical input spelling.
+        (new / ".GITIGNORE").write_bytes(rules + b"public\n")
+        assert "Git schließt" in str(view(a, "merge", aa, fail=True))
+        assert not (root / "public").exists()
+        (new / ".gitignore").write_bytes(rules)
         (new / "public").unlink()
+        (new / "Scratch.TSBUILDINFO").write_bytes(b"private")
+        assert not view(a, "status")["changes"]
         return new
 
     wa = test_windows_git_basis_reader_crash_and_ignores()
@@ -181,6 +227,9 @@ def exercise(binary, temp, stack, mcp, call, view):
                 refused(old.read)
         live.unlink()
         refused(lambda: (modules / "test").read_bytes())
+        (live.parent / "fresh").mkdir()
+        (live.parent / "fresh/package.json").write_bytes(b"{}")
+        assert (modules / "FRESH/Package.json").read_bytes() == b"{}"
         live.write_bytes(b"back")
         assert (modules / "test").read_bytes() == b"back"
 
@@ -189,6 +238,9 @@ def exercise(binary, temp, stack, mcp, call, view):
     def test_windows_appcontainer_tool_tree_and_isolation():
         call(a, "shell", command="dir", elevated=True, fail=True)
         call(a, "shell", command="dir", session="blocked", fail=True)
+        cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
+        assert "quoted" in tool(a, shell="cmd", command=f'"{cmd}" /D /C echo quoted')
+        assert "mixed" in tool(a, argv=[str(cmd).swapcase(), "/D", "/C", "echo", "mixed"])
         # Real cmd child, absolute argument, cwd, adjacent root and inherited environment.
         output = tool(a, shell="cmd", cwd="src", env={"SRC": str(root), "NEAR": str(root)+"-next"},
                       command=f'cmd /D /C type "{root}\\src\\main.txt" & echo %SRC% & echo %NEAR% & cd')
@@ -204,11 +256,10 @@ def exercise(binary, temp, stack, mcp, call, view):
         tool(a, argv=["cmd.exe", "/D", "/C", "probe.cmd"])
         assert (root / "late").read_bytes() == b"late"
         (wa / "probe.cmd").unlink()
-        job = call(a, "shell", shell="cmd", command="echo ready>ready.tmp & cmd /D /C more",
-                   keep_stdin_open=True, background=True)
-        wait_until(lambda: (wa / "ready.tmp").exists())
+        job, stopped = background(a, wa, "cancel")
         view(a, "merge", aa, fail=True)
         assert a.wait_job(call(a, "job_cancel", job_id=job["job_id"]))["status"] == "cancelled"
+        stopped()
         view(a, "close", aa)
         assert run(binary, "project", "view-run", "Demo", aa["view_id"], "--",
                    "cmd.exe", "/D", "/C", "type", "child.txt", env=client.env,
@@ -231,8 +282,10 @@ def exercise(binary, temp, stack, mcp, call, view):
         (wa / "replacement").replace(wa / "late")
         assert (wa / "late").read_bytes() == b"after"
         (wa / "removed").unlink()
+        _, stopped = background(a, wa, "killed")
         a.process.kill()
         a.process.wait(timeout=30)
+        stopped()
         wait_until(lambda: not wa.exists())
         session = connect("resume")
         resumed = Path(view(session, "ghost", aa)["work_path"])
@@ -250,6 +303,25 @@ def exercise(binary, temp, stack, mcp, call, view):
             assert "late" in str(view(a, "merge", aa, fail=True))
         finally:
             original.chmod(0o600)
+        run("attrib.exe", "+S", original)
+        try:
+            assert "Systemdatei" in str(view(a, "merge", aa, fail=True))
+        finally:
+            run("attrib.exe", "-S", original)
+        # Replacing an ancestor with a junction must never authorize a
+        # write to its destination, even when the file bytes still match.
+        target = temp / "foreign"
+        target.mkdir()
+        (target / "main.txt").write_bytes(BASE)
+        (root / "src").rename(root / "held-src")
+        try:
+            run("cmd.exe", "/D", "/C", "mklink", "/J", root / "src", target)
+            view(a, "merge", aa, fail=True)
+            assert (target / "main.txt").read_bytes() == BASE
+        finally:
+            if (root / "src").is_junction():
+                (root / "src").rmdir()
+            (root / "held-src").rename(root / "src")
         alias = temp / "hardlink"
         os.link(original, alias)
         view(a, "merge", aa, fail=True)
