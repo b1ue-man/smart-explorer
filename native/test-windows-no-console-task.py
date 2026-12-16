@@ -158,7 +158,7 @@ def run_affected_unit_tests():
         picked = [
             test
             for test in tests
-            if any(prefix in test for prefix in AFFECTED_UNIT_PREFIXES)
+            if any(test.startswith(prefix) for prefix in AFFECTED_UNIT_PREFIXES)
         ]
         if not picked:
             continue
