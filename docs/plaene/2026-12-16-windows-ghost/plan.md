@@ -82,3 +82,57 @@ shell und CLI view-run; keine neue GUI-, Android-, Sync- oder Netzwerkaktion.
 Kein neues Drahtformat, keine Migration von Index, Delta oder Linux-Sichten.
 Schutzgrenzen: Projekt- und Kontoprüfung vor Start und Merge, keine Änderung
 der Freigaben, keine Lockerung von VFS, Masken, Originalrechten oder Retry.
+
+## Tor 1 · Schließstand nach Neon, Runde 1 (revisions)
+Die folgenden UA konkretisieren M1–4. Die Testnamen sind Fälle der einzigen
+Python-E2E-Suite, nicht redundante Rust-Tests. Kein neuer Rust-/Kotlin-Fall,
+also keine neue Registerzeile; bei Änderung gilt docs/tests/register.tsv.
+
+* B/UA-01 · test_windows_publish_rights_and_delete: in E/shared/agent_apply.rs
+  vorheriges Ziel am offenen Handle aufnehmen und direkt vor Veröffentlichung
+  erneut mit File-ID, ChangeTime, Besitzer und DACL vergleichen. Danach
+  Originalhandle vor rename/remove schließen (Windows delete pending).
+  Nur lokales NTFS/ReFS, eine Verknüpfung, kein Reparse/EFS/Offline/System,
+  kein Datei-Schreibschutz, keine Zusatzstreams (FileStreamInfo), keine
+  Zusatzrechte verlieren; Stufenrechte gegen Original prüfen, Pfad nennen.
+* B/UA-02 · test_windows_names_case_and_rename: DOS-Laufwerk gegen
+  kanonischen Pfad ohne erweiterten Präfix prüfen. C/mcp/agent_route.rs
+  vergleicht den Root komponententreu ohne Beachtung der Großschreibung.
+  Inode-Namen in Originalschreibweise, gefalteter Zugriff, gleiche Zuordnung
+  für Tombstones und Regeln. Kollision, reine Umbenennung der Schreibweise,
+  Geräte, ADS, Alias über Kurznamen und ungültige Zeichen ablehnen; exec=0.
+* B/UA-03 · test_windows_packages_and_workspace_links: Junctions und Symlinks
+  am Handle lesen, nur in virtuelle Segmente des Projektbaums übersetzen.
+  Niemals Host-Link verfolgen. Auflösung in Dokany rein virtuell, keine
+  Änderung über Paketalias, kein Folgen durch MCP; Austausch, Ergänzung,
+  In-place-Änderung und Entfernung gegen offene Handles prüfen.
+* B/UA-04 · test_windows_appcontainer_tool_tree_and_isolation:
+  Current-session-Laufwerk, kein Reparse in views_work_root, kein neuer
+  Ausnahmefall in protect_control.rs:94–155. VolumeSecurityDescriptor nur
+  Benutzer und Lease-SID, niedrige Integritätsstufe. Vorabzugriff aufs Original
+  ausschließen, keine Host-ACL ändern. Programme aus zugänglichen System- und
+  Installationspfaden, kein Öffnen geschützter Nutzer-Toolchains: bei fehlendem
+  Zugriff expliziter Fehler. Privates Profil aufräumen. Frischer Unicode-Env-Block,
+  keine Nutzer-Env in Argumenten, nur duplizierte Standardhandles. Elternende
+  und Abbruch beenden Kinder. Pfadgrenzen für command, argv, env, cwd beachten.
+* B/UA-05 · test_windows_dokany_lifecycle_freeze_and_recovery: alle mutierenden
+  Dispositionen, Daten-, Attribut-, Lösch- und Delete-on-Close-Rechte als
+  Schreiber bis CloseFile einschließlich Mapping zählen. DeletePending in
+  Cleanup, Fehler sperrt Publikation. Paging auf EOF begrenzen, Append unter
+  Lock, Allokation nur kürzen, ACL unveränderlich, keine Extrastreams.
+  Backend vor Volume schließen, keine fremden Laufwerke entfernen. Kein
+  dauerhaftes Laufwerk nach Prozessende; neue Lease mit neuer Identität,
+  versiegelte Daten bleiben versiegelt.
+* B/UA-06 · test_windows_git_basis_reader_crash_and_ignores: System-Git,
+  SYSTEMROOT, NUL, enger PATH, gehaltene Wurzel vor und nach Zugriff,
+  ERROR_BROKEN_PIPE als EOF, Abbruch und 30 s; kein Respawn im Callback.
+  Regelprüfung mit GIT_WORK_TREE auf aktuellem Laufwerk, Hostdrift sperrt.
+* N-01–04/UA-07 · test_windows_protection_and_relay: Schutz, Katalog und
+  Relaisprüfung (native/crates/engine/src/mcp_launcher/core/relay.rs:70–105,
+  os/shared/relay.rs:33–44) auch Windows, Installer mit Größe und SHA-256 auf
+  flüchtigem Windows-Runner, Graph-Vollrefresh, Adapter <500 Zeilen.
+  CLI-Hilfe C/project_cli.rs:94 ergänzen. Keine lokale Suite oder Testmatrix.
+
+Z-01: gemeinsamer Root-Vergleich (UA-02) betrifft auch Kopien; über bestehende
+Kopiefälle absichern. Z-02: Dateigrößen nahe am Limit, separate Adapter (UA-07).
+Z-03: Windows-Anteil Katalog/Relais in M4, keine unabhängige Release-Scheibe.
