@@ -108,7 +108,7 @@ impl Targets {
             return Ok(Resolved {
                 protected: path == binding.root.path,
                 spec: path.clone(),
-                target: Target::with_backend_keys(binding.backend.clone(), path, key.clone(), key),
+                target: Target::with_backend_keys(binding.backend()?, path, key.clone(), key),
                 kept: Kept::Fresh,
                 in_agent_view: true,
                 view_work_dir: Some(binding.view.path().to_path_buf()),

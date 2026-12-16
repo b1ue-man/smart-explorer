@@ -201,38 +201,58 @@ pub(super) fn mount(
         .get()
         .ok_or_else(|| io::Error::other("Ghost: Dokany bestätigte kein Laufwerk"))?;
     let path = PathBuf::from(format!("{letter}:\\{}", session.context.token));
-    let mounted = Dir::open_root(&path).map_err(stage("Laufwerkswurzel öffnen"))?;
-    let (device, id, high, _, _) =
-        host::facts(mounted.file()).map_err(stage("Laufwerkskennung"))?;
-    if device != u64::from(serial) || id != metadata::root_index(serial) || high != 0 {
-        return Err(io::Error::other(
-            "Ghost: falsches Laufwerk oder Wurzelverzeichnis",
-        ));
-    }
+    let mounted = session.pin(&path)?;
     let identity = mounted.identity().map_err(stage("Verzeichniskennung"))?;
-    let backend = crate::vfs::ConfinedLocalBackend::from_confined(
-        mounted,
-        &path.to_string_lossy().replace('\\', "/"),
-    )
-    .map_err(stage("Lokales Dateisystem"))?
-    .ok_or_else(|| io::Error::other("Ghost: kein lokales Volume"))?;
-    let again = Dir::open_root(&path)
-        .and_then(|d| d.identity())
-        .map_err(stage("Laufwerk erneut öffnen"))?;
-    if !session.fs.is_running() || again != identity {
-        return Err(io::Error::other("Ghost: Laufwerk gewechselt"));
-    }
+    // Qualify a second open before publishing the lease. Do not retain our
+    // own root or drive handles when the dispatcher is idle: during forced
+    // process exit their CLEANUP can precede Dokany's keepalive close.
+    drop(session.backend(&path, &identity)?);
+    drop(mounted);
     drop(reservation);
     Ok(Runtime {
         path,
         identity,
         state,
         session: Some(session),
-        backend: Some(Arc::new(backend)),
     })
 }
 
 impl Volume {
+    fn pin(&self, path: &Path) -> Result<Dir> {
+        if !self.fs.is_running() {
+            return Err(io::Error::other("Ghost: Laufwerk getrennt"));
+        }
+        let mounted = Dir::open_root(path).map_err(stage("Laufwerkswurzel öffnen"))?;
+        let (device, id, high, _, _) =
+            host::facts(mounted.file()).map_err(stage("Laufwerkskennung"))?;
+        let serial = self.context.serial;
+        if device != u64::from(serial) || id != metadata::root_index(serial) || high != 0 {
+            return Err(io::Error::other(
+                "Ghost: falsches Laufwerk oder Wurzelverzeichnis",
+            ));
+        }
+        Ok(mounted)
+    }
+
+    pub(super) fn backend(&self, path: &Path, identity: &str) -> Result<crate::vfs::BackendHandle> {
+        // Check the *same* pin that will serve the operation. Neither the
+        // drive letter nor a successful earlier path check is authority.
+        let mounted = self.pin(path)?;
+        if mounted.identity().map_err(stage("Verzeichniskennung"))? != identity {
+            return Err(io::Error::other("Ghost: Laufwerk gewechselt"));
+        }
+        let backend = crate::vfs::ConfinedLocalBackend::from_confined(
+            mounted,
+            &path.to_string_lossy().replace('\\', "/"),
+        )
+        .map_err(stage("Lokales Dateisystem"))?
+        .ok_or_else(|| io::Error::other("Ghost: kein lokales Volume"))?;
+        if !self.fs.is_running() {
+            return Err(io::Error::other("Ghost: Laufwerk getrennt"));
+        }
+        Ok(Arc::new(backend))
+    }
+
     pub(super) fn finish(self) -> Result<()> {
         let Self { profile, .. } = self;
         profile.finish()
@@ -244,9 +264,7 @@ impl Volume {
         root: &Path,
         spec: ElevatedSpec,
     ) -> Result<ElevatedSpec> {
-        if !self.fs.is_running() {
-            return Err(io::Error::other("Ghost: Laufwerk getrennt"));
-        }
+        let held = self.pin(work)?;
         {
             let state = self
                 .context
@@ -257,7 +275,7 @@ impl Volume {
                 return Err(io::Error::other("Ghost: .cache ist nicht privat"));
             }
         }
-        let request = super::launch::wrap(work, root, spec, &self.context.token)?;
+        let request = super::launch::wrap(work, held, root, spec, &self.context.token)?;
         self.profile.ensure(&self.context.token)?;
         Ok(request)
     }

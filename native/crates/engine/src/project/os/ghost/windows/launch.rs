@@ -120,6 +120,7 @@ fn executable(name: &str, roots: &[PathBuf], work: &Path, cwd: &Path) -> Result<
 
 pub(super) fn wrap(
     work: &Path,
+    held: Dir,
     root: &Path,
     spec: ElevatedSpec,
     token: &str,
@@ -130,7 +131,6 @@ pub(super) fn wrap(
     let cwd = map(spec.cwd.as_deref().unwrap_or(&path)).replace('/', r"\");
     let cwd = Path::new(&cwd);
     let rel = relative(cwd, work).ok_or_else(invalid)?;
-    let held = Dir::open_root(work)?;
     let mut here = held.clone();
     for part in rel.components() {
         let std::path::Component::Normal(name) = part else {

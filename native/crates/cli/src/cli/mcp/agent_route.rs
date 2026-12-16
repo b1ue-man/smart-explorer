@@ -1,4 +1,4 @@
-//! One local agent view per stdio session. A pinned working root shadows
+//! One local agent view per stdio session. A verified working root shadows
 //! (does not replace) the previous root. No ambient/global cwd changes.
 use super::args::Args;
 use super::root_path::{self, RootKind, WorkRoot};
@@ -11,31 +11,41 @@ use std::sync::{Arc, Mutex};
 
 pub(super) struct Binding {
     pub root: Arc<WorkRoot>,
-    pub backend: BackendHandle,
+    pinned: Option<BackendHandle>,
     // Release every backend directory pin before dropping the mount.
     pub view: View,
 }
 
 impl Binding {
+    fn open_backend(view: &View) -> Result<BackendHandle, String> {
+        view.work_backend()
+            .map_err(|e| format!("Sicht {} nicht einhängbar: {e}", view.id()))
+    }
+
+    pub fn backend(&self) -> Result<BackendHandle, String> {
+        match &self.pinned {
+            Some(backend) => Ok(backend.clone()),
+            None => Self::open_backend(&self.view),
+        }
+    }
+
     pub fn new(view: View) -> Result<Self, String> {
         let path = view
             .path()
             .to_str()
             .ok_or("Arbeitsordner ist kein UTF-8-Pfad")?
             .replace('\\', "/");
-        let backend = view
-            .work_backend()
-            .map_err(|e| format!("Sicht {} nicht einhängbar: {e}", view.id()))?;
+        // Dokany is hosted by this process. Keep its verified directory
+        // handles on the resolved operation, not on the idle MCP session.
+        let backend = Self::open_backend(&view)?;
+        let per_operation = cfg!(windows) && view.is_ghost();
+        let pinned = (!per_operation).then_some(backend);
         let root = Arc::new(WorkRoot {
             spec: path.clone(),
             kind: RootKind::Local,
             path,
         });
-        Ok(Self {
-            view,
-            root,
-            backend,
-        })
+        Ok(Self { view, root, pinned })
     }
 
     pub fn map(&self, spec: &str) -> Result<String, String> {
@@ -96,7 +106,7 @@ impl Binding {
     /// shells translate it to the private namespace only at launch.
     pub fn cwd(&self, spec: &str) -> Result<String, String> {
         let path = self.map(spec)?;
-        let meta = self.backend.stat(&path).map_err(|e| e.to_string())?;
+        let meta = self.backend()?.stat(&path).map_err(|e| e.to_string())?;
         if !meta.is_dir || meta.is_symlink {
             return Err("Arbeitsordner muss ein Ordner der Sicht sein".into());
         }
@@ -161,12 +171,8 @@ impl Slot {
             *slot = Some(b);
             "Sicht noch belegt"
         })?;
-        let Binding {
-            view,
-            backend,
-            root: _,
-        } = binding;
-        drop(backend);
+        let Binding { view, pinned, .. } = binding;
+        drop(pinned);
         let result = view.close().map_err(|e| {
             self.interrupted.store(true, Ordering::Release);
             format!("{e}; MCP neu verbinden und Sicht wiederaufnehmen")

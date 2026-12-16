@@ -181,6 +181,7 @@ pub(in crate::project::os) struct Runtime {
     session: Option<volume::Volume>,
     #[cfg(unix)]
     session: Option<fuser::BackgroundSession>,
+    #[cfg(unix)]
     backend: Option<crate::vfs::BackendHandle>,
 }
 
@@ -285,6 +286,13 @@ impl Runtime {
     }
 
     pub(in crate::project::os) fn backend(&self) -> Result<crate::vfs::BackendHandle> {
+        #[cfg(windows)]
+        return self
+            .session
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Ghost: Sicht abgelöst"))?
+            .backend(&self.path, &self.identity);
+        #[cfg(unix)]
         self.backend
             .clone()
             .ok_or_else(|| io::Error::other("Ghost: Sicht abgelöst"))
@@ -410,11 +418,11 @@ impl Runtime {
             return Ok(());
         };
         self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.backend.take();
         #[cfg(windows)]
         return session.finish();
         #[cfg(unix)]
         {
+            self.backend.take();
             drop(session);
             if Dir::open_root(&self.path)?.identity()? != self.bare {
                 return Err(io::Error::other(

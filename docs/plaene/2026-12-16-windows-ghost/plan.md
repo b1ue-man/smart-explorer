@@ -275,3 +275,26 @@ Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
   geschützte DACL müssen jeweils Datei und Ablehnungsgrund nennen;
   bei Abweichung wird die MCP-Antwort protokolliert. Keine Änderung
   der Rechteprüfung im Produkt. Bestätigung über dieselbe Remote-Suite.
+* A-19 (UA-04/05, 16.12.2026): [Lauf 49785019790](https://github.com/b1ue-man/smart-explorer/actions/runs/49785019790)
+  auf 73dc46b6: Linux erfolgreich. In `test_windows_dokany_lifecycle_freeze_and_recovery`
+  signalisierte der Windows-MCP-Prozess nach `kill` weder binnen 30 Sekunden
+  noch beim anschließenden Aufräumen binnen 60 Sekunden sein Ende. A-18
+  wurde nicht erreicht. [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess)
+  wartet für den endgültigen Prozessabschluss auf ausstehende E/A.
+  [Dokany 2.3.1](https://github.com/dokan-dev/dokany/blob/v2.3.1.1000/sys/cleanup.c#L141-L196)
+  baut beim Schließen des Keepalive-Handles ab, kann davor aber Cleanup
+  für Verzeichnisse an den Sichtprozess stellen. Hypothese: Schließt
+  Windows zuerst die eigenen, bis dahin dauerhaft gehaltenen Handles der
+  Sichtwurzel und ihres Vorfahren, fehlt der Dispatcher für diese Anfragen.
+  G/windows/volume.rs und G/mod.rs binden daher das Windows-Backend nur
+  für den Zugriff. Seriennummer, vollständige Wurzel-ID und laufende
+  Instanz werden am selben Handle geprüft, das die Dateioperation trägt.
+  G/windows/launch.rs übernimmt die geprüfte Wurzel für die Startvorbereitung.
+  C/mcp/{agent_route,targets}.rs halten bei Windows-Ghost keine Kopie des
+  Backends im Leerlauf. Linux und normale Arbeitskopien behalten die
+  bisherige Bindung. Der genannte Test prüft nach MCP-Lesen die Freigabe
+  des Ordners über [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+  ohne Lesefreigabe, dann unverändert das harte Prozessende mit aktivem
+  Kind und nach Wiederaufnahme das Lesen über die neue Sicht sowie die
+  Ablehnung des alten Pfads. Keine längeren Fristen, kein Abhängen nach
+  Laufwerksbuchstabe. A-18 bleibt Teil desselben Bestätigungslaufs.

@@ -59,6 +59,26 @@ def wait_until(predicate):
         time.sleep(.1)
 
 
+def no_directory_reader(work):
+    # FILE_LIST_DIRECTORY, share writes/deletes but not reads. A retained
+    # ConfinedDirectory root would prevent this open even between MCP calls.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = create(str(work), 1, 2 | 4, None, 3, 0x02000000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        code = ctypes.get_last_error()
+        if code == 32:  # ERROR_SHARING_VIOLATION: allow a transient reader.
+            return False
+        raise ctypes.WinError(code)
+    if not kernel.CloseHandle(handle):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return True
+
+
 def profile_folder(work):
     # Resolve this exact lease via userenv, not the runner's LOCALAPPDATA
     # variable (the isolated MCP client has a different environment).
@@ -329,6 +349,8 @@ def exercise(binary, temp, stack, mcp, call, view):
         (wa / "replacement").replace(wa / "late")
         assert (wa / "late").read_bytes() == b"after"
         (wa / "removed").unlink()
+        assert call(a, "read", target="late")["content"] == "after"
+        wait_until(lambda: no_directory_reader(wa))
         _, stopped = background(a, wa, "killed")
         profile = profile_folder(wa)
         a.process.kill()
@@ -339,6 +361,8 @@ def exercise(binary, temp, stack, mcp, call, view):
         session = connect("resume")
         resumed = Path(view(session, "ghost", aa)["work_path"])
         assert resumed != wa and (resumed / "late").read_bytes() == b"after"
+        assert call(session, "read", target="late")["content"] == "after"
+        call(session, "read", target=str(wa / "late"), fail=True)
         assert not (resumed / "removed").exists()
         return session, resumed
 
