@@ -1,0 +1,84 @@
+# Windows-Ghost · 16.12.2026
+
+## A · T1 Feature, Nutzerwortlaut
+> setze nach dem vier augenprinzip eine funktionelle ghost ansicht auf windows um. nutze neon xhigh als partner, nutze die linux implementation als funktionsumfangsvorgabe.
+>
+> volge dabei oc der arbeitsweise für 4 augen
+
+Eine Auslieferung. Windows-Werkzeuge sollen an einem echten privaten Dateibaum
+arbeiten, ohne beim Lesen eine Kopie anzulegen. Linux, normale Arbeitskopien
+und explizite Übergabe erhalten. Offen aus dem Prompt: Plattformadapter,
+Prozessgrenze, Veröffentlichungsrechte; technisch im Projekt zu entscheiden.
+
+## B · Stufe 1, Bestand und Schnitt (de34f1b6)
+E = native/crates/engine/src/project/os, G = E/ghost, C = native/crates/cli/src/cli.
+Suchschnitt: rg -n 'ghost|view_ghost|view-run' native/crates/{engine/src/project,cli/src/cli}.
+* U1 E/mod.rs:13–17, ghost_stub.rs:11–20: Windows scheitert vor dem Mount.
+  G/mod.rs:155–330, state.rs:130–310: Git-Basis, Live-Pakete, Scratch,
+  SQLite-Delta, Freeze und Diff sind wiederverwendbar, FUSE und errno nicht.
+* U2 E/shared/agent.rs:174–222, C/mcp/shell_tool.rs:197–216,
+  C/project_ghost.rs:18–56, G/launch.rs:265–338: beide Starts über View::command,
+  nicht unter der normalen Host-Shell ausführen. E/shared/agent_plan.rs:135–170,
+  agent_apply.rs:110–190: dieselben geprüften Handles, Konflikte, Backups,
+  Journal und erneute Zielprüfung vor jeder Mutation.
+* U3 native/crates/engine/src/mount/os/windows/{dokany_abi.rs:1–55,runtime.rs:150–250}
+  stellt den dynamischen Dokany-2.3.1-Zugang bereit. Nur ABI und Lebensdauer
+  übernehmen, kein Laufwerkscache und kein Rückschreiben an eine Remote-Quelle.
+
+## C · Entscheidung und zweite Recherche (Abruf 16.12.2026)
+[Dokany 2.3.1](https://github.com/dokan-dev/dokany/blob/v2.3.1.1000/dokan/dokan.h):
+CreateFileSystem mit gepinnten Options, Operations und Kontext bis Close;
+Create/Read/Write/GetInfo/Find, Move, Delete-Prüfung vor Cleanup, Handle bis
+Close, Flush, SetEndOfFile, Status als NTSTATUS. Treiber laut native/dokany-runtime.nsh.
+[ProjFS](https://learn.microsoft.com/windows/win32/projfs/cache-state) hydratisiert
+Lesedaten auf Platte; Kopien und Hardlinks erfüllen die Isolation nicht. WSL
+allein stellt keine native Windows-Sicht für se.exe und PowerShell bereit.
+[BindLinks](https://learn.microsoft.com/windows/win32/api/bindlink/nf-bindlink-createbindlink)
+sind global: keine Umleitung des Hosts. [AppContainer](https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation)
+mit eigener SID je Mount und ohne Netzwerkfähigkeiten, nur eigene Sicht freigeben.
+[UpdateProcThreadAttribute](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute):
+SECURITY_CAPABILITIES, HANDLE_LIST für Standardstreams und JOB_LIST vor CreateProcessW,
+EXTENDED_STARTUPINFO_PRESENT, keine Zwischenphase als Hostprozess;
+[Job](https://learn.microsoft.com/windows/win32/procthread/job-objects) mit Kill-on-close.
+Absolute Projektpfade an der Startgrenze in Argumenten und Umgebung auf Sicht
+abbilden; kein Anspruch auf globale oder nachträgliche Umleitung intern
+konstruierter Pfade. Kein Rückfall bei fehlendem Treiber oder Startrecht.
+[Handle-Fakten](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyhandleex):
+FileIdInfo, FileBasicInfo (ChangeTime), keine Identität aus Pfad oder mtime allein.
+[PeekNamedPipe](https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe)
+für Git-stdout mit Abbruch und bisherigem Zeitlimit; Git for Windows im
+Programminstallationsordner statt ausführbarer Datei aus dem Projekt.
+
+## D · Stufe 2 · Abhängigkeiten, Schutzmatrix und Abnahme
+1. M1 G/{basis,catalog,git,exclusions,packages,live,delta,state,namespace,nodes}.rs,
+   G/windows/ und native/crates/engine/Cargo.toml: Plattformgrenzen für Handles,
+   Git, Dateikennungen, SQL und Fehler; Linux-Katalogformat unverändert.
+   Kein Zugriff über Quell-Reparse-Points. Paketziel nur innerhalb der virtuellen
+   Sicht, bei Ersetzung keine neuen Daten an alte Handles. Test basis_delta:
+   zwei Generationen, abweichende Bytes, spätes Lesen, Wiederaufnahme,
+   keine privaten Lesekopien, Pakete und ignorierte Ausgaben.
+2. M2 auf M1, G/{mod.rs,windows/}, E/mod.rs: privates Dokany-Laufwerk je
+   Lease (eigene Seriennummer, Verzeichnis-ID und aktive Instanz prüfen),
+   handlegebundene Dateioperationen, Freeze vor Übergabe, keine Rückwirkung
+   alter Handles. Windows-Namen ohne ADS, Geräte, Namensalias oder doppelte
+   Faltung. Bei Publikation Schreibschutz, Mehrfachlinks, Reparse, Zusatzströme,
+   abweichende Rechte sperren; Originalidentität erneut prüfen. Tests
+   lifecycle und publish: Anlegen, Suchen, Lesen, Schreiben, Kürzen, Umbenennen,
+   Löschen, konkurrierende Schreiber, Status, Konflikt, Backup, Merge, Discard.
+3. M3 auf M2, G/windows/, native/src/bin/se.rs, E/shared/agent.rs,
+   C/mcp/{agent_tool,project_tool}.rs, C/plugin/assets/SKILL.md,
+   docs/{AI_AGENT_PLUGIN,oberflaechen/project-sync}.md:
+   isolierter Einzelstart mit Argumenten, cwd, privater Umgebung und Prozessbaum.
+   Test tool_tree: absolute Eingabe, Kind, Abbruch, view-run, Host unverändert.
+   Kein implizites Öffnen, keine Erhöhung, kein Ausweichen auf Kopie.
+4. M4 auf M1–3: native/test-agent-views-task.py mit native/agent_ghost_windows.py
+   und .github/workflows/agent-views-task.yml; Windows-MSI über Projektpin,
+   temporäre Git-Repos, eigener App-Pfad. Linux-Fälle aus native/agent_ghost_cases.py
+   und native/agent_ghost_fixes.py und bestehende Kopiefälle beibehalten.
+   Ein Remote-Einstieg nach Tor 2 und Push; ein komplettes Release über release.yml.
+
+Oberflächen laut docs/oberflaechen/project-sync.md:3–10: MCP project, Dateiwerkzeuge,
+shell und CLI view-run; keine neue GUI-, Android-, Sync- oder Netzwerkaktion.
+Kein neues Drahtformat, keine Migration von Index, Delta oder Linux-Sichten.
+Schutzgrenzen: Projekt- und Kontoprüfung vor Start und Merge, keine Änderung
+der Freigaben, keine Lockerung von VFS, Masken, Originalrechten oder Retry.
