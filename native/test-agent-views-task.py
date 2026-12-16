@@ -272,9 +272,13 @@ if __name__ == "__main__":
         binary, launcher = development_cli()
     with tempfile.TemporaryDirectory(prefix="se-agent-view-") as directory, ExitStack() as cleanup:
         scenario(binary, Path(directory).resolve(), cleanup)
-    if sys.platform == "linux":
-        if not opt.se:
-            admission_and_catalog()
+    if not opt.se:
+        admission_and_catalog()
+    if os.name == "nt":
+        from agent_ghost_windows import exercise
+        with tempfile.TemporaryDirectory(prefix="se-ghost-") as directory, ExitStack() as cleanup:
+            exercise(binary, Path(directory).resolve(), cleanup, MCP, call, view)
+    elif sys.platform == "linux":
         from agent_ghost_cases import exercise
         assert launcher, "--se also requires --launcher on Linux"
         with tempfile.TemporaryDirectory(prefix="se-ghost-") as directory, ExitStack() as cleanup:

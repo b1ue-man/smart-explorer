@@ -81,6 +81,17 @@ jobs:
           fi
           node --version
           npm --version
+      - name: Windows private drive (pinned Dokany MSI)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $msi = Join-Path $env:RUNNER_TEMP 'Dokan_x64.msi'
+          & ./native/fetch-dokany-runtime.ps1 -OutputPath $msi
+          $setup = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Dokany setup: $($setup.ExitCode)" }
+          Get-Item "$env:ProgramFiles/Git/mingw64/bin/git.exe", "$env:SystemRoot/System32/dokan2.dll"
       - name: Exercise local project handoff through isolated MCP processes
         timeout-minutes: 160
         run: python native/test-agent-views-task.py

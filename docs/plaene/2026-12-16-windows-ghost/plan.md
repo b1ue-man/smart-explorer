@@ -136,3 +136,35 @@ also keine neue Registerzeile; bei Änderung gilt docs/tests/register.tsv.
 Z-01: gemeinsamer Root-Vergleich (UA-02) betrifft auch Kopien; über bestehende
 Kopiefälle absichern. Z-02: Dateigrößen nahe am Limit, separate Adapter (UA-07).
 Z-03: Windows-Anteil Katalog/Relais in M4, keine unabhängige Release-Scheibe.
+
+## Umsetzung für Tor 2
+
+Tor 1, Runde 2: Neon xhigh hat den Stand 6f12acda ohne offene P0/P1
+freigegeben. M1 00073eb1, M2 21200b15, M3 7f2595ae. Der gezielte
+Server-Check von se für x86_64-pc-windows-gnu nach M3 endet mit Code 0
+(Warnungen; kein Laufzeitnachweis). M4 ergänzt den Windows-Zweig in derselben
+Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
+`rg 'def test_windows_' native/agent_ghost_windows.py`; geänderte Dateien:
+`git diff --name-only 6f12acda..HEAD`. Ausführung erst nach Tor 2 auf CI.
+
+* A-01 (M1): Git-Pipe und zusätzlicher Regelvergleich in G/git_poll.rs und
+  G/git_check.rs getrennt, damit G/git.rs unter 500 Zeilen bleibt. Linux
+  behält seinen offenen Deskriptor und poll; Windows prüft das gehaltene
+  Projekt vor und nach den Git-Zugriffen. UA-06.
+* A-02 (M2): Die Wurzel des privaten Laufwerks enthält einen zufälligen
+  Lease-Ordner statt eines Mounts unter views_work_root. Die Prüfung umfasst
+  aktive Instanz, private Seriennummer im Wurzelindex, Verzeichnis-ID und
+  zufälligen Pfad. Keine Junction oder Ausnahme in der Schutzprüfung. UA-05/07.
+* A-03 (M3): kein persistentes AppContainer-Profil. Der Helfer in se.exe
+  leitet die SID direkt aus dem zufälligen Mountnamen ab, benutzt unter
+  share/os/windows/exec_ghost.rs dieselbe Job- und Handle-Infrastruktur wie
+  die Share-Kommandos und registriert kein Konto. Home und Temp liegen in
+  einem frischen Unterordner der privaten .cache der Sicht. Keine Freigabe
+  von Nutzer-Toolchains; System32, PowerShell, Git, nodejs, dotnet und Programme
+  aus der Sicht. Keine nachträgliche globale Pfadumleitung (Abschnitt C).
+  UA-04 prüft Kind, CLI, Abbruch, Umgebung und Zugriff aus einem Skript.
+* A-04 (M4): Windows prüft den Relaisvertrag direkt mit Legacy- und
+  GhostGuard-Markierung im echten MCP-Prozess. Der vorhandene SIGKILL- und
+  Restart-Fall für das installierte Relais bleibt auf Linux, da seine
+  Prozesssuche /proc voraussetzt. Windows prüft eigenen Laufwerksverlust
+  und Wiederaufnahme nach hartem Prozessende separat. UA-05/07.
