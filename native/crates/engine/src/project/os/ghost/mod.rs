@@ -5,6 +5,11 @@ mod basis;
 #[path = "windows/host.rs"]
 mod host;
 #[cfg(windows)]
+#[path = "windows/profile.rs"]
+mod profile;
+#[cfg(windows)]
+pub use profile::run_ghost_profile;
+#[cfg(windows)]
 #[path = "windows/volume.rs"]
 mod volume;
 #[cfg(windows)]
@@ -406,11 +411,11 @@ impl Runtime {
         };
         self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.backend.take();
-        drop(session);
         #[cfg(windows)]
-        return Ok(());
+        return session.finish();
         #[cfg(unix)]
         {
+            drop(session);
             if Dir::open_root(&self.path)?.identity()? != self.bare {
                 return Err(io::Error::other(
                     "Ghost: Mount noch belegt; Sicht bleibt gespeichert",

@@ -225,9 +225,12 @@ Verbindungspool eines fremden Hosts kennt diese Bindung nicht von selbst.
   Laufwerksbuchstabe. Eine Öffnung erhält einen eigenen Ordner auf einem
   sitzungslokalen Laufwerk. Beispiel nach `view_close`:
   `se project view-run Demo SICHT-ID -- cmd.exe /D /C type src\main.rs`.
-  Für Werkzeuge nutzt SE einen AppContainer ohne Netzwerkfähigkeiten, mit
-  privatem Home und Temp unter `.cache` der Sicht. Diese Daten bleiben bis
-  `view_discard` in der Sicht. Installierte Programme
+  Beim ersten Werkzeugstart legt ein SE-Helfer für diese Öffnung ein lokales
+  AppContainer-Profil ohne Netzwerkfähigkeiten an. Er entfernt das Profil beim
+  Schließen der Sicht oder nach Verbindungsverlust zum Sichtprozess. Bricht
+  auch der Helfer ab, kann das Windows-Profil zurückbleiben. Davon getrennt
+  bleiben privates Home und Temp unter `.cache` bis `view_discard` in der
+  Sicht. Installierte Programme
   müssen dem AppContainer zugänglich sein. Kein Fallback auf die Host-Shell.
   Für Skripte und Kindprozesse relative Namen oder den aktuellen `work_path`
   verwenden. SE übersetzt beim Start wörtliche Projektpfade in Argumenten,

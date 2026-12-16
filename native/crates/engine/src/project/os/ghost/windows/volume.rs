@@ -52,6 +52,7 @@ struct Context {
 }
 pub(super) struct Volume {
     fs: DokanyFileSystem,
+    profile: super::profile::Keeper,
     context: Box<Context>,
     _options: Box<DokanOptions>,
     _methods: Box<DokanOperations>,
@@ -188,6 +189,7 @@ pub(super) fn mount(
     };
     let session = Volume {
         fs,
+        profile: Default::default(),
         context,
         _options: options,
         _methods: methods,
@@ -231,6 +233,11 @@ pub(super) fn mount(
 }
 
 impl Volume {
+    pub(super) fn finish(self) -> Result<()> {
+        let Self { profile, .. } = self;
+        profile.finish()
+    }
+
     pub(super) fn command(
         &self,
         work: &Path,
@@ -250,6 +257,8 @@ impl Volume {
                 return Err(io::Error::other("Ghost: .cache ist nicht privat"));
             }
         }
-        super::launch::wrap(work, root, spec, &self.context.token)
+        let request = super::launch::wrap(work, root, spec, &self.context.token)?;
+        self.profile.ensure(&self.context.token)?;
+        Ok(request)
     }
 }

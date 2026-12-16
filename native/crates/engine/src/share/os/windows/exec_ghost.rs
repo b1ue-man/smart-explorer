@@ -1,5 +1,5 @@
 //! Single-command AppContainer boundary for a private Ghost mount.
-//! No persistent package registration/profile and no capability SIDs.
+//! The lease owns the temporary profile. No capability SIDs.
 use super::exec_account_security::{wide, Sid};
 use super::exec_handles::{AttributeList, OwnedHandle};
 use super::exec_job_object::{create_job, terminate_job};

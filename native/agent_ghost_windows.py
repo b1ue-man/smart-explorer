@@ -54,6 +54,36 @@ def wait_until(predicate):
         time.sleep(.1)
 
 
+def profile_folder(work):
+    # Resolve this exact lease via userenv, not the runner's LOCALAPPDATA
+    # variable (the isolated MCP client has a different environment).
+    userenv = ctypes.WinDLL("userenv")
+    security = ctypes.WinDLL("advapi32")
+    sid = wintypes.LPVOID()
+    text = wintypes.LPWSTR()
+    folder = wintypes.LPWSTR()
+    derive = userenv.DeriveAppContainerSidFromAppContainerName
+    derive.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPVOID)]
+    convert = security.ConvertSidToStringSidW
+    convert.argtypes = [wintypes.LPVOID, ctypes.POINTER(wintypes.LPWSTR)]
+    get_folder = userenv.GetAppContainerFolderPath
+    get_folder.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPWSTR)]
+    assert derive(work.name, ctypes.byref(sid)) == 0
+    try:
+        assert convert(sid, ctypes.byref(text))
+        hr = get_folder(text, ctypes.byref(folder))
+        assert hr == 0, f"GetAppContainerFolderPath: {hr:#x}"
+        path = Path(folder.value)
+        assert path.is_dir() and work.name.casefold() in [p.casefold() for p in path.parts]
+        return path
+    finally:
+        if folder:
+            ctypes.windll.ole32.CoTaskMemFree(ctypes.cast(folder, wintypes.LPVOID))
+        if text:
+            ctypes.windll.kernel32.LocalFree(ctypes.cast(text, wintypes.LPVOID))
+        security.FreeSid(sid)
+
+
 def reader(session, stop=False):
     # This fixture's own direct Git child only. Never kill a machine-wide git.exe.
     script = (f"$p=@(Get-CimInstance Win32_Process -Filter 'ParentProcessId={session.process.pid}' | "
@@ -249,6 +279,7 @@ def exercise(binary, temp, stack, mcp, call, view):
         call(a, "shell", command="dir", session="blocked", fail=True)
         cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
         assert "quoted" in tool(a, shell="cmd", command=f'"{cmd}" /D /C echo quoted')
+        profile = profile_folder(wa)
         assert "mixed" in tool(a, argv=[str(cmd).swapcase(), "/D", "/C", "echo", "mixed"])
         # Real cmd child, absolute argument, cwd, adjacent root and inherited environment.
         output = tool(a, shell="cmd", cwd="src", env={"SRC": str(root), "NEAR": str(root)+"-next"},
@@ -269,7 +300,9 @@ def exercise(binary, temp, stack, mcp, call, view):
         view(a, "merge", aa, fail=True)
         assert a.wait_job(call(a, "job_cancel", job_id=job["job_id"]))["status"] == "cancelled"
         stopped()
+        assert profile.is_dir()
         view(a, "close", aa)
+        wait_until(lambda: not profile.exists())
         assert run(binary, "project", "view-run", "Demo", aa["view_id"], "--",
                    "cmd.exe", "/D", "/C", "type", "child.txt", env=client.env,
                    stdin=sp.DEVNULL).strip() == b"private"
@@ -292,10 +325,12 @@ def exercise(binary, temp, stack, mcp, call, view):
         assert (wa / "late").read_bytes() == b"after"
         (wa / "removed").unlink()
         _, stopped = background(a, wa, "killed")
+        profile = profile_folder(wa)
         a.process.kill()
         a.process.wait(timeout=30)
         stopped()
         wait_until(lambda: not wa.exists())
+        wait_until(lambda: not profile.exists())
         session = connect("resume")
         resumed = Path(view(session, "ghost", aa)["work_path"])
         assert resumed != wa and (resumed / "late").read_bytes() == b"after"

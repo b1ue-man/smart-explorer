@@ -155,7 +155,7 @@ Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
   Lease-Ordner statt eines Mounts unter views_work_root. Die Prüfung umfasst
   aktive Instanz, private Seriennummer im Wurzelindex, Verzeichnis-ID und
   zufälligen Pfad. Keine Junction oder Ausnahme in der Schutzprüfung. UA-05/07.
-* A-03 (M3): kein persistentes AppContainer-Profil. Der Helfer in se.exe
+* A-03 (M3, Profilverwaltung durch A-17 ersetzt): Der Helfer in se.exe
   leitet die SID direkt aus dem zufälligen Mountnamen ab, benutzt unter
   share/os/windows/exec_ghost.rs dieselbe Job- und Handle-Infrastruktur wie
   die Share-Kommandos und registriert kein Konto. Home und Temp liegen in
@@ -235,3 +235,24 @@ Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
   Systemfehler bei Basisaufnahme, Delta und Mount nennen die Operation.
   Bestätigung im selben Test: den Pfad zwingend auflösen, Originalinhalt
   über die Sicht lesen und nach dem Schließen die Trennung nachweisen.
+* A-17 (UA-04/05, 16.12.2026): [Lauf 49767661094](https://github.com/b1ue-man/smart-explorer/actions/runs/49767661094)
+  auf 029bd6c8: Linux erfolgreich. Unter Windows bestanden
+  `test_windows_protection_and_relay` (A-16),
+  `test_windows_git_basis_reader_crash_and_ignores` (A-15),
+  `test_windows_names_case_and_rename` und `test_windows_packages_and_workspace_links`.
+  Danach scheiterte `CreateProcessW` für System32/cmd.exe mit Fehler 2.
+  Arbeitshypothese: Für die zufällige Lease-SID fehlt das Windows-Profil.
+  [Microsofts Startfolge](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)
+  sieht für einen neuen Namen `CreateAppContainerProfile` statt bloßer
+  SID-Ableitung vor. Deshalb erzeugt ein separater se-Helfer erst beim
+  ersten Werkzeugstart ein lokales Profil ohne Fähigkeiten. Nur bei S_OK
+  gehört es ihm. Er vergleicht die SID mit der für die Volume-DACL und
+  hält das Profil bis zum Ende der Pipe des Sichtprozesses. Dann folgt
+  [DeleteAppContainerProfile](https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-deleteappcontainerprofile),
+  mit begrenzten Wiederholungen bei Fehlern. Kein Rückgriff auf vorhandene
+  Profile, keine manuelle Baum-Löschung. Die Schutzprüfung vor ResumeThread
+  bleibt bestehen. `test_windows_appcontainer_tool_tree_and_isolation` prüft
+  das Profil nach dem Start, nach Jobabbruch und nach view_close;
+  `test_windows_dokany_lifecycle_freeze_and_recovery` prüft das Entfernen
+  nach hartem Ende des MCP-Prozesses. Ein gleichzeitiger Ausfall des
+  Profilhelfers und des Hosts kann ein verwaistes Windows-Profil hinterlassen.

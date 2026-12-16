@@ -1,7 +1,7 @@
 //! A local, opt-in working directory per MCP agent. The immutable index and
 //! base texts live in private app data, never in the sync tree or job spool.
 #[cfg(windows)]
-pub use super::ghost::run_ghost_tool;
+pub use super::ghost::{run_ghost_profile, run_ghost_tool};
 use super::{ghost, platform, run_lock, store::new_project_id};
 use crate::local_access::ConfinedDirectory as Dir;
 use crate::project::{is_project_id, ProjectRecord, ProjectStore};
