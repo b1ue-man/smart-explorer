@@ -19,7 +19,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const GATE: &str = "firewall-peer";
 /// ERROR_CANCELLED: the person answered the UAC prompt with „Nein“.
 const CANCELLED: i32 = 1223;
-const COMMAND_LIMIT: usize = 30_000;
 
 /// Whether a process without administrator rights asks for them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +44,7 @@ fn query() -> io::Result<State> {
             "-Command",
             &plan::query_script(),
         ])
+        .stdin(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if !output.status.success() {
@@ -105,7 +105,7 @@ pub fn ensure(dir: &Path, consent: Consent) -> io::Result<String> {
             .map(|state| plan::plan(&expected, &state.rules).is_empty())
             .unwrap_or(false)
     };
-    match Gate::named(GATE).run(&present, || elevate(&expected)) {
+    match Gate::named(GATE).run(&present, || elevate(dir, &expected)) {
         Attempt::Installed => verify(&expected),
         Attempt::Declined(reason) => Err(io::Error::new(io::ErrorKind::PermissionDenied, reason)),
         Attempt::Failed(reason) => Err(io::Error::other(reason)),
@@ -130,6 +130,7 @@ fn run_direct(wanted: &plan::Plan) -> io::Result<()> {
     for step in &wanted.steps {
         let output = std::process::Command::new(&netsh)
             .args(step.args())
+            .stdin(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .output()?;
         // A delete may find nothing; only a failed add is an error.
@@ -149,7 +150,7 @@ fn run_direct(wanted: &plan::Plan) -> io::Result<()> {
 
 /// The UAC step for what is still missing now (another process may have set
 /// the rules meanwhile).
-fn elevate(expected: &[plan::Rule]) -> Attempt {
+fn elevate(dir: &Path, expected: &[plan::Rule]) -> Attempt {
     let current = match query() {
         Ok(state) => plan::plan(expected, &state.rules),
         Err(error) => return Attempt::Failed(format!("Abfrage der Windows-Firewall: {error}")),
@@ -158,7 +159,7 @@ fn elevate(expected: &[plan::Rule]) -> Attempt {
         return Attempt::Installed;
     }
     let missing = current.findings.join("; ");
-    match run_elevated(&current) {
+    match run_elevated(dir, &current) {
         Ok(0) => Attempt::Installed,
         Ok(CANCELLED) => Attempt::Declined(format!(
             "Windows-Bestätigung (UAC) für die Firewall-Regeln abgelehnt; es fehlen: {missing}; se fragt beim nächsten Start erneut"
@@ -172,14 +173,24 @@ fn elevate(expected: &[plan::Rule]) -> Attempt {
     }
 }
 
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-/// `Start-Process -Verb RunAs -Wait` of the system PowerShell with the
-/// `netsh` steps; the exit code of the elevated step, or 1223 when the
-/// prompt was refused.
-fn run_elevated(wanted: &plan::Plan) -> io::Result<i32> {
+/// Runs the elevated firewall step via `ShellExecuteExW` (`"runas"`, `SW_HIDE`),
+/// preferring the GUI-subsystem binary in `dir` so Windows 11 never opens a
+/// console or Windows Terminal window; falls back to `se.exe` in `dir`, or
+/// direct elevated PowerShell when neither is present.
+fn run_elevated(dir: &Path, wanted: &plan::Plan) -> io::Result<i32> {
+    let helper = ["Smart Explorer.exe", "smart_explorer.exe", "se.exe"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|candidate| candidate.is_file());
+    if let Some(program) = helper {
+        let args = vec![
+            "rdp".to_string(),
+            "host-setup".to_string(),
+            "--system".to_string(),
+            super::FIREWALL_STEP.to_string(),
+        ];
+        return crate::host::run_elevated_hidden(&program, &args);
+    }
     use base64::Engine;
     let netsh = netsh()?;
     let netsh = netsh
@@ -189,25 +200,13 @@ fn run_elevated(wanted: &plan::Plan) -> io::Result<i32> {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     let engine = crate::net::system_powershell()?;
-    let engine_text = engine
-        .to_str()
-        .ok_or_else(|| io::Error::other("Systempfad ist kein Unicode"))?;
-    let launch = format!(
-        "try {{ $p=Start-Process -FilePath {} -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList {}; exit $p.ExitCode }} \
-         catch {{ $e=$_.Exception; while ($e) {{ if ($e.NativeErrorCode -eq {CANCELLED}) {{ exit {CANCELLED} }}; $e=$e.InnerException }}; exit 2 }}",
-        quote(engine_text),
-        quote(&format!(
-            "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
-        ))
-    );
-    if launch.encode_utf16().count() > COMMAND_LIMIT {
-        return Err(io::Error::other(
-            "Firewall-Einrichtung überschreitet die Windows-Befehlszeilengrenze",
-        ));
-    }
-    let output = std::process::Command::new(&engine)
-        .args(["-NoProfile", "-NonInteractive", "-Command", &launch])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    Ok(output.status.code().unwrap_or(2))
+    let args = vec![
+        "-NoProfile".to_string(),
+        "-NonInteractive".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-EncodedCommand".to_string(),
+        encoded,
+    ];
+    crate::host::run_elevated_hidden(&engine, &args)
 }

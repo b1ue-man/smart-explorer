@@ -113,6 +113,7 @@ fn exit_code(program: &str, encode: bool) -> Result<i32, String> {
             switch,
             text.as_str(),
         ])
+        .stdin(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|error| format!("powershell start: {error}"))?;
@@ -124,62 +125,47 @@ fn exit_code(program: &str, encode: bool) -> Result<i32, String> {
 /// The fixed step name of `se rdp host-setup --system` on Windows.
 const WINDOWS_STEP: &str = "windows-rdp";
 
-/// The elevated run of `program` with `arguments` through `Start-Process
-/// -Verb RunAs`; a declined prompt becomes exit code 1223.
-fn uac_launch(program: &str, arguments: &str) -> Result<String, String> {
-    let launch = format!(
-        "{SYSTEM_MODULES}try {{ $p = Start-Process -FilePath {} -Verb RunAs -Wait -WindowStyle Hidden -PassThru \
-         -ArgumentList {}; exit $p.ExitCode }} catch {{ $code = 1224; $e = $_.Exception; \
-         while ($e) {{ if ($e -is [System.ComponentModel.Win32Exception] -and \
-         $e.NativeErrorCode -eq {DECLINED}) {{ $code = {DECLINED} }}; $e = $e.InnerException }}; \
-         exit $code }}",
-        quote(program),
-        quote(arguments)
-    );
-    if launch.encode_utf16().count() > 30000 {
-        return Err("setup command exceeds the Windows command-line limit".into());
-    }
-    Ok(launch)
-}
-
-/// The UAC path. The elevated program is Smart Explorer's own `se.exe`
-/// (`se rdp host-setup --system <login> --system windows-rdp --user-sid
-/// <SID>`), so the UAC prompt names it instead of Windows PowerShell (threat
-/// T-R6); the step goes to the elevation bundle, whose one prompt also
-/// carries the login step of the same trigger (E44). Only when no `se.exe`
-/// lies next to this program does PowerShell carry the fixed script alone,
-/// as before.
+/// The UAC path. Prefers Smart Explorer's GUI-subsystem binary
+/// (`Smart Explorer.exe`) so UAC never allocates a console window on Windows
+/// 11, falling back to `se.exe` (threat T-R6); the step goes to the elevation
+/// bundle, whose one prompt also carries the login step of the same trigger
+/// (E44). Only when neither exists does PowerShell carry the fixed script
+/// directly via `ShellExecuteExW`.
 fn uac_setup(script: &str, sid: &str) -> SetupState {
     use crate::rdp::host_setup::elevated::{self, Launched, Party};
-    let se = crate::updater::installed_cli_path()
+    let program = std::env::current_exe()
         .ok()
-        .filter(|path| path.is_file());
-    let Some(se) = se else {
+        .and_then(|current| crate::host::windows_gui_sibling(&current))
+        .or_else(|| {
+            crate::updater::installed_cli_path()
+                .ok()
+                .filter(|path| path.is_file())
+        });
+    let Some(program) = program else {
         crate::rdp::host_setup::prompt_follows();
         let code = powershell().and_then(|engine| {
-            let engine = engine
-                .to_str()
-                .ok_or_else(|| "powershell path is not Unicode".to_string())?
-                .to_string();
-            let arguments = format!(
-                "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-                encoded(script)
-            );
-            exit_code(&uac_launch(&engine, &arguments)?, false)
+            let args = vec![
+                "-NoLogo".to_string(),
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-EncodedCommand".to_string(),
+                encoded(script),
+            ];
+            crate::host::run_elevated_hidden(&engine, &args)
+                .map_err(|error| format!("UAC start: {error}"))
         });
         return code.map_or_else(SetupState::Failed, state_for_exit);
     };
-    let Some(se) = se.to_str().map(str::to_string) else {
-        return SetupState::Failed("se path is not Unicode".into());
-    };
     let sid = sid.to_string();
     let launcher: elevated::Launcher = Box::new(move |steps: &[String]| {
-        let arguments = format!(
-            "{} --user-sid {sid}",
-            elevated::system_args(steps).join(" ")
-        );
+        let mut args = elevated::system_args(steps);
+        args.push("--user-sid".to_string());
+        args.push(sid.clone());
         crate::rdp::host_setup::prompt_follows();
-        let code = exit_code(&uac_launch(&se, &arguments)?, false)?;
+        let code = crate::host::run_elevated_hidden(&program, &args)
+            .map_err(|error| format!("UAC start: {error}"))?;
         Ok(Launched {
             code: Some(code),
             ..Launched::default()

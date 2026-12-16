@@ -138,8 +138,10 @@ Section "Smart Explorer (erforderlich)" SEC_MAIN
   ; Use the Rust helper instead of NSIS string operations: normal NSIS builds
   ; can truncate a long PATH. The helper preserves the raw registry value type,
   ; adds exactly one component, records ownership, and broadcasts the change.
-  ExecWait '"$INSTDIR\${CLI_EXE_NAME}" --install-cli-path' $1
-  IntCmp $1 0 cli_path_done cli_path_failed cli_path_failed
+  nsExec::ExecToStack '"$INSTDIR\${CLI_EXE_NAME}" --install-cli-path'
+  Pop $1
+  Pop $2
+  StrCmp $1 "0" cli_path_done
   cli_path_failed:
     MessageBox MB_OK|MB_ICONEXCLAMATION "se.exe wurde installiert, aber der Benutzer-PATH konnte nicht aktualisiert werden.$\r$\nTerminal-Aufruf: $INSTDIR\${CLI_EXE_NAME}" /SD IDOK
   cli_path_done:
@@ -214,13 +216,17 @@ Section "Smart Explorer (erforderlich)" SEC_MAIN
 
   ; A running se Desktop restarts on the freshly installed programs; without
   ; an enabled se Desktop the command does nothing.
-  ExecWait '"$INSTDIR\se.exe" desktop restart'
+  nsExec::ExecToStack '"$INSTDIR\se.exe" desktop restart'
+  Pop $1
+  Pop $2
 SectionEnd
 
 ; S5 C8: optional, off by default; silent installs select it with /DESKTOP=1.
 Section /o "se Desktop (optional)" SEC_DESKTOP
-  ExecWait '"$INSTDIR\se.exe" desktop enable --json' $0
-  IntCmp $0 0 desktop_enable_done
+  nsExec::ExecToStack '"$INSTDIR\se.exe" desktop enable --json'
+  Pop $0
+  Pop $2
+  StrCmp $0 "0" desktop_enable_done
     DetailPrint "se Desktop konnte nicht eingeschaltet werden (Exitcode $0); später: se desktop enable"
     IfSilent desktop_enable_done 0
     MessageBox MB_OK|MB_ICONEXCLAMATION "se Desktop konnte nicht eingeschaltet werden (Exitcode $0).$\r$\nSmart Explorer wurde installiert; se Desktop lässt sich später mit 'se desktop enable' oder in den Einstellungen einschalten." /SD IDOK
@@ -365,9 +371,10 @@ Section "Uninstall"
   ; lifetime/operation locks protect active owners and separate installations.
   ; No profile directory or unknown user file receives recursive delete rights.
   ClearErrors
-  ExecWait '"$INSTDIR\${CLI_EXE_NAME}" plugin retire-installation' $1
-  IfErrors mcp_remove_failed
-  IntCmp $1 0 mcp_removed
+  nsExec::ExecToStack '"$INSTDIR\${CLI_EXE_NAME}" plugin retire-installation'
+  Pop $1
+  Pop $2
+  StrCmp $1 "0" mcp_removed
   mcp_remove_failed:
     MessageBox MB_OK|MB_ICONSTOP "Die MCP-Programmbestandteile konnten nicht sicher entfernt werden (Exitcode $1).$\r$\nBitte Smart Explorer, seine Hintergrundprozesse und die MCP-Sitzungen dieser Installation regulär schließen und die Deinstallation erneut ausführen. Bei einem offenen Update zuerst dessen Wiederherstellung abschließen.$\r$\nDiagnose: $INSTDIR\${CLI_EXE_NAME} plugin retire-installation" /SD IDOK
     Abort
@@ -375,25 +382,33 @@ Section "Uninstall"
 
   ; S5 C8: se Desktop removes its own traces (autostart, navigation pane,
   ; jump list entries) before --unregister; a failure is reported, not fatal.
-  ExecWait '"$INSTDIR\se.exe" desktop remove' $1
-  IntCmp $1 0 desktop_removed
+  nsExec::ExecToStack '"$INSTDIR\se.exe" desktop remove'
+  Pop $1
+  Pop $2
+  StrCmp $1 "0" desktop_removed
     DetailPrint "se desktop remove endete mit Exitcode $1; die Autostart-Werte werden unten direkt entfernt."
   desktop_removed:
 
   ; Undo shell integration via the app's own (reversible) restore BEFORE the
   ; exe is deleted, so folder-opening can't be left pointing at a missing file.
   nsExec::ExecToStack '"$INSTDIR\${EXE_NAME}" --unregister'
+  Pop $1
+  Pop $2
   Sleep 600
   ; Remove only the exact PATH component that this installer recorded as its
   ; own, leaving user-added and similarly named entries untouched.
-  ExecWait '"$INSTDIR\${CLI_EXE_NAME}" --lan-uplink-cleanup' $1
-  IntCmp $1 0 lan_uplink_removed lan_uplink_remove_failed lan_uplink_remove_failed
+  nsExec::ExecToStack '"$INSTDIR\${CLI_EXE_NAME}" --lan-uplink-cleanup'
+  Pop $1
+  Pop $2
+  StrCmp $1 "0" lan_uplink_removed
   lan_uplink_remove_failed:
     MessageBox MB_OK|MB_ICONSTOP "Die Uplink-Installation konnte nicht sicher entfernt werden. Die Deinstallation wurde beendet, bevor se.exe geloescht wurde.$\r$\nBitte erneut versuchen: $INSTDIR\${CLI_EXE_NAME} --lan-uplink-cleanup" /SD IDOK
     Abort
   lan_uplink_removed:
-  ExecWait '"$INSTDIR\${CLI_EXE_NAME}" --uninstall-cli-path' $1
-  IntCmp $1 0 cli_path_removed cli_path_remove_failed cli_path_remove_failed
+  nsExec::ExecToStack '"$INSTDIR\${CLI_EXE_NAME}" --uninstall-cli-path'
+  Pop $1
+  Pop $2
+  StrCmp $1 "0" cli_path_removed
   cli_path_remove_failed:
     MessageBox MB_OK|MB_ICONSTOP "Der Smart-Explorer-Eintrag konnte nicht sicher aus dem Benutzer-PATH entfernt werden. Die Deinstallation wurde beendet, bevor se.exe gelöscht wurde.$\r$\nBitte erneut versuchen oder ausführen: $INSTDIR\${CLI_EXE_NAME} --uninstall-cli-path" /SD IDOK
     Abort
@@ -411,8 +426,10 @@ Section "Uninstall"
   MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "Auch das Fernzugriffskonto se-remote mit seinem Profilordner löschen?" /SD IDNO IDNO exec_accounts_remove
     StrCpy $3 " --delete-remote-account"
   exec_accounts_remove:
-  ExecWait '"$INSTDIR\se.exe" share exec accounts remove$3' $1
-  IntCmp $1 0 exec_accounts_done
+  nsExec::ExecToStack '"$INSTDIR\se.exe" share exec accounts remove$3'
+  Pop $1
+  Pop $2
+  StrCmp $1 "0" exec_accounts_done
     DetailPrint "Kontodienst SmartExplorerExecAccounts und Ordner $PROGRAMFILES64\Smart Explorer\exec-accounts wurden nicht entfernt. Als Administrator ausführen: se share exec accounts remove"
     Goto exec_accounts_done
   exec_accounts_silent:

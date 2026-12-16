@@ -46,10 +46,16 @@ pub fn is_elevated() -> bool {
     token::is_elevated()
 }
 
-/// `se.exe` beside this program (the desktop app has no `se elevated`).
+/// Prefers the GUI-subsystem binary (`Smart Explorer.exe`) beside this
+/// program so UAC (`ShellExecuteExW("runas")`) never allocates a console
+/// window or triggers Windows Terminal; falls back to `se.exe` for
+/// terminal-only installations.
 fn se_program() -> Result<PathBuf, ElevateError> {
     let current = std::env::current_exe()
         .map_err(|error| ElevateError::Failed(format!("cannot find this program: {error}")))?;
+    if let Some(gui) = crate::host::windows_gui_sibling(&current) {
+        return Ok(gui);
+    }
     let is_se = current
         .file_name()
         .and_then(|name| name.to_str())

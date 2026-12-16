@@ -98,7 +98,7 @@ pub fn exec_accounts_apply(
         return apply(action, &sid, &program, None).map(ExecAccountsOutcome::Done);
     }
     let needs = |reason: &str| ExecAccountsOutcome::NeedsAdministrator {
-        command: admin_command(&program, action),
+        command: admin_command(&cli_program().unwrap_or_else(|_| program.clone()), action),
         reason: reason.into(),
     };
     if elevation == Elevation::SudoCommandOnly {
@@ -145,9 +145,20 @@ pub fn exec_accounts_refresh_after_update() {
     }
 }
 
-/// `se.exe` beside the running program where it exists (the desktop app
-/// has it next to itself), else the running program.
+/// Prefers the GUI-subsystem binary (`Smart Explorer.exe`) so UAC elevation
+/// never opens a console window on Windows 11, falling back to `se.exe` or
+/// the running program.
 fn elevation_program() -> io::Result<PathBuf> {
+    let running = std::env::current_exe()?;
+    if let Some(gui) = crate::host::windows_gui_sibling(&running) {
+        return Ok(gui);
+    }
+    let beside = running.with_file_name("se.exe");
+    Ok(if beside.is_file() { beside } else { running })
+}
+
+/// `se.exe` beside the running program for manual administrator commands.
+fn cli_program() -> io::Result<PathBuf> {
     let running = std::env::current_exe()?;
     let beside = running.with_file_name("se.exe");
     Ok(if beside.is_file() { beside } else { running })

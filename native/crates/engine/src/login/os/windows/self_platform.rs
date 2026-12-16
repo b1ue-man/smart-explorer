@@ -50,8 +50,6 @@ const LEGACY_GRANT_PIPE: &str = r"\\.\pipe\SmartExplorerLoginGrants";
 /// Local accounts only: network logons are denied, LocalSystem owns it.
 const GRANT_SDDL: &str = "O:SYG:SYD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019f;;;AU)";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// `ERROR_CANCELLED`: the person declined the UAC prompt.
-const DECLINED: i32 = 1223;
 
 /// Elevated administrator or LocalSystem.
 pub fn privileged() -> bool {
@@ -71,7 +69,8 @@ fn session_id() -> Option<u32> {
 }
 
 /// An elevated process runs the step itself; a user process asks UAC for
-/// Smart Explorer's own `se.exe` next to this program (threat T-R6).
+/// Smart Explorer's GUI binary (avoiding any console popup on Windows 11),
+/// falling back to `se.exe` next to this program (threat T-R6).
 pub fn elevation() -> Result<Elevation, String> {
     if privileged() {
         return Ok(Elevation::InProcess);
@@ -80,55 +79,27 @@ pub fn elevation() -> Result<Elevation, String> {
     if session_id().unwrap_or(0) == 0 {
         return Err("no_interactive_session".into());
     }
-    let se = std::env::current_exe()
-        .map_err(|error| format!("se_missing: {error}"))?
-        .with_file_name("se.exe");
+    let current = std::env::current_exe().map_err(|error| format!("se_missing: {error}"))?;
+    if let Some(gui) = crate::host::windows_gui_sibling(&current) {
+        return Ok(Elevation::External(gui));
+    }
+    let se = current.with_file_name("se.exe");
     if !se.is_file() {
         return Err("se_missing".into());
     }
     Ok(Elevation::External(se))
 }
 
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
 fn powershell() -> Result<PathBuf, String> {
     crate::net::system_powershell().map_err(|error| format!("powershell: {error}"))
 }
 
-/// `Start-Process -Verb RunAs` with every step of the one bundled call
-/// (E44; fixed step names, `elevated::valid_step_name`); a declined prompt
-/// becomes 1223. Only the system Management module loads. No time limit
-/// (RDP rule r7).
-pub fn run_elevated(se: &Path, steps: &[String]) -> Result<i32, String> {
-    let se = se.to_str().ok_or("se path is not Unicode")?;
-    let arguments = crate::rdp::host_setup::elevated::system_args(steps).join(" ");
-    let launch = format!(
-        "$env:PSModulePath=$PSHOME+'\\Modules'; $PSModuleAutoLoadingPreference='None'; \
-         Microsoft.PowerShell.Core\\Import-Module -Name ($PSHOME+'\\Modules\\Microsoft.PowerShell.Management\\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop; \
-         try {{ $p = Start-Process -FilePath {} -Verb RunAs -Wait -WindowStyle Hidden -PassThru -ArgumentList {}; exit $p.ExitCode }} \
-         catch {{ $code = 1224; $e = $_.Exception; while ($e) {{ if ($e -is [System.ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq {DECLINED}) {{ $code = {DECLINED} }}; $e = $e.InnerException }}; exit $code }}",
-        quote(se),
-        quote(&arguments)
-    );
-    let status = Command::new(powershell()?)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            launch.as_str(),
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .status()
-        .map_err(|error| format!("powershell start: {error}"))?;
-    status
-        .code()
-        .ok_or_else(|| "setup process ended without exit code".into())
+/// Direct Win32 `ShellExecuteExW` `"runas"` (`SW_HIDE`) with every step of the
+/// one bundled call (E44; fixed step names, `elevated::valid_step_name`); a
+/// declined prompt becomes 1223. No intermediate PowerShell wrapper is spawned.
+pub fn run_elevated(program: &Path, steps: &[String]) -> Result<i32, String> {
+    let args = crate::rdp::host_setup::elevated::system_args(steps);
+    crate::host::run_elevated_hidden(program, &args).map_err(|error| format!("UAC start: {error}"))
 }
 
 /// `%ProgramData%`, the parent of the protected login configuration.
