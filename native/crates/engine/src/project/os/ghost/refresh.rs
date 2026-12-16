@@ -62,7 +62,7 @@ impl State {
             return Ok(());
         }
         if self.drop_tree(id) {
-            if let Some(entry) = entry {
+            if let Some(entry) = entry.filter(|e| !matches!(e.kind, Kind::Link(_))) {
                 self.add(parent, path, name, entry);
             }
             self.changed += 1;
@@ -94,6 +94,7 @@ impl State {
                 changed = true;
             }
         }
+        let mut links = Vec::new();
         for (name, entry) in host {
             if self
                 .children
@@ -102,8 +103,22 @@ impl State {
             {
                 continue;
             }
-            self.add(parent, path, &name, entry);
+            let link = matches!(entry.kind, Kind::Link(_));
+            let ino = self.add(parent, path, &name, entry);
+            if link {
+                links.push(ino);
+            }
             changed = true;
+        }
+        // As at the opening (`packages::allowed`), a link that leaves the view
+        // is omitted, not shown: checked once every new name is in place.
+        for ino in links {
+            let link_path = self.nodes.get(&ino).map(|n| n.path.clone());
+            if let Some(link_path) = link_path {
+                if !allowed_by(&link_path, |next| self.step(next)) {
+                    self.drop_tree(ino);
+                }
+            }
         }
         if changed {
             self.changed += 1;
@@ -111,7 +126,7 @@ impl State {
         Ok(())
     }
 
-    fn add(&mut self, parent: u64, folder: &str, name: &str, entry: HostEntry) {
+    fn add(&mut self, parent: u64, folder: &str, name: &str, entry: HostEntry) -> u64 {
         let ino = self.live_next;
         self.live_next += 1;
         let path = if folder.is_empty() {
@@ -144,6 +159,7 @@ impl State {
             .or_default()
             .insert(name.to_owned(), ino);
         self.nodes.insert(ino, node);
+        ino
     }
 
     /// Removes the names of a package node and everything below it; an open
