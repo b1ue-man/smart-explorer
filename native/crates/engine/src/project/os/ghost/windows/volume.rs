@@ -1,16 +1,23 @@
 //! Private Dokany drive. All allocations referenced through the C ABI stay
 //! pinned until DokanCloseHandle has drained the dispatchers.
-use super::{host, io, Arc, Dir, ElevatedSpec, Mutex, Path, PathBuf, Result, Runtime, State};
+use super::{
+    host, io, private, stage, Arc, AtomicBool, Dir, ElevatedSpec, Mutex, Path, PathBuf, Result,
+    Runtime, State,
+};
 use crate::mount::os::windows::{
-    DokanOperations, DokanOptions, DokanyCreateError, DokanyFileSystem, DokanyRuntime,
-    OPTION_CURRENT_SESSION,
+    DokanFileInfo, DokanOperations, DokanOptions, DokanyCreateError, DokanyFileSystem,
+    DokanyRuntime, OPTION_CURRENT_SESSION, OPTION_MOUNT_MANAGER,
 };
 use crate::share::platform_exec::exec_account_security::{
     current_user_sid, wide, SecurityDescriptor,
 };
 use crate::share::platform_exec::exec_ghost;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::{
-    Security::GetSecurityDescriptorLength, Storage::FileSystem::GetLogicalDrives,
+    Foundation::ERROR_FILE_NOT_FOUND,
+    Security::GetSecurityDescriptorLength,
+    Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW},
 };
 
 #[path = "callbacks.rs"]
@@ -36,6 +43,7 @@ pub(super) fn canonical(path: &Path) -> Result<bool> {
 
 struct Context {
     state: Arc<Mutex<Option<State>>>,
+    mounted: OnceLock<char>,
     serial: u32,
     token: String,
     home: Vec<u16>,
@@ -65,7 +73,62 @@ fn descriptor(token: &str) -> Result<Vec<u8>> {
     Ok(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize) }.to_vec())
 }
 
-pub(super) fn mount(state: Arc<Mutex<Option<State>>>, home: &Path) -> Result<Runtime> {
+// Dokany 2.3.1 calls Mounted synchronously before returning a live handle.
+// The mount manager can assign a different letter. Its callback result is
+// ignored by Dokany, so reject a missing/invalid assignment after create.
+unsafe extern "system" fn mounted(point: *const u16, raw: *mut DokanFileInfo) -> i32 {
+    callbacks::call(raw, |ctx, _, _| {
+        let invalid = || io::Error::other("Ungültiges Ghost-Laufwerk");
+        // SAFETY: NUL-terminated mount point supplied for this callback.
+        let letter = unsafe { point.as_ref() }.copied().ok_or_else(invalid)?;
+        let letter = char::from_u32(u32::from(letter))
+            .ok_or_else(invalid)?
+            .to_ascii_uppercase();
+        if !letter.is_ascii_uppercase()
+            || unsafe { *point.add(1) } != b':' as u16
+            || !matches!(unsafe { *point.add(2) }, 0 | 92)
+            || (unsafe { *point.add(2) } != 0 && unsafe { *point.add(3) } != 0)
+        {
+            return Err(invalid());
+        }
+        ctx.mounted.set(letter).map_err(|_| invalid())?;
+        Ok(0)
+    })
+}
+
+// Prevent simultaneous Ghost starts in different projects from requesting
+// the same letter. Dokany may replace an existing same-owner Dokany device.
+fn reserve(cancel: &AtomicBool) -> Result<std::fs::File> {
+    let path = private::app_data_dir()
+        .join("ghost-bases")
+        .join("mount.lock");
+    let file = private::open_private_lock(&path)?;
+    let start = Instant::now();
+    loop {
+        super::super::agent::cancelled(cancel)?;
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn unassigned(letter: u8) -> bool {
+    let name = [letter as u16, b':' as u16, 0];
+    let mut buffer = [0u16; 260];
+    // Fail closed on insufficient buffer, access denied or ambiguous names.
+    let len = unsafe { QueryDosDeviceW(name.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
+    len == 0 && io::Error::last_os_error().raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32)
+}
+
+pub(super) fn mount(
+    state: Arc<Mutex<Option<State>>>,
+    home: &Path,
+    cancel: &AtomicBool,
+) -> Result<Runtime> {
     let driver = DokanyRuntime::preflight().map_err(|e| {
         io::Error::other(format!(
             "Ghost: Dokany 2.3.1 erforderlich (se drive install-runtime): {e}"
@@ -76,8 +139,9 @@ pub(super) fn mount(state: Arc<Mutex<Option<State>>>, home: &Path) -> Result<Run
     let token = format!("se.ghost.{token}");
     let context = Box::new(Context {
         state: state.clone(),
+        mounted: OnceLock::new(),
         serial,
-        descriptor: descriptor(&token)?,
+        descriptor: descriptor(&token).map_err(stage("Laufwerksrechte"))?,
         token,
         home: wide(home),
         issuer: std::process::id(),
@@ -99,26 +163,29 @@ pub(super) fn mount(state: Arc<Mutex<Option<State>>>, home: &Path) -> Result<Run
         *out = b as i8
     }
     let mut methods = Box::new(callbacks::operations());
+    methods.mounted = Some(mounted);
+    let reservation = reserve(cancel).map_err(stage("Laufwerksreservierung"))?;
     let mut letters = (b'D'..=b'Z').rev();
-    let (fs, drive, letter) = loop {
+    let (fs, drive) = loop {
         let used = unsafe { GetLogicalDrives() };
         if used == 0 {
             return Err(io::Error::last_os_error());
         }
         let letter = letters
-            .find(|c| used & (1u32 << (*c - b'A')) == 0)
+            .find(|c| used & (1u32 << (*c - b'A')) == 0 && unassigned(*c))
             .ok_or_else(|| io::Error::other("Kein freier Ghost-Laufwerksbuchstabe"))?
             as char;
         let drive = wide(format!("{letter}:\\"));
         options.mount_point = drive.as_ptr();
-        options.options = OPTION_CURRENT_SESSION;
+        // DirectoryHandle::open_root canonicalizes the pinned path. A DOS
+        // symbolic link alone provides no mount-manager volume mapping.
+        options.options = OPTION_CURRENT_SESSION | OPTION_MOUNT_MANAGER;
         match unsafe { driver.create_file_system_raw(&mut *options, &mut *methods) } {
-            Ok(fs) => break (fs, drive, letter),
+            Ok(fs) => break (fs, drive),
             Err(DokanyCreateError::InvalidDriveLetter) => continue,
             Err(e) => return Err(io::Error::other(e)),
         }
     };
-    let path = PathBuf::from(format!("{letter}:\\{}", context.token));
     let session = Volume {
         fs,
         context,
@@ -126,16 +193,34 @@ pub(super) fn mount(state: Arc<Mutex<Option<State>>>, home: &Path) -> Result<Run
         _methods: methods,
         _drive: drive,
     };
-    let mounted = Dir::open_root(&path)?;
-    let identity = mounted.identity()?;
+    let letter = session
+        .context
+        .mounted
+        .get()
+        .ok_or_else(|| io::Error::other("Ghost: Dokany bestätigte kein Laufwerk"))?;
+    let path = PathBuf::from(format!("{letter}:\\{}", session.context.token));
+    let mounted = Dir::open_root(&path).map_err(stage("Laufwerkswurzel öffnen"))?;
+    let (device, id, high, _, _) =
+        host::facts(mounted.file()).map_err(stage("Laufwerkskennung"))?;
+    if device != u64::from(serial) || id != metadata::root_index(serial) || high != 0 {
+        return Err(io::Error::other(
+            "Ghost: falsches Laufwerk oder Wurzelverzeichnis",
+        ));
+    }
+    let identity = mounted.identity().map_err(stage("Verzeichniskennung"))?;
     let backend = crate::vfs::ConfinedLocalBackend::from_confined(
         mounted,
         &path.to_string_lossy().replace('\\', "/"),
-    )?
+    )
+    .map_err(stage("Lokales Dateisystem"))?
     .ok_or_else(|| io::Error::other("Ghost: kein lokales Volume"))?;
-    if !session.fs.is_running() || Dir::open_root(&path)?.identity()? != identity {
+    let again = Dir::open_root(&path)
+        .and_then(|d| d.identity())
+        .map_err(stage("Laufwerk erneut öffnen"))?;
+    if !session.fs.is_running() || again != identity {
         return Err(io::Error::other("Ghost: Laufwerk gewechselt"));
     }
+    drop(reservation);
     Ok(Runtime {
         path,
         identity,

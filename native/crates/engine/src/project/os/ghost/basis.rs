@@ -13,7 +13,7 @@ mod packages;
 
 #[cfg(windows)]
 use super::host::errors as libc;
-use super::{Attr, Class, Kind, Policy};
+use super::{stage, Arc, Attr, Class, Kind, Policy};
 use crate::local_access::ConfinedDirectory as Dir;
 use catalog::{Catalog, Entry, Fingerprint, Tree};
 pub(super) use exclusions::Exclusions;
@@ -26,7 +26,6 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::SystemTime;
 
 type R<T> = io::Result<T>;
@@ -299,16 +298,17 @@ impl Basis {
         cancel: &AtomicBool,
     ) -> R<(String, Self)> {
         cancelled(cancel)?;
-        let dir = open(root)?;
-        let repo = Repo::open(&dir, cancel)?;
-        let exclusions = Snapshot::capture(&dir, &repo, policy, cancel)?;
-        let names = repo.scan(policy, cancel)?;
+        let dir = open(root).map_err(stage("Quellvolume"))?;
+        let repo = Repo::open(&dir, cancel).map_err(stage("Git-Repository"))?;
+        let exclusions = Snapshot::capture(&dir, &repo, policy, cancel).map_err(stage("Regeln"))?;
+        let names = repo.scan(policy, cancel).map_err(stage("Git-Dateiliste"))?;
         // Preflight names and the entire untracked budget before storing any
         // bytes. Repeat the inventory under the caller's project lock to catch
         // external changes, including removals and new untracked paths.
-        let work = inspect(&dir, policy, &names, cancel)?;
-        let sources = sources(&dir, &repo, shared, &names.commit, &work, cancel)?;
-        let packages = packages::capture(&dir, policy, &sources, cancel)?;
+        let work = inspect(&dir, policy, &names, cancel).map_err(stage("Arbeitsbaum"))?;
+        let sources = sources(&dir, &repo, shared, &names.commit, &work, cancel)
+            .map_err(stage("Quellinhalte"))?;
+        let packages = packages::capture(&dir, policy, &sources, cancel).map_err(stage("Pakete"))?;
         if repo.scan(policy, cancel)? != names
             || inspect(&dir, policy, &names, cancel)? != work
             || Snapshot::capture(&dir, &repo, policy, cancel)? != exclusions
@@ -326,7 +326,7 @@ impl Basis {
         let (key, catalog) =
             catalog.persist(shared, dir.identity()?, repo.identity.clone(), names.commit)?;
         cancelled(cancel)?;
-        let basis = Self::assemble(dir, shared, repo, catalog, policy)?;
+        let basis = Self::assemble(dir, shared, repo, catalog, policy).map_err(stage("Katalog"))?;
         Ok((key, basis))
     }
 

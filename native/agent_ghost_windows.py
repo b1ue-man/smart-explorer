@@ -134,7 +134,13 @@ def exercise(binary, temp, stack, mcp, call, view):
         assert (root / "late").read_bytes() == b"late"
         guarded = connect("guarded", SE_MCP_RELAY_CHILD="1", SE_MCP_RELAY_GHOST_GUARD="1")
         g = view(guarded, "ghost")
+        # A visible drive letter alone is insufficient. A Win32 caller must
+        # resolve the actual assigned drive and the lease through its handle.
+        work = Path(g["work_path"])
+        assert work.is_absolute() and work.resolve(strict=True) == work, work
+        assert (work / "late").read_bytes() == b"late"
         view(guarded, "close", g)
+        assert not work.exists()
         view(guarded, "discard", g, confirm_discard=True)
 
     test_windows_protection_and_relay()

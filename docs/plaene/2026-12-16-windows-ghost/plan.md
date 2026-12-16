@@ -219,3 +219,19 @@ Suite um die sieben benannten Fälle aus UA-01 bis UA-07. Suchschnitt:
   Bestätigung im selben Einstieg: `test_windows_git_basis_reader_crash_and_ignores`
   prüft den nativen Programmpfad des direkten Kindes, beendet den Leser,
   verlangt einen Lesefehler statt Neustart und öffnet die Sicht erneut.
+* A-16 (UA-05/07, 16.12.2026): [Lauf 49757511640](https://github.com/b1ue-man/smart-explorer/actions/runs/49757511640)
+  auf 68a046a4: Linux und Windows-Vorbereitung erfolgreich. Unter Windows
+  meldet das erste geschützte `view_ghost` in `test_windows_protection_and_relay`
+  nur „os error 2“. Die fehlschlagende Operation ist im Protokoll nicht
+  erkennbar. Arbeitshypothese: Die reine DOS-Zuordnung reicht zum Auflösen
+  der Wurzel per Handle nicht aus. Wie der Windows-Laufwerkshost verwendet
+  Ghost nun den [Mount Manager mit CURRENT_SESSION](https://github.com/dokan-dev/dokany/blob/v2.3.1.1000/dokan/dokan.h#L89-L105).
+  Die geschützte DACL bleibt bestehen. Ghost-Starts derselben App-Ablage
+  serialisieren die Auswahl; belegte DOS-Namen werden nicht angefordert
+  ([DokanEventStart](https://github.com/dokan-dev/dokany/blob/v2.3.1.1000/sys/event.c#L961-L998)).
+  Nur den [bestätigten Buchstaben](https://github.com/dokan-dev/dokany/blob/v2.3.1.1000/dokan/dokan.c#L865-L883)
+  verwenden und am Handle die Seriennummer und die ID der Lease-Wurzel
+  mit den eigenen Vorgaben vergleichen. Keine Lockerung von `open_root`.
+  Systemfehler bei Basisaufnahme, Delta und Mount nennen die Operation.
+  Bestätigung im selben Test: den Pfad zwingend auflösen, Originalinhalt
+  über die Sicht lesen und nach dem Schließen die Trennung nachweisen.

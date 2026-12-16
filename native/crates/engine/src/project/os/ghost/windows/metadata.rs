@@ -11,6 +11,10 @@ use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*};
 
 const EPOCH: u64 = 116444736000000000;
 
+pub(super) fn root_index(serial: u32) -> u64 {
+    u64::from(serial) << 32 | 1
+}
+
 fn timestamp(time: SystemTime) -> FILETIME {
     let ticks = time
         .duration_since(UNIX_EPOCH)
@@ -42,11 +46,7 @@ pub(super) unsafe extern "system" fn info(
         let id = handle(i)?;
         let a = s.attr(if id == DRIVE { 1 } else { id })?;
         let ft = timestamp(a.modified);
-        let index = if id == 1 {
-            u64::from(ctx.serial) << 32 | 1
-        } else {
-            id
-        };
+        let index = if id == 1 { root_index(ctx.serial) } else { id };
         let data = BY_HANDLE_FILE_INFORMATION {
             dwFileAttributes: flags(&a),
             ftCreationTime: ft,

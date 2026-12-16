@@ -181,6 +181,15 @@ pub(in crate::project::os) struct Runtime {
 
 type Result<T> = io::Result<T>;
 
+// Keep the OS error and its kind, but distinguish a missing Git input from
+// a missing mount. Never put private host paths or command lines in the label.
+fn stage(label: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |e| match e.raw_os_error() {
+        Some(_) => io::Error::new(e.kind(), format!("Ghost: {label}: {e}")),
+        None => e,
+    }
+}
+
 impl Runtime {
     pub(in crate::project::os) fn mount(
         record: &ProjectRecord,
@@ -191,7 +200,7 @@ impl Runtime {
     ) -> Result<(Self, String)> {
         let root = Path::new(&record.root);
         #[cfg(windows)]
-        let canonical = volume::canonical(root)?;
+        let canonical = volume::canonical(root).map_err(stage("Projektpfad"))?;
         #[cfg(unix)]
         let canonical = root.canonicalize()? == root;
         if !canonical || !crate::project::is_project_id(&record.id) {
@@ -202,20 +211,24 @@ impl Runtime {
         let receipt = home.join("mount.json");
         recover(&receipt, carrier)?;
         let shared = private::app_data_dir().join("ghost-bases").join(&record.id);
-        private::ensure_private_dir(&shared)?;
+        private::ensure_private_dir(&shared).map_err(stage("Basisablage"))?;
         let mut policy = Policy::new(record)?;
         let (key, basis) = match generation {
-            None => Basis::capture(root, &shared, &policy, cancel)?,
-            Some(key) => (key.to_owned(), Basis::resume(root, &shared, key, &policy)?),
+            None => Basis::capture(root, &shared, &policy, cancel).map_err(stage("Aufnahme"))?,
+            Some(key) => (
+                key.to_owned(),
+                Basis::resume(root, &shared, key, &policy).map_err(stage("Wiederaufnahme"))?,
+            ),
         };
         policy.exclusions = Some(basis.exclusions.clone());
-        let mut state = State::open(home, basis, policy, generation.is_none())?;
+        let mut state =
+            State::open(home, basis, policy, generation.is_none()).map_err(stage("Delta"))?;
         if home.join("merged").try_exists()? {
             state.freeze()?;
         }
         let state = Arc::new(Mutex::new(Some(state)));
         #[cfg(windows)]
-        return volume::mount(state, home).map(|runtime| (runtime, key));
+        return volume::mount(state, home, cancel).map(|runtime| (runtime, key));
         #[cfg(unix)]
         {
             let (probe, lookup) = crate::vfs::GhostMountProbe::pair()?;
