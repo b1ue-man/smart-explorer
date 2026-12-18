@@ -5,6 +5,7 @@
 //! state machines, domain types and portable settings without OS imports.
 
 pub mod core {
+    pub mod d2d_crypto;
     pub mod endpoint_info;
     pub mod proto_offline;
     pub mod proto_payload;
@@ -14,6 +15,7 @@ pub mod core {
     pub mod proto_wire;
     pub mod settings;
     pub mod types;
+    pub mod ukey2;
 }
 
 pub use core::settings::{QuickShareSettings, SETTINGS_FILE_NAME};
