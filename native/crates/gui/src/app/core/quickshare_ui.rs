@@ -342,7 +342,12 @@ impl App {
             for text in &rec.received_texts {
                 ui.label(RichText::new(&text.preview).small());
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Text kopieren").clicked() {
+                    let copy_label = if text.truncated {
+                        "Vorschau kopieren"
+                    } else {
+                        "Text kopieren"
+                    };
+                    if ui.small_button(copy_label).clicked() {
                         ui.ctx().copy_text(text.preview.clone());
                     }
                     if let Some(url) = &text.safe_open_url {

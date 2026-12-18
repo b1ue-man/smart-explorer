@@ -20,7 +20,8 @@ use crate::daemon::{
 use crate::quickshare::{now_unix_secs, QsSendPayload, DISCOVERY_LEASE_TTL_SECS};
 
 use super::quickshare_args::{
-    build_send_payload, parse_port_arg, validate_visibility_args, BleToggle, QuickshareCmd,
+    build_send_payload, parse_port_arg, resolve_cli_local_path, validate_visibility_args,
+    BleToggle, QuickshareCmd,
 };
 pub(super) use super::quickshare_args::QuickshareArgs;
 use super::quickshare_output::{
@@ -146,7 +147,14 @@ pub(super) fn run(args: QuickshareArgs) -> Result<i32, String> {
             wait,
             json,
         } => {
-            let snap = quickshare_accept_offer(offer_id.clone(), dir)?;
+            let resolved_dir = match dir {
+                None => None,
+                Some(raw) => match resolve_cli_local_path(&raw) {
+                    Ok(p) => Some(p),
+                    Err(msg) => return usage_error(&msg),
+                },
+            };
+            let snap = quickshare_accept_offer(offer_id.clone(), resolved_dir)?;
             if !wait {
                 print_transfers(&snap.transfers, true, json)?;
                 return Ok(EXIT_OK);
@@ -199,7 +207,10 @@ pub(super) fn run(args: QuickshareArgs) -> Result<i32, String> {
             let dd_patch = match download_dir {
                 None => QsSettingPatch::Keep,
                 Some(v) if v.trim().is_empty() => QsSettingPatch::Clear,
-                Some(v) => QsSettingPatch::Set(v),
+                Some(v) => match resolve_cli_local_path(&v) {
+                    Ok(p) => QsSettingPatch::Set(p),
+                    Err(msg) => return usage_error(&msg),
+                },
             };
             let ble_opt = ble.map(|b| matches!(b, BleToggle::On));
             let snap = quickshare_update_settings(dn_patch, dd_patch, port_patch, ble_opt)?;

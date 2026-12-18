@@ -1,5 +1,7 @@
 //! Clap CLI definitions and pure argument validators for `se quickshare` (alias `qs`).
 
+use std::path::Path;
+
 use clap::{Args, Subcommand, ValueEnum};
 use clap_complete::engine::ArgValueCandidates;
 
@@ -189,14 +191,46 @@ pub(super) fn validate_visibility_args(
     }
 }
 
-pub(super) fn build_send_payload(
+/// Lexically resolves a relative CLI path against `cwd` WITHOUT calling
+/// `std::fs::canonicalize`, so a leaf symlink or Windows junction is preserved
+/// and still rejected by the daemon's `metadata_is_link_like` guard (`U2`).
+pub(super) fn resolve_cli_local_path_in(raw: &str, cwd: &Path) -> Result<String, String> {
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return Err("Lokaler Pfad darf weder leer sein noch NUL-Zeichen enthalten".into());
+    }
+    let path = Path::new(raw);
+    let resolved = if path.is_relative() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    resolved
+        .to_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("Pfad `{raw}` ist kein gültiges UTF-8"))
+}
+
+pub(super) fn resolve_cli_local_path(raw: &str) -> Result<String, String> {
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("Aktuelles Arbeitsverzeichnis ermitteln: {e}"))?;
+    resolve_cli_local_path_in(raw, &cwd)
+}
+
+pub(super) fn build_send_payload_in(
     paths: Vec<String>,
     text: Option<String>,
     url: Option<String>,
     title: Option<String>,
+    cwd: &Path,
 ) -> Result<QsSendPayload, String> {
     match (paths.is_empty(), text, url) {
-        (false, None, None) => Ok(QsSendPayload::Files { paths }),
+        (false, None, None) => {
+            let mut resolved = Vec::with_capacity(paths.len());
+            for raw in paths {
+                resolved.push(resolve_cli_local_path_in(&raw, cwd)?);
+            }
+            Ok(QsSendPayload::Files { paths: resolved })
+        }
         (true, Some(body), None) => {
             if body.trim().is_empty() {
                 return Err("--text darf nicht leer sein".into());
@@ -215,4 +249,15 @@ pub(super) fn build_send_payload(
         }
         _ => Err("<PATH>, --text und --url schließen sich gegenseitig aus".into()),
     }
+}
+
+pub(super) fn build_send_payload(
+    paths: Vec<String>,
+    text: Option<String>,
+    url: Option<String>,
+    title: Option<String>,
+) -> Result<QsSendPayload, String> {
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("Aktuelles Arbeitsverzeichnis ermitteln: {e}"))?;
+    build_send_payload_in(paths, text, url, title, &cwd)
 }

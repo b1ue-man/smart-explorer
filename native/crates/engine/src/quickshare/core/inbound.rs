@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::bytes_reassembly::BytesReassembler;
 use super::endpoint_info::EndpointInfo;
-use super::frame_io::{read_raw_frame, write_raw_frame, EncryptedChannel};
+use super::frame_io::{read_raw_frame, write_raw_frame, EncryptedChannel, RecvPoll};
 use super::inbound_plan::{finalize_text_payload, process_file_chunk, validate_introduction};
 use super::proto_offline::{
     OfflineConnectionResponseFrame, OfflineFrame, BWU_EVENT_UPGRADE_PATH_AVAILABLE,
@@ -263,9 +263,9 @@ where
                     });
                 }
             }
-            incoming = chan.recv_offline(step_wait) => {
+            incoming = chan.recv_offline_poll(step_wait) => {
                 match incoming {
-                    Ok(Some(OfflineFrame::Disconnection(d))) => {
+                    Ok(RecvPoll::Frame(OfflineFrame::Disconnection(d))) => {
                         if d.request_safe_to_disconnect {
                             let _ = chan.send_disconnect(false, true).await;
                         }
@@ -275,7 +275,7 @@ where
                             reason: "Sender trennte während Wartezeit auf Annahme".into(),
                         });
                     }
-                    Ok(Some(frame)) => {
+                    Ok(RecvPoll::Frame(frame)) => {
                         if let Some(SharingFrame::Cancel) =
                             handle_control_or_sharing(&mut chan, &mut bytes_reasm, frame).await?
                         {
@@ -286,17 +286,18 @@ where
                             });
                         }
                     }
-                    Ok(None) => {
+                    Ok(RecvPoll::CleanEof) => {
                         return Ok(InboundOutcome::Cancelled {
                             sender_name,
                             pin_code,
                             reason: "Sender schloss Verbindung während Wartezeit".into(),
                         });
                     }
-                    Err(_) => {
-                        let _ = chan.send_keep_alive(false, keep_alive_seq).await;
+                    Ok(RecvPoll::IdleTimeout) => {
+                        chan.send_keep_alive(false, keep_alive_seq).await?;
                         keep_alive_seq = keep_alive_seq.wrapping_add(1);
                     }
+                    Err(e) => return Err(e),
                 }
             }
         }

@@ -3,7 +3,8 @@
 use clap::{CommandFactory, Parser};
 
 use super::quickshare_args::{
-    build_send_payload, parse_port_arg, validate_visibility_args, VisibilityMode,
+    build_send_payload_in, parse_port_arg, resolve_cli_local_path_in, validate_visibility_args,
+    VisibilityMode,
 };
 use super::quickshare_output::{
     exit_code_for_transfer_state, format_config_text, format_devices_text, format_offers_text,
@@ -130,15 +131,50 @@ fn quickshare_cli_parses_all_subcommands_alias_and_validates_inputs() {
     assert!(validate_visibility_args(VisibilityMode::Temporary, 0, 1_000).is_err());
     assert!(validate_visibility_args(VisibilityMode::Temporary, 1_441, 1_000).is_err());
 
-    // Send payload validation (missing payload & unsafe URL rejected).
-    assert!(build_send_payload(Vec::new(), None, None, None).is_err());
-    assert!(build_send_payload(Vec::new(), None, Some("file:///etc/passwd".into()), None).is_err());
+    // Send payload validation (missing payload, unsafe URL, relative path resolution U2).
+    let fake_cwd = std::path::Path::new(if cfg!(windows) {
+        r"C:\Users\tester\proj"
+    } else {
+        "/home/tester/proj"
+    });
+    assert!(build_send_payload_in(Vec::new(), None, None, None, fake_cwd).is_err());
+    assert!(build_send_payload_in(
+        Vec::new(),
+        None,
+        Some("file:///etc/passwd".into()),
+        None,
+        fake_cwd
+    )
+    .is_err());
+    assert!(resolve_cli_local_path_in("   ", fake_cwd).is_err());
+    assert!(resolve_cli_local_path_in("bad\0path", fake_cwd).is_err());
+    let resolved_rel = resolve_cli_local_path_in("sub/bericht.pdf", fake_cwd).unwrap();
     assert_eq!(
-        build_send_payload(
+        std::path::PathBuf::from(&resolved_rel),
+        fake_cwd.join("sub/bericht.pdf")
+    );
+    let abs_sample = if cfg!(windows) {
+        r"C:\abs\doc.txt"
+    } else {
+        "/abs/doc.txt"
+    };
+    assert_eq!(
+        resolve_cli_local_path_in(abs_sample, fake_cwd).unwrap(),
+        abs_sample
+    );
+    assert_eq!(
+        build_send_payload_in(vec!["sub/bericht.pdf".into()], None, None, None, fake_cwd).unwrap(),
+        QsSendPayload::Files {
+            paths: vec![resolved_rel],
+        }
+    );
+    assert_eq!(
+        build_send_payload_in(
             Vec::new(),
             None,
             Some("https://example.org/doc".into()),
-            Some("Doc".into())
+            Some("Doc".into()),
+            fake_cwd
         )
         .unwrap(),
         QsSendPayload::Url {

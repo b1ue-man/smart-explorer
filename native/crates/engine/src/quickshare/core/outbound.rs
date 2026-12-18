@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::bytes_reassembly::BytesReassembler;
 use super::endpoint_info::EndpointInfo;
-use super::frame_io::{read_raw_frame, write_raw_frame, EncryptedChannel};
+use super::frame_io::{read_raw_frame, write_raw_frame, EncryptedChannel, RecvPoll};
 use super::outbound_stream::{
     build_introduction, stream_file_payload, validate_outbound_plan, StreamResult,
 };
@@ -175,9 +175,9 @@ where
                     });
                 }
             }
-            incoming = chan.recv_offline(wait_step) => {
+            incoming = chan.recv_offline_poll(wait_step) => {
                 match incoming {
-                    Ok(Some(frame)) => {
+                    Ok(RecvPoll::Frame(frame)) => {
                         if let Some(sf) = handle_control_or_sharing(&mut chan, &mut bytes_reasm, frame).await? {
                             match sf {
                                 SharingFrame::Response(resp) => match resp.status {
@@ -204,11 +204,12 @@ where
                             }
                         }
                     }
-                    Ok(None) => return Err("Empfänger schloss Verbindung vor Angebotsantwort".into()),
-                    Err(_) => {
-                        let _ = chan.send_keep_alive(false, ka_seq).await;
+                    Ok(RecvPoll::CleanEof) => return Err("Empfänger schloss Verbindung vor Angebotsantwort".into()),
+                    Ok(RecvPoll::IdleTimeout) => {
+                        chan.send_keep_alive(false, ka_seq).await?;
                         ka_seq = ka_seq.wrapping_add(1);
                     }
+                    Err(e) => return Err(e),
                 }
             }
         }

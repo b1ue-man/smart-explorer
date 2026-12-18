@@ -73,6 +73,30 @@ fn quickshare_task_se_cli_offline_status_config_and_validation_exit_codes() {
         serde_json::from_slice(&out.stdout).expect("valid JSON config auto");
     assert!(cfg_auto["listen_port"].is_null());
 
+    // 2b. U2: Relative --download-dir resolves against the CLI caller's working directory.
+    let work_dir = tmp.path().join("caller-cwd");
+    let target_sub = work_dir.join("eingang");
+    std::fs::create_dir_all(&target_sub).expect("create caller cwd and target subdir");
+    let out = se_cmd_in(tmp.path())
+        .current_dir(&work_dir)
+        .args(["quickshare", "config", "--download-dir", "./eingang", "--json"])
+        .output()
+        .expect("run se quickshare config relative download-dir");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cfg_dir: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("valid JSON config download-dir");
+    let got_dir = std::path::Path::new(cfg_dir["download_dir"].as_str().expect("download_dir str"));
+    assert!(got_dir.is_absolute(), "resolved download_dir must be absolute: {got_dir:?}");
+    assert_eq!(
+        std::fs::canonicalize(got_dir).expect("canonicalize resolved download_dir"),
+        std::fs::canonicalize(&target_sub).expect("canonicalize expected target subdir")
+    );
+
     // 3. Usage/validation errors return exit code 2 without spawning a daemon.
     for invalid_args in [
         &["quickshare", "visibility", "temporary", "--minutes", "0"][..],

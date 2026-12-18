@@ -38,28 +38,42 @@ pub async fn write_raw_frame<S: AsyncWrite + Unpin>(
     .map_err(|e| format!("TCP-Schreibfehler: {e}"))
 }
 
-/// Reads one length-prefixed frame. Returns `Ok(None)` on clean EOF before the header.
-pub async fn read_raw_frame<S: AsyncRead + Unpin>(
+/// Result of polling for an encrypted `OfflineFrame` with an idle timeout.
+///
+/// Only waiting for the very first length-header byte uses `idle_timeout`;
+/// any timeout after at least one byte was read, any socket I/O error
+/// (including `ECONNRESET` / `WSAECONNRESET`), invalid frame length, or
+/// `SecureMessage`/Protobuf error is returned as `Err(...)` so callers never
+/// spin on a broken stream or swallow cryptographic failures.
+#[derive(Debug)]
+pub enum RecvPoll {
+    Frame(OfflineFrame),
+    CleanEof,
+    IdleTimeout,
+}
+
+enum RawFramePoll {
+    Frame(Vec<u8>),
+    CleanEof,
+    IdleTimeout,
+}
+
+/// Reads one length-prefixed frame, distinguishing an idle timeout *before* the
+/// first header byte from partial-frame timeouts and hard socket I/O errors.
+async fn read_raw_frame_poll<S: AsyncRead + Unpin>(
     stream: &mut S,
-    timeout: Duration,
-) -> Result<Option<Vec<u8>>, String> {
+    idle_timeout: Duration,
+    body_timeout: Duration,
+) -> Result<RawFramePoll, String> {
     let mut len_buf = [0u8; 4];
-    let read_res = tokio::time::timeout(timeout, async {
-        let mut got = 0usize;
-        while got < 4 {
-            let n = stream.read(&mut len_buf[got..]).await?;
-            if n == 0 {
-                return if got == 0 {
-                    Ok(None)
-                } else {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "abgeschnittener Längenheader",
-                    ))
-                };
-            }
-            got += n;
-        }
+    match tokio::time::timeout(idle_timeout, stream.read(&mut len_buf[..1])).await {
+        Err(_) => return Ok(RawFramePoll::IdleTimeout),
+        Ok(Ok(0)) => return Ok(RawFramePoll::CleanEof),
+        Ok(Err(e)) => return Err(format!("TCP-Lesefehler: {e}")),
+        Ok(Ok(_)) => {}
+    }
+    let body_res = tokio::time::timeout(body_timeout, async {
+        stream.read_exact(&mut len_buf[1..4]).await?;
         let len = u32::from_be_bytes(len_buf) as usize;
         if len == 0 || len > MAX_FRAME_LEN {
             return Err(std::io::Error::new(
@@ -69,11 +83,24 @@ pub async fn read_raw_frame<S: AsyncRead + Unpin>(
         }
         let mut buf = vec![0u8; len];
         stream.read_exact(&mut buf).await?;
-        Ok(Some(buf))
+        Ok(buf)
     })
     .await
-    .map_err(|_| "Zeitüberschreitung beim Lesen eines TCP-Rahmens".to_string())?;
-    read_res.map_err(|e| format!("TCP-Lesefehler: {e}"))
+    .map_err(|_| "Zeitüberschreitung beim Lesen eines angefangenen TCP-Rahmens".to_string())?;
+    let buf = body_res.map_err(|e| format!("TCP-Lesefehler: {e}"))?;
+    Ok(RawFramePoll::Frame(buf))
+}
+
+/// Reads one length-prefixed frame. Returns `Ok(None)` on clean EOF before the header.
+pub async fn read_raw_frame<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, String> {
+    match read_raw_frame_poll(stream, timeout, timeout).await? {
+        RawFramePoll::Frame(buf) => Ok(Some(buf)),
+        RawFramePoll::CleanEof => Ok(None),
+        RawFramePoll::IdleTimeout => Err("Zeitüberschreitung beim Lesen eines TCP-Rahmens".into()),
+    }
 }
 
 pub struct EncryptedChannel<S> {
@@ -116,6 +143,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
         let frame = OfflineFrame::decode(&plain)
             .map_err(|e| format!("OfflineFrame ungültig: {e}"))?;
         Ok(Some(frame))
+    }
+
+    pub async fn recv_offline_poll(&mut self, idle_timeout: Duration) -> Result<RecvPoll, String> {
+        let raw = match read_raw_frame_poll(&mut self.stream, idle_timeout, self.io_timeout).await?
+        {
+            RawFramePoll::IdleTimeout => return Ok(RecvPoll::IdleTimeout),
+            RawFramePoll::CleanEof => return Ok(RecvPoll::CleanEof),
+            RawFramePoll::Frame(raw) => raw,
+        };
+        let plain = self.ctx.decode_message_from_peer(&raw)?;
+        let frame = OfflineFrame::decode(&plain)
+            .map_err(|e| format!("OfflineFrame ungültig: {e}"))?;
+        Ok(RecvPoll::Frame(frame))
     }
 
     /// Sends a `PayloadType::BYTES` payload using Google's two-frame `LAST_CHUNK` contract.

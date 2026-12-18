@@ -2,11 +2,16 @@
 //! empty-folder, space-check, and forged-header tests for Quick Share.
 
 use std::path::PathBuf;
-use tokio::sync::watch;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{oneshot, watch};
 
+use crate::quickshare::core::frame_io::{write_raw_frame, EncryptedChannel};
 use crate::quickshare::core::inbound::{
-    run_inbound_session, InboundConfig, InboundDecision, InboundFileSink, InboundOutcome,
-    InboundStorage,
+    run_inbound_session, InboundCallbacks, InboundConfig, InboundDecision, InboundFileSink,
+    InboundOutcome, InboundStorage,
 };
 use crate::quickshare::core::outbound::{
     run_outbound_session, OutboundConfig, OutboundFileItem, OutboundOutcome, OutboundPlan,
@@ -21,8 +26,11 @@ use crate::quickshare::core::proto_sharing::{
     FileMetadata, IntroductionFrame, SharingFrame, FILE_TYPE_DOCUMENT, RESP_ACCEPT,
     RESP_NOT_ENOUGH_SPACE, RESP_UNSUPPORTED_ATTACHMENT_TYPE, SHARING_OS_UNKNOWN,
 };
-use crate::quickshare::core::types::QsTextKind;
-use crate::quickshare::os::shared::staging::{collect_send_files, FsInboundStorage};
+use crate::quickshare::core::types::{QsOfferSummary, QsTextKind};
+use crate::quickshare::core::ukey2::{Ukey2Initiator, Ukey2Responder};
+use crate::quickshare::os::shared::staging::{
+    collect_send_files, find_safe_existing_ancestor, FsInboundStorage,
+};
 
 use super::protocol_tests::{
     loopback_pair, raw_handshake_initiator, send_paired_key_and_wait_ack, wait_sharing_response,
@@ -286,5 +294,165 @@ fn quickshare_e2e_protocol_security_and_status_responses() {
         .await
         .unwrap();
         assert!(in_task.await.unwrap().is_err());
+
+        // 4. U1: Tampered HMAC/ciphertext frame during open offer-consent phase aborts immediately
+        struct PendingDecisionCb {
+            held_tx: Option<oneshot::Sender<InboundDecision>>,
+            ready_tx: Option<oneshot::Sender<()>>,
+        }
+        impl InboundCallbacks for PendingDecisionCb {
+            fn on_offer(&mut self, _offer: QsOfferSummary) -> oneshot::Receiver<InboundDecision> {
+                let (tx, rx) = oneshot::channel();
+                self.held_tx = Some(tx);
+                if let Some(ready) = self.ready_tx.take() {
+                    let _ = ready.send(());
+                }
+                rx
+            }
+            fn on_progress(&mut self, _transferred: u64, _total: u64) {}
+        }
+        let (mut client, server) = loopback_pair().await;
+        let (_tx1, rx1) = watch::channel(false);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let mut pending_cb = PendingDecisionCb {
+            held_tx: None,
+            ready_tx: Some(ready_tx),
+        };
+        let dst_p = dst.path().to_path_buf();
+        let in_task = tokio::spawn(async move {
+            run_inbound_session(
+                server,
+                InboundConfig::new("t-tamper-wait".into(), OS_TYPE_LINUX, SHARING_OS_UNKNOWN),
+                FsInboundStorage::new(dst_p),
+                &mut pending_cb,
+                rx1,
+            )
+            .await
+        });
+        {
+            let mut chan = raw_handshake_initiator(&mut client, "TamperPhone").await;
+            send_paired_key_and_wait_ack(&mut chan).await;
+            chan.send_sharing(&SharingFrame::Introduction(IntroductionFrame {
+                file_metadata: vec![FileMetadata {
+                    name: "wait.txt".into(),
+                    file_type: FILE_TYPE_DOCUMENT,
+                    payload_id: 42,
+                    size: 4,
+                    mime_type: "text/plain".into(),
+                    id: 1,
+                    parent_folder: None,
+                }],
+                ..IntroductionFrame::default()
+            }))
+            .await
+            .unwrap();
+        }
+        ready_rx.await.unwrap();
+        // Inject raw corrupted SecureMessage bytes while receiver waits on consent.
+        write_raw_frame(&mut client, &[0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02], Duration::from_secs(2))
+            .await
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(3), in_task)
+            .await
+            .expect("tampered frame must terminate wait immediately, never spin 60s")
+            .unwrap();
+        assert!(res.is_err(), "tampered frame during open offer must fail session");
+
+        // 5. U1: Hard ConnectionReset socket error in recv_offline_poll fails immediately (no spin)
+        struct ResetStream;
+        impl AsyncRead for ResetStream {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "simulated connection reset",
+                )))
+            }
+        }
+        impl AsyncWrite for ResetStream {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        let (init, m1) = Ukey2Initiator::start().unwrap();
+        let (_resp, m2) = Ukey2Responder::handle_client_init(&m1).unwrap();
+        let (_m3, ukey) = init.handle_server_init(&m2).unwrap();
+        let mut reset_chan = EncryptedChannel::new(ResetStream, ukey.context, Duration::from_secs(5));
+        let poll_err = reset_chan
+            .recv_offline_poll(Duration::from_secs(10))
+            .await
+            .expect_err("ConnectionReset must return Err, never IdleTimeout");
+        assert!(poll_err.contains("simulated connection reset"));
+
+        // 6. U3: FsInboundStorage::available_space never creates missing directories before Accept
+        let uncreated_root = dst.path().join("not-created-before-consent");
+        let uncreated_leaf = uncreated_root.join("nested");
+        assert_eq!(
+            find_safe_existing_ancestor(&uncreated_leaf).as_deref(),
+            Some(dst.path())
+        );
+        let storage_ro = FsInboundStorage::new(uncreated_leaf.clone());
+        assert!(storage_ro.available_space().is_some_and(|b| b > 0));
+        assert!(!uncreated_root.exists(), "available_space must not create download_dir");
+
+        let (client, server) = loopback_pair().await;
+        let (_tx1, rx1) = watch::channel(false);
+        let (_tx2, rx2) = watch::channel(false);
+        let mut in_cb = AutoDecisionCb {
+            decision: Some(InboundDecision::Reject),
+            seen_offer: None,
+        };
+        let mut out_cb = SenderCb {
+            pin: None,
+            last_progress: 0,
+        };
+        let (in_res, _out_res) = tokio::join!(
+            run_inbound_session(
+                server,
+                InboundConfig::new("t-ro-dir".into(), OS_TYPE_LINUX, SHARING_OS_UNKNOWN),
+                FsInboundStorage::new(uncreated_leaf.clone()),
+                &mut in_cb,
+                rx1
+            ),
+            run_outbound_session(
+                client,
+                OutboundConfig::new("RO01".into(), "RoPC".into(), OS_TYPE_LINUX, SHARING_OS_UNKNOWN),
+                OutboundPlan::Text {
+                    text: "reject me".into(),
+                    title: None,
+                    kind: QsTextKind::Plain,
+                },
+                &mut out_cb,
+                rx2
+            )
+        );
+        assert!(matches!(in_res.unwrap(), InboundOutcome::Rejected { .. }));
+        assert!(
+            !uncreated_root.exists(),
+            "rejected offer must leave missing download_dir untouched on disk"
+        );
+        #[cfg(unix)]
+        {
+            let link_dir = dst.path().join("symlink-dl");
+            std::os::unix::fs::symlink(dst.path(), &link_dir).unwrap();
+            assert!(find_safe_existing_ancestor(&link_dir).is_none());
+            assert!(FsInboundStorage::new(link_dir).available_space().is_none());
+        }
     });
 }

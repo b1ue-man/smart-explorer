@@ -70,6 +70,34 @@ fn check_dir_not_link(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Finds the deepest existing directory ancestor of `target` read-only without
+/// creating directories or traversing symlinks/junctions (`U3`).
+pub(crate) fn find_safe_existing_ancestor(target: &Path) -> Option<PathBuf> {
+    let mut cur = target;
+    loop {
+        let probe = if cur.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            cur
+        };
+        match std::fs::symlink_metadata(probe) {
+            Ok(meta) => {
+                if crate::local_access::metadata_is_link_like(probe, &meta) || !meta.is_dir() {
+                    return None;
+                }
+                return Some(probe.to_path_buf());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if cur.as_os_str().is_empty() {
+                    return None;
+                }
+                cur = cur.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 /// Exclusive `.part` staging file with automatic cleanup on drop unless promoted.
 pub struct StagedFile {
     target_dir: PathBuf,
@@ -210,8 +238,8 @@ impl InboundStorage for FsInboundStorage {
     }
 
     fn available_space(&self) -> Option<u64> {
-        let _ = std::fs::create_dir_all(&self.download_dir);
-        platform::available_disk_space(&self.download_dir)
+        let ancestor = find_safe_existing_ancestor(&self.download_dir)?;
+        platform::available_disk_space(&ancestor)
     }
 
     fn open_file_sink(
