@@ -63,12 +63,14 @@ impl App {
             pages_ui::TAB_EXPORTS => self.ui_share_exports(ui),
             pages_ui::TAB_NETWORK => {
                 lan_ui::ui(self, ui);
-                egui::CollapsingHeader::new(format!(
+                let qs_resp = egui::CollapsingHeader::new(format!(
                     "Quick Share (LAN) · {} gefunden",
-                    self.qs_devices.len()
+                    self.quickshare.snapshot.peers.len()
                 ))
                 .id_salt("quickshare_devices")
+                .default_open(self.quickshare.section_expanded)
                 .show(ui, |ui| self.ui_quickshare_devices(ui));
+                self.quickshare.section_expanded = qs_resp.body_returned.is_some();
             }
             pages_ui::TAB_TRASH => self.ui_share_host_trash(ui),
             pages_ui::TAB_REQUESTS => lifecycle_ui::ui_requests(self, ui),

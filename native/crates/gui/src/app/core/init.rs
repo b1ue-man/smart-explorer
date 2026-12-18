@@ -490,9 +490,7 @@ impl App {
             share_worker_candidates: Vec::new(),
             share_worker_server_qad: None,
             share_discovery: super::share_discovery_state::DiscoveryUiState::default(),
-            quickshare: None,
-            qs_devices: Vec::new(),
-            quickshare_error: None,
+            quickshare: super::quickshare_modules::quickshare_state::QuickShareUiState::new(background),
             text_tools: Default::default(),
         }
     }

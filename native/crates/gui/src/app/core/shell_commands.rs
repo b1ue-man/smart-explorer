@@ -167,6 +167,17 @@ impl App {
             self.clipboard_paste_files();
             ui.close_menu();
         }
+        if ui
+            .add_enabled(
+                selected && self.remote.is_none(),
+                egui::Button::new("Über Quick Share senden…"),
+            )
+            .on_hover_text("Ausgewählte lokale Dateien oder Ordner per Quick Share im LAN senden")
+            .clicked()
+        {
+            self.open_quickshare_send_selected();
+            ui.close_menu();
+        }
         ui.separator();
         let disposition = self
             .remote

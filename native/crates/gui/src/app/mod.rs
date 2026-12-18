@@ -266,8 +266,8 @@ mod projects_state;
 mod projects_ui;
 #[path = "core/projects_ui_detail.rs"]
 mod projects_ui_detail;
-#[path = "core/quickshare_ui.rs"]
-mod quickshare_ui;
+#[path = "core/quickshare_modules.rs"]
+mod quickshare_modules;
 #[path = "core/reclaim_core.rs"]
 mod reclaim_core;
 #[path = "core/reclaim_remote_trash.rs"]

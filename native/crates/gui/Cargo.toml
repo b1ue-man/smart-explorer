@@ -22,7 +22,6 @@ serde_json.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
 getrandom.workspace = true
-mdns-sd.workspace = true
 zip.workspace = true
 sha2-011.workspace = true
 regex.workspace = true

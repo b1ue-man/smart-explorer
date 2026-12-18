@@ -7448,7 +7448,6 @@ dependencies = [
  "image",
  "libc",
  "libloading",
- "mdns-sd",
  "notify",
  "openh264",
  "png",

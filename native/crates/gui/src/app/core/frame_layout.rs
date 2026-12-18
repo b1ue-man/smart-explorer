@@ -119,6 +119,8 @@ impl App {
         if self.show_share {
             self.ui_share(ctx);
         }
+        self.ui_quickshare_banner(ctx);
+        self.ui_quickshare_send_dialog(ctx);
         self.ui_mount_windows(ctx);
         self.ui_text_tools_windows(ctx);
         if self.remote_ctx.is_some() {

@@ -100,6 +100,7 @@ impl App {
         }
 
         self.shutdown_index_persistence(index_worker_active);
+        self.quickshare.release_lease_on_exit();
         self.watcher = None;
         self.watcher_rx = None;
         self.shutdown_prepared = true;

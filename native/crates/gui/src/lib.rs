@@ -15,7 +15,6 @@ pub mod app;
 pub mod desktop;
 pub mod dragout;
 pub mod icons;
-pub mod quickshare;
 #[cfg(windows)]
 pub mod shell_clipboard;
 #[cfg(windows)]

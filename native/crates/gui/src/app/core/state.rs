@@ -491,10 +491,8 @@ pub struct App {
     pub(in crate::app) share_worker_server_qad: Option<crate::share::ServerQadStatus>,
     pub(in crate::app) share_discovery: super::share_discovery_state::DiscoveryUiState,
 
-    // Quick Share (Android) LAN discovery — started lazily when Teilen opens.
-    pub(in crate::app) quickshare: Option<crate::quickshare::QuickShare>,
-    pub(in crate::app) qs_devices: Vec<crate::quickshare::QsDevice>,
-    pub(in crate::app) quickshare_error: Option<String>,
+    // Quick Share (LAN + BLE) daemon-backed UI state.
+    pub(in crate::app) quickshare: super::quickshare_modules::quickshare_state::QuickShareUiState,
     /// „In Dateien suchen“, its results panel and the text view windows.
     pub(in crate::app) text_tools: super::text_tools::TextTools,
 }

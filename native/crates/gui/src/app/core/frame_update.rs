@@ -250,12 +250,13 @@ impl App {
         } else if self.share_worker_running
             || self.share_profiles.auto_connect
             || !self.remote_edits.is_empty()
-            || self.quickshare.is_some()
             || self.transfer_center.running_count() > 0
         {
             // Poll for incoming share offers / roster changes and the counts
             // of Explorer hand-overs at a calm cadence.
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else if self.quickshare.is_active() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(750));
         } else if self.transfer_center.window_open
             || (clipboard_file_ops_supported()
                 && self
