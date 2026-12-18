@@ -1,6 +1,6 @@
 # Oberflächen von Smart Explorer
 
-Stand: 2026-12-12; Sync-Gegenstücke ergänzt. 2026-12-08: Project Sync als Teildokument ergänzt (davor 2026-11-28: Maskenlisten als Teildokument ergänzt, Suche in Dateien um Ersetzen erweitert (davor 2026-11-27: Suche in Dateien und Textansicht als Teildokumente ergänzt; 2026-10-31: rekursive Ansicht, Medien- und Fernzugriffsverträge)). Die Einträge beschreiben die jeweilige Oberfläche; veröffentlichte Versionen werden in den verlinkten Dokumenten getrennt belegt.
+Stand: 2026-12-18; Quick Share als Teildokument ergänzt (davor 2026-12-12: Sync-Gegenstücke; 2026-12-08: Project Sync; 2026-11-28: Maskenlisten, Suche in Dateien um Ersetzen erweitert; 2026-11-27: Suche in Dateien und Textansicht; 2026-10-31: rekursive Ansicht, Medien- und Fernzugriffsverträge). Die Einträge beschreiben die jeweilige Oberfläche; veröffentlichte Versionen werden in den verlinkten Dokumenten getrennt belegt.
 
 Zweck: Dieses Verzeichnis hält fest, welche Oberflächen das Projekt hat und über welche Oberfläche jede Fähigkeit und jede Einstellung erreichbar ist. Eine Fähigkeit ist erst fertig, wenn jede Oberfläche, die ihren Gegenstand zeigt oder steuert, sie gleichwertig zeigt und steuert. Ausnahmen (zum Beispiel die Terminal-Verbindung selbst, eine Plattform ohne die nötige Betriebssystemfunktion) stehen mit Grund im Teildokument.
 
@@ -36,6 +36,7 @@ Zweck: Dieses Verzeichnis hält fest, welche Oberflächen das Projekt hat und ü
 | Maskenlisten (wörtlich, Regex, unscharf; Platzhalter in beide Richtungen; Schutzpfade), Agenten-Sperre über `se hook` und die Plugins, `se masks`, Einstellungsseite „Maskenlisten“, MCP-Werkzeug `masks` | [masken.md](masken.md) |
 | Sync-Setups auf beiden Geräten: Direct, Räume, Koordinator, Bedienung und doppelte Ordnerpaare | [sync-gegenstuecke.md](sync-gegenstuecke.md) |
 | Project Sync (ein Projektordner auf mehreren Geräten, Projektsicht `project://`, Aufträge mit Einfrieren, Abgabe, Konflikte, Stop-Hook), `se project`, MCP-Werkzeug `project`, Fenster „Projekte“, Android-Seite „Projekte“, alle Grenzen | [project-sync.md](project-sync.md) |
+| Quick Share (LAN + BLE Fast Initiation, UKEY2 P-256 + D2DConnectionContextV1, Quarantäne), `se quickshare` (Alias `qs`), MCP über `se`, Einstellungen → Verbindungen → Netzwerk, globales Einwilligungsbanner, Senden-Dialog, Android-Ausnahme | [quickshare.md](quickshare.md) |
 
 ## Kostenklassen
 

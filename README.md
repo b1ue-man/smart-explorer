@@ -610,6 +610,21 @@ Neue Share-Server-Adressen verwenden TLS: `host[:port]` beziehungsweise
 `se share configure` beziehungsweise `se share server set` ausdrücklich
 `--allow-plaintext`; die Oberfläche zeigt die entsprechende Zustimmung.
 
+**Quick Share (LAN + BLE, Desktop):** Dateien, Ordner, Text, `http(s)`-Links und
+WLAN-Zugangsdaten lassen sich im lokalen Netzwerk direkt mit Android- und
+Desktop-Quick-Share-Geräten austauschen (UKEY2 P-256 + `D2DConnectionContextV1`,
+4-stellige Bestätigungs-PIN, Quarantäne-Speicherung ohne Überschreiben,
+BLE Fast Initiation unter Windows/Linux). Steuerung über **Einstellungen →
+Verbindungen → Netzwerk → Quick Share (LAN)**, das globale Einwilligungsbanner,
+„Über Quick Share senden…“ im Explorer-Menü oder im Terminal mit
+`se quickshare` (Alias `se qs`): `se quickshare status --json`,
+`se quickshare visibility everyone|temporary|off`, `se quickshare devices`,
+`se quickshare send <ZIEL> <PFAD…>|--text|--url`, `se quickshare offers`,
+`se quickshare accept|reject <ID>`, `se quickshare transfers --all` und
+`se quickshare config --port <PORT|auto>`. Einzelheiten und Grenzen (Android nutzt
+das native Betriebssystem-Quick-Share): [`docs/QUICKSHARE.md`](docs/QUICKSHARE.md)
+und [`docs/oberflaechen/quickshare.md`](docs/oberflaechen/quickshare.md).
+
 **Übertragungen (ab 0.5.166):** Kopieren merkt sich nur die Auswahl; Einfügen,
 Ablegen, „Kopieren/Herunterladen nach…“ und Downloads starten sofort – auch bei
 großen Ordnern, weil Unterordner parallel zum Kopieren gesucht werden statt vorher

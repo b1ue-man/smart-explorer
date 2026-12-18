@@ -135,11 +135,11 @@ impl BytesReassembler {
             self.in_flight.remove(&header.id);
             return Err("Widersprüchliches total_size innerhalb eines BYTES-Payloads".into());
         }
-        if offset != entry.buf.len() {
+        let current_len = entry.buf.len();
+        if offset != current_len {
             self.in_flight.remove(&header.id);
             return Err(format!(
-                "Lückenhaftes BYTES-Offset {offset} (erwartet {})",
-                entry.buf.len()
+                "Lückenhaftes BYTES-Offset {offset} (erwartet {current_len})"
             ));
         }
         let new_len = entry

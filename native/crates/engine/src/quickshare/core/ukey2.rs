@@ -354,13 +354,12 @@ impl Ukey2Responder {
 
     pub fn handle_client_finish(self, raw_msg3: &[u8]) -> Result<Ukey2Outcome, Ukey2Error> {
         let actual_commitment = Sha512::digest(raw_msg3);
-        ring::constant_time::verify_slices_are_equal(&self.expected_commitment, &actual_commitment)
-            .map_err(|_| {
-                make_alert(
-                    ALERT_BAD_MESSAGE,
-                    "ClientFinished-Commitment stimmt nicht überein",
-                )
-            })?;
+        if !super::d2d_crypto::constant_time_eq(&self.expected_commitment, &actual_commitment) {
+            return Err(make_alert(
+                ALERT_BAD_MESSAGE,
+                "ClientFinished-Commitment stimmt nicht überein",
+            ));
+        }
 
         let msg = Ukey2Message::decode(raw_msg3)
             .map_err(|e| make_alert(ALERT_BAD_MESSAGE, format!("ClientFinish-Rahmen: {e}")))?;
@@ -441,7 +440,8 @@ mod tests {
         let (resp_multi, _) = Ukey2Responder::handle_client_init(&multi_msg1).unwrap();
         // Tampered msg3 fails commitment check with ALERT_BAD_MESSAGE
         let mut bad_msg3 = msg3.clone();
-        bad_msg3[bad_msg3.len() - 1] ^= 0xFF;
+        let last_idx = bad_msg3.len() - 1;
+        bad_msg3[last_idx] ^= 0xFF;
         let err = resp_multi.handle_client_finish(&bad_msg3).err().unwrap();
         assert!(matches!(err, Ukey2Error::Alert { alert_type: ALERT_BAD_MESSAGE, .. }));
 

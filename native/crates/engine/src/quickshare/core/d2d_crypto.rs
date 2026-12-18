@@ -50,6 +50,18 @@ pub fn hmac_sha256(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// Constant-time byte-slice equality without deprecated `ring::constant_time`.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    diff == 0
+}
+
 pub fn aes256_cbc_pkcs7_encrypt(
     key: &[u8; 32],
     iv: &[u8; 16],
@@ -211,8 +223,10 @@ impl D2DConnectionContextV1 {
         let sm = SecureMessage::decode(wire_bytes)
             .map_err(|e| format!("SecureMessage ungültig: {e}"))?;
         // Encrypt-then-MAC: constant-time HMAC check strictly BEFORE any decryption.
-        let expected_sig = hmac_sha256(&self.decode_mac, &sm.header_and_body);
-        ring::constant_time::verify_slices_are_equal(&expected_sig, &sm.signature)
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&*self.decode_mac)
+            .expect("HMAC-SHA256 accepts 32-byte keys");
+        mac.update(&sm.header_and_body);
+        mac.verify_slice(&sm.signature)
             .map_err(|_| "SecureMessage-HMAC-Prüfung fehlgeschlagen".to_string())?;
 
         let hab = HeaderAndBody::decode(&sm.header_and_body)

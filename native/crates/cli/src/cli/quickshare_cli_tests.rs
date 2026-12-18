@@ -2,7 +2,7 @@
 
 use clap::{CommandFactory, Parser};
 
-use super::quickshare::{
+use super::quickshare_args::{
     build_send_payload, parse_port_arg, validate_visibility_args, VisibilityMode,
 };
 use super::quickshare_output::{

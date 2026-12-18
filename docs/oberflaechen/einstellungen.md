@@ -223,6 +223,14 @@ Einzelheiten: [textansicht.md](textansicht.md).
 
 Einzelheiten: [masken.md](masken.md).
 
+### Quick Share (LAN + BLE, Quellstand 2026-12-18)
+
+| Einstellung | CLI | Desktop | Android | Bridge / MCP |
+|---|---|---|---|---|
+| Sichtbarkeit (`off`, `everyone`, `temporary`), Gerätename, Download-Ordner, optionaler fester TCP-Port (`1024..=65535`\|`auto`), BLE Fast Initiation | `se quickshare visibility`, `se quickshare config [--device-name] [--download-dir] [--port] [--ble]` (`N/cli/src/cli/quickshare.rs`, gespeichert in `<app data>/quickshare.json`) | Einstellungen → Verbindungen → Netzwerk → Quick Share (LAN) (`N/gui/src/app/core/quickshare_ui.rs`) | Ausnahme: Android nutzt das native Betriebssystem-Quick-Share (`N/engine/src/quickshare/os/android.rs` No-Op) | MCP über Werkzeug `se` (`N/cli/src/cli/mcp/catalog.rs`, Nutzerzustimmung für `visibility`/`accept`) |
+
+Einzelheiten und Kostenklassen `C0`–`C4`: [quickshare.md](quickshare.md).
+
 ### Offene Punkte nach dem Stapel
 
 - Sync-Aktionen in der CLI (siehe Tabelle Sync-Setups, letzte Zeile).

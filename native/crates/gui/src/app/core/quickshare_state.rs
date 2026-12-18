@@ -77,7 +77,7 @@ impl QuickShareUiState {
             quickshare_offline_snapshot()
         } else {
             QsSnapshot {
-                firewall_note: crate::quickshare::firewall_note().into(),
+                firewall_note: crate::quickshare::firewall_note(None, None),
                 ..Default::default()
             }
         };

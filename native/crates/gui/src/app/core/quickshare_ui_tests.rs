@@ -45,7 +45,7 @@ fn quickshare_gui_settings_banner_send_dialog_and_wifi_masking() {
         ble_status: QsBleStatus::Active {
             mode: QsBleMode::Notify,
         },
-        firewall_note: crate::quickshare::firewall_note().into(),
+        firewall_note: crate::quickshare::firewall_note(Some(42_424), Some(42_424)),
         discovering: true,
         active_lease_count: 1,
         peers: vec![QsPeer {
@@ -132,7 +132,7 @@ fn quickshare_gui_settings_banner_send_dialog_and_wifi_masking() {
 
     let ctx = egui::Context::default();
     let mut capture = Capture::default();
-    let mut run_frames = |app: &mut App| {
+    let mut run_frames = |app: &mut App| -> String {
         for step in 0..3 {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -146,17 +146,17 @@ fn quickshare_gui_settings_banner_send_dialog_and_wifi_masking() {
             let out = ctx.run(input, |c| app.update_layout(c));
             capture.record(&out);
         }
+        capture
+            .labels
+            .iter()
+            .map(|(t, _, _)| t.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     };
 
     // 1. Settings closed: global incoming-offer banner still renders PIN 4821 and Urlaub.jpg.
     app.settings.open = false;
-    run_frames(&mut app);
-    let all_text: String = capture
-        .labels
-        .iter()
-        .map(|(t, _, _)| t.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let all_text = run_frames(&mut app);
     assert!(all_text.contains("4821"), "global offer banner must show PIN 4821");
     assert!(all_text.contains("Urlaub.jpg"), "global offer banner must show file name");
     assert!(!all_text.contains("TopSecretWifiPass99"));
@@ -166,13 +166,7 @@ fn quickshare_gui_settings_banner_send_dialog_and_wifi_masking() {
     app.settings.page = SettingsPage::Connections;
     app.share_tab = 4;
     app.quickshare.section_expanded = true;
-    run_frames(&mut app);
-    let settings_text: String = capture
-        .labels
-        .iter()
-        .map(|(t, _, _)| t.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let settings_text = run_frames(&mut app);
     assert!(settings_text.contains("Pixel 8 Pro"), "discovered peer missing");
     assert!(settings_text.contains("42424"), "bound port missing");
     assert!(
@@ -184,12 +178,6 @@ fn quickshare_gui_settings_banner_send_dialog_and_wifi_masking() {
     app.quickshare.send_dialog.open = true;
     app.quickshare.send_dialog.selected_target = Some("PX8P".into());
     app.quickshare.send_dialog.active_transfer_id = Some("out-1".into());
-    run_frames(&mut app);
-    let dialog_text: String = capture
-        .labels
-        .iter()
-        .map(|(t, _, _)| t.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let dialog_text = run_frames(&mut app);
     assert!(dialog_text.contains("7319"), "send dialog must display Sender-PIN 7319");
 }

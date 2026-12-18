@@ -201,9 +201,9 @@ Umsetzung verbindet.
 |---|---|---|
 | Root-Paket `smart_explorer` (`native/src`) | – | Programme `smart_explorer`, `se`, Updater, MCP-Launcher; Fassade über die Crates (`run_gui` registriert die CLI-Panels) |
 | `crates/cli` | `cli` | `se`, MCP-Server, Plugins |
-| `crates/gui` | `app`, `desktop`, `dragout`, `icons`, `quickshare`, `shell_*`, `virtual_clipboard` | Explorer-Fenster, se Desktop, Windows-Shell |
+| `crates/gui` | `app`, `desktop`, `dragout`, `icons`, `shell_*`, `virtual_clipboard` | Explorer-Fenster, se Desktop, Windows-Shell |
 | `crates/mobile` | `mobile` | Android-Fassade hinter der Kotlin-Oberfläche |
-| `crates/engine` | `apps`, `autostart`, `connect`, `daemon`, `folder_index`, `gdrive`, `keep_awake`, `login`, `login_entry`, `mcp_launcher`, `mount`, `net`, `notify_desktop`, `project`, `rdp`, `remote_window`, `screen`, `share`, `updater`, `vault`, `webdav` | Worker, Share/P2P, Tresore, Laufwerke, Bildschirm, Updates, Project Sync; liefert die Ports der Schichten darunter |
+| `crates/engine` | `apps`, `autostart`, `connect`, `daemon`, `folder_index`, `gdrive`, `keep_awake`, `login`, `login_entry`, `mcp_launcher`, `mount`, `net`, `notify_desktop`, `project`, `quickshare`, `rdp`, `remote_window`, `screen`, `share`, `updater`, `vault`, `webdav` | Worker, Share/P2P, Quick Share (LAN+BLE), Tresore, Laufwerke, Bildschirm, Updates, Project Sync; liefert die Ports der Schichten darunter |
 | `crates/transfer` | `agent`, `bisync`, `copy`, `sftp`, `smb`, `sync`, `syncjobs`, `transfer`, `watch`, `worker_log`, `zipfs` | Kopieren, Übertragungs-Engine, Abgleich, SFTP/SMB/Agent; Ports `TransferVault`, `TransferWorker` |
 | `crates/storage` | `agent_proto`, `analytics`, `android_fs`, `apptrash`, `cloud`, `filter`, `ftp`, `host_trash`, `rscan`, `scanner`, `source_media`, `vault_error`, `vfs` | Virtuelles Dateisystem, lokale und FTP-Backends, Agent-Protokoll, Scans; Ports `UrlBackends`, `SealedSpools`, `SyncEndpointRules`, `LocalServerCopy` |
 | `crates/core` | `creds`, `cryptomator`, `format`, `host`, `licenses`, `linemerge`, `local_access`, `ports`, `support_dirs`, `types` | Typen, Formate, Host-Adapter (Speicherbudget, Sensoren, Dateiersetzung), private Ablage, lokaler Zugriff |
@@ -220,6 +220,7 @@ Die zusätzlichen Grenzen des laufenden Gesamtkandidaten sind:
 | Programme und Fensterfamilien | `apps/` hält Katalog und Startbeleg; `remote_window/` hält Familien-/Mitgliedsidentitäten und OS-Operationen. `screen/core/host_family.rs` verbindet ihre Layoutrevision mit Capture und Eingabe. |
 | Bildreferenz und Codecgrenze | `screen/core/{frame_budget,frame_reference,frame_protocol,viewer_reconstruct}.rs`; tatsächliche Decoder-Ausgabeidentität in `decoded_frame.rs`, Präsentation in `app/core/screen_presented.rs` und Android `ScreenSession.kt`. Ein Codec-Fallback bleibt sichtbar. |
 | Android-Medienrotation | `ui/viewer/{MediaViewer,MediaGeometry,MediaPlaybackState,ImagePage,PlayerPage}.kt`; Android-Systemrotation bestimmt die Ausrichtung, pfadgebundener Medienzustand überlebt die Neuanordnung. |
+| Quick Share (LAN + BLE) | `engine/src/quickshare/{core,os}` (Clean-Room Protobuf, UKEY2 P-256 + `D2DConnectionContextV1`, Quarantäne + atomare No-Replace-Promotion, mDNS, WinRT-/BlueZ-BLE, `QuickShareService`), Daemon `daemon/os/shared/{quickshare_modules,ipc_host_quickshare,quickshare_ipc*}`, Desktop `gui/src/app/core/quickshare_*`, CLI `se quickshare` (`cli/src/cli/quickshare*.rs`). Unabhängig von Iroh-Share; Android nutzt No-Op-Stub (`os/android.rs`). |
 
 Oberflächen und Plattformausnahmen des Fernzugriffs:
 [`fernzugriff.md`](oberflaechen/fernzugriff.md). Der Quellkandidat ist noch nicht

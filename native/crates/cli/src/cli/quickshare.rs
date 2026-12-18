@@ -19,10 +19,10 @@ use crate::daemon::{
 };
 use crate::quickshare::{now_unix_secs, QsSendPayload, DISCOVERY_LEASE_TTL_SECS};
 
-pub(super) use super::quickshare_args::{
-    build_send_payload, parse_port_arg, validate_visibility_args, BleToggle, QuickshareArgs,
-    QuickshareCmd, VisibilityMode,
+use super::quickshare_args::{
+    build_send_payload, parse_port_arg, validate_visibility_args, BleToggle, QuickshareCmd,
 };
+pub(super) use super::quickshare_args::QuickshareArgs;
 use super::quickshare_output::{
     exit_code_for_transfer_state, print_config, print_devices, print_offers, print_send_result,
     print_send_started, print_status, print_transfers, EXIT_OK, EXIT_REJECTED_OR_CANCELLED,

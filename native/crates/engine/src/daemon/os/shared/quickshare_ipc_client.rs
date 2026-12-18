@@ -51,7 +51,7 @@ pub fn quickshare_offline_snapshot() -> QsSnapshot {
             bound_port: None,
             ble_enabled: settings.ble_enabled,
             ble_status: QsBleStatus::Inactive,
-            firewall_note: crate::quickshare::firewall_note().into(),
+            firewall_note: crate::quickshare::firewall_note(None, settings.listen_port),
             discovering: false,
             active_lease_count: 0,
             peers: Vec::new(),

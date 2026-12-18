@@ -99,7 +99,7 @@ impl QuickShareHost {
             bound_port: None,
             ble_enabled: settings.ble_enabled,
             ble_status: QsBleStatus::Inactive,
-            firewall_note: firewall_note().into(),
+            firewall_note: firewall_note(None, settings.listen_port),
             discovering: false,
             active_lease_count: 0,
             peers: Vec::new(),
@@ -310,13 +310,13 @@ impl QuickShareHost {
 
     #[cfg(any(windows, target_os = "linux"))]
     pub(in crate::daemon) fn shutdown(&mut self) {
-        let service = self.service.take();
-        let runtime = self.runtime.take();
-        if let (Some(svc), Some(rt)) = (service, runtime) {
-            rt.block_on(svc.shutdown());
-            rt.shutdown_timeout(Duration::from_secs(3));
-        } else if let Some(rt) = runtime {
-            rt.shutdown_timeout(Duration::from_secs(2));
+        match (self.service.take(), self.runtime.take()) {
+            (Some(svc), Some(rt)) => {
+                rt.block_on(svc.shutdown());
+                rt.shutdown_timeout(Duration::from_secs(3));
+            }
+            (None, Some(rt)) => rt.shutdown_timeout(Duration::from_secs(2)),
+            _ => {}
         }
     }
 

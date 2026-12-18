@@ -91,7 +91,7 @@ Abkürzungen: `N/` = `native/crates/`, `A/` = `android/app/src/main/java/app/sma
 | Internet teilen (ohne Router) | `se share lan uplink` (`lan.rs:24-50`) | `N/gui/src/app/core/share_lan_uplink_ui.rs` | – | Ausnahme: Android-Apps können keine Internetfreigabe einrichten (kein Root, keine Netzwerkkonfiguration) |
 | Firewall freigeben / reparieren (Windows, Linux) | `se rdp host-setup --system firewall-peer` (erhöht) | `share_lan_ui.rs`, Knopf „Firewall freigeben / reparieren“ | – (Android filtert keine App-Sockets) | se richtet die Regeln selbst ein: bei Installation, Update und beim Start des Share-Dienstes, mit UAC bzw. polkit, wenn Rechte fehlen (2026-11-25, `N/engine/src/share/os/{windows,linux_os}/firewall.rs`); der Knopf löst dieselbe Prüfung sofort aus |
 | Host-Papierkorb (Windows) | – | Tab „Papierkorb“ (`N/gui/src/app/core/share_host_trash_ui.rs`) | – | Lücke: CLI; Ausnahme Android (kein Windows-Host) |
-| Quick Share (LAN, Google-Protokoll) | – | `N/gui/src/app/core/quickshare_ui.rs` | – | Ausnahme: eigene Funktion des Desktops (`docs/QUICKSHARE.md`), keine Share-Einstellung |
+| Quick Share (LAN + BLE, Google-Protokoll) | `se quickshare` / `se qs` (`N/cli/src/cli/quickshare.rs`) | `N/gui/src/app/core/quickshare_{ui,state,send_dialog}.rs`, globales Banner in `frame_layout.rs` | – (Plattformausnahme: natives OS-Quick-Share) | Vollständiges Teildokument mit Kostenklassen `C0`–`C4`: [`quickshare.md`](quickshare.md) (`N/engine/src/quickshare/`, [`docs/QUICKSHARE.md`](../QUICKSHARE.md)) |
 | Share im Hintergrund erreichbar | Worker läuft als Dienst | Hintergrund-Daemon | `A/ui/settings/BackgroundSettings.kt:74-105` | Ausnahme: nur Android braucht einen Vordergrunddienst |
 
 ### MCP und Netz
