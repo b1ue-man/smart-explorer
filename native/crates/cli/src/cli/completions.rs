@@ -240,6 +240,38 @@ pub(super) fn exec_job_selector(
     format!("{direction}:{id}")
 }
 
+/// Peek-only Quick Share completions (never spawn the background daemon on Tab).
+pub(super) fn quickshare_peer_candidates() -> Vec<clap_complete::CompletionCandidate> {
+    let Ok(Some(snap)) = crate::daemon::quickshare_status_peek() else {
+        return Vec::new();
+    };
+    snap.peers
+        .iter()
+        .map(|p| candidate(&p.endpoint_id, format!("{} ({})", p.name, p.device_type.label())))
+        .collect()
+}
+
+pub(super) fn quickshare_offer_candidates() -> Vec<clap_complete::CompletionCandidate> {
+    let Ok(Some(snap)) = crate::daemon::quickshare_status_peek() else {
+        return Vec::new();
+    };
+    snap.pending_offers
+        .iter()
+        .map(|o| candidate(&o.offer_id, format!("{} · PIN {}", o.sender_name, o.pin_code)))
+        .collect()
+}
+
+pub(super) fn quickshare_transfer_candidates() -> Vec<clap_complete::CompletionCandidate> {
+    let Ok(Some(snap)) = crate::daemon::quickshare_status_peek() else {
+        return Vec::new();
+    };
+    snap.transfers
+        .iter()
+        .filter(|t| !t.state.is_terminal())
+        .map(|t| candidate(&t.transfer_id, format!("{} · {:?}", t.peer_name, t.state)))
+        .collect()
+}
+
 fn candidate(value: &str, help: String) -> clap_complete::CompletionCandidate {
     let help = help.replace(['\t', '\r', '\n'], " ");
     clap_complete::CompletionCandidate::new(value).help(Some(clap::builder::StyledStr::from(help)))

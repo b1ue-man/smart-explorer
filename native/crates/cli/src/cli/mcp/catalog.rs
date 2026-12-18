@@ -14,7 +14,7 @@ use super::screen_tool;
 
 /// Server instructions. Codex asks to keep the first 512 characters
 /// self-contained; Claude Code shows at most 2 048.
-pub(super) const INSTRUCTIONS: &str = "\
+pub(in crate::cli) const INSTRUCTIONS: &str = "\
 Smart Explorer (se) is the user's file explorer. Use its tools first for \
 every file task, local or remote (root, list, stat, read, write, edit, \
 apply_patch, replace, mkdir, remove, copy, move, search, grep), before \
@@ -39,15 +39,15 @@ remove or anonymise it. `masks` list names mask words, never shows values; \
 ⟦Name⟧ as whole grep/search pattern finds every value. While a list guards a \
 folder, use only se tools.
 
-Targets: absolute local paths, `@label:/path`, saved endpoints, `share://…`, \
+Targets: local paths, `@label:/path`, saved endpoints, `share://…`, \
 `gdrive:///…`, `vault://…`. `root` sets a working root: paths may then be \
 relative (`..` never leaves it); `shell` and `exec` without target \
 run there. `replace` changes `grep` hits (`dry_run` previews), `apply_patch` \
 edits files; `read` takes `line`/`lines`; Never ask for passwords in chat. \
 Change Share trust (access requests, connection rights: `share grants \
-confirm|set`, every `--preset`, Exec grants, program lists, device/room \
-settings, discoverability) only when the user explicitly asks. The `se` tool \
-runs every other se command.";
+confirm|set`, `--preset`, Exec grants, device/room, discoverability, \
+`quickshare visibility|accept`) only when the user asks. `se` runs other \
+se commands.";
 
 /// Tools Claude Code loads upfront (`_meta["anthropic/alwaysLoad"]`), so the
 /// file workflow, local and remote commands and the mask lists are visible
@@ -241,7 +241,7 @@ pub(in crate::cli) fn tools() -> Vec<Tool> {
                 "wait_seconds": {"type": "integer", "minimum": 0, "description": WAIT}
             }), &["job_id"], changes(false, true)),
         tool("se", "Run an se command",
-            "Runs any other Smart Explorer terminal command as `se <args>` and returns its exit code and output, for example: [\"share\",\"status\",\"--json\"], [\"share\",\"request\",\"list\",\"--json\"], [\"share\",\"grants\",\"--json\"], [\"share\",\"grants\",\"exec\",\"--json\"], [\"share\",\"exec\",\"log\",\"--json\"], [\"share\",\"exec\",\"approvals\",\"--json\"], [\"share\",\"exec\",\"accounts\",\"--json\"], [\"share\",\"device\",\"list\",\"--json\"], [\"share\",\"room\",\"list\",\"--json\"], [\"screen\",\"bench\",\"<device>\",\"--json\"], [\"screen\",\"codec\",\"--json\"], [\"screen\",\"windows\",\"<device>\",\"--json\"], [\"connections\",\"add\",\"sftp\",\"--host\",\"h\",\"--user\",\"u\",\"--key\",\"/home/u/.ssh/id_ed25519\",\"--label\",\"prod\"], [\"connections\",\"add-peer\",\"--code\",\"SE-D3-…\"], [\"drive\",\"mount\",\"@prod:/srv\",\"--letter\",\"M\"] (Windows), [\"drive\",\"mount\",\"@prod:/srv\",\"--mount-point\",\"/home/u/SmartExplorer/prod\"] (Linux), [\"drive\",\"devices\",\"status\",\"--json\"], [\"drive\",\"open\",\"<id>\"], [\"update\",\"--check\",\"--json\"], [\"doctor\",\"--json\"], [\"doctor\",\"--clear-hash-cache\",\"--json\"], [\"sync\",\"list\",\"--json\"], [\"sync\",\"partners\",\"--json\"], [\"sync\",\"show\",\"@<device>/<id>\",\"--json\"], [\"sync\",\"compare\",\"Docs\",\"--json\"], [\"ls\",\"@prod:/srv\",\"--recursive\",\"--json\"], [\"analyze\",\"@prod:/srv\",\"--sort\",\"allocated\",\"--files\",\"20\",\"--types\",\"--json\"] (storage analysis: size and occupied space per entry, largest files, totals per type), [\"sync\",\"edit\",\"Docs\",\"--trigger\",\"realtime\"], [\"background\",\"status\",\"--json\"], [\"desktop\",\"status\",\"--json\"], [\"desktop\",\"enable\",\"--json\"], [\"vault\",\"list\",\"--json\"], [\"connections\",\"gdrive\",\"status\",\"--json\"]. `[\"--help\"]` or [\"<command>\",\"--help\"] explains every command. For sync setups, `sync run <selector>` and `sync cancel <selector>` ask the background worker to act; `sync confirm <selector>` confirms the current safety stop, not a run. Use the exact counterpart selector from `sync partners` for operations on another device. Prefer the dedicated tools for files and remote commands.",
+            "Runs any other Smart Explorer terminal command as `se <args>` and returns its exit code and output, for example: [\"share\",\"status\",\"--json\"], [\"share\",\"request\",\"list\",\"--json\"], [\"share\",\"grants\",\"--json\"], [\"share\",\"grants\",\"exec\",\"--json\"], [\"share\",\"exec\",\"log\",\"--json\"], [\"share\",\"exec\",\"approvals\",\"--json\"], [\"share\",\"exec\",\"accounts\",\"--json\"], [\"share\",\"device\",\"list\",\"--json\"], [\"share\",\"room\",\"list\",\"--json\"], [\"screen\",\"bench\",\"<device>\",\"--json\"], [\"screen\",\"codec\",\"--json\"], [\"screen\",\"windows\",\"<device>\",\"--json\"], [\"connections\",\"add\",\"sftp\",\"--host\",\"h\",\"--user\",\"u\",\"--key\",\"/home/u/.ssh/id_ed25519\",\"--label\",\"prod\"], [\"connections\",\"add-peer\",\"--code\",\"SE-D3-…\"], [\"drive\",\"mount\",\"@prod:/srv\",\"--letter\",\"M\"] (Windows), [\"drive\",\"mount\",\"@prod:/srv\",\"--mount-point\",\"/home/u/SmartExplorer/prod\"] (Linux), [\"drive\",\"devices\",\"status\",\"--json\"], [\"drive\",\"open\",\"<id>\"], [\"update\",\"--check\",\"--json\"], [\"doctor\",\"--json\"], [\"doctor\",\"--clear-hash-cache\",\"--json\"], [\"sync\",\"list\",\"--json\"], [\"sync\",\"partners\",\"--json\"], [\"sync\",\"show\",\"@<device>/<id>\",\"--json\"], [\"sync\",\"compare\",\"Docs\",\"--json\"], [\"ls\",\"@prod:/srv\",\"--recursive\",\"--json\"], [\"analyze\",\"@prod:/srv\",\"--sort\",\"allocated\",\"--files\",\"20\",\"--types\",\"--json\"] (storage analysis: size and occupied space per entry, largest files, totals per type), [\"sync\",\"edit\",\"Docs\",\"--trigger\",\"realtime\"], [\"background\",\"status\",\"--json\"], [\"desktop\",\"status\",\"--json\"], [\"desktop\",\"enable\",\"--json\"], [\"vault\",\"list\",\"--json\"], [\"quickshare\",\"status\",\"--json\"], [\"quickshare\",\"devices\",\"--json\"], [\"connections\",\"gdrive\",\"status\",\"--json\"]. `[\"--help\"]` or [\"<command>\",\"--help\"] explains every command. For sync setups, `sync run <selector>` and `sync cancel <selector>` ask the background worker to act; `sync confirm <selector>` confirms the current safety stop, not a run. Use the exact counterpart selector from `sync partners` for operations on another device. Prefer the dedicated tools for files and remote commands.",
             json!({
                 "args": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Arguments after `se`."},
                 "stdin": {"type": "string", "description": "Standard input (closed afterwards), e.g. for --pin-stdin."},

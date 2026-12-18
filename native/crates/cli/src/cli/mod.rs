@@ -36,6 +36,7 @@ mod ls_recursive;
 mod masks_cli;
 mod mcp;
 mod ops;
+mod ops_args;
 #[cfg(test)]
 mod ops_safety_tests;
 #[cfg(test)]
@@ -46,6 +47,11 @@ mod os;
 mod plugin;
 mod private_file;
 mod project_cli;
+mod quickshare;
+mod quickshare_args;
+#[cfg(test)]
+mod quickshare_cli_tests;
+mod quickshare_output;
 mod rdp;
 mod replace;
 mod screen;
@@ -85,7 +91,8 @@ pub fn register_gui_panels() {
 }
 
 use crate::share::OperationOrigin;
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use ops_args::{CopyArgs, LicensesArgs, LsArgs, MoveArgs, PathArg, RemoveArgs, SearchArgs};
 use std::io::{self, Write};
 
 const CLI_HELP: &str = "\
@@ -113,6 +120,8 @@ Examples:
   se doctor --json
   se share status --json
   se share discoverable --minutes 5 --pin-stdin
+  se quickshare status --json
+  se quickshare send <TARGET> <PATH>
   se update --check
   se shell @prod:/srv --attachable
   se plugin install
@@ -147,6 +156,11 @@ enum Command {
     Doctor(doctor::DoctorArgs),
     #[command(about = "Configure and manage headless Smart Explorer Share")]
     Share(share::ShareArgs),
+    #[command(
+        alias = "qs",
+        about = "Quick Share (LAN + BLE): send and receive with Android and desktop devices"
+    )]
+    Quickshare(quickshare::QuickshareArgs),
     #[command(
         about = "Mount selected remotes as drives (Windows drive letters, Linux folders over FUSE)"
     )]
@@ -259,150 +273,6 @@ enum Command {
     Shell(shell::ShellArgs),
 }
 
-#[derive(Args)]
-struct PathArg {
-    #[arg(help = "Target path, endpoint, or @label:/path shorthand")]
-    target: String,
-}
-
-#[derive(Args)]
-struct LsArgs {
-    #[arg(help = "Target path, endpoint, or @label:/path shorthand")]
-    target: String,
-    #[arg(
-        long,
-        short = 'R',
-        help = "List every entry below the folder with size, time and relative path"
-    )]
-    recursive: bool,
-    #[arg(
-        long,
-        requires = "recursive",
-        help = "Print the recursive listing as JSON"
-    )]
-    json: bool,
-}
-
-#[derive(Args)]
-struct CopyArgs {
-    #[arg(help = "Source target")]
-    src: String,
-    #[arg(help = "Destination target")]
-    dst: String,
-    #[arg(short, long, help = "Allow directory copy")]
-    recursive: bool,
-    #[arg(short, long, help = "Allow overwriting an existing destination")]
-    force: bool,
-    #[arg(
-        long,
-        value_enum,
-        conflicts_with_all = ["force", "resume_job"],
-        help = "Same-named files: update = insert missing files, replace older ones by newer ones (by modification time), skip equal ones, keep a newer destination, keep both when the time is equal and the size differs"
-    )]
-    conflict: Option<file_rule::FileRule>,
-    #[arg(long, help = "Print rate and limiting resource to stderr when done")]
-    stats: bool,
-    #[arg(
-        long,
-        value_enum,
-        help = "Selected folder collision: merge (default), keep-both, or fail (independent of --force)"
-    )]
-    folder_conflict: Option<folder_conflict::FolderPolicy>,
-    #[arg(
-        long,
-        help = "Resume this saved CLI job ID with its exact source, target, and decisions"
-    )]
-    resume_job: Option<String>,
-}
-
-#[derive(Args)]
-struct MoveArgs {
-    #[arg(help = "Source target")]
-    src: String,
-    #[arg(help = "Destination target")]
-    dst: String,
-    #[arg(short, long, help = "Allow moving directories recursively")]
-    recursive: bool,
-    #[arg(short, long, help = "Allow overwriting an existing destination")]
-    force: bool,
-    #[arg(
-        long,
-        value_enum,
-        conflicts_with_all = ["force", "resume_job"],
-        help = "Same-named files, local paths only: update = insert missing files, replace older ones by newer ones (by modification time), skip equal ones (they stay at the source), keep a newer destination, keep both when the time is equal and the size differs"
-    )]
-    conflict: Option<file_rule::FileRule>,
-    #[arg(
-        long,
-        value_enum,
-        help = "Selected folder collision: merge (default), keep-both, or fail (independent of --force)"
-    )]
-    folder_conflict: Option<folder_conflict::FolderPolicy>,
-    #[arg(
-        long,
-        help = "Resume this saved CLI job ID with its exact source, target, and decisions"
-    )]
-    resume_job: Option<String>,
-}
-
-#[derive(Args)]
-struct RemoveArgs {
-    #[arg(help = "Target to remove")]
-    target: String,
-    #[arg(short, long, help = "Allow directory delete")]
-    recursive: bool,
-    #[arg(short, long, help = "Required for destructive delete")]
-    force: bool,
-    #[arg(
-        long,
-        help = "Allow deleting a filesystem root or saved connection's configured root"
-    )]
-    no_preserve_root: bool,
-}
-
-#[derive(Args)]
-struct SearchArgs {
-    #[arg(help = "Directory target to search below")]
-    target: String,
-    #[arg(help = "Search text or glob pattern")]
-    query: String,
-    #[arg(long, help = "Treat query as a glob pattern")]
-    glob: bool,
-    #[arg(
-        long,
-        default_value_t = 0,
-        help = "Maximum result count; 0 means unlimited"
-    )]
-    max_results: u64,
-    #[arg(
-        long,
-        help = "Also return matching directories (files, links and special files always)"
-    )]
-    dirs: bool,
-    #[arg(
-        long,
-        value_name = "ORDER",
-        help = "Order the hits: name (relative path) or mtime (newest first); default: as found"
-    )]
-    sort: Option<String>,
-    #[arg(
-        long,
-        help = "Leave out what .gitignore (in a Git work tree), .ignore, .git/info/exclude and Git's global excludes file (core.excludesFile) exclude"
-    )]
-    gitignore: bool,
-    #[arg(
-        long,
-        help = "Print one JSON object per hit (path, relative, type, size, mtime_ms)"
-    )]
-    json: bool,
-}
-
-#[derive(Args)]
-struct LicensesArgs {
-    #[arg(long, help = "Print machine-readable JSON")]
-    json: bool,
-}
-
 pub fn run() -> i32 {
     // Completion registration and callbacks must run before argument parsing or
     // any other stdout output. The generated shell integration invokes this
@@ -423,6 +293,7 @@ fn run_inner(cli: Cli) -> Result<i32, String> {
     match cli.command {
         Command::Doctor(args) => doctor::run(args),
         Command::Share(args) => share::run(args),
+        Command::Quickshare(args) => quickshare::run(args),
         Command::Drive(args) => drive::run(args),
         Command::Connections(args) => connections::run(args),
         Command::Sync(args) => sync_jobs::run(args),
