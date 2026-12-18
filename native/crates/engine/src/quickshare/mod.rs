@@ -5,6 +5,7 @@
 //! state machines, domain types and portable settings without OS imports.
 
 pub mod core {
+    pub mod endpoint_info;
     pub mod proto_offline;
     pub mod proto_payload;
     pub mod proto_secure_message;
