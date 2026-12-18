@@ -5,19 +5,54 @@
 //! state machines, domain types and portable settings without OS imports.
 
 pub mod core {
+    pub mod bytes_reassembly;
     pub mod d2d_crypto;
     pub mod endpoint_info;
+    pub mod frame_io;
+    pub mod inbound;
+    pub mod inbound_plan;
+    pub mod outbound;
+    pub mod outbound_stream;
     pub mod proto_offline;
     pub mod proto_payload;
     pub mod proto_secure_message;
     pub mod proto_sharing;
     pub mod proto_ukey;
     pub mod proto_wire;
+    pub mod quarantine;
+    pub mod session_common;
     pub mod settings;
     pub mod types;
     pub mod ukey2;
 }
 
+pub mod os {
+    #[cfg(windows)]
+    pub mod windows;
+    #[cfg(target_os = "linux")]
+    pub mod linux_os;
+    #[cfg(target_os = "android")]
+    pub mod android;
+
+    #[cfg(windows)]
+    pub use windows::platform;
+    #[cfg(target_os = "linux")]
+    pub use linux_os::platform;
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub mod shared {
+        pub mod framing;
+        #[cfg(test)]
+        mod protocol_security_tests;
+        #[cfg(test)]
+        mod protocol_tests;
+        pub mod staging;
+    }
+}
+
+pub use core::quarantine::{
+    sanitize_leaf_name, sanitize_parent_folder, validate_safe_http_url,
+};
 pub use core::settings::{QuickShareSettings, SETTINGS_FILE_NAME};
 pub use core::types::{
     now_unix_secs, truncate_utf8_bytes, QsAttachmentKind, QsBleMode, QsBleStatus, QsDeviceType,
