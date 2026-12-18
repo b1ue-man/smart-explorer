@@ -301,6 +301,9 @@ pub(super) fn request_lease(
                 | ScreenIpcRequest::HostWatch { .. },
             ..
         }
+    ) || matches!(
+        request,
+        IpcRequest::QuickShare { req, .. } if req.is_observation()
     );
     if observation {
         return Ok(None);

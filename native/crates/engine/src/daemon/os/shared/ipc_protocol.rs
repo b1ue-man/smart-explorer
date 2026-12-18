@@ -270,6 +270,10 @@ pub(super) enum IpcRequest {
         token: String,
         req: login::LoginIpcRequest,
     },
+    QuickShare {
+        token: String,
+        req: super::quickshare_modules::ipc_protocol_quickshare::QuickShareIpcRequest,
+    },
     /// The worker's job service (Z-P2): transfer jobs with a Share side run
     /// where the Share node lives. A daemon that predates it refuses it.
     Transfer {
@@ -347,6 +351,7 @@ impl IpcRequest {
             | Self::Tcp { token, .. }
             | Self::Apps { token, .. }
             | Self::Login { token, .. }
+            | Self::QuickShare { token, .. }
             | Self::Transfer { token, .. } => Some(token),
             Self::MountHostAttach { .. }
             | Self::MountHostBackend { .. }
@@ -436,6 +441,7 @@ pub(super) enum IpcResponse {
     Tcp(tcp::TcpIpcReply),
     Apps(apps::AppsIpcReply),
     Login(login::LoginIpcReply),
+    QuickShare(super::quickshare_modules::ipc_protocol_quickshare::QuickShareIpcReply),
     Transfer(transfer::TransferIpcReply),
     MountHostExt(super::drive_modules::ipc_protocol_mount_host::MountHostReply),
     Devices {

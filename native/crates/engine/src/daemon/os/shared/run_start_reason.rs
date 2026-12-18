@@ -83,6 +83,9 @@ pub fn begin(share_host: &ShareHost) {
         crate::autostart::disabled_by_system(),
     );
     RESTRICTED.store(restricted, Ordering::SeqCst);
+    // Start Quick Share if quickshare.json has active visibility, even during
+    // a restricted `--drive-restore` boot (independent of Iroh Share).
+    share_host.quickshare_tick();
     if restricted {
         if !relations_rely_on_share() {
             log("daemon started for the drive restore at login: Share and Exec stay off until the app, se or the background-sync autostart asks for them");
@@ -143,8 +146,9 @@ pub fn tick(share_host: &ShareHost) {
                 share_host.tick();
                 return;
             }
-            // Only the drive hosts are supervised; Share reloads, LAN
-            // presence and Share events wait for the promotion.
+            // Only drive hosts and active Quick Share are supervised; Share
+            // reloads, LAN presence and Share events wait for promotion.
+            share_host.quickshare_tick();
             share_host.mounts.tick();
             return;
         }
@@ -230,11 +234,12 @@ fn sync_allowed(restricted: bool, sync_autostart: bool) -> bool {
 /// V11), the vault status (`Vault::Status`, which se Desktop polls) and the
 /// login entry itself (`Drive::Restore`) do not; neither does a drive host,
 /// which carries no daemon token.
-fn request_promotes(req: &IpcRequest) -> bool {
+pub(in crate::daemon) fn request_promotes(req: &IpcRequest) -> bool {
     match req {
         IpcRequest::Ping { .. } | IpcRequest::ShareSnapshotPeek { .. } => false,
         IpcRequest::Drive { req, .. } => req.promotes_daemon(),
         IpcRequest::Vault { req, .. } => req.promotes_daemon(),
+        IpcRequest::QuickShare { req, .. } => req.promotes_daemon(),
         other => other.daemon_token().is_some(),
     }
 }

@@ -51,6 +51,9 @@ mod catch_up;
 #[path = "drive_modules.rs"]
 mod drive_modules;
 pub use drive_modules::*;
+#[path = "os/shared/quickshare_modules.rs"]
+mod quickshare_modules;
+pub use quickshare_modules::*;
 #[path = "os/shared/embedded.rs"]
 mod embedded;
 #[path = "os/shared/exec_ipc.rs"]

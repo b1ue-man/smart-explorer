@@ -16,8 +16,9 @@ pub(super) fn stop_daemon(
     listener.shutdown();
     login_shutdown::drain();
     share_host.shutdown_lan();
+    share_host.shutdown_quickshare();
     // Each step is logged, so a stop that hangs shows where in the worker log.
-    log("daemon stop: IPC listener closed, LAN presence withdrawn");
+    log("daemon stop: IPC listener closed, LAN presence & Quick Share withdrawn");
     share_host.stop_mounts();
     log("daemon stop: drives ended");
     for error in supervisor.cancel_and_join() {

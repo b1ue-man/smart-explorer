@@ -1,9 +1,13 @@
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::state::log;
+
+#[path = "ipc_host_defaults.rs"]
+mod defaults;
+pub(crate) use defaults::load_share_server;
+pub(in crate::daemon) use defaults::{default_device_name, default_home};
 
 #[path = "ipc_host_direct_event_persistence.rs"]
 pub(super) mod direct_event_persistence;
@@ -38,8 +42,6 @@ pub(super) use service_lifecycle::{
 #[path = "ipc_host_direct_events_tests.rs"]
 mod direct_events_tests;
 
-const MAX_SHARE_SERVER_BYTES: u64 = 16 * 1024;
-
 #[derive(Clone)]
 pub struct ShareHost {
     pub(super) state: Arc<Mutex<ShareHostState>>,
@@ -52,6 +54,9 @@ pub struct ShareHost {
     pub(super) mounts: super::mount_manager::MountManager,
     /// Local-network presence and uplink sharing, ticked with the host.
     pub(super) lan: Arc<Mutex<super::lan_runtime::LanRuntime>>,
+    /// Quick Share LAN + BLE host, independent of Iroh Share identity/server.
+    pub(in crate::daemon) quickshare:
+        Arc<Mutex<super::quickshare_modules::ipc_host_quickshare::QuickShareHost>>,
 }
 
 pub(super) struct ShareHostState {
@@ -139,6 +144,9 @@ impl ShareHost {
             discovery_publish_lock: Arc::new(Mutex::new(())),
             mounts: super::mount_manager::MountManager::default(),
             lan: Arc::new(Mutex::new(super::lan_runtime::LanRuntime::new())),
+            quickshare: Arc::new(Mutex::new(
+                super::quickshare_modules::ipc_host_quickshare::QuickShareHost::new(),
+            )),
         }
     }
 
@@ -155,6 +163,7 @@ impl ShareHost {
     }
 
     pub fn tick(&self) {
+        self.quickshare_tick();
         self.mounts.tick();
         self.lan_tick();
         self.drain_events();
@@ -436,64 +445,4 @@ pub(super) fn end_tracked_offers(state: &mut ShareHostState) {
             crate::share::ShareEvent::Discovery(event),
         );
     }
-}
-
-/// The stored Share server address of this program (empty without one).
-/// Also read by login provisioning for the gateway relays (E14).
-pub(crate) fn load_share_server() -> Result<String, String> {
-    let path = crate::support_dirs::app_data_file("share_server.txt");
-    let metadata = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(error) => return Err(error.to_string()),
-    };
-    if !metadata.file_type().is_file() {
-        return Err("Share server configuration is not a regular file".into());
-    }
-    if metadata.len() > MAX_SHARE_SERVER_BYTES {
-        return Err("Share server configuration exceeds its 16 KiB limit".into());
-    }
-    if let Some(canonical) =
-        super::live::refresh_share_server_file(&path).map_err(|error| error.to_string())?
-    {
-        return Ok(canonical);
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    std::fs::File::open(path)
-        .map_err(|error| error.to_string())?
-        .take(MAX_SHARE_SERVER_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_SHARE_SERVER_BYTES {
-        return Err("Share server configuration exceeds its 16 KiB limit".into());
-    }
-    String::from_utf8(bytes)
-        .map(|server| server.trim().to_string())
-        .map_err(|_| "Share server configuration is not valid UTF-8".into())
-}
-
-/// Host values (set only by an embedding host such as Android) come first.
-fn default_device_name() -> String {
-    if let Some(name) = crate::support_dirs::host()
-        .map(|host| host.device_name.trim())
-        .filter(|name| !name.is_empty())
-    {
-        return name.to_string();
-    }
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "Mein Geraet".to_string())
-}
-
-pub(super) fn default_home() -> String {
-    crate::support_dirs::host()
-        .map(|host| host.home_dir.clone())
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(std::path::PathBuf::from)
-        })
-        .unwrap_or_else(crate::support_dirs::temp_dir)
-        .to_string_lossy()
-        .replace('\\', "/")
 }

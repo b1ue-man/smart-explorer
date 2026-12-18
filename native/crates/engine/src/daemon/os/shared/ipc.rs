@@ -327,6 +327,7 @@ pub(super) fn handle_client(
         IpcRequest::Apps { req, .. } => host.serve_apps(stream, req),
         IpcRequest::Transfer { req, .. } => host.serve_transfer(stream, req, runtime_lease),
         request @ IpcRequest::Login { .. } => host.serve_extension(stream, request),
+        request @ IpcRequest::QuickShare { .. } => host.serve_extension(stream, request),
         request @ IpcRequest::MountHostExt { .. } => host.serve_extension(stream, request),
     }
 }

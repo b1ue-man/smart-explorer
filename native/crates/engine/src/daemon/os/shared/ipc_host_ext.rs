@@ -41,6 +41,9 @@ impl ShareHost {
             IpcRequest::Vault { req, .. } => super::super::ipc_vault::serve(self, stream, req),
             IpcRequest::Screen { req, .. } => self.serve_screen(stream, req),
             IpcRequest::Login { req, .. } => self.serve_login(stream, req),
+            IpcRequest::QuickShare { req, .. } => {
+                super::super::quickshare_modules::quickshare_ipc::serve(self, stream, req)
+            }
             IpcRequest::MountHostExt {
                 id,
                 session_token,

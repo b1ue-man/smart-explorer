@@ -13,6 +13,7 @@ mod exec_grant_client;
 pub use exec_grant_client::mutate_exec_grant;
 #[path = "ipc_peek_client.rs"]
 mod peek_client;
+pub(in crate::daemon) use peek_client::request_if_running;
 pub use peek_client::vault_status_peek;
 pub use peek_client::{drive_devices_peek, drive_devices_watch_peek, share_worker_peek};
 #[path = "ipc_worker_probe.rs"]
