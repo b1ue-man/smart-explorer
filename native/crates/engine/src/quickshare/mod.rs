@@ -35,20 +35,38 @@ pub mod os {
     pub mod android;
 
     #[cfg(windows)]
+    pub use windows::ble as ble_platform;
+    #[cfg(windows)]
     pub use windows::platform;
+    #[cfg(target_os = "linux")]
+    pub use linux_os::ble as ble_platform;
     #[cfg(target_os = "linux")]
     pub use linux_os::platform;
 
     #[cfg(any(windows, target_os = "linux"))]
     pub mod shared {
+        pub mod ble;
         pub mod framing;
+        pub mod mdns;
         #[cfg(test)]
         mod protocol_security_tests;
         #[cfg(test)]
         mod protocol_tests;
+        pub mod service;
+        pub mod service_actor;
+        pub mod service_state;
+        #[cfg(test)]
+        mod service_tests;
         pub mod staging;
     }
 }
+
+#[cfg(any(windows, target_os = "linux"))]
+pub use os::platform::{default_download_dir, firewall_note};
+#[cfg(any(windows, target_os = "linux"))]
+pub use os::shared::service::QuickShareService;
+#[cfg(target_os = "android")]
+pub use os::android::{default_download_dir, unsupported_snapshot};
 
 pub use core::quarantine::{
     sanitize_leaf_name, sanitize_parent_folder, validate_safe_http_url,
