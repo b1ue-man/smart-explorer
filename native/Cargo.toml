@@ -415,6 +415,9 @@ windows = { version = "0.58", features = [
     "Foundation_Collections",
     "Storage",
     "Storage_Search",
+    # Quick Share BLE Fast Initiation (0xFE2C): BluetoothLEAdvertisementPublisher + DataWriter.
+    "Devices_Bluetooth_Advertisement",
+    "Storage_Streams",
     "System",
 ] }
 openh264 = { version = "0.9.9", default-features = false, features = ["libloading"] }

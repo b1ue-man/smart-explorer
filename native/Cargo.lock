@@ -7345,6 +7345,7 @@ dependencies = [
 name = "smart_explorer_engine"
 version = "0.5.230"
 dependencies = [
+ "aes 0.9.1",
  "aes-kw",
  "aho-corasick",
  "argon2 0.5.3",
