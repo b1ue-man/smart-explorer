@@ -111,7 +111,7 @@ pub(in super::super) fn show(
                 choice = Choice::Cancel;
             }
         };
-        ui.push_id((key, draft.revision, &title), |ui| {
+        regions.actions(ui, (key, draft.revision, &title), |ui| {
             if footer > ui.spacing().interact_size.y {
                 ui.vertical(actions);
             } else {

@@ -78,17 +78,32 @@ object MasksApi {
             buildJsonObject { if (includeValues) put("includeValues", true) },
         )
 
-    suspend fun save(input: MaskListInput): MaskList =
+    suspend fun save(input: MaskListInput, verifiedUser: Boolean = false): MaskList =
         Core.request<MaskList>(
             "masks.save",
-            buildJsonObject { put("list", Core.json.encodeToJsonElement(input)) },
+            buildJsonObject {
+                put("list", Core.json.encodeToJsonElement(input))
+                if (verifiedUser) put("verifiedUser", true)
+            },
         )
 
-    suspend fun delete(id: Long) {
-        Core.call("masks.delete", buildJsonObject { put("id", id) })
+    suspend fun delete(id: Long, verifiedUser: Boolean = false) {
+        Core.call(
+            "masks.delete",
+            buildJsonObject {
+                put("id", id)
+                if (verifiedUser) put("verifiedUser", true)
+            },
+        )
     }
 
-    suspend fun deleteByName(name: String) {
-        Core.call("masks.delete", buildJsonObject { put("name", name) })
+    suspend fun deleteByName(name: String, verifiedUser: Boolean = false) {
+        Core.call(
+            "masks.delete",
+            buildJsonObject {
+                put("name", name)
+                if (verifiedUser) put("verifiedUser", true)
+            },
+        )
     }
 }

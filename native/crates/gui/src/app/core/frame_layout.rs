@@ -12,6 +12,33 @@ pub(in crate::app) mod workspace_budget;
 #[path = "g_desk_2_tests.rs"]
 mod g_desk_2_tests;
 
+// TopBottomPanel clips and positions its frame using the previous height.
+// Once the content has changed size, use the newly stored height for painting
+// (in particular, a bottom panel must move its top edge, not its bottom).
+fn content_panel(ctx: &egui::Context, panel: egui::TopBottomPanel, draw: impl FnOnce(&mut egui::Ui)) {
+    let available = ctx.available_rect().height();
+    let shown = panel.show(ctx, |ui| {
+        let previous = ui.clip_rect().height();
+        draw(ui);
+        previous
+    });
+    let measured = shown.response.rect.height();
+    if measured <= available && (measured - shown.inner).abs() > 0.5 {
+        ctx.request_discard("Workspace panel height changed");
+        if !ctx.will_discard() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+// Measure up to the budget even when the previous panel had only one row.
+// Shrinking then allocates min(content height, cap), not a fixed-height bar.
+fn panel_details(id: &'static str, cap: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical().id_salt(id)
+        .min_scrolled_height(cap).max_height(cap)
+        .auto_shrink([false, true])
+}
+
 impl App {
     pub(in crate::app) fn update_layout(&mut self, ctx: &egui::Context) {
         // The first-run notice is a true modal gate: do not build any of the
@@ -64,25 +91,23 @@ impl App {
         }
         let compact = ctx.available_rect().height() < 470.0;
         let filter_space = ctx.available_rect().height();
-        egui::TopBottomPanel::top("filterbar").frame(bar_frame).show(ctx, |ui| {
+        let filterbar = egui::TopBottomPanel::top("filterbar").frame(bar_frame);
+        content_panel(ctx, filterbar, |ui| {
             self.workspace_controls(ui, sides, has_results);
             if self.show_filters {
                 let cap = (filter_space - if split { 255.0 } else { 205.0 })
                     .clamp(28.0, 205.0);
-                egui::ScrollArea::vertical().id_salt("filter.details")
-                    .min_scrolled_height(0.0).max_height(cap)
-                    .auto_shrink([false, true]).show(ui, |ui| self.ui_filterbar(ui));
+                panel_details("filter.details", cap).show(ui, |ui| self.ui_filterbar(ui));
             }
         });
 
         let short = compact || ctx.available_rect().height() < 340.0;
-        egui::TopBottomPanel::bottom("status").min_height(22.0).show(ctx, |ui| {
+        let status = egui::TopBottomPanel::bottom("status").min_height(22.0);
+        content_panel(ctx, status, |ui| {
             if short {
                 self.ui_compact_status(ui);
             } else {
-                egui::ScrollArea::vertical().id_salt("status.details")
-                    .min_scrolled_height(0.0).max_height(90.0)
-                    .auto_shrink([false, true]).show(ui, |ui| self.ui_status(ui));
+                panel_details("status.details", 90.0).show(ui, |ui| self.ui_status(ui));
             }
         });
 

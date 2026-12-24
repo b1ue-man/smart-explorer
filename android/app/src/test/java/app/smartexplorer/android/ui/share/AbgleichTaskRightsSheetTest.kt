@@ -293,7 +293,7 @@ class AbgleichTaskRightsSheetTest {
         val code = preset(PRESET_READ_ONLY).rights
         // Accepting: a chosen preset wins, else the Direct code's rights, else the device waits (F1, F5).
         assertTrue(acceptRightsText(preset(PRESET_READ_WRITE), code).startsWith("Das Gerät erhält sofort: Dateien lesen und schreiben"))
-        assertTrue(acceptRightsText(null, code).contains("Direct-Codes: Dateien nur lesen"))
+        assertTrue(acceptRightsText(null, code).contains("Direkt-Codes: Dateien nur lesen"))
         assertTrue(acceptRightsText(null, null).contains("noch keine Rechte"))
         assertTrue(acceptRightsText(null, Rights()).contains("keine Rechte"))
         assertTrue(acceptRightsText(preset(PRESET_NONE), null).contains("ohne Rechte"))

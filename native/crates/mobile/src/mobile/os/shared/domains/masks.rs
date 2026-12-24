@@ -43,11 +43,22 @@ fn list_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
     Ok(Value::Array(out))
 }
 
+fn actor_for(args: &Value, input: Option<&Value>) -> Actor {
+    if opt_bool(args, "verifiedUser", false)
+        || input.is_some_and(|obj| opt_bool(obj, "verifiedUser", false))
+    {
+        Actor::VerifiedUser
+    } else {
+        Actor::Gui
+    }
+}
+
 fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
     let input = args.get("list").unwrap_or(args);
     if !input.is_object() {
         return Err(invalid("Parameter „list“ muss ein Objekt sein."));
     }
+    let actor = actor_for(args, Some(input));
     let name = opt_str(input, "name").unwrap_or("").trim();
     let list_id = if let Some(raw_id) = opt_u64(input, "id")? {
         let id = ListId(raw_id);
@@ -66,19 +77,19 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
         }
         match store.find_list(name).map_err(mask_error)? {
             Some(existing) => existing,
-            None => store.create_list(Actor::Gui, name).map_err(mask_error)?,
+            None => store.create_list(actor, name).map_err(mask_error)?,
         }
     };
 
     if let Some(enabled) = optional_bool(input, "enabled")? {
         store
-            .set_enabled(Actor::Gui, list_id, enabled)
+            .set_enabled(actor, list_id, enabled)
             .map_err(mask_error)?;
     }
     if let Some(mode_text) = opt_str(input, "scopeMode") {
         let mode = parse_scope_mode(mode_text)?;
         store
-            .set_scope_mode(Actor::Gui, list_id, mode)
+            .set_scope_mode(actor, list_id, mode)
             .map_err(mask_error)?;
     }
     if input.get("scopes").is_some_and(|v| !v.is_null()) {
@@ -87,7 +98,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
         for existing in &current.scopes {
             if !desired.iter().any(|item| item == existing) {
                 store
-                    .remove_scope(Actor::Gui, list_id, existing)
+                    .remove_scope(actor, list_id, existing)
                     .map_err(mask_error)?;
             }
         }
@@ -95,7 +106,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
         for scope in &desired {
             if !refreshed.scopes.iter().any(|item| item == scope) {
                 store
-                    .add_scope(Actor::Gui, list_id, scope)
+                    .add_scope(actor, list_id, scope)
                     .map_err(mask_error)?;
             }
         }
@@ -106,7 +117,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
         for existing in &current.scope_patterns {
             if !desired.iter().any(|item| item == existing) {
                 store
-                    .remove_scope_pattern(Actor::Gui, list_id, existing)
+                    .remove_scope_pattern(actor, list_id, existing)
                     .map_err(mask_error)?;
             }
         }
@@ -114,7 +125,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
         for pattern in &desired {
             if !refreshed.scope_patterns.iter().any(|item| item == pattern) {
                 store
-                    .add_scope_pattern(Actor::Gui, list_id, pattern)
+                    .add_scope_pattern(actor, list_id, pattern)
                     .map_err(mask_error)?;
             }
         }
@@ -128,7 +139,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
                 .as_u64()
                 .ok_or_else(|| invalid("removeEntryIds enthält eine ungültige ID."))?;
             store
-                .remove_entry(Actor::Gui, list_id, EntryId(raw))
+                .remove_entry(actor, list_id, EntryId(raw))
                 .map_err(mask_error)?;
         }
     }
@@ -142,7 +153,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
                 entries.push(parse_new_entry(item)?);
             }
             store
-                .add_entries(Actor::Gui, list_id, entries)
+                .add_entries(actor, list_id, entries)
                 .map_err(mask_error)?;
         }
     }
@@ -150,7 +161,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
         let current = find_summary(store, list_id)?;
         if current.locked != locked {
             store
-                .set_locked(Actor::Gui, list_id, locked)
+                .set_locked(actor, list_id, locked)
                 .map_err(mask_error)?;
         }
     }
@@ -160,6 +171,7 @@ fn save_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
 }
 
 fn delete_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
+    let actor = actor_for(args, None);
     let list_id = if let Some(raw_id) = opt_u64(args, "id")? {
         ListId(raw_id)
     } else if let Some(name) = opt_str(args, "name").map(str::trim).filter(|s| !s.is_empty()) {
@@ -171,7 +183,7 @@ fn delete_in(store: &MaskStore, args: &Value) -> Result<Value, ApiError> {
         return Err(invalid("Parameter „id“ oder „name“ fehlt."));
     };
     store
-        .delete_list(Actor::Gui, list_id)
+        .delete_list(actor, list_id)
         .map_err(mask_error)?;
     Ok(json!({}))
 }
@@ -403,7 +415,7 @@ mod tests {
                 "list": {
                     "name": "Kundendaten",
                     "enabled": true,
-                    "scopeMode": "deny",
+                    "scopeMode": "allow",
                     "scopePatterns": [".*\\.bak$"],
                     "addEntries": [
                         {
@@ -424,7 +436,7 @@ mod tests {
         let id = saved["id"].as_u64().expect("list id");
         assert_eq!(saved["name"], "Kundendaten");
         assert_eq!(saved["enabled"], true);
-        assert_eq!(saved["scopeMode"], "deny");
+        assert_eq!(saved["scopeMode"], "allow");
         assert_eq!(saved["scopePatterns"], json!([".*\\.bak$"]));
         assert_eq!(saved["entries"].as_array().map(Vec::len), Some(1));
         assert_eq!(saved["entries"][0]["label"], "Projektname");
@@ -440,10 +452,19 @@ mod tests {
         assert_eq!(revealed[0]["entries"][0]["value"], "Geheimprojekt");
 
         let entry_id = saved["entries"][0]["id"].as_u64().expect("entry id");
+        let denied = handle_with_store(
+            &store,
+            "masks.save",
+            &json!({ "list": { "id": id, "name": "Kundendaten", "enabled": false } }),
+        )
+        .unwrap_err();
+        assert_eq!(denied.kind, "permission");
+
         let updated = handle_with_store(
             &store,
             "masks.save",
             &json!({
+                "verifiedUser": true,
                 "list": {
                     "id": id,
                     "name": "Kundendaten",
@@ -456,7 +477,8 @@ mod tests {
         assert_eq!(updated["enabled"], false);
         assert_eq!(updated["entries"], json!([]));
 
-        handle_with_store(&store, "masks.delete", &json!({ "id": id })).expect("delete list");
+        handle_with_store(&store, "masks.delete", &json!({ "id": id, "verifiedUser": true }))
+            .expect("delete list");
         let after = handle_with_store(&store, "masks.list", &json!({})).expect("list after delete");
         assert_eq!(after, json!([]));
     }

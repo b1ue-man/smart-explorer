@@ -84,6 +84,20 @@ impl Regions {
             scroll(ui).show(ui, |ui| contents(ui, value)).inner
         }
     }
+
+    /// egui 0.29 can start dragging the window behind a click-only button
+    /// on press, moving the button away before release. Catch that drag
+    /// beneath the actions without adding a tab stop or taking their clicks.
+    /// In emergency layout the enclosing scroll area still owns the drag.
+    pub(in crate::app) fn actions(
+        self,
+        ui: &mut egui::Ui,
+        salt: impl Hash,
+        draw: impl FnOnce(&mut egui::Ui),
+    ) {
+        let sense = egui::Sense { drag: !self.emergency, ..egui::Sense::hover() };
+        ui.scope_builder(egui::UiBuilder::new().id_salt(salt).sense(sense), draw);
+    }
 }
 
 pub(in crate::app) fn show<R>(

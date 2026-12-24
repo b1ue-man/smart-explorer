@@ -173,8 +173,11 @@ fn vault_task_sync_both_changed_untouched_conflict() {
 fn vault_task_sync_folder_created_both_sides() {
     let (f, job, root_b) = seeded();
     // Both sides create the folder „Projekt“ on their own: one node name,
-    // two directory IDs, two content folders.
+    // two directory IDs, two content folders. Separate the writes across
+    // coarse filesystem mtime ticks so the two equal-length 36-byte dir.c9r
+    // UUID files do not share identical (size, mtime) under MtimeSize.
     f.write(&f.root_a, "/Projekt/a.txt", b"a");
+    std::thread::sleep(std::time::Duration::from_millis(25));
     f.write(&root_b, "/Projekt/b.txt", b"b");
     let outcome = f.run(&job);
     assert!(outcome.unavailable.is_none());
