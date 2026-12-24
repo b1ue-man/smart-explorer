@@ -131,11 +131,21 @@ pub(super) fn start(session: &Session, request: ExecRequest) -> Result<Arc<Job>,
     let input = remote.take_input().map_err(|error| error.to_string())?;
     let job = session
         .jobs
-        .create(JobKind::Exec, summary, &["stdout", "stderr"])?;
+        .create(JobKind::Exec, summary, &["stdout", "stderr"])
+        .map_err(|error| {
+            if let Err(cancel) = input.cancel() {
+                return format!("{error}; cancel: {cancel}");
+            }
+            error
+        })?;
     job.set_scope(super::shell_protect::JobScope::Remote);
     // Every new notice wakes the waiters of `job_status`.
-    let watched = job.clone();
-    let watch = ExecNoticeWatch::start(remote.exec_id.clone(), move |_| watched.changed());
+    let watched = Arc::downgrade(&job);
+    let watch = ExecNoticeWatch::start(remote.exec_id.clone(), move |_| {
+        if let Some(job) = watched.upgrade() {
+            job.changed();
+        }
+    });
     let progress = Arc::new(ShareProgress {
         label,
         watch: Mutex::new(Some(watch)),
@@ -151,10 +161,12 @@ pub(super) fn start(session: &Session, request: ExecRequest) -> Result<Arc<Job>,
     if let Some(text) = request.stdin.as_deref().filter(|text| !text.is_empty()) {
         input
             .stdin(text.as_bytes())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| job.start_failed(error.to_string()))?;
     }
     if !request.keep_stdin_open {
-        input.eof().map_err(|error| error.to_string())?;
+        input
+            .eof()
+            .map_err(|error| job.start_failed(error.to_string()))?;
     }
     spawn_worker(job.clone(), move |job| {
         drive(remote, &input, job, &progress)

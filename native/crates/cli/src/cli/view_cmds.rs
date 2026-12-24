@@ -4,20 +4,20 @@
 use super::{ls_recursive, ops, target, LsArgs, PathArg};
 use crate::share::OperationOrigin;
 
-/// `se ls [-R [--json]] <target>`.
+/// `se ls [-R] [--json] <target>`.
 pub(super) fn ls(args: LsArgs) -> Result<i32, String> {
     let t = target::resolve_view(&args.target, OperationOrigin::User)?;
     if args.recursive {
         return ls_recursive::list(&t, args.json);
     }
-    ops::list(&t)?;
+    ops::list(&t, args.json)?;
     Ok(0)
 }
 
 /// `se stat <target>`.
-pub(super) fn stat(args: PathArg) -> Result<i32, String> {
+pub(super) fn stat(args: super::ops_args::StatArgs) -> Result<i32, String> {
     let t = target::resolve_view(&args.target, OperationOrigin::User)?;
-    ops::stat(&t)?;
+    ops::stat(&t, args.json)?;
     Ok(0)
 }
 

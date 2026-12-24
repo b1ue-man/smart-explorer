@@ -140,3 +140,17 @@ fn mcp_root_task_failures_name_the_connection_or_the_entry() {
     }
     assert_eq!(classify(io::ErrorKind::Other), Failure::Unknown);
 }
+
+#[test]
+fn m8_login_allows_eviction_without_waiting_for_itself() {
+    let slots = Slots::<usize>::default();
+    slots.get_or_open("ready", || Ok(1)).unwrap();
+    let (_, fresh) = slots
+        .get_or_open("opening", || {
+            assert_eq!(slots.evict_where(|_| true), 1);
+            Ok(2)
+        })
+        .unwrap();
+    assert!(fresh);
+    assert_eq!(slots.get_or_open("opening", || Ok(3)).unwrap(), (2, false));
+}

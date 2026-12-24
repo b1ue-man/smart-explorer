@@ -22,7 +22,7 @@ sha2.workspace = true
 ring.workspace = true
 zeroize.workspace = true
 getrandom.workspace = true
-iroh = { version = "=1.3.0", default-features = true, features = ["unstable-custom-transports"] }
+iroh = { workspace = true, features = ["unstable-custom-transports"] }
 sha2-011.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
@@ -38,7 +38,7 @@ rmcp.workspace = true
 eframe.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-iroh = { version = "=1.3.0", default-features = true, features = ["test-utils"] }
+iroh = { workspace = true, features = ["test-utils"] }
 
 [dev-dependencies]
 smart_explorer_engine = { path = "../engine", features = ["test-support"] }

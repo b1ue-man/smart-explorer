@@ -308,8 +308,23 @@ export class StdioMcpChild {
       }
       const internalId = this.nextId++;
       const timer = setTimeout(() => {
-        this.pending.delete(internalId);
-        reject(new Error(`MCP call "${method}" timed out after ${timeoutMs}ms`));
+        const entry = this.pending.get(internalId);
+        if (!entry) return;
+        // An expired initialize tears down its process; it cannot be cancelled.
+        if (method === 'initialize') {
+          this.pending.delete(internalId);
+        } else {
+          this._rawNotify('notifications/cancelled', {
+            requestId: internalId, reason: 'HTTP bridge request timeout',
+          });
+          // Count the retiring RPC until its reply or the bounded grace.
+          entry.clientId = undefined;
+          entry.timer = setTimeout(() => this.pending.delete(internalId), 2000);
+          entry.timer.unref?.();
+        }
+        const error = new Error('MCP call "' + method + '" timed out after ' + timeoutMs + 'ms; outcome unknown, not retried');
+        error.code = 'MCP_TIMEOUT';
+        reject(error);
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(internalId, { resolve, reject, timer, clientId });
@@ -338,7 +353,7 @@ export class StdioMcpChild {
     });
   }
 
-  async handleRpc(msg) {
+  async handleRpc(msg, timeoutMs = this.requestTimeoutMs) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
       return {
         jsonrpc: '2.0',
@@ -406,7 +421,7 @@ export class StdioMcpChild {
       return { jsonrpc: '2.0', id: msg.id, result: {} };
     }
 
-    const resp = await this._rawCall(method, msg.params, msg.id);
+    const resp = await this._rawCall(method, msg.params, msg.id, timeoutMs);
     return { ...resp, jsonrpc: '2.0', id: msg.id };
   }
 

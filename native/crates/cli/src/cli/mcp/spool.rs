@@ -170,26 +170,25 @@ pub(super) struct TextPage {
 /// is left for the next page unless `stream_complete`; invalid bytes are
 /// replaced.
 pub(super) fn text_page(bytes: &[u8], offset: u64, stream_complete: bool) -> TextPage {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => TextPage {
-            text: text.to_string(),
-            next_offset: offset + bytes.len() as u64,
-            lossy: false,
-        },
-        Err(error) if error.error_len().is_none() && !stream_complete => {
-            let valid = &bytes[..error.valid_up_to()];
-            TextPage {
-                // `valid_up_to` marks the longest valid prefix.
-                text: String::from_utf8_lossy(valid).into_owned(),
-                next_offset: offset + valid.len() as u64,
-                lossy: false,
+    // A previous invalid byte must not hide a second, incomplete sequence
+    // at this page boundary. Only the last three bytes can start one.
+    let mut end = bytes.len();
+    if !stream_complete {
+        for i in (end.saturating_sub(3)..end).rev() {
+            if bytes[i] & 0xc0 == 0x80 {
+                continue;
             }
+            if std::str::from_utf8(&bytes[i..]).is_err_and(|e| e.error_len().is_none()) {
+                end = i;
+            }
+            break;
         }
-        Err(_) => TextPage {
-            text: String::from_utf8_lossy(bytes).into_owned(),
-            next_offset: offset + bytes.len() as u64,
-            lossy: true,
-        },
+    }
+    let text = String::from_utf8_lossy(&bytes[..end]);
+    TextPage {
+        lossy: matches!(text, std::borrow::Cow::Owned(_)),
+        text: text.into_owned(),
+        next_offset: offset + end as u64,
     }
 }
 
@@ -222,6 +221,10 @@ mod tests {
         let broken = text_page(&[b'a', 0xff, b'b'], 3, false);
         assert!(broken.lossy);
         assert_eq!(broken.next_offset, 6);
+        let mixed = text_page(&[0xff, 0xf0, 0x9f, 0x98], 10, false);
+        assert_eq!(mixed.next_offset, 11);
+        assert_eq!(mixed.text, "�");
+        assert!(mixed.lossy);
         assert!(looks_textual(&text[..8]));
         assert!(!looks_textual(b"bin\0ary"));
     }

@@ -13,9 +13,7 @@ pub(crate) struct Target {
     /// source/destination arguments are resolved independently, so Arc identity
     /// alone cannot tell that two handles address the same saved remote.
     namespace_key: String,
-    /// A narrower identity for handles that can safely perform an in-backend
-    /// rename. Saved entries with different roots may use different credentials,
-    /// so they share a namespace key but deliberately not this key.
+    /// Rename requires matching credentials, not just a shared namespace.
     rename_key: String,
     /// True when the resolved path is the root of a filesystem namespace or a
     /// saved connection's configured root. Destructive commands must require
@@ -31,8 +29,7 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    /// Explicit recovery binding. Keep the literal backend path; an unknown
-    /// reopen identity never obtains a server-side rename capability.
+    /// An unknown reopen identity never obtains a server-side rename capability.
     pub(crate) fn rebind(
         backend: BackendHandle,
         path: String,
@@ -199,6 +196,9 @@ pub(super) fn resolve_with(
             local_path: None,
             net,
         });
+    }
+    if !spec.contains("://") {
+        check_literal(spec)?;
     }
     let normalized = normalize_local(spec);
     if let Some(target) = project_target(&normalized, access)? {
@@ -389,9 +389,14 @@ fn saved_shorthand_from(
     Ok(matches.pop().map(|(c, p, _)| (c, p)))
 }
 
-fn join_under(root: &str, suffix: &str) -> Result<String, String> {
+pub(super) fn join_under(root: &str, suffix: &str) -> Result<String, String> {
+    if (!root.is_empty() && root.trim().is_empty())
+        || (!suffix.is_empty() && suffix.trim().is_empty())
+    {
+        return Err("a saved connection path must not be blank".into());
+    }
     let root = norm_root(root);
-    let suffix = suffix.trim().replace('\\', "/");
+    let suffix = suffix.replace('\\', "/");
     let suffix = suffix.trim_start_matches('/');
     if suffix
         .split('/')
@@ -452,7 +457,7 @@ fn is_exact_drive_root(path: &str) -> bool {
 }
 
 fn norm_root(root: &str) -> String {
-    let root = root.trim().replace('\\', "/");
+    let root = root.replace('\\', "/");
     if root.is_empty() {
         "/".to_string()
     } else if root.starts_with('/') || is_drive_root(&root) {
@@ -471,6 +476,10 @@ fn is_drive_root(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
+
+#[path = "literal_path.rs"]
+mod literal_path;
+pub(super) use literal_path::check_literal;
 
 fn normalize_local(spec: &str) -> String {
     spec.replace('\\', "/")

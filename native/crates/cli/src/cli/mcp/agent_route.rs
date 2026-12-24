@@ -50,7 +50,10 @@ impl Binding {
 
     pub fn map(&self, spec: &str) -> Result<String, String> {
         self.view.verify_work().map_err(|e| e.to_string())?;
-        let spec = spec.trim().replace('\\', "/");
+        if !spec.is_empty() && spec.trim().is_empty() {
+            return Err("a target path must not be blank".into());
+        }
+        let spec = spec.replace('\\', "/");
         let record = self.view.project();
         let outside = "Ziel außerhalb der lokalen Agentensicht";
         let relative = if project::is_project_locator(&spec) {

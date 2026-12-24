@@ -19,11 +19,11 @@ use crate::daemon::{
 };
 use crate::quickshare::{now_unix_secs, QsSendPayload, DISCOVERY_LEASE_TTL_SECS};
 
+pub(super) use super::quickshare_args::QuickshareArgs;
 use super::quickshare_args::{
     build_send_payload, parse_port_arg, resolve_cli_local_path, validate_visibility_args,
     BleToggle, QuickshareCmd,
 };
-pub(super) use super::quickshare_args::QuickshareArgs;
 use super::quickshare_output::{
     exit_code_for_transfer_state, print_config, print_devices, print_offers, print_send_result,
     print_send_started, print_status, print_transfers, EXIT_OK, EXIT_REJECTED_OR_CANCELLED,
@@ -183,11 +183,7 @@ pub(super) fn run(args: QuickshareArgs) -> Result<i32, String> {
             ble,
             json,
         } => {
-            if device_name.is_none()
-                && download_dir.is_none()
-                && port.is_none()
-                && ble.is_none()
-            {
+            if device_name.is_none() && download_dir.is_none() && port.is_none() && ble.is_none() {
                 let snap = quickshare_status_offline_or_peek()?;
                 print_config(&snap, json)?;
                 return Ok(EXIT_OK);
@@ -279,9 +275,7 @@ fn wait_for_transfer(
     let mut printed_pin = false;
     loop {
         if interrupted.load(Ordering::SeqCst) {
-            let _ = quickshare_cancel_transfer(transfer_id.to_string());
-            let _ = writeln!(io::stderr(), "se quickshare: Übertragung abgebrochen");
-            return Ok(EXIT_REJECTED_OR_CANCELLED);
+            return cancel_wait(transfer_id, false, json);
         }
         let Some(snap) = quickshare_status_peek()? else {
             return Err("Hintergrunddienst wurde während der Übertragung beendet".into());
@@ -299,10 +293,82 @@ fn wait_for_transfer(
             }
         }
         if Instant::now() >= deadline {
-            let _ = quickshare_cancel_transfer(transfer_id.to_string());
-            let _ = writeln!(io::stderr(), "se quickshare: Zeitüberschreitung beim Warten");
-            return Ok(EXIT_REJECTED_OR_CANCELLED);
+            return cancel_wait(transfer_id, true, json);
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn cancellation_state(
+    id: &str,
+    result: Result<Option<crate::quickshare::QsTransferState>, String>,
+) -> Result<crate::quickshare::QsTransferState, String> {
+    let detail = match result {
+        Ok(Some(state)) if state.is_terminal() => return Ok(state),
+        Ok(Some(state)) => super::quickshare_output::state_name(state).to_owned(),
+        Ok(None) => "Übertragung fehlt im Dienststatus".to_owned(),
+        Err(error) => error,
+    };
+    Err(format!(
+        "Abbruch für {id} nicht bestätigt: {detail}; Status mit se quickshare transfers prüfen"
+    ))
+}
+
+fn cancel_wait(id: &str, timed_out: bool, json: bool) -> Result<i32, String> {
+    let result = quickshare_cancel_transfer(id.to_owned()).map(|snapshot| {
+        snapshot
+            .transfers
+            .iter()
+            .find(|t| t.transfer_id == id)
+            .map(|t| t.state)
+    });
+    let confirmed = cancellation_state(id, result);
+    if json {
+        let value = match &confirmed {
+            Ok(state) => serde_json::json!({
+                "transfer_id": id, "state": super::quickshare_output::state_name(*state),
+                "cancelled": *state == crate::quickshare::QsTransferState::Cancelled,
+                "wait_timed_out": timed_out,
+            }),
+            Err(error) => serde_json::json!({
+                "transfer_id": id, "error":error, "cancelled":null, "wait_timed_out":timed_out,
+            }),
+        };
+        super::file_output::line(value)?;
+    }
+    let state = confirmed?;
+    if !json {
+        if state == crate::quickshare::QsTransferState::Cancelled {
+            let message = if timed_out {
+                "Zeitüberschreitung beim Warten"
+            } else {
+                "Übertragung abgebrochen"
+            };
+            let _ = writeln!(io::stderr(), "se quickshare: {message}");
+        } else {
+            let _ = writeln!(
+                io::stderr(),
+                "se quickshare: {id}: {}",
+                super::quickshare_output::state_name(state)
+            );
+        }
+    }
+    Ok(exit_code_for_transfer_state(state))
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::cancellation_state;
+    use crate::quickshare::QsTransferState::*;
+
+    #[test]
+    fn m8_quickshare_distinguishes_cancel_completion_and_ipc_failure() {
+        for state in [Completed, Cancelled, Failed, TimedOut, Rejected] {
+            assert_eq!(cancellation_state("t1", Ok(Some(state))).unwrap(), state);
+        }
+        for result in [Ok(None), Ok(Some(InProgress)), Err("ipc".into())] {
+            let error = cancellation_state("t1", result).unwrap_err();
+            assert!(error.contains("t1") && error.contains("se quickshare transfers"));
+        }
     }
 }

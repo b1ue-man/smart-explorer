@@ -272,6 +272,9 @@ fn print(reports: &[Value], json: bool) -> Result<(), String> {
             println!("{host}\t{}", report);
             continue;
         }
+        if let Some(warning) = hook_warning(report) {
+            eprintln!("{warning}");
+        }
         match &report["next"] {
             Value::String(next) => println!("  next: {next}"),
             Value::Array(steps) => {
@@ -333,4 +336,20 @@ pub(in crate::cli) fn codex_hook_status_at(
     executable: &std::path::Path,
 ) -> Value {
     codex::hook_status_at(path, executable)
+}
+
+fn hook_warning(report: &Value) -> Option<String> {
+    let host = report["host"].as_str().unwrap_or("?");
+    let error = report["hook"]["error"].as_str()?;
+    Some(format!("{host}\thook warning\t{error}"))
+}
+
+#[test]
+fn m8_plugin_hook_error_survives_installed_status() {
+    let report = serde_json::json!({"host":"claude","installed":true,"hook":{"error":"denied"}});
+    assert_eq!(
+        hook_warning(&report).as_deref(),
+        Some("claude\thook warning\tdenied")
+    );
+    assert_eq!(hook_warning(&serde_json::json!({"installed":true})), None);
 }

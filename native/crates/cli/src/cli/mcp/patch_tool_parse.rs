@@ -154,7 +154,7 @@ impl Parser {
             self.environment_id = Some(id.to_string());
             return Ok(true);
         }
-        if trimmed == END_PATCH {
+        if trimmed.trim_end() == END_PATCH {
             self.ensure_update_not_empty(trimmed)?;
             self.mode = Mode::Ended;
             return Ok(true);
@@ -201,7 +201,7 @@ impl Parser {
                 }
             }
             Mode::Started | Mode::Delete => {
-                if self.header(trimmed)? {
+                if self.header(line.trim_start())? {
                     return Ok(());
                 }
                 Err(hunk_error(
@@ -210,7 +210,7 @@ impl Parser {
                 ))
             }
             Mode::Add => {
-                if self.header(trimmed)? {
+                if self.header(line.trim_start())? {
                     return Ok(());
                 }
                 if let (Some(added), Some(Hunk::Add { contents, .. })) =
@@ -240,7 +240,7 @@ impl Parser {
 
     fn update_line(&mut self, line: &str) -> Result<(), String> {
         let update_line = line.trim_end();
-        if self.header(update_line)? {
+        if self.header(line)? {
             return Ok(());
         }
         let line_number = self.line_number;
@@ -266,7 +266,7 @@ impl Parser {
             }
         }
         if chunks.is_empty() && move_path.is_none() {
-            if let Some(to) = update_line.strip_prefix(MOVE_TO) {
+            if let Some(to) = line.strip_prefix(MOVE_TO) {
                 *move_path = Some(to.to_string());
                 return Ok(());
             }

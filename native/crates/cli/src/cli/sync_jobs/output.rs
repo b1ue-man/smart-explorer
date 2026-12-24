@@ -11,7 +11,15 @@ use crate::syncjobs::{JobLoadReport, JobState, SyncJob, Trigger};
 use super::options::WEEKDAYS;
 
 pub(super) fn job_value(job: &SyncJob, state: Option<&JobState>, now: i64) -> Value {
-    job_value_impl(job, state, now, Some(crate::bisync::job_log_verbose(&job.id)))
+    let mut value = job_value_impl(
+        job,
+        state,
+        now,
+        Some(crate::bisync::job_log_verbose(&job.id)),
+    );
+    value["held_reason"] = json!(crate::partner::held_reason(job));
+    value["own_notes"] = json!(crate::partner::own_notes(job));
+    value
 }
 
 pub(super) fn partner_settings(job: &SyncJob) -> Value {
@@ -161,7 +169,7 @@ pub(super) fn show_lines(value: &Value) -> Vec<String> {
     };
     fields
         .iter()
-        .filter(|(key, _)| key.as_str() != "state")
+        .filter(|(key, _)| !matches!(key.as_str(), "state" | "held_reason" | "own_notes"))
         .map(|(key, field)| {
             let text = match field {
                 Value::String(text) => text.clone(),

@@ -67,6 +67,18 @@ pub(in crate::cli::mcp) fn check_se_cli_args_with(
         return Ok(());
     }
     match sub.as_str() {
+        // A child reopens a mutable sync selector; no binding survives that boundary.
+        "sync"
+            if matches!(
+                tail.first().map(String::as_str),
+                Some("restore" | "resolve" | "versions")
+            ) =>
+        {
+            Err(
+                "Smart Explorer Projektschutz: Sync-Wiederherstellung direkt im Terminal aufrufen."
+                    .into(),
+            )
+        }
         "shell" => check_se_shell(snapshot, tail, stdin, conns, profiles),
         "exec" => check_se_exec(snapshot, tail, stdin, conns, profiles),
         "cp" | "get" | "put" => check_se_transfer(store, snapshot, &sub, tail, stdin, conns, false),

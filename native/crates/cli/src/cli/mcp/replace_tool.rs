@@ -52,7 +52,7 @@ mod run;
 /// Skipped files and folders the result names one by one.
 const SKIPPED_LISTED: usize = 50;
 
-pub(super) const DESCRIPTION: &str = "Replaces text in files below the folder `target` (default: the working root), as Notepad++'s Replace in Files: every field of `grep` plus `replacement` (normal: the text; extended: with Notepad++ escapes; regex: `$0`/`$&`, `${n}`, `$+{name}`, `\\n`, `\\U…\\E`, `\\L`, `\\u`, `\\l`, `?1yes:no`). `files` (relative paths) or `hits` (`[{rel, line, ranges?}]` from `grep` with `format: json`) replace only there. `dry_run: true` changes nothing and streams `previews`. Each changed file is published whole only if unchanged since it was read (else skipped as `changed`); binary, read-only and too large files are skipped with their reason; encoding, BOM and line ends stay. Originals are kept encrypted (`journal_full` if the backup does not fit): `undo: <undo_id>` restores a run's files unchanged since, `history: true` lists runs with `bytes` and `total_bytes`, `discard: <undo_id>` deletes a run. Stream `changes` (`rel`, `replacements`, `size_before`, `size_after`, `etag`); result `files_searched`, `files_changed`, `replacements`, `skipped`, `skipped_items`, `undo_id`, `names_changed`. Names: `file_names`/`folder_names: true` also replace in the names of the admitted files and folders (never `target` itself), after the contents were written and read back, deepest first, never over an existing name, each folder listed again to check; skips name their reason (`name_invalid`, `name_exists`, `name_collision`, `rename_unsupported`, `rename_failed`, `verify_failed`). `content: false` replaces only names; names need neither `files` nor `hits`. Stream `renames` (`rel_before`, `rel_after`, `folder`, `replacements`, `etag`), in a dry run also `previews`; `undo` reports `renames_undone`. Use it instead of `sed -i` or editor-wide replace.";
+pub(super) const DESCRIPTION: &str = "Replaces text in files below the folder `target` (default: the working root), as Notepad++'s Replace in Files: the search criteria of `grep` (not context_lines, output, format or max_results; limit writes with files or hits) plus `replacement` (normal: the text; extended: with Notepad++ escapes; regex: `$0`/`$&`, `${n}`, `$+{name}`, `\\n`, `\\U…\\E`, `\\L`, `\\u`, `\\l`, `?1yes:no`). `files` (relative paths) or `hits` (`[{rel, line, ranges?}]` from `grep` with `format: json`) replace only there. `dry_run: true` changes nothing and streams `previews`. Each changed file is published whole only if unchanged since it was read (else skipped as `changed`); binary, read-only and too large files are skipped with their reason; encoding, BOM and line ends stay. Originals are kept encrypted (`journal_full` if the backup does not fit): `undo: <undo_id>` restores a run's files unchanged since, `history: true` lists runs with `bytes` and `total_bytes`, `discard: <undo_id>` deletes a run. Stream `changes` (`rel`, `replacements`, `size_before`, `size_after`, `etag`); result `files_searched`, `files_changed`, `replacements`, `skipped`, `skipped_items`, `undo_id`, `names_changed`. Names: `file_names`/`folder_names: true` also replace in the names of the admitted files and folders (never `target` itself), after the contents were written and read back, deepest first, never over an existing name, each folder listed again to check; skips name their reason (`name_invalid`, `name_exists`, `name_collision`, `rename_unsupported`, `rename_failed`, `verify_failed`). `content: false` replaces only names; names need neither `files` nor `hits`. Stream `renames` (`rel_before`, `rel_after`, `folder`, `replacements`, `etag`), in a dry run also `previews`; `undo` reports `renames_undone`. Use it instead of `sed -i` or editor-wide replace.";
 
 pub(super) fn properties() -> Value {
     let flag = |text: &str| json!({"type": "boolean", "description": text});
@@ -221,6 +221,13 @@ pub(super) fn call(args: &Args<'_>, masked: bool) -> Result<(Call, bool), String
     }
     if let Some(id) = args.opt_string("discard")? {
         return Ok((Call::Discard(id), false));
+    }
+    for field in ["context_lines", "output", "format", "max_results"] {
+        if args.value(field).is_some() {
+            return Err(format!(
+                "replace does not support {field}; select files or hits instead"
+            ));
+        }
     }
     let query = super::grep_tool::query(args)?;
     let replacement = args

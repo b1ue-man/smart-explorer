@@ -34,7 +34,8 @@ fn mcp_root_task_relative_targets_stay_below_the_working_root() {
     );
     assert_eq!(under(".", peer, RootKind::Peer).unwrap(), "");
     assert_eq!(under("", peer, RootKind::Peer).unwrap(), "");
-    assert_eq!(under("  ", peer, RootKind::Peer).unwrap(), "");
+    assert!(under("  ", peer, RootKind::Peer).is_err());
+    assert_eq!(under(" x ", peer, RootKind::Peer).unwrap(), " x ");
     assert_eq!(
         under("src\\bin\\se.rs", peer, RootKind::Peer).unwrap(),
         "src/bin/se.rs"

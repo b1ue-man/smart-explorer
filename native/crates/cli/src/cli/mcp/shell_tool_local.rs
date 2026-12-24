@@ -5,9 +5,9 @@
 //! with the active mask lists), input through `job_input`, cancel and
 //! timeout end its whole process tree. After the end the mask store is
 //! checked (`shell_tool_guard.rs`).
+use super::jobs::timer::Timer;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -41,10 +41,10 @@ impl LocalControl {
     /// Hands over the started command's input; a cancel that came first
     /// reaches it now.
     fn attach(&self, input: ElevatedInput) {
-        if self.cancelled.load(Ordering::SeqCst) {
-            input.cancel();
-        }
         if let Ok(mut slot) = self.input.lock() {
+            if self.cancelled.load(Ordering::SeqCst) {
+                input.cancel();
+            }
             *slot = Some(input);
         }
         self.waiting.store(false, Ordering::SeqCst);
@@ -139,41 +139,34 @@ fn execute(job: &Arc<Job>, control: &Arc<LocalControl>, run: LocalRun) -> JobEnd
     let via = child.via();
     control.attach(child.input());
     let input = child.input();
-    if let Some(text) = run.stdin.as_deref().filter(|text| !text.is_empty()) {
-        if let Err(error) = input.stdin(text.as_bytes()) {
-            let _ = job.append(
-                "stderr",
-                format!("se: input not delivered: {error}\n").as_bytes(),
-            );
+    let timer_input = input.clone();
+    let prepare = || -> Result<Timer, String> {
+        let timer = Timer::arm(&job.id, run.timeout_seconds, move || timer_input.cancel())?;
+        if let Some(text) = run.stdin.as_deref().filter(|text| !text.is_empty()) {
+            input.stdin(text.as_bytes())?;
         }
-    }
-    if !run.keep_stdin_open {
-        let _ = input.eof();
-    }
-    let timed_out = Arc::new(AtomicBool::new(false));
-    if let Some(seconds) = run.timeout_seconds {
-        let (flag, timer, watched) = (timed_out.clone(), input.clone(), job.clone());
-        let _ = std::thread::Builder::new()
-            .name(format!("se-mcp-{}-timeout", job.id))
-            .spawn(move || {
-                std::thread::sleep(Duration::from_secs(seconds));
-                if watched.end().is_none() {
-                    flag.store(true, Ordering::SeqCst);
-                    timer.cancel();
-                }
-            });
-    }
+        if !run.keep_stdin_open {
+            input.eof()?;
+        }
+        Ok(timer)
+    };
+    let mut timer = match prepare() {
+        Ok(timer) => timer,
+        Err(error) => {
+            input.cancel();
+            return JobEnd {
+                status: JobStatus::Failed,
+                result: json!({"cli_exit_code": 125}),
+                error: Some(error),
+            };
+        }
+    };
     while let Some(event) = child.next_event() {
         let appended = match event {
             ElevatedEvent::Stdout(bytes) => job.append("stdout", &bytes),
             ElevatedEvent::Stderr(bytes) => job.append("stderr", &bytes),
             ElevatedEvent::Exited(exit) => {
-                return finished(
-                    &exit,
-                    timed_out.load(Ordering::SeqCst),
-                    &run.shell,
-                    via.label(),
-                )
+                return finished(&exit, timer.stop(), &run.shell, via.label())
             }
         };
         if let Err(error) = appended {

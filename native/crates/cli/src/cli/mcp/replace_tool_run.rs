@@ -254,7 +254,11 @@ pub(super) fn check_and_bind_replace(
                 out.push(bound);
             }
             if target.backend.is_local() && !target.in_agent_view {
+                let mut seen = std::collections::BTreeSet::new();
                 for rel in files {
+                    if !seen.insert(rel.as_str()) {
+                        continue;
+                    }
                     let p = std::path::Path::new(&target.path).join(rel);
                     out.push(project.bind_local_path(&p, Change::Entry, AccessReach::Entry)?);
                 }

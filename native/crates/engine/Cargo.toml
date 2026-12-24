@@ -47,7 +47,7 @@ zeroize.workspace = true
 same-file.workspace = true
 getrandom.workspace = true
 md5.workspace = true
-iroh = { version = "=1.3.0", default-features = true, features = ["unstable-custom-transports"] }
+iroh = { workspace = true, features = ["unstable-custom-transports"] }
 noq-proto.workspace = true
 ml-kem.workspace = true
 rand.workspace = true
@@ -121,7 +121,7 @@ windows-core.workspace = true
 smart_explorer_transfer = { path = "../transfer", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-iroh = { version = "=1.3.0", default-features = true, features = ["test-utils"] }
+iroh = { workspace = true, features = ["test-utils"] }
 
 # build.rs
 [build-dependencies]

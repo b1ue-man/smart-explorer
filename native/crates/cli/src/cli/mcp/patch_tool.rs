@@ -57,7 +57,6 @@ fn own_spelling(path: &str) -> bool {
 
 /// The target spelling of `path` below `base`.
 fn spelling(base: &str, path: &str) -> String {
-    let path = path.trim();
     let path = path.strip_prefix("./").unwrap_or(path);
     if base.is_empty() || own_spelling(path) {
         path.to_string()
@@ -76,6 +75,7 @@ struct File {
     original: Option<String>,
     /// Content after the hunks so far (`None`: absent).
     current: Option<Vec<u8>>,
+    moved_from: bool,
     /// Handle-bound parent directory identity + policy target (plan R2-C).
     binding: Option<LocalBinding>,
 }
@@ -93,6 +93,9 @@ impl Plan<'_> {
     /// The index of the file `named`, read on first use; every hunk checks
     /// its `change` with the project rules.
     fn file(&mut self, named: &str, change: Change) -> Result<usize, String> {
+        if named.trim().is_empty() {
+            return Err("a patch path must not be blank".into());
+        }
         let spec = spelling(&self.base, named);
         let target = self.targets.resolve(&spec)?;
         guard(self.masks, &target, Reach::Entry)?;
@@ -141,6 +144,7 @@ impl Plan<'_> {
             target,
             original,
             current,
+            moved_from: false,
             binding,
         });
         Ok(self.files.len() - 1)
@@ -181,6 +185,7 @@ impl Plan<'_> {
                 match move_path {
                     Some(to) => {
                         let destination = self.file(to, Change::Entry)?;
+                        self.files[index].moved_from = true;
                         self.files[index].current = None;
                         self.files[destination].current = Some(updated);
                         self.moves.push((path.clone(), to.clone()));
@@ -268,8 +273,20 @@ pub(super) fn apply_guarded(
     for hunk in &hunks {
         plan.hunk(hunk)?;
     }
+    Ok(publish_plan(plan))
+}
+
+fn publish_plan(mut plan: Plan<'_>) -> CallToolResult {
+    let targets = plan.targets;
+    let project = plan.project;
     let mut done = Vec::new();
     let mut summary = String::from("Success. Updated the following files:");
+    // Hunks already materialized the final bytes of every move chain.
+    // Keep every original source until all final writes have succeeded.
+    if !plan.moves.is_empty() {
+        plan.files
+            .sort_by_key(|file| (file.current.is_none(), file.moved_from));
+    }
     for (position, file) in plan.files.iter().enumerate() {
         let Some(kind) = action(file) else {
             continue;
@@ -314,7 +331,7 @@ pub(super) fn apply_guarded(
                     .iter()
                     .filter_map(|file| action(file).map(|action| entry(file, action, None)))
                     .collect();
-                return Ok(response::error_with(
+                return response::error_with(
                     format!(
                         "{}: {error}; {} file(s) were applied before, the rest was not",
                         file.named,
@@ -325,7 +342,7 @@ pub(super) fn apply_guarded(
                         "failed": entry(file, kind, None),
                         "not_applied": pending,
                     }),
-                ));
+                );
             }
         }
     }
@@ -334,9 +351,9 @@ pub(super) fn apply_guarded(
         .iter()
         .map(|(from, to)| json!({ "from": from, "to": to }))
         .collect();
-    Ok(response::ok(json!({
+    response::ok(json!({
         "files": done,
         "moves": moves,
         "summary": summary,
-    })))
+    }))
 }

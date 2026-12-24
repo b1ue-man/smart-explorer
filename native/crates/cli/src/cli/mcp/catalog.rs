@@ -181,7 +181,7 @@ pub(in crate::cli) fn tools() -> Vec<Tool> {
                 }},
                 "if_match": {"type": "string", "description": "Only save when the file still has this etag."}
             }), &["target", "edits"], changes(true, false)),
-        tool("apply_patch", "Apply a patch to files", super::patch_tool::DESCRIPTION, super::patch_tool::properties(), &[], changes(true, false)),
+        tool("apply_patch", "Apply a patch to files", super::patch_tool::DESCRIPTION, super::patch_tool::properties(), &["patch"], changes(true, false)),
         tool("mkdir", "Create a directory",
             "Creates the directory and missing parents; an existing directory is fine. Use it instead of `mkdir -p`.",
             json!({"target": {"type": "string", "description": TARGET}}), &["target"], changes(false, true)),
@@ -199,7 +199,7 @@ pub(in crate::cli) fn tools() -> Vec<Tool> {
         tool("replace", "Replace in files", super::replace_tool::DESCRIPTION, super::replace_tool::properties(), &[], changes(true, false)),
         tool("shell", "Run a command here or at the working root", super::shell_tool::DESCRIPTION, super::shell_tool::properties(), &[], changes(true, false)),
         tool("exec", "Run a remote command",
-            "Runs a command on a saved SFTP remote over its SSH login (`@label`, `@label:/dir` = working directory, or its saved sftp:// endpoint) or on a Share peer that granted this device Exec (peer name, id or share:// endpoint); without `target` on the working root's SSH remote or Share peer, in the root's folder (a relative `cwd` is below it; on a Share peer an absolute `cwd` is the peer's own disk path). `elevated`: as admin/root (peer: its user confirms; SSH: sudo, password asked locally). The tool `shell` runs commands locally or at the working root. Use it instead of ssh or `se exec` in a terminal. `command` is one shell string: a Windows peer runs it in PowerShell (pwsh 7 when installed, else Windows PowerShell 5.1, which has no `&&`/`||`: write `a; if ($?) { b }`), a Linux or Android peer in its login shell, an SSH remote in the remote login shell (cmd or PowerShell on Windows OpenSSH). `shell` overrides that for one command: `cmd` or `powershell` on Windows peers, `sh` on Linux/Android peers and SSH remotes. `argv` (program and literal arguments) starts a program without a shell. The result's `shell` names the shell that ran (`pwsh 7`, `powershell 5.1`, `cmd`, a login shell such as `bash`, `ssh login shell`, `none` for argv); a PowerShell parse error has line and column. `connections` shows each peer's `os`. No time or output limit unless set; output is kept completely and paged. Exit status, signal and timing are reported; job_input sends input, job_cancel cancels. With `session` (a name) the command runs in a persistent shell instead: the first call opens it on `target` (PowerShell on Windows peers, bash or sh elsewhere), later calls keep its working directory, environment, variables and functions (no PTY; the result adds `cwd`, `session_ended`). The user can join it with `se shell --attach` unless `attachable` is false; `sessions` lists and closes sessions and joins the user's command shells (`se shell -T --attachable`); `se shell` terminal sessions cannot be joined. Cancel or timeout end the whole session.",
+            "Runs a command on a saved SFTP remote over its SSH login (`@label`, `@label:/dir` = working directory, or its saved sftp:// endpoint) or on a Share peer that granted this device Exec (peer name, id or share:// endpoint); without `target` on the working root's SSH remote or Share peer, in the root's folder (a relative `cwd` is below it; on a Share peer an absolute `cwd` is the peer's own disk path). `elevated`: as admin/root (peer: its user confirms; SSH: sudo, password asked locally). The tool `shell` runs commands locally or at the working root. Use it instead of ssh or `se exec` in a terminal. `command` is one shell string: a Windows peer runs it in PowerShell (pwsh 7 when installed, else Windows PowerShell 5.1, which has no `&&`/`||`: write `a; if ($?) { b }`), a Linux or Android peer in its login shell, an SSH remote in the remote login shell (cmd or PowerShell on Windows OpenSSH). `shell` overrides that for one command: `cmd` or `powershell` on Windows peers, `sh` on Linux/Android peers and SSH remotes. `argv` (program and literal arguments) starts a program without a shell. The result's `shell` names the shell that ran (`pwsh 7`, `powershell 5.1`, `cmd`, a login shell such as `bash`, `ssh login shell`, `none` for argv); a PowerShell parse error has line and column. `connections` shows each peer's `os`. Paged output; no default timeout. Reports exit, signal and timing. For job_input set keep_stdin_open without session. job_cancel cancels. With `session` (a name) the command runs in a persistent shell instead: the first call opens it on the target or root (PowerShell on Windows peers, bash or sh elsewhere), later calls keep its working directory, environment, variables and functions (no PTY; the result adds `cwd`, `session_ended`). The user can join it with `se shell --attach` unless `attachable` is false; `sessions` lists and closes sessions and joins the user's command shells (`se shell -T --attachable`); `se shell` terminal sessions cannot be joined. Cancel or timeout end the whole session.",
             json!({
                 "target": {"type": "string", "description": "Share peer selector or share:// endpoint, or a saved SFTP remote as @label[:/dir] or its sftp:// endpoint. Default: the working root's remote or peer; required without one unless `session` names an open session."},
                 "command": {"type": "string", "description": "One command string for the target's shell: PowerShell on Windows peers (pwsh 7, else 5.1 without && and ||), the login shell on Linux/Android peers and SSH remotes."},
@@ -218,17 +218,20 @@ pub(in crate::cli) fn tools() -> Vec<Tool> {
                 "max_bytes": {"type": "integer", "minimum": 1024, "description": MAX_BYTES}
             }), &[], changes(true, false)),
         tool("job_status", "Follow jobs",
-            "Without job_id: every job of this session. With job_id: state, progress, result and the next page of each output stream from the given offsets; `wait_seconds` waits for new output or the end first.",
+            "Without job_id: every job of this session. With job_id: state, progress, result and the next page of each output stream from the given offsets; `wait_seconds` waits for job completion or the deadline, not new output. Use 0 to poll. Join oversized hits.fragment strings through fragment_end, then parse the JSON record.",
             json!({
                 "job_id": {"type": "string"},
                 "wait_seconds": {"type": "integer", "minimum": 0, "description": "Wait up to this long for the job to end (default 0)."},
                 "stdout_offset": {"type": "integer", "minimum": 0},
                 "stderr_offset": {"type": "integer", "minimum": 0},
-                "hits_offset": {"type": "integer", "minimum": 0},
+                "hits_offset": {"type": "integer", "minimum": 0, "description": "Also the fallback for changes, previews and renames."},
+                "changes_offset": {"type": "integer", "minimum": 0},
+                "previews_offset": {"type": "integer", "minimum": 0},
+                "renames_offset": {"type": "integer", "minimum": 0},
                 "max_bytes": {"type": "integer", "minimum": 1024, "description": MAX_BYTES}
             }), &[], read_only(true)),
         tool("job_input", "Send input to a job",
-            "Writes text to the standard input of a running `exec` or `se` job; `eof: true` closes it.",
+            "Writes text to the standard input of an ungrouped `exec` or `shell` job with keep_stdin_open; `eof: true` closes it. For `se` give stdin only at start.",
             json!({
                 "job_id": {"type": "string"},
                 "data": {"type": "string"},

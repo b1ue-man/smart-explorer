@@ -18,7 +18,9 @@ use crate::cli::shell_session::{
 };
 use crate::share::{ExecCommand, ExecShell};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[path = "exec_admission.rs"]
+mod admission;
+pub(super) use admission::Admission;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -123,6 +125,24 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
         PortOrigin::LocalOwned { .. } | PortOrigin::AttachedExternal => JobScope::LocalPlain,
     };
     job.set_scope(scope);
+    let cancelled = || {
+        job_end(
+            &CommandOutcome {
+                status: OutcomeStatus::Cancelled,
+                exit_code: None,
+                cwd: None,
+                session_ended: false,
+                message: Some("cancelled before the command started".into()),
+            },
+            name,
+            false,
+            None,
+            shell.as_deref(),
+        )
+    };
+    let Some(_turn) = port.admission.acquire(job) else {
+        return cancelled();
+    };
     let mut exec_state = match port.exec_lock.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -157,22 +177,8 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
         state: Mutex::new(SinkState::default()),
         done: Condvar::new(),
     });
-    job.set_control(Arc::new(SessionControl(port.clone())));
     if job.cancel_requested() {
-        let cancelled = CommandOutcome {
-            status: OutcomeStatus::Cancelled,
-            exit_code: None,
-            cwd: None,
-            session_ended: true,
-            message: Some("cancelled before the command started".into()),
-        };
-        shell_protect::update_port_after_command(
-            &mut exec_state,
-            &cancelled,
-            true,
-            &std::collections::BTreeMap::new(),
-        );
-        return job_end(&cancelled, name, false, None, shell.as_deref());
+        return cancelled();
     }
     let applied_env = request.env.clone();
     let submitted = port.client.submit(
@@ -190,28 +196,16 @@ fn run(job: &Arc<Job>, port: &Arc<Port>, request: ExecRequest, name: &str) -> Jo
         exec_state.verified_env = None;
         return failed(error);
     }
-    let timed_out = Arc::new(AtomicBool::new(false));
-    if let Some(seconds) = request.timeout_seconds {
-        let timer_sink = sink.clone();
-        let timer_flag = timed_out.clone();
-        let timer_port = port.clone();
-        let _ = std::thread::Builder::new()
-            .name(format!("se-mcp-{}-timeout", job.id))
-            .spawn(move || {
-                std::thread::sleep(Duration::from_secs(seconds));
-                timer_sink.try_timeout_cancel(&timer_port, &timer_flag);
-            });
-    }
-    let (outcome, spool_error) = sink.wait();
+    // A cancellation racing submit is delivered now. Once finished, this
+    // control can never cancel the next command in the port.
+    job.set_control(Arc::new(SessionControl(
+        Arc::downgrade(&sink),
+        port.clone(),
+    )));
+    let (outcome, spool_error, timed_out) = sink.wait(Some(port), request.timeout_seconds);
     shell_protect::update_port_after_command(&mut exec_state, &outcome, env_taints, &applied_env);
     drop(exec_state);
-    job_end(
-        &outcome,
-        name,
-        timed_out.load(Ordering::SeqCst),
-        spool_error,
-        shell.as_deref(),
-    )
+    job_end(&outcome, name, timed_out, spool_error, shell.as_deref())
 }
 
 /// Why `shell` does not fit a session in `dialect`; a session runs one
@@ -231,11 +225,16 @@ fn shell_refusal(shell: Option<ExecShell>, dialect: Dialect) -> Option<String> {
 }
 
 /// Cancel ends the session: there is no signal path to one command.
-struct SessionControl(Arc<Port>);
+struct SessionControl(std::sync::Weak<JobSink>, Arc<Port>);
 
 impl JobControl for SessionControl {
     fn cancel(&self) {
-        self.0.client.cancel();
+        if let Some(sink) = self.0.upgrade() {
+            let state = sink.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.finished {
+                self.1.client.cancel();
+            }
+        }
     }
 }
 
@@ -293,36 +292,38 @@ pub(super) fn finished_stays_true_after_wait() -> bool {
         session_ended: false,
         message: None,
     });
-    let _ = sink.wait();
+    let _ = sink.wait(None, None);
     sink.state.lock().map(|s| s.finished).unwrap_or(false)
 }
 
 impl JobSink {
-    /// Atomically checks permanent `finished` under `self.state` before calling
-    /// `cancel()`, so a late timeout can never cancel a subsequent command
-    /// started after `wait()` returned (Tor 2 T2-10).
-    fn try_timeout_cancel(&self, port: &Port, timed_out: &AtomicBool) {
-        let state = match self.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if !state.finished {
-            timed_out.store(true, Ordering::SeqCst);
-            port.client.cancel();
-        }
-    }
-
     /// The client finishes every sink, at the latest when the session ends
     /// or its connection is lost.
-    fn wait(&self) -> (CommandOutcome, Option<String>) {
+    fn wait(
+        &self,
+        port: Option<&Port>,
+        seconds: Option<u64>,
+    ) -> (CommandOutcome, Option<String>, bool) {
+        let mut timed_out = false;
         let mut state = match self.state.lock() {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         };
+        if let (Some(port), Some(seconds)) = (port, seconds) {
+            let (current, _) = self
+                .done
+                .wait_timeout_while(state, Duration::from_secs(seconds), |s| !s.finished)
+                .unwrap_or_else(|e| e.into_inner());
+            state = current;
+            if !state.finished {
+                timed_out = true;
+                port.client.cancel();
+            }
+        }
         loop {
             if let Some(outcome) = state.outcome.take() {
                 state.finished = true;
-                return (outcome, state.spool_error.take());
+                return (outcome, state.spool_error.take(), timed_out);
             }
             state = match self.done.wait(state) {
                 Ok(state) => state,

@@ -99,3 +99,9 @@ Remote-Laufzeitprüfung und Veröffentlichung stehen aus.
 
 Statische Befunde: [Review B2](../plaene/2026-10-24-batches/review-b2.md).
 Offene Produktarbeit: [TODO](../TODO.md).
+
+## CLI-Ausgabe und Update-Move
+
+`se cp`, `se get`, `se put` und `se mv` liefern mit `--json` ein Ergebnisobjekt mit `source`, `destination`, `omitted`, `kept_directories`, `update` und `progress`. Bei `--conflict update` zählen `replaced`, `skipped_equal`, `kept_newer` und `kept_both` die vier Konfliktentscheidungen. Die Textausgabe bleibt der Standard.
+
+`se mv --conflict update` behandelt einen explizit benannten lokalen Symlink als Link. Ist das Umbenennen nicht möglich, bleibt sein Ziel unangetastet. Das MCP-Werkzeug `move` nutzt für gebundene lokale Pfade mit `file_conflict: "update"` das geschützte Backend bis zur Quellentfernung. Nur bestätigte Kopien dürfen an der Quelle entfernt werden. Gleiche Dateien und Dateien mit neuerem Ziel bleiben an der Quelle.

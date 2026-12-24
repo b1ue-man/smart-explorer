@@ -149,13 +149,22 @@ export class SessionPool {
       return { poolKey: `ch:${chId}`, responseSessionId: chId, explicit: true };
     }
     if (mcpId) {
+      // Only a minted, live gateway alias can select a gateway entry. A
+      // caller-supplied MCP id equal to a gateway name stays independent.
+      for (const entry of this.sessions.values()) {
+        if (entry.poolKey.startsWith('gw:') && entry.responseSessionId === mcpId) {
+          return { poolKey: entry.poolKey, responseSessionId: mcpId, explicit: true };
+        }
+      }
       if (mcpId === this.defaultSessionId) {
         return { poolKey: '__default__', responseSessionId: this.defaultSessionId, explicit: false };
       }
       return { poolKey: `mcp:${mcpId}`, responseSessionId: mcpId, explicit: true };
     }
     if (gwId) {
-      return { poolKey: `gw:${gwId}`, responseSessionId: gwId, explicit: true };
+      const poolKey = 'gw:' + gwId;
+      const responseSessionId = this.sessions.get(poolKey)?.responseSessionId ?? crypto.randomUUID();
+      return { poolKey, responseSessionId, explicit: true };
     }
     const hasInitialize = allowMint && items.some(
       (item) => item && typeof item === 'object' && !Array.isArray(item) && item.method === 'initialize',
@@ -172,6 +181,7 @@ export class SessionPool {
     const existing = this.sessions.get(target.poolKey);
     if (existing) {
       existing.inFlight += 1;
+      existing.onlyPrewarmed = false;
       existing.lastUsedAt = now;
       return existing;
     }
@@ -197,9 +207,52 @@ export class SessionPool {
       createdAt: now,
       lastUsedAt: now,
       inFlight: 1,
+      activeJobs: new Set(),
     };
     this.sessions.set(target.poolKey, entry);
     return entry;
+  }
+
+  async _rpc(entry, item) {
+    try {
+      const out = await entry.child.handleRpc(item);
+      const data = out?.result?.structuredContent;
+      const jobs = Array.isArray(data?.jobs) ? data.jobs : [data];
+      for (const job of jobs) {
+        if (typeof job?.job_id !== 'string') continue;
+        if (job.status === 'running') entry.activeJobs.add(job.job_id);
+        else if (job.status) entry.activeJobs.delete(job.job_id);
+      }
+      return out;
+    } catch (error) {
+      // A late start reply can be lost when the HTTP caller times out.
+      if (error?.code === 'MCP_TIMEOUT' && item?.method === 'tools/call') {
+        entry.activeJobs.add(null);
+      }
+      throw error;
+    } finally {
+      entry.revision = (entry.revision ?? 0) + 1;
+    }
+  }
+
+  _busy(entry) {
+    if (entry.inFlight || entry.child.pendingCount || entry.probe) return true;
+    if (!entry.activeJobs.size || !entry.child.isRunning()) return false;
+    // Status without an id neither consumes output nor withdraws a hook.
+    // Fail closed on a malformed result, or if concurrent traffic raced it.
+    const revision = entry.revision;
+    entry.probe = Promise.resolve().then(async () => {
+      if (!entry.child.isRunning() || this.sessions.get(entry.poolKey) !== entry) return;
+      const reply = await entry.child.handleRpc({
+        jsonrpc: '2.0', id: crypto.randomUUID(), method: 'tools/call',
+        params: { name: 'job_status', arguments: {} },
+      }, 2000);
+      const jobs = reply?.result?.structuredContent?.jobs;
+      if (revision !== entry.revision || entry.inFlight || !Array.isArray(jobs)
+          || !jobs.every(job => typeof job?.job_id === 'string' && typeof job.status === 'string')) return;
+      entry.activeJobs = new Set(jobs.filter(j => j.status === 'running').map(j => j.job_id));
+    }).catch(() => {}).finally(() => { entry.probe = null; });
+    return true;
   }
 
   _pickLruIdleKey() {
@@ -207,8 +260,9 @@ export class SessionPool {
     let bestNonDefaultTime = Infinity;
     let defaultKey = null;
     for (const [key, entry] of this.sessions.entries()) {
-      if (entry.inFlight > 0 || entry.child.pendingCount > 0) continue;
+      if (this._busy(entry)) continue;
       if (key === '__default__') {
+        if (entry.onlyPrewarmed) return key;
         defaultKey = key;
         continue;
       }
@@ -222,7 +276,7 @@ export class SessionPool {
 
   reapIdle(now = this.now()) {
     for (const [key, entry] of [...this.sessions.entries()]) {
-      if (entry.inFlight > 0 || entry.child.pendingCount > 0) continue;
+      if (this._busy(entry)) continue;
       if (key !== '__default__' && !entry.child.isRunning()) {
         this.sessions.delete(key);
         this._trackDrain(entry.child, 'exited');
@@ -250,6 +304,8 @@ export class SessionPool {
         createdAt: now,
         lastUsedAt: now,
         inFlight: 0,
+        onlyPrewarmed: true,
+        activeJobs: new Set(),
       };
       this.sessions.set('__default__', entry);
     }
@@ -269,7 +325,7 @@ export class SessionPool {
       if (isBatch) {
         const results = [];
         for (const item of items) {
-          const out = await entry.child.handleRpc(item);
+          const out = await this._rpc(entry, item);
           if (out !== null) results.push(out);
         }
         return {
@@ -277,7 +333,7 @@ export class SessionPool {
           body: results.length === 0 ? null : results,
         };
       }
-      const out = await entry.child.handleRpc(items[0]);
+      const out = await this._rpc(entry, items[0]);
       return {
         responseSessionId: entry.responseSessionId,
         body: out,

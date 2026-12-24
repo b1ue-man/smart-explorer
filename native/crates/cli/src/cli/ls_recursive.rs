@@ -5,6 +5,7 @@
 use super::target::Target;
 use crate::scanner::{ScanMessage, ScanOpts};
 use crate::types::FileEntry;
+use std::io::Write;
 
 /// Prints the tree below `target`; unreadable paths go to stderr and make the
 /// exit status non-zero, entries read before them stay printed.
@@ -32,6 +33,7 @@ pub(super) fn list(target: &Target, json: bool) -> Result<i32, String> {
     // The scan's own text for the root (its depth-0 entry, sent first). Every
     // entry below it carries that text as its prefix, whatever form the scanner
     // gave the root (verbatim on Windows, a relative target made absolute).
+    let mut out = std::io::stdout().lock();
     let mut root: Option<String> = None;
     let mut rows = Vec::new();
     let mut failed = Vec::new();
@@ -47,7 +49,10 @@ pub(super) fn list(target: &Target, json: bool) -> Result<i32, String> {
                     } else if json {
                         rows.push(row(root.as_deref(), &entry));
                     } else {
-                        print_line(root.as_deref(), &entry);
+                        if let Err(error) = print_line(&mut out, root.as_deref(), &entry) {
+                            super::file_output::finish(Err(error))?;
+                            return Ok(0);
+                        }
                     }
                 }
             }
@@ -59,8 +64,9 @@ pub(super) fn list(target: &Target, json: bool) -> Result<i32, String> {
     }
     if json {
         let text = serde_json::to_string_pretty(&rows).map_err(|e| format!("JSON: {e}"))?;
-        println!("{text}");
+        super::file_output::finish(writeln!(out, "{text}"))?;
     }
+    super::file_output::finish(out.flush())?;
     for (path, reason) in &failed {
         eprintln!("se: ls: not read: {path}: {reason}");
     }
@@ -117,15 +123,16 @@ fn kind(entry: &FileEntry) -> char {
 
 /// The columns of `se ls` plus the time: kind, link flag, size, mtime in
 /// milliseconds, path relative to the listed folder.
-fn print_line(root: Option<&str>, entry: &FileEntry) {
+fn print_line(out: &mut impl Write, root: Option<&str>, entry: &FileEntry) -> std::io::Result<()> {
     let symlink = if entry.is_symlink { "l" } else { "-" };
-    println!(
+    writeln!(
+        out,
         "{}{symlink}\t{}\t{}\t{}",
         kind(entry),
         entry.size,
         entry.mtime_ms,
         relative(root, entry)
-    );
+    )
 }
 
 fn row(root: Option<&str>, entry: &FileEntry) -> serde_json::Value {

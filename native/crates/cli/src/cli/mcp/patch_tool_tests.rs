@@ -137,3 +137,48 @@ fn mcp_coding_task_apply_patch_refuses_a_file_changed_since_it_was_read() {
     assert_eq!(spelling("", "rel"), "rel");
     assert_eq!(spelling("/w", "server:etc/x"), "server:etc/x");
 }
+
+#[test]
+fn m8_patch_move_failure_keeps_original_and_reports_it_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap();
+    std::fs::write(dir.path().join("old"), "old\n").unwrap();
+    let targets = Targets::default();
+    let masks = MaskSet::empty();
+    let store = crate::project::ProjectStore::at(dir.path().join("projects"));
+    let project = super::ProjectGuard::in_store(store, None);
+    let mut plan = super::Plan {
+        targets: &targets,
+        masks: &masks,
+        project: &project,
+        base: base.into(),
+        files: Vec::new(),
+        moves: Vec::new(),
+    };
+    let patch =
+        "*** Begin Patch\n*** Update File: old\n*** Move to: new\n@@\n-old\n+new\n*** End Patch";
+    for hunk in super::parse_patch(patch).unwrap() {
+        plan.hunk(&hunk).unwrap();
+    }
+    // Collision after planning, before the first publish.
+    std::fs::write(dir.path().join("new"), "keep").unwrap();
+    let result = super::publish_plan(plan);
+    assert_eq!(result.is_error, Some(true));
+    let detail = result.structured_content.unwrap();
+    assert_eq!(detail["failed"]["named"], "new");
+    assert_eq!(detail["not_applied"][0]["named"], "old");
+    assert_eq!(std::fs::read(dir.path().join("new")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(dir.path().join("old")).unwrap(), b"old\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn m8_literal_patch_headers_preserve_both_name_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap();
+    std::fs::write(dir.path().join("x"), "keep").unwrap();
+    let patch = "*** Begin Patch\n*** Add File:  x \n+new\n*** End Patch";
+    assert!(!apply(base, patch).unwrap().0);
+    assert_eq!(std::fs::read(dir.path().join(" x ")).unwrap(), b"new\n");
+    assert_eq!(std::fs::read(dir.path().join("x")).unwrap(), b"keep");
+}

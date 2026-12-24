@@ -4,6 +4,7 @@
 //! that start happens in the job's worker, because a password may be asked
 //! from the user first (`{"state":"waiting_for_sudo"}` meanwhile).
 use super::exec_tool::ExecRequest;
+use super::jobs::timer::Timer;
 use super::jobs::{spawn_worker, Job, JobControl, JobEnd, JobKind, JobStatus};
 use super::session::Session;
 use crate::cli::exec_peer::NO_SHELL;
@@ -12,9 +13,7 @@ use crate::cli::exec_ssh::{exit_code, remote_command_line, SshExecTarget, SSH_LO
 use crate::sftp::{SftpBackend, SshCommand, SshCommandControl, SshCommandEnd, SshCommandEvent};
 use crate::share::ExecCommand;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 struct SshControl(SshCommandControl);
 
@@ -64,13 +63,15 @@ pub(super) fn start(
     let control = command.control();
     let job = session
         .jobs
-        .create(JobKind::Exec, summary, &["stdout", "stderr"])?;
+        .create(JobKind::Exec, summary, &["stdout", "stderr"])
+        .inspect_err(|_| control.cancel())?;
     job.set_scope(super::shell_protect::JobScope::Remote);
     job.set_control(Arc::new(SshControl(control.clone())));
-    feed(&control, None, &request)?;
-    let timed_out = arm_timeout(&job, &control, request.timeout_seconds)?;
+    feed(&control, None, &request).map_err(|error| job.start_failed(error))?;
+    let timed_out =
+        arm_timeout(&job, &control, request.timeout_seconds).map_err(|e| job.start_failed(e))?;
     spawn_worker(job.clone(), move |job| {
-        drive(command, &control, job, &timed_out, shell, None)
+        drive(command, &control, job, timed_out, shell, None)
     })?;
     Ok(job)
 }
@@ -128,13 +129,14 @@ fn run_elevated(
     })?;
     let control = command.control();
     job.set_control(Arc::new(SshControl(control.clone())));
-    feed(&control, Some(&sudo), request)?;
-    let timed_out = arm_timeout(job, &control, request.timeout_seconds)?;
+    feed(&control, Some(&sudo), request).inspect_err(|_| control.cancel())?;
+    let timed_out =
+        arm_timeout(job, &control, request.timeout_seconds).inspect_err(|_| control.cancel())?;
     Ok(drive(
         command,
         &control,
         job,
-        &timed_out,
+        timed_out,
         result_shell(&request.command),
         Some(sudo.label()),
     ))
@@ -171,31 +173,16 @@ fn arm_timeout(
     job: &Arc<Job>,
     control: &SshCommandControl,
     seconds: Option<u64>,
-) -> Result<Arc<AtomicBool>, String> {
-    let timed_out = Arc::new(AtomicBool::new(false));
-    if let Some(seconds) = seconds {
-        let timer_job = job.clone();
-        let timer_flag = timed_out.clone();
-        let timer_control = control.clone();
-        std::thread::Builder::new()
-            .name(format!("se-mcp-{}-timeout", job.id))
-            .spawn(move || {
-                std::thread::sleep(Duration::from_secs(seconds));
-                if timer_job.end().is_none() {
-                    timer_flag.store(true, Ordering::SeqCst);
-                    timer_control.cancel();
-                }
-            })
-            .map_err(|error| format!("cannot start the timeout timer: {error}"))?;
-    }
-    Ok(timed_out)
+) -> Result<Timer, String> {
+    let control = control.clone();
+    Timer::arm(&job.id, seconds, move || control.cancel())
 }
 
 fn drive(
     mut command: SshCommand,
     control: &SshCommandControl,
     job: &Arc<Job>,
-    timed_out: &AtomicBool,
+    mut timed_out: Timer,
     shell: &str,
     elevation: Option<&str>,
 ) -> JobEnd {
@@ -205,7 +192,7 @@ fn drive(
             SshCommandEvent::Stdout(bytes) => job.append("stdout", &bytes),
             SshCommandEvent::Stderr(bytes) => job.append("stderr", &bytes),
             SshCommandEvent::Finished(end) => {
-                let mut end = command_end(&end, timed_out.load(Ordering::SeqCst), shell);
+                let mut end = command_end(&end, timed_out.stop(), shell);
                 if let (Some(elevation), Some(result)) = (elevation, end.result.as_object_mut()) {
                     result.insert("elevation".into(), json!(elevation));
                 }

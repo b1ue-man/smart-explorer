@@ -135,16 +135,21 @@ impl Job {
     }
 
     pub(super) fn set_control(&self, control: Arc<dyn JobControl>) {
-        let cancel = self.cancel_requested.load(Ordering::SeqCst);
+        if self.end().is_some() {
+            return;
+        }
         if let Ok(mut slot) = self.control.lock() {
             *slot = Some(control.clone());
         }
-        if cancel {
+        if self.cancel_requested() && self.end().is_none() {
             control.cancel();
         }
     }
 
     pub(super) fn cancel(&self) {
+        if self.end().is_some() {
+            return;
+        }
         self.cancel_requested.store(true, Ordering::SeqCst);
         if let Some(control) = self.control() {
             control.cancel();
@@ -233,6 +238,19 @@ impl Job {
         if let Ok(mut guard) = self.operation.lock() {
             guard.take();
         }
+    }
+
+    pub(super) fn start_failed(&self, error: String) -> String {
+        let control = self.control.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(control) = control {
+            control.cancel();
+        }
+        self.finish(JobEnd {
+            status: JobStatus::Failed,
+            result: Value::Null,
+            error: Some(error.clone()),
+        });
+        error
     }
 
     pub(super) fn finish(&self, end: JobEnd) {
@@ -435,54 +453,12 @@ pub(super) fn spawn_worker(
             thread_job.finish(end);
         })
         .map(|_| ())
-        .map_err(|error| format!("cannot start job worker: {error}"))
+        .map_err(|error| job.start_failed(format!("cannot start job worker: {error}")))
 }
+
+#[path = "job_timer.rs"]
+pub(super) mod timer;
 
 #[cfg(test)]
-mod tests {
-    use super::{JobControl, JobEnd, JobKind, JobRegistry, JobStatus};
-    use serde_json::{json, Value};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    struct Flag(AtomicBool);
-
-    impl JobControl for Flag {
-        fn cancel(&self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-
-        fn progress(&self) -> Value {
-            json!({"done": 1})
-        }
-    }
-
-    #[test]
-    fn mcp_task_jobs_keep_output_and_apply_early_cancel() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = JobRegistry::new(dir.path());
-        let job = registry
-            .create(JobKind::Exec, "exec test".into(), &["stdout", "stderr"])
-            .unwrap();
-        assert_eq!(job.id, "j1");
-        job.append("stdout", b"out").unwrap();
-        assert_eq!(job.summary_value()["stdout_bytes"], 3);
-        // A cancel before the worker installed its control reaches it later.
-        job.cancel();
-        let flag = Arc::new(Flag(AtomicBool::new(false)));
-        job.set_control(flag.clone());
-        assert!(flag.0.load(Ordering::SeqCst));
-        assert_eq!(job.summary_value()["progress"]["done"], 1);
-        job.finish(JobEnd {
-            status: JobStatus::Cancelled,
-            result: json!({"exit_code": 130}),
-            error: None,
-        });
-        let value = job.summary_value();
-        assert_eq!(value["status"], "cancelled");
-        assert_eq!(value["exit_code"], 130);
-        assert!(registry.get("j1").is_some());
-        assert!(registry.get("x1").is_none());
-        assert!(registry.cancel_running().is_empty());
-    }
-}
+#[path = "jobs_tests.rs"]
+mod tests;

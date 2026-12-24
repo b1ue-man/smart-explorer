@@ -4,6 +4,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { SessionPool, PoolCapacityError } from './session-pool.mjs';
+import { StdioMcpChild } from './stdio-child.mjs';
 import { fileURLToPath } from 'node:url';
 import { createBridgeServer, loadConfigFromEnv } from './http-bridge.mjs';
 
@@ -900,4 +902,77 @@ test('HTTP security controls, status codes, JSON-RPC id=0 / batch and env config
     await bridge.close('test_done');
     rmTempDir(tmpDir);
   }
+});
+
+function memoryPool(maxSessions) {
+  return new SessionPool({
+    maxSessions, idleTtlMs: 1000, now: () => 0,
+    childFactory: ({ sessionLabel }) => ({
+      ensureStarted: async () => {},
+      isRunning: () => true,
+      pendingCount: 0,
+      shutdown: async () => {},
+      handleRpc: async ({ params }) => ({
+        result: { structuredContent: params?.name === 'copy'
+          ? { job_id: 'j1', status: 'running' }
+          : params?.name === 'job_status'
+            ? { jobs: [{ job_id: 'j1', status: 'running' }] }
+            : { sessionLabel } },
+      }),
+    }),
+  });
+}
+
+test('gateway echo and DELETE bind the same child without aliasing a direct MCP name', async t => {
+  const pool = memoryPool(2);
+  t.after(() => pool.shutdownAll());
+  const ping = { id: 1, method: 'ping' };
+  const gateway = { 'x-hub-gateway-session': 'g' };
+  const first = await pool.execute(gateway, ping);
+  const echo = { 'mcp-session-id': first.responseSessionId };
+  const direct = await pool.execute({ 'mcp-session-id': 'g' }, ping);
+  assert.notDeepEqual(first.body, direct.body);
+  assert.deepEqual(await pool.execute(echo, ping), first);
+  assert.deepEqual(await pool.execute({ ...gateway, ...echo }, ping), first);
+  assert.equal((await pool.deleteSession(echo)).deleted, true);
+  assert.deepEqual([...pool.sessions.keys()], ['mcp:g']);
+});
+
+test('LRU and idle reaping retain background jobs, recheck completion and prefer prewarm', async t => {
+  const pool = memoryPool(2);
+  t.after(() => pool.shutdownAll());
+  pool.prewarmDefaultSession();
+  const copy = { id: 1, method: 'tools/call', params: { name: 'copy', arguments: { wait_seconds: 0 } } };
+  const call = (id, msg = copy) => pool.execute({ 'mcp-session-id': id }, msg);
+  await call('a', [copy]);
+  await call('b');
+  assert.equal(pool.sessions.has('__default__'), false);
+  await assert.rejects(call('c'), PoolCapacityError);
+  const a = pool.sessions.get('mcp:a');
+  await a.probe;
+  pool.reapIdle(2000);
+  assert.equal(pool.sessions.size, 2);
+  await a.probe;
+  a.child.handleRpc = async () => ({ result: { structuredContent: { jobs: [] } } });
+  pool.reapIdle(2000);
+  await a.probe;
+  pool.reapIdle(2000);
+  assert.deepEqual([...pool.sessions.keys()], ['mcp:b']);
+});
+
+test('timeout cancels internal RPC id and retains pending grace without replay', async t => {
+  const child = new StdioMcpChild();
+  const sent = [];
+  child.isRunning = () => true;
+  child.proc = { stdin: { writable: true, write(line) { sent.push(JSON.parse(line)); } } };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const result = child._rawCall('tools/call', {}, 'caller', 40);
+  t.mock.timers.tick(40);
+  await assert.rejects(result, /timed out.*outcome unknown/);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].method, 'notifications/cancelled');
+  assert.equal(sent[1].params.requestId, sent[0].id);
+  assert.equal(child.pendingCount, 1);
+  t.mock.timers.tick(2000);
+  assert.equal(child.pendingCount, 0);
 });

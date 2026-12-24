@@ -42,13 +42,21 @@ enum Command {
         json: bool,
     },
     #[command(about = "Start background sync at login and start the worker now")]
-    Enable,
+    Enable {
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = "Stop starting background sync at login (a running Share worker stays)")]
-    Disable,
+    Disable {
+        #[arg(long)]
+        json: bool,
+    },
     #[command(
         about = "Set how often the worker looks for due setups, changes and devices (2-3600 seconds)"
     )]
     Cadence {
+        #[arg(long)]
+        json: bool,
         #[arg(
             value_parser = clap::value_parser!(u64).range(MIN_CADENCE_SECS..=MAX_CADENCE_SECS),
             help = "Seconds between checks; shorter reacts faster and uses more CPU"
@@ -57,6 +65,8 @@ enum Command {
     },
     #[command(about = "Pause all background syncs for a duration or without end")]
     Pause {
+        #[arg(long)]
+        json: bool,
         #[arg(
             value_name = "DURATION",
             help = "90m, 2h, 1d, plain seconds, or `forever`"
@@ -64,11 +74,16 @@ enum Command {
         duration: String,
     },
     #[command(about = "End a pause")]
-    Resume,
+    Resume {
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = "Pause automatically in battery saver mode or on a metered network")]
     Autopause(AutopauseArgs),
     #[command(about = "Print the end of the worker log")]
     Log {
+        #[arg(long)]
+        json: bool,
         #[arg(long, default_value_t = 200, help = "Number of lines from the end")]
         lines: usize,
     },
@@ -94,36 +109,56 @@ enum PauseSpan {
 pub(super) fn run(args: BackgroundArgs) -> Result<i32, String> {
     match args.command.unwrap_or(Command::Status { json: false }) {
         Command::Status { json } => print_status(json),
-        Command::Enable => enable(),
-        Command::Disable => {
+        Command::Enable { json } => enable(json),
+        Command::Disable { json } => {
             crate::autostart::disable()
                 .map_err(|error| format!("disable background sync at login: {error}"))?;
+            if json {
+                return print_status(true);
+            }
             println!("background sync at login off; a running Share worker may keep running");
             Ok(0)
         }
-        Command::Cadence { seconds } => {
+        Command::Cadence { seconds, json } => {
             crate::daemon::set_cadence_secs(seconds)
                 .map_err(|error| format!("save the check interval: {error}"))?;
+            if json {
+                return print_status(true);
+            }
             println!("check_interval\t{seconds} s");
             Ok(0)
         }
-        Command::Pause { duration } => {
+        Command::Pause { duration, json } => {
             let saved = match parse_pause(&duration)? {
                 PauseSpan::Forever => crate::daemon::pause_indefinite(),
                 PauseSpan::Seconds(seconds) => crate::daemon::pause_for_secs(seconds),
             };
             saved.map_err(|error| format!("save the pause: {error}"))?;
+            if json {
+                return print_status(true);
+            }
             println!("paused\t{}", pause_text(crate::daemon::pause_remaining()));
             Ok(0)
         }
-        Command::Resume => {
+        Command::Resume { json } => {
             crate::daemon::resume().map_err(|error| format!("end the pause: {error}"))?;
+            if json {
+                return print_status(true);
+            }
             println!("paused\tno");
             Ok(0)
         }
         Command::Autopause(args) => autopause(args),
-        Command::Log { lines } => {
-            println!("{}", crate::daemon::read_log_tail(lines.max(1)));
+        Command::Log { lines, json } => {
+            let text = crate::daemon::read_log_tail(lines.max(1));
+            if json {
+                println!(
+                    "{}",
+                    pretty(&json!({"text": text, "lines_requested": lines.max(1)}))?
+                );
+            } else {
+                println!("{text}");
+            }
             Ok(0)
         }
     }
@@ -131,7 +166,7 @@ pub(super) fn run(args: BackgroundArgs) -> Result<i32, String> {
 
 /// The desktop flow: the login entry first, then the worker; when the worker
 /// cannot start safely the login entry is taken back.
-fn enable() -> Result<i32, String> {
+fn enable(json: bool) -> Result<i32, String> {
     crate::autostart::enable()
         .map_err(|error| format!("enable background sync at login: {error}"))?;
     if let Err(error) = crate::daemon::request_daemon_replacement() {
@@ -142,6 +177,9 @@ fn enable() -> Result<i32, String> {
         return Err(format!(
             "background sync stays off: the worker could not be started safely: {error}{rollback}"
         ));
+    }
+    if json {
+        return print_status(true);
     }
     println!("background sync at login on; worker started");
     Ok(0)
@@ -403,7 +441,7 @@ mod tests {
     fn luecken_task_background_cli_parses_every_setting() {
         assert!(matches!(
             parse(&["cadence", "60"]).unwrap(),
-            Command::Cadence { seconds: 60 }
+            Command::Cadence { seconds: 60, .. }
         ));
         for bad in ["1", "3601", "-5", "x"] {
             assert!(parse(&["cadence", bad]).is_err(), "{bad} must be refused");
@@ -425,8 +463,13 @@ mod tests {
         }
         assert!(matches!(
             parse(&["log", "--lines", "20"]).unwrap(),
-            Command::Log { lines: 20 }
+            Command::Log { lines: 20, .. }
         ));
+        for name in ["enable", "disable", "resume", "autopause", "log"] {
+            assert!(parse(&[name, "--json"]).is_ok());
+        }
+        assert!(parse(&["pause", "2h", "--json"]).is_ok());
+        assert!(parse(&["cadence", "60", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["se", "background"]).is_ok());
     }
 

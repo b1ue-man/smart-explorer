@@ -24,6 +24,8 @@ In der Tabelle steht **S** für diesen Selektor. Belege: `cli/` unter `native/cr
 | Dasselbe Ordnerpaar ruht | `list` (Text), `show`, `partners` · `cli/sync_jobs.rs:213`, `cli/sync_partners.rs:197` | `menus_sync_jobs.rs:91`, `sync_partners_ui.rs:97` | `JobCards.kt:132`, `PartnerCards.kt:27` |
 | Projektmitglied: Setups des Hauptgeräts | `se project status <Projekt>` · `cli/project_cli_output.rs:96` | `projects_ui_detail.rs:289` | `ProjectsScreen.kt:207` |
 
+Die CLI vervollständigt `@<Gerät>/<Job-ID>` bei `show`, `edit`, `run`, `cancel`, `confirm`, `enable`, `disable` und `remove`. Die JSON-Antwort eines eingereihten Partnerauftrags nennt `selector`, `queued: true` und `request_id`. Das bestätigt die Aufnahme in die Warteschlange, nicht den Abschluss auf dem koordinierenden Gerät. `compare`, `log`, `versions`, `restore` und `resolve` verwenden nur eigene Aufträge.
+
 ## Was passiert nach dem Klick?
 
 - **Offline:** Ein offener Befehl ist noch keine Bestätigung. Er wartet lokal auf den Koordinator. Dieser prüft Gerät, Freigabe, Ordnerpaar und aktuelle Rechte erneut. Nach einem Ordnerwechsel kann er alte Befehle ablehnen. Bei Verbindungsabbruch nicht blind noch einmal auslösen, sondern das Ergebnis nachsehen. Maximal 32 offene Befehle und 32 gespeicherte Ergebnisse je Gegenstück (`partner/os/shared/outbox.rs:15,47`, `partner/os/shared/coordinator.rs:348`).

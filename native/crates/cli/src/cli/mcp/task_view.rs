@@ -15,7 +15,7 @@
 //! Claude Code while Anthropic's flag `tengu_glowing_lark` is off) gets the
 //! job answer as before; with `background: true` at once. Claude Code then
 //! learns the end through its `PostToolUse` hook (`call_mark.rs`).
-use super::args::Args;
+use super::job_view::Options;
 use super::jobs::{Job, JobRegistry};
 use super::session::Session;
 use super::wait::{wait_for, Waited};
@@ -42,10 +42,10 @@ pub(super) fn client_takes_tasks(context: &RequestContext<RoleServer>) -> bool {
 pub(super) async fn started_job_response(
     session: &Session,
     job: &Arc<Job>,
-    args: &Args<'_>,
+    options: Options,
     context: &RequestContext<RoleServer>,
 ) -> Result<CallToolResponse, String> {
-    let response = respond(session, job, args, context).await;
+    let response = respond(session, job, options, context).await;
     // Only an answer that leaves the job running keeps the call's hook mark
     // (`call_mark.rs`); a task's end reaches the host through the task.
     let reported = match &response {
@@ -61,22 +61,18 @@ pub(super) async fn started_job_response(
 async fn respond(
     session: &Session,
     job: &Arc<Job>,
-    args: &Args<'_>,
+    options: Options,
     context: &RequestContext<RoleServer>,
 ) -> Result<CallToolResponse, String> {
-    let background = args.flag("background")?;
+    let background = options.background;
     if !client_takes_tasks(context) {
-        let wait = if background {
-            Some(0)
-        } else {
-            args.opt_u64("wait_seconds")?
-        };
-        return super::job_view::started_job_answer_after(job, args, wait, context)
+        let wait = if background { Some(0) } else { options.wait };
+        return super::job_view::started_job_answer_after(job, options, wait, context)
             .await
             .map(CallToolResponse::Complete);
     }
     if !background {
-        let wait = super::wait::wait_duration(args.opt_u64("wait_seconds")?);
+        let wait = super::wait::wait_duration(options.wait);
         if wait_for(job, wait, context).await == Waited::ClientCancelled {
             job.cancel();
             return Ok(CallToolResponse::Complete(super::response::error(
@@ -84,7 +80,7 @@ async fn respond(
             )));
         }
         if job.end().is_some() {
-            return super::job_view::started_job_answer_after(job, args, Some(0), context)
+            return super::job_view::started_job_answer_after(job, options, Some(0), context)
                 .await
                 .map(CallToolResponse::Complete);
         }

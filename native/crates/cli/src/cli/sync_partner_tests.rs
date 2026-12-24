@@ -160,3 +160,33 @@ fn partner_task_cli_partner_commands() {
     assert_eq!(output::list_json(&report, &states, 0).unwrap().as_bytes(),
         serde_json::to_string_pretty(&Value::Array(legacy)).unwrap().as_bytes());
 }
+
+#[test]
+fn m8_sync_actions_accept_json_and_notes_stay_local() {
+    for name in ["run", "cancel", "confirm", "remove", "enable", "disable"] {
+        assert!(parse(&[name, "@nas-id/abcd1234", "--json"]).is_ok());
+    }
+    let job = SyncJob::new("Docs".into(), "/a".into(), "/b".into());
+    let own = output::job_value(&job, None, 0);
+    for key in ["held_reason", "own_notes"] {
+        assert!(own.get(key).is_some());
+        assert!(output::partner_settings(&job).get(key).is_none());
+        assert!(!output::show_lines(&own)
+            .iter()
+            .any(|line| line.starts_with(key)));
+    }
+    assert_eq!(partners::selector(&counterpart()), "@nas-id/abcd1234");
+}
+
+#[test]
+fn m8_sync_completion_keeps_own_ids_and_disambiguates_partner_labels() {
+    let nas = counterpart();
+    let mut second = counterpart();
+    second.coordinator.device_id = "second-id".into();
+    let own = vec![clap_complete::CompletionCandidate::new("abcd1234")];
+    let entries = partners::with_partners(own, &[nas, second]);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].get_value(), "abcd1234");
+    assert_eq!(entries[1].get_value(), "@nas-id/abcd1234");
+    assert_eq!(entries[2].get_value(), "@second-id/abcd1234");
+}

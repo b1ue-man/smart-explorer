@@ -174,7 +174,7 @@ impl SourceSpool {
     }
 }
 
-fn content_hash(
+pub(super) fn content_hash(
     mut reader: impl Read,
     expected: u64,
     observer: &TreeObserver,

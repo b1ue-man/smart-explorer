@@ -11,6 +11,14 @@ pub(super) struct PathArg {
 }
 
 #[derive(Args)]
+pub(super) struct StatArgs {
+    #[arg(help = "Target path, endpoint, or @label:/path shorthand")]
+    pub(super) target: String,
+    #[arg(long, help = "Print metadata as JSON")]
+    pub(super) json: bool,
+}
+
+#[derive(Args)]
 pub(super) struct LsArgs {
     #[arg(help = "Target path, endpoint, or @label:/path shorthand")]
     pub(super) target: String,
@@ -20,11 +28,7 @@ pub(super) struct LsArgs {
         help = "List every entry below the folder with size, time and relative path"
     )]
     pub(super) recursive: bool,
-    #[arg(
-        long,
-        requires = "recursive",
-        help = "Print the recursive listing as JSON"
-    )]
+    #[arg(long, help = "Print the listing as JSON")]
     pub(super) json: bool,
 }
 
@@ -58,6 +62,11 @@ pub(super) struct CopyArgs {
         help = "Resume this saved CLI job ID with its exact source, target, and decisions"
     )]
     pub(super) resume_job: Option<String>,
+    #[arg(
+        long,
+        help = "Print destination, omissions, kept directories and update counts as JSON"
+    )]
+    pub(super) json: bool,
 }
 
 #[derive(Args)]
@@ -88,6 +97,11 @@ pub(super) struct MoveArgs {
         help = "Resume this saved CLI job ID with its exact source, target, and decisions"
     )]
     pub(super) resume_job: Option<String>,
+    #[arg(
+        long,
+        help = "Print destination, omissions, kept directories and update counts as JSON"
+    )]
+    pub(super) json: bool,
 }
 
 #[derive(Args)]

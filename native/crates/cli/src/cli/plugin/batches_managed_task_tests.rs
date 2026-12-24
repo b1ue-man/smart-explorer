@@ -115,3 +115,28 @@ fn batches_p13_owned_skill_preflight_rejects_modified_or_removed_content() {
         .contains("missing"));
     assert!(!path.exists());
 }
+
+#[test]
+fn m8_profile_merge_and_rollback_preserve_editor_changes() {
+    let mut existing = profile("old");
+    existing["mcpServers"]["se"]["env"] = json!({"user":"keep"});
+    let bytes = serde_json::to_vec(&existing).unwrap();
+    let generated = serde_json::to_vec(&profile("new")).unwrap();
+    let merged = super::merge_profile(
+        MCP,
+        Some(&bytes),
+        &generated,
+        Some(&json!({"launcher_path":"old"})),
+    )
+    .unwrap();
+    existing["mcpServers"]["se"]["command"] = json!("new");
+    assert_eq!(serde_json::from_slice::<Value>(&merged).unwrap(), existing);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mcp");
+    std::fs::write(&file, b"editor").unwrap();
+    assert!(super::rollback(&file, Some(&bytes), &merged).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"editor");
+    assert!(super::rollback(dir.path(), None, &merged).is_err());
+    super::rollback(&file, None, b"editor").unwrap();
+    assert!(!file.exists());
+}

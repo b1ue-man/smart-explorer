@@ -57,27 +57,8 @@ fn marker(executable: &Path) -> Result<Value, String> {
 pub(super) fn write_claude(executable: &Path) -> Result<PathBuf, String> {
     let root = claude_marketplace_dir();
     let plugin = PLUGIN;
-    let mut mcp = json!({"mcpServers":{CLAUDE_SERVER:{"command":executable,"args":["mcp"]}}});
+    let mcp = json!({"mcpServers":{CLAUDE_SERVER:{"command":executable,"args":["mcp"]}}});
     let mcp_name = format!("{plugin}/.mcp.json");
-    if let Some(bytes) = managed::read(&root.join(&mcp_name))? {
-        let mut existing: Value = serde_json::from_slice(&bytes).map_err(|e| {
-            format!(
-                "integration_conflict: {}: {e}",
-                root.join(&mcp_name).display()
-            )
-        })?;
-        if let Some(old) = read_marker(&root) {
-            if !own_fields_match(&mcp_name, &bytes, &old) {
-                return Err(format!(
-                    "integration_conflict: {} command/args",
-                    root.join(&mcp_name).display()
-                ));
-            }
-            existing["mcpServers"][CLAUDE_SERVER]["command"] = json!(executable);
-            existing["mcpServers"][CLAUDE_SERVER]["args"] = json!(["mcp"]);
-            mcp = existing;
-        }
-    }
     let json_bytes = |v: Value| serde_json::to_vec_pretty(&v).map_err(|e| e.to_string());
     let files = vec![
         (

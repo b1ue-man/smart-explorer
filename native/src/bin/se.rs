@@ -184,3 +184,27 @@ mod tests {
         ));
     }
 }
+
+#[test]
+fn m8_iroh_workspace_pin_preserves_runtime_and_linux_test_features() {
+    let root = include_str!("../../Cargo.toml");
+    assert!(root.contains(r#"iroh = { version = "=1.3.0", default-features = true }"#));
+    assert!(root.contains(r#"iroh = { path = "../vendor/iroh-1.3.0" }"#));
+    for manifest in [
+        root,
+        include_str!("../../crates/cli/Cargo.toml"),
+        include_str!("../../crates/engine/Cargo.toml"),
+    ] {
+        let features = manifest
+            .lines()
+            .filter(|line| line.starts_with("iroh = { workspace"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            features,
+            [
+                r#"iroh = { workspace = true, features = ["unstable-custom-transports"] }"#,
+                r#"iroh = { workspace = true, features = ["test-utils"] }"#,
+            ]
+        );
+    }
+}

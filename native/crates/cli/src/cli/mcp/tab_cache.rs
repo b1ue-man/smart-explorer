@@ -7,9 +7,9 @@
 use crate::vfs::{Backend, BackendHandle};
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-type Slot<V> = Arc<Mutex<Option<V>>>;
+type Slot<V> = Arc<OnceLock<Result<V, String>>>;
 
 pub(super) struct Slots<V> {
     slots: Mutex<HashMap<String, Slot<V>>>,
@@ -38,46 +38,49 @@ impl<V: Clone> Slots<V> {
             .entry(key.to_string())
             .or_default()
             .clone();
-        let mut current = slot.lock().map_err(|_| poisoned())?;
-        if let Some(value) = current.as_ref() {
-            return Ok((value.clone(), false));
+        let mut fresh = false;
+        let result = slot.get_or_init(|| {
+            fresh = true;
+            open()
+        });
+        if result.is_err() {
+            self.remove_generation(key, &slot);
         }
-        let value = open()?;
-        *current = Some(value.clone());
-        Ok((value, true))
+        result.clone().map(|value| (value, fresh))
     }
 
-    /// Removes every kept connection `matches` names; returns how many.
+    fn remove_generation(&self, key: &str, slot: &Slot<V>) -> bool {
+        let Ok(mut slots) = self.slots.lock() else {
+            return false;
+        };
+        if !slots.get(key).is_some_and(|s| Arc::ptr_eq(s, slot)) {
+            return false;
+        }
+        slots.remove(key);
+        true
+    }
+
+    /// OnceLock::get never waits for a concurrent login. Compare identities
+    /// outside the map lock, then evict only that exact generation.
     pub(super) fn evict_where(&self, matches: impl Fn(&V) -> bool) -> usize {
-        let slots: Vec<Slot<V>> = match self.slots.lock() {
-            Ok(slots) => slots.values().cloned().collect(),
+        let snapshot = match self.slots.lock() {
+            Ok(slots) => slots.clone(),
             Err(_) => return 0,
         };
-        let mut evicted = 0;
-        for slot in slots {
-            // The lock of a slot is held only while it opens or hands out its
-            // value; a slot still opening holds no failed connection.
-            let Ok(mut current) = slot.lock() else {
-                continue;
-            };
-            if current.as_ref().is_some_and(&matches) {
-                *current = None;
-                evicted += 1;
-            }
-        }
-        evicted
+        snapshot
+            .into_iter()
+            .filter(|(key, slot)| {
+                slot.get()
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(&matches)
+                    && self.remove_generation(key, slot)
+            })
+            .count()
     }
 
-    /// Removes the connection of `key`.
     pub(super) fn evict(&self, key: &str) {
-        let slot = match self.slots.lock() {
-            Ok(slots) => slots.get(key).cloned(),
-            Err(_) => None,
-        };
-        if let Some(slot) = slot {
-            if let Ok(mut current) = slot.lock() {
-                *current = None;
-            }
+        if let Ok(mut slots) = self.slots.lock() {
+            slots.remove(key);
         }
     }
 }

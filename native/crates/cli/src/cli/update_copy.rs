@@ -66,7 +66,25 @@ pub(super) fn run(
     let resolved_dst = resolve_destination(dst)?;
     let dst = resolved_dst.as_ref().unwrap_or(dst);
     let meta = src.backend.stat(&src.path).map_err(|e| e.to_string())?;
-    let (resolved_src, name) = match source_root(src, &meta)? {
+    let root = if mode == CopyMode::Move {
+        if !(src.backend.is_local() && dst.backend.is_local()) {
+            return Err("--conflict update moves only between local paths".into());
+        }
+        if meta.is_symlink {
+            observer.check()?;
+            let (_, path) = transfer_plan_as(src, dst, None)?;
+            // Never use a copy fallback (or follow the link) on EXDEV or collision.
+            if !super::transfer::try_rename_fast(src, dst, &meta, &path, false)? {
+                return Err(super::link_paths::link_move_refused(&src.path));
+            }
+            observer.set_phase(TreePhase::Done);
+            return Ok(TreeOutcome::complete(path));
+        }
+        SourceRoot::Plain
+    } else {
+        source_root(src, &meta)?
+    };
+    let (resolved_src, name) = match root {
         SourceRoot::Plain => (None, None),
         SourceRoot::Resolved { target, name } => (Some(target), Some(name)),
         SourceRoot::RemoteLink => {
@@ -92,14 +110,9 @@ pub(super) fn run(
     }
     validate_transfer_path(src, dst, &snapshot, &dst_path)?;
     if mode == CopyMode::Move
-        && (!(src.backend.is_local() && dst.backend.is_local())
-            || src.backend.requires_backend_dispatch()
-            || dst.backend.requires_backend_dispatch())
+        && (src.backend.requires_backend_dispatch() || dst.backend.requires_backend_dispatch())
     {
-        return Err(
-            "--conflict update moves only between unguarded local paths; copy instead, the source stays"
-                .to_string(),
-        );
+        return guarded::run(src, dst, &snapshot, &dst_path, observer);
     }
     observer.begin_engine();
     observer.set_phase(TreePhase::Planning);
@@ -162,6 +175,9 @@ pub(super) fn run(
     observer.set_phase(TreePhase::Done);
     Ok(outcome)
 }
+
+#[path = "update_guarded.rs"]
+mod guarded;
 
 #[cfg(test)]
 #[path = "update_copy_tests.rs"]

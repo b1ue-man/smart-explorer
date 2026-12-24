@@ -71,7 +71,7 @@ sha2.workspace = true
 zeroize.workspace = true
 same-file.workspace = true
 getrandom.workspace = true
-iroh = { version = "=1.3.0", default-features = true, features = ["unstable-custom-transports"] }
+iroh = { workspace = true, features = ["unstable-custom-transports"] }
 sha2-011.workspace = true
 lz4_flex.workspace = true
 
@@ -92,12 +92,13 @@ windows.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-iroh = { version = "=1.3.0", default-features = true, features = ["test-utils"] }
+iroh = { workspace = true, features = ["test-utils"] }
 
 # Versions of every external crate the workspace members use (plan
 # docs/plaene/2026-11-01-idealzustand, D13); a member names the ones its code
 # uses with `name.workspace = true`.
 [workspace.dependencies]
+iroh = { version = "=1.3.0", default-features = true }
 rayon = "1.10"
 # Screen pictures go to the QUIC send buffer as `Bytes` without a copy
 # (`SendStream::write_chunk`, plan bildkette BK3b); already in the lock through

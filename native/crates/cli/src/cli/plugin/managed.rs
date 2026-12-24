@@ -61,7 +61,13 @@ pub(super) fn write_set(
     mut marker: Value,
 ) -> Result<(), String> {
     let _lock = lock()?;
-    let old_marker = super::files::read_marker(root);
+    let marker_path = root.join(".se-generated.json");
+    let marker_before = read(&marker_path)?;
+    let old_marker: Option<Value> = marker_before
+        .as_deref()
+        .map(serde_json::from_slice)
+        .transpose()
+        .map_err(|e| format!("integration_conflict: {}: {e}", marker_path.display()))?;
     if old_marker
         .as_ref()
         .and_then(|m| m["installation_id"].as_str())
@@ -107,35 +113,67 @@ pub(super) fn write_set(
                 path.display()
             ));
         }
-        if let Some(fields) = super::files::owned_fields_fingerprint(name, after) {
+        let after = merge_profile(name, before.as_deref(), after, old_marker.as_ref())?;
+        if let Some(fields) = super::files::owned_fields_fingerprint(name, &after) {
             field_fingerprints.insert(name.clone(), Value::String(fields));
         } else {
-            fingerprints.insert(name.clone(), Value::String(hash(after)));
+            fingerprints.insert(name.clone(), Value::String(hash(&after)));
         }
-        changes.push((path, before, after.clone()));
+        changes.push((path, before, after));
     }
     marker["fingerprints"] = Value::Object(fingerprints);
     marker["field_fingerprints"] = Value::Object(field_fingerprints);
-    let marker_path = root.join(".se-generated.json");
     changes.push((
-        marker_path.clone(),
-        read(&marker_path)?,
+        marker_path,
+        marker_before,
         serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?,
     ));
     for (index, (path, before, after)) in changes.iter().enumerate() {
         if let Err(error) = replace(path, before.as_deref(), after) {
-            // Undo only bytes still exactly ours, never an editor's newer file.
+            let mut error = error;
             for (path, old, new) in changes[..index].iter().rev() {
-                if read(path).ok().flatten().as_deref() == Some(new.as_slice()) {
-                    if let Some(old) = old {
-                        let _ = replace(path, Some(new), old);
-                    } else {
-                        let _ = std::fs::remove_file(path);
-                    }
+                if let Err(failure) = rollback(path, old.as_deref(), new) {
+                    error.push_str(&format!("; rollback {}: {failure}", path.display()));
                 }
             }
             return Err(error);
         }
     }
     Ok(())
+}
+
+// Merge only from the locked snapshot that replace() will compare.
+fn merge_profile(
+    name: &str,
+    before: Option<&[u8]>,
+    after: &[u8],
+    marker: Option<&Value>,
+) -> Result<Vec<u8>, String> {
+    let Some(bytes) = before.filter(|_| name.ends_with("/.mcp.json")) else {
+        return Ok(after.to_vec());
+    };
+    if !marker.is_some_and(|m| super::files::own_fields_match(name, bytes, m)) {
+        return Err(format!("integration_conflict: {name} command/args"));
+    }
+    let mut existing: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let generated: Value = serde_json::from_slice(after).map_err(|e| e.to_string())?;
+    let server = super::files::CLAUDE_SERVER;
+    for field in ["command", "args"] {
+        existing["mcpServers"][server][field] = generated["mcpServers"][server][field].clone();
+    }
+    serde_json::to_vec_pretty(&existing).map_err(|e| e.to_string())
+}
+
+fn rollback(path: &Path, old: Option<&[u8]>, written: &[u8]) -> Result<(), String> {
+    let current = read(path)?;
+    if current.as_deref() == old {
+        return Ok(());
+    }
+    if current.as_deref() != Some(written) {
+        return Err("integration_conflict: changed after write; not restored".into());
+    }
+    match old {
+        Some(bytes) => replace(path, Some(written), bytes),
+        None => std::fs::remove_file(path).map_err(|e| e.to_string()),
+    }
 }

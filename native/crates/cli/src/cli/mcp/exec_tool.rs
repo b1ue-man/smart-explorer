@@ -83,6 +83,19 @@ pub(super) fn shell_of(
     Ok(shell)
 }
 
+fn implicit_home(
+    root: Option<&super::root_path::WorkRoot>,
+    named: bool,
+    open: bool,
+    cwd: Option<String>,
+) -> Result<RemoteHome, String> {
+    match root {
+        Some(root) if !open => root_home(root, cwd),
+        _ if named => Ok(RemoteHome::plain(String::new(), cwd)),
+        _ => Err("missing required argument `target` (or set a working root with `root`)".into()),
+    }
+}
+
 /// The `session` name of an `exec` or `shell` call.
 pub(super) fn session_of(args: &Args<'_>) -> Result<Option<String>, String> {
     Ok(args
@@ -103,28 +116,21 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
     // A command for an open session without `target` runs where that
     // session runs: on this device for a `shell` session, unknown for one
     // of another process.
-    let here = match (&explicit, &session_name) {
-        (None, Some(name)) if session.shells.is_open(name) => session.shells.runs_here(name),
+    let open = session_name
+        .as_deref()
+        .filter(|name| session.shells.is_open(name));
+    let here = match (&explicit, open) {
+        (None, Some(name)) => session.shells.runs_here(name),
         _ => Some(false),
     };
-    // An open session needs no target; opening one does. Without a target
-    // the command runs on the working root's SSH remote or Share peer.
-    let home = match (explicit, &session_name) {
-        (Some(target), _) => RemoteHome::plain(target, cwd),
-        (None, Some(name)) if session.shells.is_open(name) => RemoteHome::plain(String::new(), cwd),
-        (None, _) => match session.targets.root() {
-            // A session keeps its own working directory between commands.
-            Some(root) if session_name.is_some() => {
-                RemoteHome::plain(super::root_tool::exec_home(&root)?.selector, cwd)
-            }
-            Some(root) => root_home(&root, cwd)?,
-            None if session_name.is_some() => RemoteHome::plain(String::new(), cwd),
-            None => {
-                return Err(
-                    "missing required argument `target` (or set a working root with `root`)".into(),
-                )
-            }
-        },
+    let home = match explicit {
+        Some(target) => RemoteHome::plain(target, cwd),
+        None => implicit_home(
+            session.targets.root().as_deref(),
+            session_name.is_some(),
+            open.is_some(),
+            cwd,
+        )?,
     };
     let request = ExecRequest {
         selector: home.selector,
@@ -310,6 +316,22 @@ mod tests {
         for absolute in ["/srv", "~/x", "C:\\x", "$HOME/x", "%TEMP%", "\\\\host\\s"] {
             assert!(!remote_relative(absolute), "{absolute}");
         }
+    }
+
+    #[test]
+    fn m8_named_exec_inherits_share_folder_only_on_first_open() {
+        let root = WorkRoot {
+            spec: "share://direct/c1/Docs/proj".into(),
+            kind: RootKind::Peer,
+            path: "/Docs/proj".into(),
+        };
+        let request =
+            |open| super::implicit_home(Some(&root), true, open, Some("lib".into())).unwrap();
+        assert_eq!(
+            request(false),
+            home("share://direct/c1", None, Some("/Docs/proj/lib"))
+        );
+        assert_eq!(request(true), home("", Some("lib"), None));
     }
 
     #[test]

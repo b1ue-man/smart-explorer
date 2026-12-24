@@ -447,7 +447,8 @@ mod tests {
             targets.resolve(&file.to_string_lossy()).unwrap().path,
             main.path
         );
-        for spelled in ["", ".", "  "] {
+        assert!(targets.resolve("  ").is_err());
+        for spelled in ["", "."] {
             assert!(targets.resolve(spelled).unwrap().protected(), "{spelled:?}");
         }
         let above = targets.resolve("..").err().unwrap();

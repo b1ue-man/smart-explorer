@@ -455,3 +455,12 @@ fn replace_names_task_mcp_renames_are_masked() {
         );
     }
 }
+
+#[test]
+fn m8_replace_refuses_grep_only_fields_before_writing() {
+    for field in ["context_lines", "output", "format", "max_results"] {
+        let mut args = json!({"pattern":"x", "replacement":"y"});
+        args[field] = json!(1);
+        assert!(parse(args, false).err().unwrap().contains(field));
+    }
+}

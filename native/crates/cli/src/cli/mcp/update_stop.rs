@@ -116,3 +116,29 @@ pub(super) fn signalled(signal: &str) -> Result<(), String> {
         });
     Ok(())
 }
+
+/// Use the server's fallibly initialized runtime instead of a second
+/// OS thread whose spawn failure could silently disable the observer.
+pub(super) async fn observe(mut check: impl FnMut()) {
+    loop {
+        check();
+        tokio::time::sleep(crate::updater::auto::RETRY_STAGED).await;
+    }
+}
+
+#[test]
+fn m8_update_observer_checks_immediately_on_the_server_runtime() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let observer = tokio::spawn(observe(move || {
+            let _ = tx.send(());
+        }));
+        rx.recv().await.unwrap();
+        observer.abort();
+        assert!(observer.await.unwrap_err().is_cancelled());
+    });
+}

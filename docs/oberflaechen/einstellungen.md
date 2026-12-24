@@ -155,11 +155,20 @@ Die Tabelle beschreibt eigene Setups. Für Setups eines anderen Geräts gelten d
 | Protokoll und Detailprotokoll | `se sync log JOB [--from N] [--verbose true\|false] [--json]` (`N/cli/src/cli/sync_jobs.rs:242-275`) | = | = | geschlossen |
 | Auswahl eines Jobs | Id, exakter Name, Id-Präfix ≥ 4; Vervollständigung (`N/cli/src/cli/sync_jobs.rs:300-343`) | – | – | geschlossen |
 | Vergleichen | `se sync compare JOB [--json]`: liest beide Seiten mit Optionen und Filtern des Setups und gibt Dateizahlen, Aktionen je Art, Konflikte, Auslassungen und eine Sperre aus, ohne etwas zu ändern (`N/cli/src/cli/sync_jobs/compare.rs`, derselbe Aufruf `bisync::preview_with` wie `N/gui/src/app/core/preview_core.rs`); Tresor-Syncs verweisen auf `se vault compare`; MCP über das Werkzeug `se` | Knopf „Vergleichen“ (`N/gui/src/app/core/menus_sync_jobs.rs:135`) | Probelauf über `sync.run` (`N/mobile/src/mobile/os/shared/domains/sync_run.rs:230-241`) | geschlossen (2026-10-31, CLI fehlte) |
-| Jetzt ausführen, Versionen wiederherstellen, Konflikte lösen, Sicherheitsstopp bestätigen | – | = | = | offen: Aktionen, keine Einstellungen; ein CLI-Lauf braucht Abbruch mit Strg+C, Fortschritt und Konfliktdialog (eigener Auftrag, in `status.txt` des Stapels genannt) |
+| Ausführung und Sicherheitsstopp | `se sync run JOB`, `cancel JOB`, `confirm JOB` fordern einen Lauf, dessen Abbruch oder die Bestätigung des Sicherheitsstopps an | = | = | vorhanden |
+| Versionen und Einzelkonflikte | `se sync versions JOB`, `restore JOB VERSION_ID`, `resolve JOB RELATIVPFAD --keep a\|b` | = | = | eigene normale Setups; siehe unten |
+
+**Wiederherstellung und Einzelkonflikte.** `a` bezeichnet die Quelle, `b` das Ziel. `se sync versions JOB --json` liefert `versions[].version_id`. `se sync restore JOB VERSION_ID` sucht die ID erneut unter der Paarsperre und sichert eine dabei ersetzte Datei als Version. Bei einem Alteintrag ohne Seite ist `--side a` oder `--side b` Pflicht. Eine abweichende Seite für eine zugeordnete Version wird abgewiesen.
+
+`se sync compare JOB --json` gibt `conflict_details` aus. `se sync resolve JOB RELATIVPFAD --keep a` übernimmt den Stand von A, `--keep b` den von B, einschließlich einer Löschung. `--variant-id ID` wählt bei einem Mehrfacheintrag eine konkrete Variante dieser Seite. Der Befehl vergleicht vor der Auflösung erneut. Partner-, Tresor- und Projektaufträge sind in diesem Ablauf nicht zugelassen. Diese drei neuen Befehle (`versions`, `restore`, `resolve`) unterstützen `--json` und sind über das MCP-Werkzeug `se` erreichbar; bei aktivem oder unlesbarem Projektschutz verlangen sie das direkte Terminal.
+
+`se sync list --json` und `show JOB --json` liefern für eigene Setups `held_reason` und `own_notes`. Für `run`, `cancel`, `confirm`, `remove`, `enable` und `disable` ist `--json` optional.
 
 **Versteckte Dateien auf SSH-Agent-Seiten** (Zeile „Versteckte Dateien, Ignoriermuster“): Auf einer direkten SSH-Agent-Verbindung ohne Hintergrunddienst gelten Namen mit führendem Punkt als versteckt, wie bei SFTP. Ein Setup mit `include_hidden = false` lässt sie auf der Agent-Seite aus; bisher blieben sie dort erhalten. Belege: `native/crates/transfer/src/agent/core/backend.rs:160,168` (`!self.features().service`), `native/crates/transfer/src/agent/core/extensions.rs:190,199` (Auflistung), `native/crates/transfer/src/agent/core/metadata.rs:7-8` (`wire_to_vfs`), `native/crates/storage/src/agent_proto/os/shared/walk_hashed.rs:306-308` (Durchlauf der Agent-Seite). Seiten über den Hintergrunddienst tragen im Sync-Ordnerweg das Versteckt-Merkmal des bedienten Backends (Fähigkeit `list-meta-v1`, `Frame::ListMeta`, `native/crates/engine/src/daemon/os/shared/backend_hash.rs`); `include_hidden = false` lässt versteckte Einträge dort jetzt aus. Offen: `list_dir` und `stat` über den Dienst (Explorer-Listen) liefern das Merkmal weiterhin nicht (Befund G5 in `docs/plaene/2026-10-31-sync-abgleich-schnell/review.md`).
 
 ### Hintergrunddienst
+
+`se background status`, `enable`, `disable`, `cadence`, `pause`, `resume` und `autopause` liefern mit `--json` den Status. `se background log --json` liefert `text` und `lines_requested`.
 
 | Einstellung | CLI | Desktop | Android | Ergebnis |
 |---|---|---|---|---|

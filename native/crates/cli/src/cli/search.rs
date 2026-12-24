@@ -1,8 +1,6 @@
 //! `se search` and the MCP `search` tool: name search below a target,
 //! server-side where the backend has it, otherwise a bounded listing walk.
-//! The walk reports links and special files whose names match, as such, and
-//! never enters a link (loops such as `sub/loop -> ..` and targets outside
-//! the searched tree stay out of the result).
+//! Reports links and special files without entering links.
 //!
 //! Beyond names (plan docs/plaene/2026-11-28-ersetzen-masken-shell, part C):
 //! a glob with `/` or `**` matches the relative path (`search_glob.rs`),
@@ -122,11 +120,17 @@ pub(crate) fn search(
     max_results: u64,
     want_dirs: bool,
 ) -> Result<(), String> {
-    let spec = search_spec(query, glob, max_results, want_dirs);
-    let cancel = AtomicBool::new(false);
-    search_with(target, &spec, &cancel, &mut |found| {
-        println!("{}\t{}\t{}", found.kind.marker(), found.size, found.rel)
-    })
+    search_cli(
+        target,
+        &SearchOptions {
+            query: query.into(),
+            glob,
+            max_results,
+            want_dirs,
+            ..Default::default()
+        },
+        false,
+    )
 }
 
 /// `se search` with every option: the former lines (`marker`, size, path)
@@ -137,13 +141,34 @@ pub(super) fn search_cli(
     json: bool,
 ) -> Result<(), String> {
     let cancel = AtomicBool::new(false);
-    search_found(target, options, &cancel, &mut |found| {
-        if json {
-            println!("{}", hit_json(&target.path, &found));
-        } else {
-            println!("{}\t{}\t{}", found.kind.marker(), found.size, found.rel)
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let mut failure = None;
+    let result = search_found(target, options, &cancel, &mut |found| {
+        if failure.is_some() {
+            return;
         }
-    })
+        let write = if json {
+            writeln!(out, "{}", hit_json(&target.path, &found))
+        } else {
+            writeln!(
+                out,
+                "{}\t{}\t{}",
+                found.kind.marker(),
+                found.size,
+                found.rel
+            )
+        };
+        if let Err(error) = write {
+            failure = Some(error);
+            cancel.store(true, Ordering::SeqCst);
+        }
+    });
+    if let Some(error) = failure {
+        return super::file_output::finish(Err(error));
+    }
+    super::file_output::finish(out.flush())?;
+    result
 }
 
 /// One hit as JSON: `path`, `relative`, `type`, `size`, `mtime_ms`.

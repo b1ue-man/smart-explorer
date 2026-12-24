@@ -173,6 +173,26 @@ pub(super) fn copy_with_permissions(
     if let (Some(check), Some(root)) = (request.destination_check, plan.entries.first()) {
         check(&root.destination)?;
     }
+    publish_plan(
+        source,
+        destination,
+        plan,
+        observer,
+        permissions,
+        request.resume,
+    )
+}
+
+/// A guarded update has already selected the files and target names. Its
+/// receipt must recheck the published bytes before any source is removed.
+pub(super) fn publish_plan(
+    source: &dyn Backend,
+    destination: &dyn Backend,
+    plan: TransferPlan,
+    observer: &TreeObserver,
+    permissions: Permissions,
+    verify_contents: bool,
+) -> Result<TransferReceipt, String> {
     let (files, directories, bytes) =
         plan.entries
             .iter()
@@ -191,7 +211,7 @@ pub(super) fn copy_with_permissions(
     Ok(TransferReceipt {
         plan,
         spool,
-        resume: request.resume,
+        resume: verify_contents,
     })
 }
 

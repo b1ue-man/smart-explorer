@@ -138,10 +138,14 @@ impl ServerHandler for SeServer {
                 mask_layer::finish(&masks, response::error(reason.to_owned())).into()
             };
             if ghost != restored || effective != restored {
-                return Ok(refuse("project view_ghost requires a literal, unmasked action"));
+                return Ok(refuse(
+                    "project view_ghost requires a literal, unmasked action",
+                ));
             }
             if ghost && !ghost_session_allowed() {
-                return Ok(refuse("project view_ghost requires a newer relay. Reconnect."));
+                return Ok(refuse(
+                    "project view_ghost requires a newer relay. Reconnect.",
+                ));
             }
         }
         if let Some(refusal) = mask_layer::image_refusal(&masks, &request) {
@@ -226,9 +230,8 @@ async fn dispatch(
     let owned = request.arguments.clone();
     let session_for_work = super::agent_route::admit(session, entered, &request.name, &args)?;
     if matches!(request.name.as_ref(), "shell" | "exec") {
+        let options = job_view::Options::parse(&args, true)?;
         let shell = request.name == "shell";
-        // Claude Code's id of this call: its `PostToolUse` hook waits for the
-        // end of a job the answer leaves running (`call_mark.rs`).
         let mark = call_mark::tool_use_id(context);
         let job = start(move || {
             let args = Args::new(owned.as_ref());
@@ -244,7 +247,7 @@ async fn dispatch(
         })
         .await?;
         operation.take();
-        return task_view::started_job_response(session, &job, &args, context).await;
+        return task_view::started_job_response(session, &job, options, context).await;
     }
     // The write tools check their targets with the call's guard.
     let guard = project.clone();
@@ -288,6 +291,7 @@ async fn dispatch(
             .await
         }
         "copy" | "move" => {
+            let options = job_view::Options::parse(&args, false)?;
             let kind = if request.name == "copy" {
                 JobKind::Copy
             } else {
@@ -298,29 +302,32 @@ async fn dispatch(
             })
             .await?;
             operation.take();
-            job_view::started_job_answer(&job, &args, context).await
+            job_view::started_job_answer(&job, options, context).await
         }
         "search" => {
+            let options = job_view::Options::parse(&args, false)?;
             let job =
                 start(move || search_tool::start(&session_for_work, &Args::new(owned.as_ref())))
                     .await?;
             operation.take();
-            job_view::started_job_answer(&job, &args, context).await
+            job_view::started_job_answer(&job, options, context).await
         }
         "grep" => {
+            let options = job_view::Options::parse(&args, false)?;
             let job =
                 start(move || grep_tool::start(&session_for_work, &Args::new(owned.as_ref())))
                     .await?;
             operation.take();
-            job_view::started_job_answer(&job, &args, context).await
+            job_view::started_job_answer(&job, options, context).await
         }
         "replace" => {
+            let options = job_view::Options::parse(&args, false)?;
             let job = start(move || {
                 replace_tool::start(&session_for_work, &Args::new(owned.as_ref()), &guard)
             })
             .await?;
             operation.take();
-            job_view::started_job_answer(&job, &args, context).await
+            job_view::started_job_answer(&job, options, context).await
         }
         "apply_patch" => {
             blocking(move || {
@@ -329,8 +336,6 @@ async fn dispatch(
             .await
         }
         "project" => {
-            // `start`, `submit` and `resolve` wait (plan C4, C5); the
-            // client's cancellation of the call ends their wait.
             let cancel = Arc::new(AtomicBool::new(false));
             let flag = cancel.clone();
             let cancelled = context.ct.clone();
@@ -374,10 +379,11 @@ async fn dispatch(
             blocking(move || screen_tool::screen_input(&Args::new(owned.as_ref()))).await
         }
         "se" => {
+            let options = job_view::Options::parse(&args, false)?;
             let job = start(move || cli_tool::start(&session_for_work, &Args::new(owned.as_ref())))
                 .await?;
             operation.take();
-            job_view::started_job_answer(&job, &args, context).await
+            job_view::started_job_answer(&job, options, context).await
         }
         "job_status" => job_view::status_tool(session, &args, context).await,
         "job_input" => job_view::input_tool(session, &args),
@@ -444,20 +450,14 @@ pub(super) fn serve() -> Result<i32, String> {
     let stop = UpdateStop::arm();
     let session = Arc::new(Session::open()?);
     crate::cli::plugin::refresh_generated_files();
-    // Automatic updates (plan 2026-12-03, E1): at the start and while the
-    // session lasts; the launcher relay keeps the host connected meanwhile.
-    std::thread::Builder::new()
-        .name("se-mcp-auto-update".into())
-        .spawn(|| loop {
-            crate::updater::auto::spawn_if_due(crate::updater::auto::AutoTrigger::Observer);
-            std::thread::sleep(crate::updater::auto::RETRY_STAGED);
-        })
-        .ok();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("se-mcp")
         .build()
         .map_err(|error| format!("cannot start the MCP runtime: {error}"))?;
+    let _updates = runtime.spawn(super::update_stop::observe(|| {
+        crate::updater::auto::spawn_if_due(crate::updater::auto::AutoTrigger::Observer);
+    }));
     let server = SeServer {
         session: session.clone(),
         tools: Arc::new(catalog::tools()),

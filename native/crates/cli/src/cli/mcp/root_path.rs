@@ -83,7 +83,19 @@ pub(super) enum Place {
 }
 
 pub(super) fn place(spec: &str, root: Option<Arc<WorkRoot>>) -> Result<Place, String> {
-    let spec = spec.trim();
+    if (root.is_none() || !spec.is_empty()) && spec.trim().is_empty() {
+        return Err("a target path must not be blank".into());
+    }
+    if cfg!(windows)
+        && !spec.is_empty()
+        && !spec.contains("://")
+        && !spec.starts_with('@')
+        && !root
+            .as_ref()
+            .is_some_and(|r| r.kind != RootKind::Local && is_relative(spec))
+    {
+        crate::cli::target::check_literal(spec)?;
+    }
     let Some(root) = root else {
         return Ok(Place::Absolute(spec.to_string()));
     };
@@ -135,7 +147,6 @@ pub(super) fn normalize_relative(spec: &str, root: &str) -> Result<String, Strin
 /// The rest of `spec` after the root `root` ("" for the root itself), or
 /// `None` when `spec` is not the root or below it.
 fn below<'a>(spec: &'a str, root: &str) -> Option<&'a str> {
-    let root = root.trim();
     let trimmed = root.trim_end_matches(['/', '\\']);
     // A root of only separators (`/`) or a scheme root (`gdrive:///`) keeps
     // its last separator.

@@ -4,6 +4,8 @@
 //! `replace_tool::journal::undo_guarded` (Tor 2 T2-02, T2-03, R3-01, R3-02).
 #[path = "mcp_protect_port_tests.rs"]
 mod port_tests;
+#[path = "mcp_protect_update.rs"]
+mod update;
 #[path = "mcp_protect_worker_extra.rs"]
 mod worker_extra;
 
@@ -54,6 +56,13 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
     std::fs::create_dir_all(&free).unwrap();
     std::fs::write(proj.join("existing.txt"), "keep-protected\n").unwrap();
     std::fs::write(free.join("src.txt"), "from-free\n").unwrap();
+    // Force SourceNewer regardless of filesystem timestamp granularity.
+    std::fs::File::options()
+        .write(true)
+        .open(proj.join("existing.txt"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+        .unwrap();
 
     store
         .save(&record(ID_1, "Demo", &proj, ProjectProtection::GhostOnly))
@@ -120,73 +129,8 @@ fn project_protect_task_mcp_guarded_backend_workers_update_move_and_undo() {
 
     // 3. `update_copy::run` wrapped in `GuardedBackend` refuses writing into `proj`
     //    even if `proj` becomes protected AFTER initial target resolution (T2-03)!
-    let r_free_file = targets
-        .resolve(&free.join("src.txt").to_string_lossy())
-        .unwrap();
-    let r_proj_file = targets
-        .resolve(&proj.join("existing.txt").to_string_lossy())
-        .unwrap();
-    store
-        .save(&record(ID_1, "Demo", &proj, ProjectProtection::Off))
-        .unwrap();
-    let g_dynamic =
-        ProjectGuard::in_store_with_system(store.clone(), SystemProtection::Absent, None);
-    let b_proj = g_dynamic
-        .bind_local(&r_proj_file, Change::Entry)
-        .unwrap()
-        .unwrap();
-    let guarded_proj = g_dynamic
-        .guard_target(&r_proj_file, vec![b_proj], None)
-        .unwrap();
-    let src_t = r_free_file.with_backend(r_free_file.backend.clone());
-    store
-        .save(&record(ID_1, "Demo", &proj, ProjectProtection::GhostOnly))
-        .unwrap();
     let observer = Arc::new(TreeObserver::default());
-    let upd_err = crate::cli::update_copy::run(
-        &src_t,
-        &guarded_proj,
-        false,
-        CopyMode::Copy,
-        &observer,
-        None,
-    )
-    .expect_err("update_copy into newly protected destination must fail via GuardedBackend");
-    assert!(
-        upd_err.contains("Projektschutz") || upd_err.contains("verweigert"),
-        "expected Projektschutz refusal from update_copy, got: {upd_err}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(proj.join("existing.txt")).unwrap(),
-        "keep-protected\n"
-    );
-    assert!(!proj.join("existing (1).txt").exists());
-    // Allowed `update_copy` into a free folder succeeds via `GuardedBackend` (while Move fails closed).
-    let r_free_out = targets
-        .resolve(&free.join("updated.txt").to_string_lossy())
-        .unwrap();
-    let b_free_out = g_dynamic
-        .bind_local(&r_free_out, Change::Entry)
-        .unwrap()
-        .unwrap();
-    let g_free_out = g_dynamic
-        .guard_target(&r_free_out, vec![b_free_out], None)
-        .unwrap();
-    crate::cli::update_copy::run(&src_t, &g_free_out, false, CopyMode::Copy, &observer, None)
-        .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(free.join("updated.txt")).unwrap(),
-        "from-free\n"
-    );
-    assert!(crate::cli::update_copy::run(
-        &src_t,
-        &g_free_out,
-        false,
-        CopyMode::Move,
-        &observer,
-        None
-    )
-    .is_err());
+    update::check(&store, &targets, &free, &proj, &observer);
 
     // 4. `ops::move_observed_with_folders_guarded` with `KeepBoth` on a DIRECTORY
     //    hits `ops_move.rs:155-215` (`meta.is_dir`) and refuses creating the reserved

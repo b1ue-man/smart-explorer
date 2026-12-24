@@ -67,6 +67,8 @@ pub(super) struct CliTransferParse {
     pub(super) conflict: Option<String>,
     #[arg(long)]
     pub(super) stats: bool,
+    #[arg(long)]
+    pub(super) json: bool,
     #[arg(long = "folder-conflict")]
     pub(super) folder_conflict: Option<String>,
     #[arg(long = "resume-job")]
@@ -89,6 +91,8 @@ pub(super) struct CliRemoveParse {
 #[command(name = "se path", no_binary_name = false)]
 pub(super) struct CliPathParse {
     pub(super) target: String,
+    #[arg(long)]
+    pub(super) json: bool,
 }
 
 #[derive(Parser)]
@@ -319,19 +323,7 @@ fn resolve_saved_shorthand(
         .ok_or_else(|| format!("unknown saved connection shorthand: {spec}"))
 }
 
-fn join_under(root: &str, suffix: &str) -> Result<String, String> {
-    let root = root.trim().replace('\\', "/");
-    let suffix = suffix.trim().replace('\\', "/");
-    let suffix = suffix.trim_start_matches('/');
-    if suffix.split('/').any(|c| matches!(c, "." | "..")) || suffix.as_bytes().contains(&0) {
-        return Err("saved connection shorthand contains forbidden path components".into());
-    }
-    if suffix.is_empty() {
-        Ok(root)
-    } else {
-        Ok(format!("{}/{}", root.trim_end_matches('/'), suffix))
-    }
-}
+use crate::cli::target::join_under;
 
 pub(super) fn parse_typed<P: Parser>(sub: &str, tail: &[String]) -> Result<Option<P>, String> {
     let mut argv = Vec::with_capacity(tail.len() + 1);

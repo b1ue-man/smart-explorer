@@ -21,6 +21,7 @@ mod entry_kind;
 mod exec;
 mod exec_peer;
 mod exec_ssh;
+mod file_output;
 mod file_rule;
 mod host_key_prompt;
 mod integration;
@@ -206,7 +207,7 @@ enum Command {
     #[command(about = "List a directory (--recursive: the whole tree, like the recursive view)")]
     Ls(LsArgs),
     #[command(about = "Show file or directory metadata")]
-    Stat(PathArg),
+    Stat(ops_args::StatArgs),
     #[command(about = "Print a remote or local file")]
     Cat(PathArg),
     #[command(about = "Download from remote to local")]
@@ -320,6 +321,9 @@ fn run_inner(cli: Cli) -> Result<i32, String> {
         Command::Get(args) | Command::Put(args) | Command::Cp(args) => {
             let src = target::resolve(&args.src, OperationOrigin::Job)?;
             let dst = target::resolve(&args.dst, OperationOrigin::Job)?;
+            if args.json {
+                return file_output::copy_json(&src, &dst, &args);
+            }
             if args.conflict.is_some() {
                 update_copy::run_cli(
                     &src,
@@ -345,6 +349,9 @@ fn run_inner(cli: Cli) -> Result<i32, String> {
         Command::Mv(args) => {
             let src = target::resolve(&args.src, OperationOrigin::Job)?;
             let dst = target::resolve(&args.dst, OperationOrigin::Job)?;
+            if args.json {
+                return file_output::move_json(&src, &dst, &args);
+            }
             if args.conflict.is_some() {
                 update_copy::run_cli(
                     &src,

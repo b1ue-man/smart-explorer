@@ -418,8 +418,7 @@ pub(super) fn weekday_mask(text: &str) -> Result<u8, String> {
 /// its endpoint (the form the picker writes); local paths must be absolute
 /// because the background worker has no working directory of the terminal.
 pub(super) fn location(text: &str) -> Result<String, String> {
-    let text = text.trim();
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return Err("a sync side must not be empty".into());
     }
     if let Some((connection, path)) = crate::cli::target::saved_shorthand(text)? {
@@ -431,6 +430,9 @@ pub(super) fn location(text: &str) -> Result<String, String> {
         return Ok(crate::connect::remote_endpoint(&connection, &path));
     }
     let remote = text.contains("://") || text.starts_with("\\\\") || text.starts_with("//");
+    if !text.contains("://") {
+        crate::cli::target::check_literal(text)?;
+    }
     if !remote && !std::path::Path::new(text).is_absolute() {
         return Err(format!(
             "{text}: local sync sides need an absolute path (the background worker does not run in this directory)"

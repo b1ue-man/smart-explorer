@@ -1,4 +1,5 @@
 use super::entry_kind::EntryKind;
+use super::file_output::{finish, line, metadata};
 use super::target::Target;
 use super::tree_ops::{remove_existing, TreeOutcome};
 use std::io::{self, Write};
@@ -6,9 +7,27 @@ use std::path::PathBuf;
 
 /// `se ls`: entries the listing cannot name (not valid Unicode, a name
 /// Win32 cannot address, U9) are named on stderr instead of failing it.
-pub(crate) fn list(target: &Target) -> Result<(), String> {
+pub(crate) fn list(target: &Target, json: bool) -> Result<(), String> {
     let listing =
         super::tree_guard::listing(&*target.backend, &target.path).map_err(|e| e.to_string())?;
+    if json {
+        let entries = listing
+            .entries
+            .iter()
+            .map(|entry| metadata(&join(&target.path, &entry.name), entry))
+            .collect::<Vec<_>>();
+        let omitted = listing
+            .omitted
+            .iter()
+            .map(|o| {
+                serde_json::json!({
+                    "relative":o.rel, "reason":o.detail
+                })
+            })
+            .collect::<Vec<_>>();
+        return line(serde_json::json!({"entries": entries, "omitted":omitted}));
+    }
+    let mut out = io::stdout().lock();
     for entry in listing.entries {
         // Second column: `l` for links (kept for scripts that read it).
         let kind = match EntryKind::of(&entry) {
@@ -17,8 +36,11 @@ pub(crate) fn list(target: &Target) -> Result<(), String> {
             EntryKind::File | EntryKind::Link => '-',
         };
         let symlink = if entry.is_symlink { "l" } else { "-" };
-        println!("{kind}{symlink}\t{}\t{}", entry.size, entry.name);
+        if let Err(error) = writeln!(out, "{kind}{symlink}\t{}\t{}", entry.size, entry.name) {
+            return finish(Err(error));
+        }
     }
+    finish(out.flush())?;
     report_omitted(&target.path, &listing.omitted);
     Ok(())
 }
@@ -36,23 +58,29 @@ pub(super) fn report_omitted(directory: &str, omitted: &[crate::vfs::VfsOmission
     }
 }
 
-pub(crate) fn stat(target: &Target) -> Result<(), String> {
+pub(crate) fn stat(target: &Target, json: bool) -> Result<(), String> {
     let meta = target
         .backend
         .stat(&target.path)
         .map_err(|e| e.to_string())?;
-    println!("path\t{}", target.path);
-    println!("name\t{}", meta.name);
-    println!("type\t{}", EntryKind::of(&meta).label());
-    println!("size\t{}", meta.size);
-    println!("mtime_ms\t{}", meta.mtime_ms);
-    if let Some(id) = meta.id {
-        println!("id\t{id}");
+    if json {
+        return line(metadata(&target.path, &meta));
     }
-    if let Some(md5) = meta.content_md5 {
-        println!("md5\t{md5}");
-    }
-    Ok(())
+    let mut out = io::stdout().lock();
+    finish((|| {
+        writeln!(out, "path\t{}", target.path)?;
+        writeln!(out, "name\t{}", meta.name)?;
+        writeln!(out, "type\t{}", EntryKind::of(&meta).label())?;
+        writeln!(out, "size\t{}", meta.size)?;
+        writeln!(out, "mtime_ms\t{}", meta.mtime_ms)?;
+        if let Some(id) = meta.id {
+            writeln!(out, "id\t{id}")?;
+        }
+        if let Some(md5) = meta.content_md5 {
+            writeln!(out, "md5\t{md5}")?;
+        }
+        out.flush()
+    })())
 }
 
 pub(crate) fn cat(target: &Target) -> Result<(), String> {
@@ -124,7 +152,7 @@ pub(crate) fn move_with_folders(
 ) -> Result<(), String> {
     if resume.is_none() && super::transfer::try_case_rename(src, dst, recursive)? {
         if folders.is_some() {
-            println!("{}", dst.path);
+            line(&dst.path)?;
         }
         return Ok(());
     }

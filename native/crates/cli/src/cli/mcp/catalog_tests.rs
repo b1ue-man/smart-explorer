@@ -392,3 +392,29 @@ fn masks_placeholder_task_instructions_say_how_placeholders_work() {
         assert!(description.contains(needle), "{needle}: {description}");
     }
 }
+
+#[test]
+fn m8_catalog_requires_patch_and_describes_real_job_controls() {
+    let all = tools();
+    let tool = |name: &str| all.iter().find(|t| t.name.as_ref() == name).unwrap();
+    assert_eq!(
+        tool("apply_patch").input_schema["required"],
+        serde_json::json!(["patch"])
+    );
+    let input = tool("job_input").description.as_deref().unwrap();
+    assert!(input.contains("shell") && input.contains("stdin only at start"));
+    let status = tool("job_status");
+    assert!(status
+        .description
+        .as_deref()
+        .unwrap()
+        .contains("not new output"));
+    for key in [
+        "changes_offset",
+        "previews_offset",
+        "renames_offset",
+        "hits_offset",
+    ] {
+        assert_eq!(status.input_schema["properties"][key]["type"], "integer");
+    }
+}

@@ -6,14 +6,16 @@ mod compare;
 mod options;
 #[path = "sync_jobs/output.rs"]
 mod output;
+#[path = "sync_jobs/recovery.rs"]
+mod recovery;
 
+#[cfg(test)]
+#[path = "sync_partner_tests.rs"]
+mod partner_tests;
 #[path = "sync_partners.rs"]
 mod partners;
 #[path = "sync_requests.rs"]
 mod requests;
-#[cfg(test)]
-#[path = "sync_partner_tests.rs"]
-mod partner_tests;
 
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;
@@ -42,7 +44,10 @@ Examples:
   se sync edit Docs --trigger realtime --rt-debounce-secs 10 --rt-poll-secs 300
   se sync edit Docs --ignore '**/*.tmp' --ignore 'node_modules/**'
   se sync show Docs --json
-  se sync compare Docs
+  se sync compare Docs --json
+  se sync resolve Docs report.txt --keep a
+  se sync versions Docs --json
+  se sync restore Docs VERSION_ID
   se sync disable Docs
   se sync log Docs --verbose true
   se sync remove Docs";
@@ -75,26 +80,32 @@ enum Command {
     #[command(about = "Remove a sync setup (its synchronization state and versions stay)")]
     Remove {
         #[command(flatten)]
-        job: JobArgs,
+        job: ActionArgs,
         #[arg(long, help = "Forget only the eligible counterpart on this device")]
         local: bool,
     },
     #[command(about = "Request a sync run from its coordinator's background worker")]
-    Run(JobArgs),
+    Run(ActionArgs),
     #[command(about = "Request cancellation of the background worker's run")]
-    Cancel(JobArgs),
+    Cancel(ActionArgs),
     #[command(about = "Confirm the current safety stop for the next run")]
-    Confirm(JobArgs),
+    Confirm(ActionArgs),
     #[command(about = "Activate the schedule of a setup")]
-    Enable(JobArgs),
+    Enable(ActionArgs),
     #[command(about = "Pause the setup in the background worker")]
-    Disable(JobArgs),
+    Disable(ActionArgs),
     #[command(about = "Print the live log of a setup and set its detail level")]
     Log(LogArgs),
     #[command(
         about = "Compare both sides of a setup and print what a run would do, changing nothing"
     )]
-    Compare(JobOutputArgs),
+    Compare(recovery::OwnOutput),
+    /// List kept versions with stable ids for restore.
+    Versions(recovery::OwnOutput),
+    /// Restore one listed version, preserving any replaced file.
+    Restore(recovery::Restore),
+    /// Resolve one exact conflict from a fresh comparison.
+    Resolve(recovery::Resolve),
 }
 
 #[derive(Args)]
@@ -102,9 +113,17 @@ struct JobArgs {
     #[arg(
         value_name = "JOB",
         help = "Own id, exact name or id prefix, or @<device>/<exact-job-id> for a counterpart",
-        add = ArgValueCandidates::new(job_candidates)
+        add = ArgValueCandidates::new(partners::candidates)
     )]
     job: String,
+}
+
+#[derive(Args)]
+struct ActionArgs {
+    #[arg(value_name = "JOB", add = ArgValueCandidates::new(partners::candidates))]
+    job: String,
+    #[arg(long, help = "Print machine-readable JSON")]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -129,14 +148,17 @@ struct EditArgs {
     job: JobArgs,
     #[command(flatten)]
     options: options::JobOptions,
-    #[arg(long, help = "Print the saved setup or queued counterpart request as JSON")]
+    #[arg(
+        long,
+        help = "Print the saved setup or queued counterpart request as JSON"
+    )]
     json: bool,
 }
 
 #[derive(Args)]
 struct LogArgs {
-    #[command(flatten)]
-    job: JobArgs,
+    #[arg(value_name = "JOB", add = ArgValueCandidates::new(job_candidates))]
+    job: String,
     #[arg(
         long,
         value_name = "OFFSET",
@@ -174,7 +196,9 @@ pub(super) fn run(args: SyncArgs) -> Result<i32, String> {
         Command::Edit(args) => {
             let existing = match partners::find(&args.job.job)? {
                 Selected::Own(job) => job,
-                Selected::Partner(record) => return requests::edit(&record, args.options, args.json),
+                Selected::Partner(record) => {
+                    return requests::edit(&record, args.options, args.json)
+                }
             };
             refuse_while_running(&existing)?;
             let mut editor = JobEditor::from_job(&existing);
@@ -185,15 +209,22 @@ pub(super) fn run(args: SyncArgs) -> Result<i32, String> {
             save(&job)?;
             print_saved("Saved sync setup", &job, args.json)
         }
-        Command::Remove { job, local } => requests::remove(partners::find(&job.job)?, local),
-        Command::Run(args) => requests::run(partners::find(&args.job)?, RunAction::Run),
-        Command::Cancel(args) => requests::run(partners::find(&args.job)?, RunAction::Cancel),
-        Command::Confirm(args) => requests::confirm(partners::find(&args.job)?),
-        Command::Enable(args) => set_enabled(&args.job, true),
-        Command::Disable(args) => set_enabled(&args.job, false),
+        Command::Remove { job, local } => {
+            requests::remove(partners::find(&job.job)?, local, job.json)
+        }
+        Command::Run(args) => requests::run(partners::find(&args.job)?, RunAction::Run, args.json),
+        Command::Cancel(args) => {
+            requests::run(partners::find(&args.job)?, RunAction::Cancel, args.json)
+        }
+        Command::Confirm(args) => requests::confirm(partners::find(&args.job)?, args.json),
+        Command::Enable(args) => set_enabled(&args.job, true, args.json),
+        Command::Disable(args) => set_enabled(&args.job, false, args.json),
         Command::Log(args) => log(args),
+        Command::Versions(args) => recovery::versions(args),
+        Command::Restore(args) => recovery::restore(args),
+        Command::Resolve(args) => recovery::resolve(args),
         Command::Compare(args) => {
-            let job = partners::find(&args.job.job)?.own_for("Vergleichen")?;
+            let job = partners::find(&args.job)?.own_for("Vergleichen")?;
             compare::compare(&job, now_secs(), args.json)
         }
     }
@@ -267,13 +298,16 @@ fn save(job: &SyncJob) -> Result<(), String> {
     crate::syncjobs::upsert(job).map_err(|error| format!("save sync setup {}: {error}", job.id))
 }
 
-fn set_enabled(selector: &str, enabled: bool) -> Result<i32, String> {
+fn set_enabled(selector: &str, enabled: bool, json: bool) -> Result<i32, String> {
     let mut job = match partners::find(selector)? {
         Selected::Own(job) => job,
-        Selected::Partner(record) => return requests::set_enabled(&record, enabled),
+        Selected::Partner(record) => return requests::set_enabled(&record, enabled, json),
     };
     job.enabled = enabled;
     save(&job)?;
+    if json {
+        return requests::emit(serde_json::json!({"job_id":job.id,"enabled":enabled}));
+    }
     println!(
         "{} sync setup {}\t{}",
         if enabled { "Enabled" } else { "Disabled" },
@@ -284,7 +318,7 @@ fn set_enabled(selector: &str, enabled: bool) -> Result<i32, String> {
 }
 
 fn log(args: LogArgs) -> Result<i32, String> {
-    let job = partners::find(&args.job.job)?.own_for("Protokoll")?;
+    let job = partners::find(&args.job)?.own_for("Protokoll")?;
     if let Some(verbose) = args.verbose {
         crate::bisync::set_job_log_verbose(&job.id, verbose)
             .map_err(|error| format!("save the log detail level: {error}"))?;
@@ -450,9 +484,7 @@ mod tests {
         assert_eq!(select_job(&jobs, "Photos").unwrap().unwrap().id, "18a2f9d");
         assert_eq!(select_job(&jobs, "18a2f0c").unwrap().unwrap().name, "Docs");
         assert_eq!(select_job(&jobs, "18a2f9").unwrap().unwrap().name, "Photos");
-        assert!(select_job(&jobs, "18a2")
-            .unwrap_err()
-            .contains("ambiguous"));
+        assert!(select_job(&jobs, "18a2").unwrap_err().contains("ambiguous"));
         assert!(select_job(&jobs, "18a").unwrap().is_none());
         assert!(select_job(&jobs, "").is_err());
     }

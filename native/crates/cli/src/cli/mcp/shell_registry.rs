@@ -27,6 +27,7 @@ pub(super) struct Port {
     pub(super) owned: bool,
     pub(super) origin: PortOrigin,
     pub(super) exec_lock: Mutex<PortExecState>,
+    pub(super) admission: Arc<super::exec_session_job::Admission>,
     target_key: Option<String>,
     log: Arc<Mutex<ActivityLog>>,
     _operation: Arc<Mutex<Option<crate::mcp_launcher::OperationGuard>>>,
@@ -322,6 +323,7 @@ impl Port {
             owned,
             origin,
             exec_lock: Mutex::new(exec_state),
+            admission: Arc::default(),
             target_key,
             log,
         })

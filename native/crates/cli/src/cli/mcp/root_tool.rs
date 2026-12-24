@@ -141,7 +141,7 @@ pub(super) fn describe(root: &WorkRoot) -> Value {
         if let Value::Object(fields) = &mut value {
             fields.insert(
                 "exec_note".into(),
-                json!("exec without `cwd` cannot start in this Share folder: the peer does not tell its disk path; pass `cwd` with the peer's own path"),
+                json!("exec starts in this Share folder via share_cwd when supported by the peer; an open session keeps its current directory"),
             );
         }
     }

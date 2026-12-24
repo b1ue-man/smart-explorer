@@ -400,3 +400,15 @@ Plan `docs/plaene/2026-11-28-ersetzen-masken-shell/plan.md` (Teil C, Zeilen „E
 | Weggelassene neue Felder | dieselben Bytes und Digests wie bisher (ältere Gegenstellen unverändert) | `engine/src/share/core/exec_host_options_tests.rs` |
 | CLI | `se exec --elevated` für Share-Peers und SSH-Remotes (SSH: `sudo -n`, sonst Passwort lokal über Windows CredUI bzw. ein Fenster `se elevated ask-password`, geprüft mit `sudo -S -p '' true`, nie gespeichert) | `cli/src/cli/exec.rs`, `exec_ssh_sudo.rs`, `exec_password.rs` |
 | MCP | `exec` und `shell` mit `elevated`; unter einem Share-Arbeitsziel ohne `cwd` im Share-Ordner des Arbeitsziels | `cli/src/cli/mcp/exec_tool.rs`, `shell_tool.rs` |
+
+## MCP: Arbeitsordner, Eingabe und Wartefrist
+
+Beim ersten `exec` mit `session` ohne explizites `target` gilt die gesetzte Share-Arbeitswurzel. Der Peer übersetzt den Share-Pfad einschließlich eines relativen `cwd` in seinen lokalen Arbeitsordner. Die geöffnete Sitzung behält ihren eigenen Ordner; ein absolutes `cwd` bezeichnet einen Pfad auf dem Peer.
+
+`job_input` schreibt nur an einzeln gestartete `exec`- und `shell`-Jobs mit `keep_stdin_open: true`. Für das Werkzeug `se` wird `stdin` beim Start übergeben. `job_status` mit `job_id` wartet bis zum Ende, zum Abbruch des Aufrufs oder zum Ablauf von `wait_seconds`, nicht bis zur nächsten Ausgabe. Mit `wait_seconds: 0` fragt der Client sofort ab.
+
+### MCP über die HTTP-Brücke
+
+Die Brücke gibt bei einer über `X-Hub-Gateway-Session` geöffneten Sitzung eine eigene `Mcp-Session-Id` zurück. Diese Antwort-ID ordnet Folgeaufrufe und `DELETE` derselben Sitzung zu. Eine direkt verwendete MCP-ID mit dem Namen der Gateway-Sitzung bleibt davon getrennt.
+
+Solange ein Job läuft, darf die Brücke seine Sitzung weder wegen Inaktivität noch wegen Platzmangels verdrängen. Bei einer RPC-Zeitüberschreitung sendet sie für einen laufenden Werkzeugaufruf `notifications/cancelled` mit der internen Anfrage-ID. Das bestätigt keine Rücknahme bereits ausgeführter Änderungen. Vor einem erneuten Schreibversuch den tatsächlichen Zustand prüfen.

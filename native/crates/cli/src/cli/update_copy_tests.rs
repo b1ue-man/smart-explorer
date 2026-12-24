@@ -172,3 +172,28 @@ fn abgleich_task_cli_conflict_option_parses_and_excludes_force() {
         Cli::try_parse_from(["se", "cp", "a", "b", "--conflict", "update", "--force"]).is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn m8_update_move_renames_file_and_directory_links_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("tree/leaf"), b"keep", 1000);
+    for (i, name) in ["tree", "tree/leaf", "missing"].iter().enumerate() {
+        let link = root.join("link");
+        let out = root.join(format!("out{i}"));
+        std::os::unix::fs::symlink(name, &link).unwrap();
+        run(
+            &local(&link),
+            &local(&out),
+            true,
+            CopyMode::Move,
+            &TreeObserver::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read_link(&out).unwrap(), Path::new(name));
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read(root.join("tree/leaf")).unwrap(), b"keep");
+    }
+}

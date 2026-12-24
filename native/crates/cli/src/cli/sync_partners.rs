@@ -57,7 +57,9 @@ pub(super) fn find(selector: &str) -> Result<Selected, String> {
     let jobs = crate::syncjobs::load_report()
         .map_err(|error| format!("load sync setups: {error}"))?
         .jobs;
-    resolve(&jobs, selector, || PartnerStore::open_default().load().records)
+    resolve(&jobs, selector, || {
+        PartnerStore::open_default().load().records
+    })
 }
 
 pub(super) fn resolve(
@@ -107,7 +109,11 @@ pub(super) fn selector(record: &PartnerRecord) -> String {
 
 pub(super) fn device(record: &PartnerRecord) -> String {
     let label = &record.coordinator.label;
-    one_line(if label.is_empty() { &record.coordinator.device_id } else { label })
+    one_line(if label.is_empty() {
+        &record.coordinator.device_id
+    } else {
+        label
+    })
 }
 
 pub(super) fn one_line(text: &str) -> String {
@@ -122,7 +128,10 @@ pub(super) fn hint() {
     }
 }
 
-pub(super) fn hint_line(stderr_terminal: bool, load_count: impl FnOnce() -> usize) -> Option<String> {
+pub(super) fn hint_line(
+    stderr_terminal: bool,
+    load_count: impl FnOnce() -> usize,
+) -> Option<String> {
     if !stderr_terminal {
         return None;
     }
@@ -159,7 +168,9 @@ pub(super) fn list(json: bool) -> Result<i32, String> {
                         println!("{line}");
                     }
                 }
-                Err(error) => eprintln!("se: {}: {}", one_line(&selector(record)), one_line(&error)),
+                Err(error) => {
+                    eprintln!("se: {}: {}", one_line(&selector(record)), one_line(&error))
+                }
             }
         }
         if load.records.is_empty() {
@@ -178,12 +189,18 @@ pub(super) fn show(record: &PartnerRecord, json: bool) -> Result<i32, String> {
             println!("{line}");
         }
         println!("Stand (Unix-ms)\t{}", row["received_ms"]);
-        println!("Recht auf andere Seite\t{}", record.announced.rights.as_str());
+        println!(
+            "Recht auf andere Seite\t{}",
+            record.announced.rights.as_str()
+        );
         if let Some(project) = record.announced.project.as_deref() {
             println!("Projekt\t{}", one_line(project));
         }
         if row["can_forget"] == true {
-            println!("Hier entfernen\tse sync remove {} --local", one_line(&selector(record)));
+            println!(
+                "Hier entfernen\tse sync remove {} --local",
+                one_line(&selector(record))
+            );
         }
         for line in output::show_lines(&row["settings"]) {
             if let Some((key, value)) = line.split_once('\t') {
@@ -200,7 +217,13 @@ fn read_row(store: &PartnerStore, record: &PartnerRecord) -> Result<Value, Strin
         .map_err(|error| format!("{}: offene Befehle nicht lesbar: {error}", selector(record)))?;
     let results = partner::results(store, id, &record.job_id);
     let hold = partner::record_hold(record);
-    row_value(record, &pending, &results, hold, partner::can_forget(record))
+    row_value(
+        record,
+        &pending,
+        &results,
+        hold,
+        partner::can_forget(record),
+    )
 }
 
 pub(super) fn row_value(
@@ -213,10 +236,16 @@ pub(super) fn row_value(
     let announced = &record.announced;
     let mut view = partner::parse_view(&announced.settings, announced.own_side)?;
     // The own place is a local display, not an endpoint for CLI operations.
-    view.source = record.own_physical.as_ref().unwrap_or(&announced.own_place).clone();
+    view.source = record
+        .own_physical
+        .as_ref()
+        .unwrap_or(&announced.own_place)
+        .clone();
     view.target = announced.other.display.clone();
     let mut status = announced.status.clone(); // Counts already use the local view.
-    status.blocked = status.blocked.as_ref()
+    status.blocked = status
+        .blocked
+        .as_ref()
         .map(|block| partner::block_for_display(block, announced.own_side));
     let coordinator = device(record);
     Ok(json!({
@@ -282,7 +311,11 @@ pub(super) fn summary_lines(row: &Value) -> Vec<String> {
     }
     if let Some(pending) = row["pending"].as_array() {
         for command in pending {
-            lines.push(format!("  Offen: {} ({})", text(&command["action"]["kind"]), text(&command["request_id"])));
+            lines.push(format!(
+                "  Offen: {} ({})",
+                text(&command["action"]["kind"]),
+                text(&command["request_id"])
+            ));
         }
     }
     if let Some(results) = row["results"].as_array() {
@@ -290,13 +323,38 @@ pub(super) fn summary_lines(row: &Value) -> Vec<String> {
             lines.push(format!(
                 "  Ergebnis {} ({}): {}",
                 text(&result["request_id"]),
-                if result["ok"] == true { "OK" } else { "abgelehnt" },
+                if result["ok"] == true {
+                    "OK"
+                } else {
+                    "abgelehnt"
+                },
                 text(&result["message"]),
             ));
         }
     }
     if let Some(notes) = row["notes"].as_array() {
-        lines.push(format!("  {}", notes.iter().map(text).collect::<Vec<_>>().join(" · ")));
+        lines.push(format!(
+            "  {}",
+            notes.iter().map(text).collect::<Vec<_>>().join(" · ")
+        ));
     }
     lines
+}
+
+pub(super) fn candidates() -> Vec<clap_complete::CompletionCandidate> {
+    let own = super::job_candidates();
+    let records = PartnerStore::open_default().load().records;
+    with_partners(own, &records)
+}
+
+pub(super) fn with_partners(
+    mut own: Vec<clap_complete::CompletionCandidate>,
+    records: &[PartnerRecord],
+) -> Vec<clap_complete::CompletionCandidate> {
+    own.extend(
+        records
+            .iter()
+            .map(|record| clap_complete::CompletionCandidate::new(selector(record))),
+    );
+    own
 }

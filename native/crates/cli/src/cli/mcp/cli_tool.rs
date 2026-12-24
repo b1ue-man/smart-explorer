@@ -17,7 +17,23 @@ use std::time::{Duration, Instant};
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 type InputWriter = std::thread::JoinHandle<Result<(), String>>;
-type Captured = (Vec<std::thread::JoinHandle<()>>, Option<InputWriter>);
+type Captured = (Vec<InputWriter>, Option<InputWriter>);
+
+/// A spawn error drops the pending closure without entering it. Keep a
+/// kill-and-reap owner until try_wait confirms that the child ended.
+struct PendingChild(crate::mcp_launcher::GenerationChild, bool);
+impl Drop for PendingChild {
+    fn drop(&mut self) {
+        if !self.1 {
+            if let Err(error) = self.0.kill() {
+                eprintln!("se mcp: cannot stop child: {error}");
+            }
+            if let Err(error) = self.0.wait() {
+                eprintln!("se mcp: cannot reap child: {error}");
+            }
+        }
+    }
+}
 
 /// The worker polls the job's cancel flag and stops the child itself.
 struct CliControl;
@@ -121,8 +137,10 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
             return Err(not_started(error));
         }
     };
+    let pending = PendingChild(child, false);
     spawn_worker(job.clone(), move |job| {
-        let mut child = child;
+        let mut pending = pending;
+        let child = &mut pending.0;
         let mut stop_deadline = None;
         let status = loop {
             if job.cancel_requested() && stop_deadline.is_none() {
@@ -139,19 +157,24 @@ pub(super) fn start(session: &Session, args: &Args<'_>) -> Result<Arc<Job>, Stri
                 Err(error) => break Err(error),
             }
         };
-        for reader in readers {
-            let _ = reader.join();
+        pending.1 = status.is_ok();
+        drop(pending);
+        let mut errors = Vec::new();
+        for worker in readers.into_iter().chain(input_writer) {
+            match worker.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => errors.push(error),
+                Err(_) => errors.push("se pipe worker failed".to_string()),
+            }
         }
-        let input_error = input_writer.and_then(|writer| match writer.join() {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error),
-            Err(_) => Some("standard input writer failed".to_string()),
-        });
-        if let Some(error) = input_error {
+        if !errors.is_empty() {
+            if let Err(error) = &status {
+                errors.push(format!("cannot wait for the se child: {error}"));
+            }
             return JobEnd {
                 status: JobStatus::Failed,
-                result: json!({}),
-                error: Some(error),
+                result: json!({"exit_code": status.as_ref().ok().and_then(|s| s.code())}),
+                error: Some(errors.join("; ")),
             };
         }
         match status {
@@ -180,6 +203,8 @@ fn capture(
     child: &mut crate::mcp_launcher::GenerationChild,
     stdin: Option<String>,
 ) -> Result<Captured, String> {
+    let stdout = child.stdout.take().ok_or("missing se stdout pipe")?;
+    let stderr = child.stderr.take().ok_or("missing se stderr pipe")?;
     let input_writer = match (stdin, child.stdin.take()) {
         (Some(text), Some(mut pipe)) => Some(
             std::thread::Builder::new()
@@ -195,13 +220,10 @@ fn capture(
         }
         (None, _) => None,
     };
-    let mut readers = Vec::new();
-    if let Some(pipe) = child.stdout.take() {
-        readers.push(copy_stream(job, "stdout", pipe)?);
-    }
-    if let Some(pipe) = child.stderr.take() {
-        readers.push(copy_stream(job, "stderr", pipe)?);
-    }
+    let readers = vec![
+        copy_stream(job, "stdout", stdout)?,
+        copy_stream(job, "stderr", stderr)?,
+    ];
     Ok((readers, input_writer))
 }
 
@@ -209,24 +231,55 @@ fn copy_stream(
     job: &Arc<Job>,
     name: &'static str,
     mut pipe: impl Read + Send + 'static,
-) -> Result<std::thread::JoinHandle<()>, String> {
+) -> Result<InputWriter, String> {
     let job = job.clone();
     std::thread::Builder::new()
         .name(format!("se-mcp-{}-{name}", job.id))
         .spawn(move || {
             let mut buffer = [0u8; 64 * 1024];
+            let mut failure = None;
             loop {
                 match pipe.read(&mut buffer) {
-                    Ok(0) => return,
+                    Ok(0) => return failure.map_or(Ok(()), Err),
                     Ok(read) => {
-                        if job.append(name, &buffer[..read]).is_err() {
-                            return;
+                        // Drain even after a spool failure, so the child can exit.
+                        if failure.is_none() {
+                            if let Err(error) = job.append(name, &buffer[..read]) {
+                                failure = Some(format!("cannot store {name}: {error}"));
+                                job.cancel();
+                            }
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => return,
+                    Err(error) => {
+                        job.cancel();
+                        return Err(format!("cannot read {name}: {error}"));
+                    }
                 }
             }
         })
         .map_err(|error| format!("cannot capture {name}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::mcp::jobs::JobRegistry;
+
+    #[test]
+    fn m8_cli_pipe_and_append_failures_are_reported() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = JobRegistry::new(dir.path());
+        let job = jobs.create(JobKind::Exec, "se".into(), &[]).unwrap();
+        let reader = copy_stream(&job, "stdout", Broken).unwrap();
+        assert!(reader.join().unwrap().unwrap_err().contains("read stdout"));
+        let reader = copy_stream(&job, "stderr", &b"x"[..]).unwrap();
+        assert!(reader.join().unwrap().unwrap_err().contains("store stderr"));
+    }
 }
