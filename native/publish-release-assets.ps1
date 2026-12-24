@@ -9,10 +9,11 @@
 # verify every sidecar, the installer's embedded payloads and the 26 expected
 # build assets, write release-manifest over them, sign it with
 # SE_UPDATE_SIGNING_KEY into release-manifest.sig and verify that signature
-# against the updater's public key, then commit, tag, upload the 28 assets
-# into a draft, compare every uploaded digest with the expected hash, and only
-# then publish it as the latest release. A dry run uploads into a draft under
-# its own tag name, compares, and deletes it again.
+# against the updater's public key, upload the 28 assets into a draft targeting
+# the verified source commit, compare every uploaded digest with the expected
+# hash, then commit, tag and push main + tag atomically, and only then retarget
+# and publish the draft as the latest release. If anything fails before the Git
+# push (or in a dry run), the unpublished draft is deleted again.
 #
 # Manifest format (read by the updater, engine updater/os/shared/
 # release_signature.rs): UTF-8 without BOM, every line ends with LF; line 1
@@ -49,6 +50,7 @@ $repoRoot = (Resolve-Path (Join-Path $scriptRoot "..")).Path
 $version = $env:PLAN_VERSION
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "PLAN_VERSION '$version' is no release version." }
 $source = "$env:SOURCE_SHA".ToLowerInvariant()
+if ($source -notmatch '^[0-9a-f]{40}$') { throw "SOURCE_SHA '$env:SOURCE_SHA' must be a full 40-character commit SHA." }
 $dryRun = $env:DRY_RUN -eq "true"
 $repository = $env:GITHUB_REPOSITORY
 $artifacts = Join-Path $env:RUNNER_TEMP "artifacts"
@@ -178,12 +180,18 @@ Push-Location $repoRoot
 try {
     Invoke-Checked git @("fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
     $main = (git rev-parse 'refs/remotes/origin/main^{commit}').Trim()
+    if ($LASTEXITCODE -ne 0) { throw "git rev-parse refs/remotes/origin/main failed with exit code $LASTEXITCODE." }
     $head = (git rev-parse 'HEAD^{commit}').Trim()
+    if ($LASTEXITCODE -ne 0) { throw "git rev-parse HEAD failed with exit code $LASTEXITCODE." }
     if ($main -ne $source -or $head -ne $source) {
         throw "Release source drift: source=$source HEAD=$head origin/main=$main."
     }
-    if (-not $dryRun -and (git ls-remote --tags origin "refs/tags/$tag")) {
-        throw "$tag already exists; tags are immutable."
+    if (-not $dryRun) {
+        $existingTag = git ls-remote --tags origin "refs/tags/$tag"
+        if ($LASTEXITCODE -ne 0) { throw "git ls-remote --tags origin refs/tags/$tag failed with exit code $LASTEXITCODE." }
+        if ($existingTag) {
+            throw "$tag already exists; tags are immutable."
+        }
     }
 } finally {
     Pop-Location
@@ -233,6 +241,7 @@ foreach ($name in @(
 }
 Assert-PublicationInstallerPayloads -RepoRoot $stage -Installer (Join-Path $release $installerName) -Feed $feed
 $reported = (& (Join-Path $feed "se.exe") --version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) { throw "se.exe --version failed with exit code $LASTEXITCODE (output: '$reported')." }
 if ($reported -ne "se $version") { throw "se.exe reports '$reported', expected 'se $version'." }
 $expected = @(Get-PublicationReleaseAssetMap -RepoRoot $stage -Version $version |
     ForEach-Object { Get-PublicationExpectedReleaseAsset -Asset $_ -Version $version })
@@ -257,44 +266,30 @@ $expected += @(New-SignedReleaseManifest -BuildAssets $expected -UploadDir $uplo
 if ($expected.Count -ne $releaseAssetCount) { throw "Expected $releaseAssetCount release assets, assembled $($expected.Count)." }
 Write-Host "$releaseAssetCount release assets ($manifestAsset, $signatureAsset included) ready for $tag."
 
-# 4. The release commit and tag (not in a dry run): the version and the
-# prepared sources, never a build.
-Push-Location $repoRoot
-try {
-    if (-not $dryRun) {
-        $prepared = Join-Path $artifacts "prepared"
-        $sources = @(
-            "native/Cargo.toml", "native/Cargo.lock",
-            "native/agent-bin/se-agent-x86_64-linux-musl", "native/agent-bin/se-agent-aarch64-linux-musl",
-            "third-party/rust-crates/THIRD-PARTY-LICENSES.txt")
-        foreach ($path in $sources) {
-            Copy-Required (Join-Path $prepared $path) (Join-Path $repoRoot $path)
-        }
-        Invoke-Checked git @("config", "user.name", "github-actions[bot]")
-        Invoke-Checked git @("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
-        Invoke-Checked git (@("add", "--") + $sources)
-        Invoke-Checked git @("commit", "-m", "Release Smart Explorer $tag", "-m", "Assets: GitHub Release $tag ($releaseAssetCount files, built and signed by .github/workflows/release.yml).")
-        Invoke-Checked git @("tag", $tag)
-        # Fast-forward only: a main that moved since the builds refuses the push.
-        Invoke-Checked git @("push", "origin", "HEAD:refs/heads/main")
-        Invoke-Checked git @("push", "origin", "refs/tags/$tag")
-    }
-} finally {
-    Pop-Location
-}
-
-# 5. Draft, upload, compare every digest, then publish (or delete a dry run).
+# 4. Upload all 28 verified and signed assets into a GitHub Release draft
+# targeting $source and confirm every remote size and SHA-256 digest BEFORE
+# pushing the release commit and immutable tag to origin.
 $files = @(Get-ChildItem -LiteralPath $upload -File | ForEach-Object { $_.FullName })
-$createArgs = @("release", "create", $releaseTag, "--repo", $repository, "--draft",
-    "--title", "Smart Explorer $tag", "--notes", "Smart Explorer $tag")
-if ($dryRun) { $createArgs += @("--target", $source) } else { $createArgs += "--verify-tag" }
-Invoke-Checked gh ($createArgs + $files)
+if ($files.Count -ne $releaseAssetCount) {
+    throw "Upload directory holds $($files.Count) files, expected $releaseAssetCount."
+}
+$draftAttempted = $false
+$draftId = $null
+$gitPushed = $false
+$releasePublished = $false
 try {
+    $createArgs = @("release", "create", $releaseTag, "--repo", $repository, "--draft",
+        "--target", $source, "--title", "Smart Explorer $tag", "--notes", "Smart Explorer $tag")
+    $draftAttempted = $true
+    Invoke-Checked gh ($createArgs + $files)
+
     # A draft is reachable only through the list of releases.
-    $releases = gh api "repos/$repository/releases?per_page=50" | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw "Could not list the releases of $repository." }
-    $draft = @($releases | Where-Object { $_.tag_name -eq $releaseTag }) | Select-Object -First 1
+    $releasesJson = & gh api "repos/$repository/releases?per_page=50"
+    if ($LASTEXITCODE -ne 0) { throw "Could not list the releases of $repository (gh api exit $LASTEXITCODE)." }
+    $releases = $releasesJson | ConvertFrom-Json
+    $draft = @($releases | Where-Object { $_.draft -eq $true -and $_.tag_name -eq $releaseTag } | Sort-Object -Property id -Descending) | Select-Object -First 1
     if (-not $draft) { throw "The draft $releaseTag is not listed." }
+    $draftId = $draft.id
     $seen = @{}
     foreach ($remote in @($draft.assets)) {
         $seen[$remote.name] = @{ Size = [long]$remote.size; Digest = "$($remote.digest)" }
@@ -307,26 +302,79 @@ try {
         }
     }
     if ($seen.Count -ne $releaseAssetCount) { throw "The draft holds $($seen.Count) assets, expected $releaseAssetCount." }
-    Write-Host "All $releaseAssetCount uploaded assets match their expected size and SHA-256."
+    Write-Host "All $releaseAssetCount uploaded assets in draft $releaseTag (id $draftId) match their expected size and SHA-256."
     if ($dryRun) { return }
-    Invoke-Checked gh @("release", "edit", $tag, "--repo", $repository, "--draft=false", "--latest")
+
+    # 5. The release commit and tag (not in a dry run): the version and the
+    # prepared sources, never a build. Pushed only after all 28 draft assets
+    # are uploaded and digest-verified on GitHub.
+    $releaseCommitSha = $null
+    Push-Location $repoRoot
+    try {
+        $prepared = Join-Path $artifacts "prepared"
+        $sources = @(
+            "native/Cargo.toml", "native/Cargo.lock",
+            "native/agent-bin/se-agent-x86_64-linux-musl", "native/agent-bin/se-agent-aarch64-linux-musl",
+            "third-party/rust-crates/THIRD-PARTY-LICENSES.txt")
+        foreach ($path in $sources) {
+            Copy-Required (Join-Path $prepared $path) (Join-Path $repoRoot $path)
+        }
+        Invoke-Checked git @("config", "user.name", "github-actions[bot]")
+        Invoke-Checked git @("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+        Invoke-Checked git (@("add", "--") + $sources)
+        Invoke-Checked git @("commit", "-m", "Release Smart Explorer $tag", "-m", "Assets: GitHub Release $tag ($releaseAssetCount files, built and signed by .github/workflows/release.yml).")
+        $releaseCommitSha = (git rev-parse 'HEAD^{commit}').Trim()
+        if ($LASTEXITCODE -ne 0 -or $releaseCommitSha -notmatch '^[0-9a-f]{40}$') {
+            throw "Could not resolve release commit SHA after git commit (exit $LASTEXITCODE, sha '$releaseCommitSha')."
+        }
+        Invoke-Checked git @("tag", $tag)
+        # Atomic fast-forward push: if main moved or the tag already exists,
+        # neither ref updates and the unpublished draft is cleaned up in finally.
+        Invoke-Checked git @("push", "--atomic", "origin", "HEAD:refs/heads/main", "refs/tags/$tag")
+        $gitPushed = $true
+    } finally {
+        Pop-Location
+    }
+
+    # 6. Retarget the verified draft to the pushed release commit and publish as latest.
+    Invoke-Checked gh @("release", "edit", $tag, "--repo", $repository, "--target", $releaseCommitSha, "--draft=false", "--latest")
+    $releasePublished = $true
     $feedUrl = "https://github.com/$repository/releases/latest/download/version.txt"
     $deadline = (Get-Date).AddMinutes(5)
+    $latest = ""
     do {
         # The asset arrives as application/octet-stream, which Invoke-WebRequest
         # returns as bytes; curl gives the text (release 41369467666).
         $latest = "$(& curl.exe -sSL $feedUrl)".Trim()
-        if ($latest -eq $version) { break }
+        if ($LASTEXITCODE -eq 0 -and $latest -eq $version) { break }
         Start-Sleep -Seconds 10
     } while ((Get-Date) -lt $deadline)
     if ($latest -ne $version) { throw "The release feed answers '$latest', expected $version." }
     Write-Host "Smart Explorer $tag published; the release feed answers $version."
 } finally {
-    if ($dryRun) {
-        # A draft never created its tag, so there is no tag to clean up.
-        & gh release delete $releaseTag --repo $repository --yes
-        if ($LASTEXITCODE -ne 0) { throw "Could not delete the dry-run draft $releaseTag." }
-        Write-Host "Dry run: draft $releaseTag deleted."
+    $shouldDeleteDraft = $draftAttempted -and ($dryRun -or (-not $gitPushed -and -not $releasePublished))
+    if ($shouldDeleteDraft) {
+        $deleteId = $draftId
+        if (-not $deleteId) {
+            $cleanupJson = & gh api "repos/$repository/releases?per_page=50" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $cleanupJson) {
+                $cleanupDraft = @(($cleanupJson | ConvertFrom-Json) | Where-Object { $_.draft -eq $true -and $_.tag_name -eq $releaseTag } | Sort-Object -Property id -Descending) | Select-Object -First 1
+                if ($cleanupDraft) { $deleteId = $cleanupDraft.id }
+            }
+        }
+        if ($deleteId) {
+            & gh api -X DELETE "repos/$repository/releases/$deleteId" | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                if ($dryRun) { throw "Could not delete the dry-run draft $releaseTag (id $deleteId, exit $LASTEXITCODE)." }
+                Write-Warning "Could not delete unpublished draft $releaseTag (id $deleteId, exit $LASTEXITCODE) after pre-push failure."
+            } elseif ($dryRun) {
+                Write-Host "Dry run: draft $releaseTag (id $deleteId) deleted."
+            } else {
+                Write-Host "Pre-push failure cleanup: unpublished draft $releaseTag (id $deleteId) deleted; neither main nor $tag was pushed."
+            }
+        }
+    } elseif (-not $dryRun -and $gitPushed -and -not $releasePublished) {
+        Write-Warning "Release commit and tag $tag were pushed, but publishing the verified draft (id $draftId) did not complete; the draft with all $releaseAssetCount verified assets was preserved."
     }
 }
 exit 0

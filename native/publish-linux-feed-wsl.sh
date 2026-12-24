@@ -59,7 +59,13 @@ stage=all
 build_out=""
 prebuilt=""
 bootstrap_zig="${SMART_EXPLORER_BOOTSTRAP_ZIG:-1}"
-zig_version="${SMART_EXPLORER_ZIG_VERSION:-0.16.0}"
+zig_default_version="0.16.0"
+# Official ziglang.org/download/index.json metadata for zig-x86_64-linux-0.16.0.tar.xz
+# (verified 2026-12-24).
+zig_default_sha256="70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"
+zig_default_size="55478392"
+zig_version="${SMART_EXPLORER_ZIG_VERSION:-$zig_default_version}"
+zig_sha256="${SMART_EXPLORER_ZIG_SHA256:-}"
 zig_root="${SMART_EXPLORER_ZIG_ROOT:-$HOME/.local/zig}"
 export ZIG_GLOBAL_CACHE_DIR="${SMART_EXPLORER_ZIG_CACHE_DIR:-$HOME/.cache/zig/$zig_version}"
 # Keep linker-heavy Cargo output on WSL's native filesystem. Building it under
@@ -281,16 +287,65 @@ download_zig() {
     echo "Automatic Zig bootstrap currently supports x86_64 Linux/WSL only." >&2
     return 1
   fi
+  if ! [[ "$zig_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z._-]+)?$ ]]; then
+    echo "Invalid SMART_EXPLORER_ZIG_VERSION: $zig_version" >&2
+    return 1
+  fi
+  local expected_sha256=""
+  local expected_size=""
+  if [ -z "$zig_sha256" ]; then
+    if [ "$zig_version" = "$zig_default_version" ]; then
+      expected_sha256="$zig_default_sha256"
+      expected_size="$zig_default_size"
+    else
+      echo "SMART_EXPLORER_ZIG_SHA256 is required when SMART_EXPLORER_ZIG_VERSION ($zig_version) differs from pinned $zig_default_version." >&2
+      return 1
+    fi
+  else
+    if ! [[ "$zig_sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      echo "Invalid SMART_EXPLORER_ZIG_SHA256: expected 64 hex characters." >&2
+      return 1
+    fi
+    expected_sha256="${zig_sha256,,}"
+  fi
   command -v curl >/dev/null 2>&1 || { echo "curl is required to bootstrap Zig." >&2; return 1; }
   command -v tar >/dev/null 2>&1 || { echo "tar is required to bootstrap Zig." >&2; return 1; }
+  command -v mktemp >/dev/null 2>&1 || { echo "mktemp is required to bootstrap Zig." >&2; return 1; }
 
   mkdir -p "$zig_root"
-  local archive="$zig_root/zig-x86_64-linux-$zig_version.tar.xz"
   local dir="$zig_root/zig-x86_64-linux-$zig_version"
   if [ ! -x "$dir/zig" ]; then
     echo "Downloading Zig $zig_version to $zig_root ..." >&2
-    curl -L --fail -o "$archive" "https://ziglang.org/download/$zig_version/zig-x86_64-linux-$zig_version.tar.xz"
-    tar -C "$zig_root" -xf "$archive"
+    (
+      tmp_dir="$(mktemp -d "$zig_root/.zig-download.XXXXXX")"
+      trap 'rm -rf -- "$tmp_dir"' EXIT
+      tmp_archive="$tmp_dir/zig-x86_64-linux-$zig_version.tar.xz"
+      tmp_extract="$tmp_dir/extract"
+      curl -L --fail -o "$tmp_archive" "https://ziglang.org/download/$zig_version/zig-x86_64-linux-$zig_version.tar.xz"
+      if [ -n "$expected_size" ]; then
+        actual_size="$(wc -c < "$tmp_archive" | tr -d '[:space:]')"
+        if [ "$actual_size" != "$expected_size" ]; then
+          echo "Zig $zig_version archive size mismatch: got $actual_size bytes, expected $expected_size bytes." >&2
+          exit 1
+        fi
+      fi
+      actual_sha256="$(sha256sum "$tmp_archive" | awk '{ print $1 }')"
+      if [ "$actual_sha256" != "$expected_sha256" ]; then
+        echo "Zig $zig_version archive SHA-256 mismatch: got $actual_sha256, expected $expected_sha256." >&2
+        exit 1
+      fi
+      mkdir -p "$tmp_extract"
+      tar -C "$tmp_extract" -xf "$tmp_archive"
+      extracted_dir="$tmp_extract/zig-x86_64-linux-$zig_version"
+      [ -x "$extracted_dir/zig" ] || {
+        echo "Extracted Zig archive lacks $extracted_dir/zig." >&2
+        exit 1
+      }
+      if [ -e "$dir" ]; then
+        rm -rf -- "$dir"
+      fi
+      mv -- "$extracted_dir" "$dir"
+    )
   fi
   printf '%s\n' "$dir/zig"
 }
@@ -699,9 +754,11 @@ if [ "$write_version" = "1" ]; then
     smart_explorer.exe smart_explorer.exe.sha256 \
     smart_explorer_updater.exe smart_explorer_updater.exe.sha256 \
     se.exe se.exe.sha256 \
+    se-mcp-launcher.exe se-mcp-launcher.exe.sha256 \
     smart_explorer smart_explorer.sha256 \
     smart_explorer_updater smart_explorer_updater.sha256 \
-    se se.sha256; do
+    se se.sha256 \
+    se-mcp-launcher se-mcp-launcher.sha256; do
     test -s "$feed_candidate/$name" || {
       echo "Required feed file missing: $feed_candidate/$name" >&2
       exit 1
@@ -712,9 +769,11 @@ if [ "$write_version" = "1" ]; then
     sha256sum -c smart_explorer.exe.sha256
     sha256sum -c smart_explorer_updater.exe.sha256
     sha256sum -c se.exe.sha256
+    sha256sum -c se-mcp-launcher.exe.sha256
     sha256sum -c smart_explorer.sha256
     sha256sum -c smart_explorer_updater.sha256
     sha256sum -c se.sha256
+    sha256sum -c se-mcp-launcher.sha256
   )
   test -x "$repo_root/install-linux.sh" || {
     echo "Linux installer missing or not executable: $repo_root/install-linux.sh" >&2
@@ -754,10 +813,12 @@ cp -a -- "$feed_candidate" "$feed_install"
   sha256sum -c smart_explorer.sha256
   sha256sum -c smart_explorer_updater.sha256
   sha256sum -c se.sha256
+  sha256sum -c se-mcp-launcher.sha256
   if [ "$write_version" = "1" ]; then
     sha256sum -c smart_explorer.exe.sha256
     sha256sum -c smart_explorer_updater.exe.sha256
     sha256sum -c se.exe.sha256
+    sha256sum -c se-mcp-launcher.exe.sha256
   fi
 )
 if [ -e "$feed" ]; then
@@ -779,10 +840,12 @@ fi
   sha256sum -c smart_explorer.sha256
   sha256sum -c smart_explorer_updater.sha256
   sha256sum -c se.sha256
+  sha256sum -c se-mcp-launcher.sha256
   if [ "$write_version" = "1" ]; then
     sha256sum -c smart_explorer.exe.sha256
     sha256sum -c smart_explorer_updater.exe.sha256
     sha256sum -c se.exe.sha256
+    sha256sum -c se-mcp-launcher.exe.sha256
   fi
 )
 if [ "$write_version" = "1" ]; then

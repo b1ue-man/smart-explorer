@@ -451,12 +451,20 @@ Section "Uninstall"
   ; and Smart Explorer.exe, and the rule of versions up to 0.5.204, each only
   ; for this folder's programs (another installation keeps its own). Removing
   ; them needs administrator rights; Windows asks for the UAC confirmation only
-  ; while one exists, and the uninstall does not wait for the answer.
-  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (Get-NetFirewallRule -DisplayName 'Smart Explorer*' -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter | Where-Object { $$_.Program -like '$INSTDIR\*' }) { exit 0 } else { exit 1 }"`
+  ; while one exists, and the uninstall does not wait for the answer. A silent
+  ; uninstall never raises a hidden UAC prompt and only logs a DetailPrint note.
+  StrCpy $0 "$INSTDIR"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "SE_UNINST_DIR", w r0)'
+  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$p = $$env:SE_UNINST_DIR; if (-not $$p) { exit 1 }; $$p = $$p.TrimEnd('\', '/') + '\'; if (Get-NetFirewallRule -DisplayName 'Smart Explorer*' -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter | Where-Object { $$_.Program -and $$_.Program.StartsWith($$p, [System.StringComparison]::OrdinalIgnoreCase) }) { exit 0 } else { exit 1 }"`
   Pop $0
   Pop $2
+  System::Call 'kernel32::SetEnvironmentVariableW(w "SE_UNINST_DIR", p 0)'
   StrCmp $0 "0" 0 firewall_rules_done
+  IfSilent firewall_rules_silent 0
     ExecShell "runas" "$SYSDIR\cmd.exe" `/c netsh advfirewall firewall delete rule name="Smart Explorer Peer TCP (se.exe)" program="$INSTDIR\${CLI_EXE_NAME}" & netsh advfirewall firewall delete rule name="Smart Explorer Peer UDP (se.exe)" program="$INSTDIR\${CLI_EXE_NAME}" & netsh advfirewall firewall delete rule name="Smart Explorer Peer TCP (Smart Explorer.exe)" program="$INSTDIR\${EXE_NAME}" & netsh advfirewall firewall delete rule name="Smart Explorer Peer UDP (Smart Explorer.exe)" program="$INSTDIR\${EXE_NAME}" & netsh advfirewall firewall delete rule name="Smart Explorer Share Peer Listener" program="$INSTDIR\${CLI_EXE_NAME}" & netsh advfirewall firewall delete rule name="Smart Explorer Share Peer Listener" program="$INSTDIR\${EXE_NAME}"` SW_HIDE
+    Goto firewall_rules_done
+  firewall_rules_silent:
+    DetailPrint "Firewall-Regeln für $INSTDIR bleiben (stille Deinstallation ohne UAC-Abfrage). Als Administrator in der Windows-Firewall entfernen (Regeln 'Smart Explorer*')."
   firewall_rules_done:
 
   ClearErrors

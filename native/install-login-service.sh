@@ -185,7 +185,32 @@ cleanup() {
     return "$status"
 }
 trap cleanup EXIT
-install -m 0555 -o root -g root "$image" "$stage/smart-explorer-login"
+[[ ! -L $image && -f $image ]] || { echo "Unsafe login executable path: $image" >&2; exit 1; }
+python3 - "$image" "$stage/smart-explorer-login" <<'PYIMG'
+import os, shutil, stat, sys
+src, dst = sys.argv[1:]
+src_fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+try:
+    st = os.fstat(src_fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise SystemExit('Login executable source must be a regular file.')
+    dst_fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o555)
+    try:
+        with os.fdopen(src_fd, 'rb') as fin, os.fdopen(dst_fd, 'wb') as fout:
+            src_fd = -1
+            dst_fd = -1
+            shutil.copyfileobj(fin, fout, 1024 * 1024)
+            fout.flush()
+            os.fsync(fout.fileno())
+    finally:
+        if dst_fd >= 0:
+            os.close(dst_fd)
+finally:
+    if src_fd >= 0:
+        os.close(src_fd)
+os.chown(dst, 0, 0)
+os.chmod(dst, 0o555)
+PYIMG
 actual=$(sha256sum "$stage/smart-explorer-login"); actual=${actual%% *}
 [[ $actual == "$expected" ]] || { echo 'Staged executable SHA256 does not match the approved release.' >&2; exit 1; }
 if ! getent passwd smart-explorer-login >/dev/null; then
@@ -199,10 +224,18 @@ account_shell=$(getent passwd smart-explorer-login | cut -d: -f7)
 [[ $account_shell == */nologin || $account_shell == */false ]] || { echo 'Gateway account must not permit interactive login.' >&2; exit 1; }
 [[ ! -e $state || $(stat -c %u "$state") == 0 || $(stat -c %u "$state") == "$uid" ]] || { echo 'Gateway state directory has an unexpected owner.' >&2; exit 1; }
 python3 - "$policy" "$stage/policy.json" "$uid" "$version" "$generation" "$expected" "$identity" "$stage/machine-key.json" "$network" "$stage/gateway-network.json" "$allow_empty" <<'PY'
-import json, os, sys, urllib.parse
+import json, os, stat, sys, urllib.parse
 source, dest, uid, version, generation, sha, identity_source, identity_dest, network_source, network_dest, allow_empty = sys.argv[1:]
-with open(source, 'rb') as f:
-    raw = f.read(1024 * 1024 + 1)
+policy_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+try:
+    if not stat.S_ISREG(os.fstat(policy_fd).st_mode):
+        raise SystemExit('Policy source must be a regular file.')
+    with os.fdopen(policy_fd, 'rb') as f:
+        policy_fd = -1
+        raw = f.read(1024 * 1024 + 1)
+finally:
+    if policy_fd >= 0:
+        os.close(policy_fd)
 if len(raw) > 1024 * 1024: raise SystemExit('Policy exceeds one MiB.')
 p = json.loads(raw)
 if p.get('format') != 1 or not p.get('revision', 0) or not p.get('machine_public_key') or not p.get('machine_id'):

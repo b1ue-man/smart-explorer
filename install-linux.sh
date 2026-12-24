@@ -8,6 +8,9 @@ REPO="${SMART_EXPLORER_REPO:-b1ue-man/smart-explorer}"
 REF="${SMART_EXPLORER_REF:-main}"
 RELEASE_TAG="${SMART_EXPLORER_RELEASE_TAG:-latest}"
 REQUIRE_RELEASE_ASSETS="${SMART_EXPLORER_REQUIRE_RELEASE_ASSETS:-0}"
+# Raw Ed25519 public key (RFC 8032, 32 bytes) pinned to match the updater and
+# native/publish-release-assets.ps1.
+RELEASE_PUBLIC_KEY_HEX="1a3cc5ff345526a71e5624165b47cfc27f766af707093bfb6aed28cefba0cd6b"
 
 is_world_traversable() {
   wt_cur="$1"
@@ -138,6 +141,7 @@ CLI_ONLY=0
 NO_GUI_START=0
 WITH_FUSE=0
 WITH_DESKTOP=0
+FROM_SOURCE=0
 if SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P)"; then
   :
 else
@@ -145,7 +149,7 @@ else
 fi
 
 usage() {
-  echo "usage: $0 [--dry-run] [--cli-only] [--no-gui-start] [--with-fuse] [--with-desktop]"
+  echo "usage: $0 [--dry-run] [--cli-only] [--no-gui-start] [--with-fuse] [--with-desktop] [--from-source]"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -155,11 +159,16 @@ while [ "$#" -gt 0 ]; do
     --no-gui-start) NO_GUI_START=1 ;;
     --with-fuse) WITH_FUSE=1 ;;
     --with-desktop) WITH_DESKTOP=1 ;;
+    --from-source) FROM_SOURCE=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
   shift
 done
+if [ "$FROM_SOURCE" = 1 ] && [ "$REQUIRE_RELEASE_ASSETS" = 1 ]; then
+  echo "smart-explorer install: --from-source cannot be combined with SMART_EXPLORER_REQUIRE_RELEASE_ASSETS=1" >&2
+  exit 2
+fi
 if [ "$WITH_DESKTOP" = 1 ] && [ "$CLI_ONLY" = 1 ]; then
   echo "smart-explorer install: se Desktop braucht die Desktop-App (--with-desktop geht nicht zusammen mit --cli-only)" >&2
   exit 2
@@ -216,7 +225,7 @@ as_root() {
   elif have_cmd doas; then
     doas "$@"
   elif have_cmd su; then
-    su -c "$(printf '%s ' "$@")"
+    su -c 'exec "$@"' -- root sh "$@"
   else
     echo "smart-explorer install: need root privileges to install missing system packages; install sudo/doas or run as root" >&2
     exit 1
@@ -346,6 +355,7 @@ case "$(uname -m)" in
   *) echo "smart-explorer install: only x86_64 Linux desktops are supported by this installer right now" >&2; exit 1 ;;
 esac
 
+need awk
 need chmod
 need mkdir
 need mktemp
@@ -355,6 +365,8 @@ need ln
 need mv
 need basename
 need dirname
+need tr
+need wc
 if ! have_cmd curl && ! have_cmd wget; then
   echo "smart-explorer install: install curl or wget first" >&2
   exit 1
@@ -366,6 +378,8 @@ release_assets_available() {
   if [ "$DRY_RUN" = 1 ]; then
     return 0
   fi
+  fetch_optional "$BASE_URL/release-manifest" "$TMP_DIR/release-manifest" && \
+  fetch_optional "$BASE_URL/release-manifest.sig" "$TMP_DIR/release-manifest.sig" && \
   fetch_optional "$BASE_URL/smart_explorer_updater" "$TMP_DIR/smart_explorer_updater" && \
   fetch_optional "$BASE_URL/smart_explorer_updater.sha256" "$TMP_DIR/smart_explorer_updater.sha256" && \
   fetch_optional "$BASE_URL/se" "$TMP_DIR/se" && \
@@ -381,16 +395,170 @@ release_assets_available() {
   fi
 }
 
+hex_to_bin() {
+  hb_hex="$1"
+  hb_out="$2"
+  hb_expected_bytes="$3"
+  hb_fmt="$(SE_HEX="$hb_hex" LC_ALL=C awk '
+    BEGIN {
+      h = ENVIRON["SE_HEX"]
+      n = length(h)
+      if (n == 0 || (n % 2) != 0) exit 1
+      for (i = 1; i <= n; i += 2) {
+        c1 = index("0123456789abcdef", tolower(substr(h, i, 1))) - 1
+        c2 = index("0123456789abcdef", tolower(substr(h, i + 1, 1))) - 1
+        if (c1 < 0 || c2 < 0) exit 1
+        printf "\\0%03o", c1 * 16 + c2
+      }
+    }
+  ')" || return 1
+  printf '%b' "$hb_fmt" > "$hb_out"
+  hb_actual_bytes="$(wc -c < "$hb_out" | tr -d '[:space:]')"
+  [ "$hb_actual_bytes" = "$hb_expected_bytes" ]
+}
+
+verify_release_manifest() {
+  vrm_manifest="$TMP_DIR/release-manifest"
+  vrm_sig="$TMP_DIR/release-manifest.sig"
+  if [ ! -s "$vrm_manifest" ] || [ ! -s "$vrm_sig" ]; then
+    echo "smart-explorer install: release-manifest or release-manifest.sig is missing" >&2
+    return 1
+  fi
+  if ! have_cmd openssl; then
+    echo "smart-explorer install: openssl is required to verify the Ed25519 signature of release-manifest" >&2
+    return 1
+  fi
+  vrm_sig_size="$(wc -c < "$vrm_sig" | tr -d '[:space:]')"
+  vrm_sig_lines="$(wc -l < "$vrm_sig" | tr -d '[:space:]')"
+  vrm_sig_hex=""
+  IFS= read -r vrm_sig_hex < "$vrm_sig" || true
+  if [ "$vrm_sig_size" -ne 129 ] || [ "$vrm_sig_lines" -ne 1 ] || [ "${#vrm_sig_hex}" -ne 128 ]; then
+    echo "smart-explorer install: invalid release-manifest.sig format (expected 128 lowercase hex digits + LF)" >&2
+    return 1
+  fi
+  case "$vrm_sig_hex" in
+    *[!0-9a-f]*)
+      echo "smart-explorer install: invalid release-manifest.sig hex encoding" >&2
+      return 1
+      ;;
+  esac
+  if ! LC_ALL=C awk '
+    /\r/ { exit 1 }
+    NR == 1 {
+      if ($0 != "smart-explorer-release-manifest 1") exit 1
+      next
+    }
+    NR == 2 {
+      if ($0 !~ /^version [0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+      next
+    }
+    {
+      sp1 = index($0, " ")
+      if (sp1 != 65) exit 1
+      hash = substr($0, 1, 64)
+      if (hash !~ /^[0-9a-f]+$/) exit 1
+      rest = substr($0, 66)
+      sp2 = index(rest, " ")
+      if (sp2 < 2) exit 1
+      size = substr(rest, 1, sp2 - 1)
+      if (size !~ /^[0-9]+$/) exit 1
+      name = substr(rest, sp2 + 1)
+      if (length(name) == 0 || name !~ /^[!-~]([ -~]*[!-~])?$/) exit 1
+      if (seen[name]++) exit 1
+      count++
+    }
+    END {
+      if (NR < 3 || count < 1) exit 1
+    }
+  ' "$vrm_manifest"; then
+    echo "smart-explorer install: invalid release-manifest structure" >&2
+    return 1
+  fi
+  vrm_pub_der="$TMP_DIR/.release-public.der"
+  vrm_pub_pem="$TMP_DIR/.release-public.pem"
+  vrm_sig_bin="$TMP_DIR/.release-manifest.sig.bin"
+  hex_to_bin "302a300506032b6570032100$RELEASE_PUBLIC_KEY_HEX" "$vrm_pub_der" 44 || {
+    echo "smart-explorer install: failed to encode pinned Ed25519 public key" >&2
+    return 1
+  }
+  vrm_pub_b64="$(openssl base64 -A -in "$vrm_pub_der")" || {
+    echo "smart-explorer install: openssl failed to base64-encode pinned Ed25519 public key" >&2
+    return 1
+  }
+  printf '%s\n%s\n%s\n' \
+    '-----BEGIN PUBLIC KEY-----' \
+    "$vrm_pub_b64" \
+    '-----END PUBLIC KEY-----' > "$vrm_pub_pem"
+  hex_to_bin "$vrm_sig_hex" "$vrm_sig_bin" 64 || {
+    echo "smart-explorer install: failed to decode release-manifest.sig" >&2
+    return 1
+  }
+  if ! vrm_verify_err="$(openssl pkeyutl -verify -pubin -inkey "$vrm_pub_pem" -rawin -in "$vrm_manifest" -sigfile "$vrm_sig_bin" 2>&1)"; then
+    echo "smart-explorer install: Ed25519 signature verification failed for release-manifest against pinned key $RELEASE_PUBLIC_KEY_HEX ($vrm_verify_err)" >&2
+    return 1
+  fi
+  log "Verified Ed25519 signature of release-manifest against pinned public key."
+}
+
+verify_manifest_asset() {
+  vma_file="$1"
+  vma_name="$2"
+  vma_entry="$(SE_ASSET_NAME="$vma_name" LC_ALL=C awk '
+    NR <= 2 { next }
+    {
+      sp1 = index($0, " ")
+      hash = substr($0, 1, sp1 - 1)
+      rest = substr($0, sp1 + 1)
+      sp2 = index(rest, " ")
+      size = substr(rest, 1, sp2 - 1)
+      name = substr(rest, sp2 + 1)
+      if (name == ENVIRON["SE_ASSET_NAME"]) {
+        print hash " " size
+        found++
+      }
+    }
+    END { if (found != 1) exit 1 }
+  ' "$TMP_DIR/release-manifest")" || {
+    echo "smart-explorer install: asset '$vma_name' missing from signed release-manifest" >&2
+    return 1
+  }
+  vma_expected_hash="${vma_entry%% *}"
+  vma_expected_size="${vma_entry#* }"
+  vma_actual_size="$(wc -c < "$vma_file" | tr -d '[:space:]')"
+  if [ "$vma_actual_size" != "$vma_expected_size" ]; then
+    echo "smart-explorer install: size mismatch for $vma_name (got $vma_actual_size, signed release-manifest expects $vma_expected_size)" >&2
+    return 1
+  fi
+  vma_actual_line="$(sha256sum "$vma_file")"
+  vma_actual_hash="${vma_actual_line%% *}"
+  if [ "$vma_actual_hash" != "$vma_expected_hash" ]; then
+    echo "smart-explorer install: SHA-256 mismatch for $vma_name against signed release-manifest" >&2
+    return 1
+  fi
+}
+
 use_release_assets() {
   if [ "$DRY_RUN" = 1 ]; then
-    log "dry-run: verify downloaded release SHA-256 sidecars"
+    log "dry-run: verify Ed25519 signature of release-manifest and match downloaded asset sizes/SHA-256 against it"
     return 0
   fi
+  verify_release_manifest
+  verify_manifest_asset "$TMP_DIR/smart_explorer_updater" "smart_explorer_updater"
+  verify_manifest_asset "$TMP_DIR/smart_explorer_updater.sha256" "smart_explorer_updater.sha256"
+  verify_manifest_asset "$TMP_DIR/se" "se"
+  verify_manifest_asset "$TMP_DIR/se.sha256" "se.sha256"
+  verify_manifest_asset "$TMP_DIR/se-mcp-launcher" "se-mcp-launcher"
+  verify_manifest_asset "$TMP_DIR/se-mcp-launcher.sha256" "se-mcp-launcher.sha256"
   verify_payload_sha256 "$TMP_DIR/smart_explorer_updater" "$TMP_DIR/smart_explorer_updater.sha256"
   verify_payload_sha256 "$TMP_DIR/se" "$TMP_DIR/se.sha256"
   verify_payload_sha256 "$TMP_DIR/se-mcp-launcher" "$TMP_DIR/se-mcp-launcher.sha256"
   if [ "$CLI_ONLY" != 1 ]; then
+    verify_manifest_asset "$TMP_DIR/smart_explorer" "smart_explorer"
+    verify_manifest_asset "$TMP_DIR/smart_explorer.sha256" "smart_explorer.sha256"
     verify_payload_sha256 "$TMP_DIR/smart_explorer" "$TMP_DIR/smart_explorer.sha256"
+  elif [ -e "$APP_BIN" ] || [ -L "$APP_BIN" ]; then
+    verify_manifest_asset "$TMP_DIR/version.txt" "version.txt"
+    verify_manifest_asset "$TMP_DIR/smart_explorer.sha256" "smart_explorer.sha256"
   fi
 }
 
@@ -460,6 +628,41 @@ prepare_source_build() {
   printf '%s\n' "$src/native/target/release"
 }
 
+desktop_exec_quote() {
+  if [ -z "$1" ]; then
+    echo "smart-explorer install: empty Exec path for desktop entry" >&2
+    return 1
+  fi
+  SE_DESKTOP_EXEC_RAW="$1" LC_ALL=C awk '
+    BEGIN {
+      s = ENVIRON["SE_DESKTOP_EXEC_RAW"]
+      if (s ~ /[\001-\037\177]/) {
+        exit 1
+      }
+      out = "\""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "%") {
+          out = out "%%"
+        } else if (c == "\\") {
+          out = out "\\\\\\\\"
+        } else if (c == "\"") {
+          out = out "\\\\\""
+        } else if (c == "`") {
+          out = out "\\\\`"
+        } else if (c == "$") {
+          out = out "\\\\$"
+        } else {
+          out = out c
+        }
+      }
+      out = out "\""
+      printf "%s\n", out
+    }
+  '
+}
+
 install_files() {
   src_dir="$1"
   if [ "$CLI_ONLY" = 1 ]; then
@@ -468,21 +671,18 @@ install_files() {
     run mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
   fi
   install_verified_bundle "$src_dir"
-  if [ "$CLI_ONLY" != 1 ]; then
-    if [ "$DRY_RUN" = 1 ]; then
-      log "dry-run: write $INSTALL_DIR/update_source.txt"
-    else
-      printf '%s\n' "$UPDATE_SOURCE" > "$INSTALL_DIR/update_source.txt"
-    fi
-    run ln -sf "$APP_BIN" "$BIN_DIR/smart_explorer"
-  elif [ -e "$INSTALL_DIR/update_source.txt" ]; then
-    # A terminal-only reinstall never rewrites an existing (desktop) source.
+  if [ -s "$INSTALL_DIR/update_source.txt" ] && [ -n "$(tr -d '[:space:]' < "$INSTALL_DIR/update_source.txt" 2>/dev/null || true)" ]; then
+    # Keep an existing non-empty (possibly customized) update source in both
+    # desktop and --cli-only modes (parity with native/installer.nsi).
     log "Keeping the existing update source: $INSTALL_DIR/update_source.txt"
   elif [ "$DRY_RUN" = 1 ]; then
-    log "dry-run: create the missing $INSTALL_DIR/update_source.txt for se update"
+    log "dry-run: write $INSTALL_DIR/update_source.txt"
   else
     # `se update` reads the feed from this file beside the installed binary.
     printf '%s\n' "$UPDATE_SOURCE" > "$INSTALL_DIR/update_source.txt"
+  fi
+  if [ "$CLI_ONLY" != 1 ]; then
+    run ln -sf "$APP_BIN" "$BIN_DIR/smart_explorer"
   fi
   run ln -sf "$CLI_BIN" "$BIN_DIR/se"
   if [ "$CLI_ONLY" = 1 ]; then
@@ -494,21 +694,37 @@ install_files() {
     fetch "$RAW_BASE_URL/native/assets/smart-explorer-logo-256.png" "$ICON_DIR/smart-explorer.png" >/dev/null 2>&1 || true
   fi
 
+  case "$APP_BIN" in
+    /*) desktop_app_bin="$APP_BIN" ;;
+    *)
+      if [ -d "$INSTALL_DIR" ]; then
+        desktop_app_bin="$(CDPATH='' cd -- "$INSTALL_DIR" && pwd -P)/smart_explorer"
+      else
+        desktop_app_bin="$(pwd -P)/$APP_BIN"
+      fi
+      ;;
+  esac
+  desktop_exec="$(desktop_exec_quote "$desktop_app_bin")" || {
+    echo "smart-explorer install: refusing to write desktop entry with control characters in APP_BIN" >&2
+    exit 1
+  }
   if [ "$DRY_RUN" = 1 ]; then
     log "dry-run: write $APP_DIR/smart-explorer.desktop"
   else
-    cat > "$APP_DIR/smart-explorer.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=Smart Explorer
-Comment=Fast native file explorer with deep filtering
-Exec=$APP_BIN
-Icon=smart-explorer
-Terminal=false
-Categories=Utility;FileManager;
-StartupNotify=true
-X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
-DESKTOP
+    # StartupWMClass is intentionally omitted until the effective installed X11
+    # class is measured (L26).
+    printf '%s\n' \
+      '[Desktop Entry]' \
+      'Type=Application' \
+      'Name=Smart Explorer' \
+      'Comment=Fast native file explorer with deep filtering' \
+      "Exec=$desktop_exec" \
+      'Icon=smart-explorer' \
+      'Terminal=false' \
+      'Categories=Utility;FileManager;' \
+      'StartupNotify=true' \
+      'X-KDE-Wayland-Interfaces=org_kde_plasma_window_management' \
+      > "$APP_DIR/smart-explorer.desktop"
     chmod +x "$APP_DIR/smart-explorer.desktop"
   fi
 
@@ -693,22 +909,18 @@ install_verified_bundle() {
   "$bundle_source/smart_explorer_updater" "$@"
 }
 
-if release_assets_available; then
-  use_release_assets
-  install_files "$TMP_DIR"
-else
-  if [ "$REQUIRE_RELEASE_ASSETS" = 1 ]; then
-    echo "smart-explorer install: required release assets are unavailable at $BASE_URL" >&2
-    exit 1
-  fi
-  if [ "$CLI_ONLY" = 1 ]; then
-    log "Requested release does not have the Linux se asset; falling back to a source build."
-  else
-    log "Requested release does not have Linux desktop assets; falling back to a source build."
-  fi
+if [ "$FROM_SOURCE" = 1 ]; then
+  log "Source build explicitly requested via --from-source."
   install_system_packages
   build_dir="$(prepare_source_build)"
   install_files "$build_dir"
+else
+  if ! release_assets_available; then
+    echo "smart-explorer install: signed release assets are unavailable at $BASE_URL (pass --from-source to opt into building from source)" >&2
+    exit 1
+  fi
+  use_release_assets
+  install_files "$TMP_DIR"
 fi
 
 # Order (H9): programs and smart-explorer.desktop above, then the FUSE runtime

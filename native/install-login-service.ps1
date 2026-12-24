@@ -258,8 +258,10 @@ try {
     $stage = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('.SmartExplorerLoginInstall-' + [Guid]::NewGuid().ToString('N'))
     Set-ProtectedDirectory $stage '' $false $false
     $stagedImage = Join-Path $stage 'smart-explorer-login.exe'
+    $imageSourcePath = [IO.Path]::GetFullPath($Image)
+    Assert-NoRedirect $imageSourcePath
     # Deny source writes/deletion while copying, then verify the protected copy.
-    $source = [IO.File]::Open([IO.Path]::GetFullPath($Image),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    $source = [IO.File]::Open($imageSourcePath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
         $target = [IO.File]::Open($stagedImage,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
         try {
@@ -270,7 +272,9 @@ try {
         } finally { $target.Dispose() }
     } finally { $source.Dispose() }
     Set-ProtectedFile $stagedImage '' $true
-    $policySource = [IO.File]::OpenRead([IO.Path]::GetFullPath($PolicyFile))
+    $policySourcePath = [IO.Path]::GetFullPath($PolicyFile)
+    Assert-NoRedirect $policySourcePath
+    $policySource = [IO.File]::Open($policySourcePath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
         if ($policySource.Length -gt 1048576) { throw 'Administrative policy exceeds one MiB.' }
         $reader = [IO.StreamReader]::new($policySource,[Text.Encoding]::UTF8)

@@ -343,6 +343,8 @@ build_native_libs() {
 build_apk() {
   local maven abi library
   maven="$(rustls_maven_dir)"
+  rm -rf -- "$jni_libs"
+  mkdir -p -- "$jni_libs"
   if [ -n "$prebuilt_libs" ]; then
     for abi in "${abis[@]}"; do
       library="$prebuilt_libs/$abi/$bridge_library"
@@ -407,11 +409,16 @@ import sys
 import zipfile
 
 apk, library, *abis = sys.argv[1:]
+expected = {f"lib/{abi}/{library}" for abi in abis}
 with zipfile.ZipFile(apk) as archive:
     names = set(archive.namelist())
-missing = [f"lib/{abi}/{library}" for abi in abis if f"lib/{abi}/{library}" not in names]
+missing = sorted(expected - names)
 if missing:
     sys.exit("APK lacks native libraries: " + ", ".join(missing))
+so_entries = {name for name in names if name.startswith("lib/") and name.endswith(".so")}
+unexpected = sorted(so_entries - expected)
+if unexpected:
+    sys.exit("APK contains unexpected native libraries: " + ", ".join(unexpected))
 PY
 }
 
