@@ -23,8 +23,8 @@ pub(super) fn handle(rt: &Runtime, method: &str, args: &Value) -> Option<Result<
     Some(match method {
         "vault.list" => list(),
         "vault.show" => show(args),
-        "vault.lock" => lock(args),
-        "vault.lockAll" => lock_all(args),
+        "vault.lock" => lock(rt, args),
+        "vault.lockAll" => lock_all(rt, args),
         "vault.setSettings" => set_settings(args),
         "vault.forgetPassword" => forget_password(args),
         _ => {
@@ -43,6 +43,9 @@ pub(super) fn install_events(rt: &'static Runtime) {
         return;
     }
     crate::vault::register().subscribe(std::sync::Arc::new(move |event: &RegisterEvent| {
+        if event.state != SiteState::Unlocked {
+            rt.purge_vault_site(&event.site);
+        }
         rt.emit(event_json(event));
     }));
 }
@@ -234,7 +237,7 @@ fn show(args: &Value) -> Result<Value, ApiError> {
 }
 
 /// `vault.lock {site?, keepUnsaved?}`: one site or, without `site`, all.
-fn lock(args: &Value) -> Result<Value, ApiError> {
+fn lock(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let keep = opt_bool(args, "keepUnsaved", false);
     let register = crate::vault::register();
     let locked = match opt_str(args, "site") {
@@ -245,18 +248,25 @@ fn lock(args: &Value) -> Result<Value, ApiError> {
             if register.lock(&record.id, request).map_err(lock_error)? {
                 vec![record.id]
             } else {
+                rt.purge_vault_site(&record.id);
                 Vec::new()
             }
         }
     };
+    for site in &locked {
+        rt.purge_vault_site(site);
+    }
     Ok(json!({ "locked": locked }))
 }
 
-fn lock_all(args: &Value) -> Result<Value, ApiError> {
+fn lock_all(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let keep = opt_bool(args, "keepUnsaved", false);
     let locked = crate::vault::register()
         .lock_all_explicit(keep)
         .map_err(lock_error)?;
+    for site in &locked {
+        rt.purge_vault_site(site);
+    }
     Ok(json!({ "locked": locked }))
 }
 

@@ -1,4 +1,5 @@
 //! Debug-only ViewerFrame source, deliberately absent from authenticated input sessions.
+#![allow(dead_code)]
 use crate::{
     login::{FrameToken, ViewerFrame},
     screen::core::{
@@ -38,7 +39,7 @@ fn get(entries: &mut BTreeMap<u64, Fixture>, id: u64) -> io::Result<&mut Fixture
         .get_mut(&id)
         .ok_or_else(|| invalid("unknown login fixture session"))
 }
-pub(super) fn open(owner: u64, heap: u64, width: u32, height: u32) -> io::Result<u64> {
+pub(in crate::mobile) fn open(owner: u64, heap: u64, width: u32, height: u32) -> io::Result<u64> {
     let size = FrameSize::new(width, height);
     FrameLimits::LEGACY.check(size)?;
     let mut entries = registry()?;
@@ -73,7 +74,7 @@ pub(super) fn open(owner: u64, heap: u64, width: u32, height: u32) -> io::Result
     );
     Ok(id)
 }
-pub(super) fn enqueue(id: u64, frame_id: u64, pattern: u32) -> io::Result<()> {
+pub(in crate::mobile) fn enqueue(id: u64, frame_id: u64, pattern: u32) -> io::Result<()> {
     if frame_id == 0 || pattern != 0 {
         return Err(invalid("invalid login fixture frame or pattern"));
     }
@@ -123,7 +124,7 @@ pub(super) fn enqueue(id: u64, frame_id: u64, pattern: u32) -> io::Result<()> {
     });
     Ok(())
 }
-pub(super) fn take(id: u64) -> Option<Option<ViewerFrame>> {
+pub(in crate::mobile) fn take(id: u64) -> Option<Option<ViewerFrame>> {
     let mut entries = registry().ok()?;
     let fixture = entries.get_mut(&id)?;
     Some(if fixture.closed {
@@ -132,7 +133,7 @@ pub(super) fn take(id: u64) -> Option<Option<ViewerFrame>> {
         fixture.queued.take()
     })
 }
-pub(super) fn close(id: u64) {
+pub(in crate::mobile) fn close(id: u64) {
     if let Ok(mut entries) = registry() {
         if let Some(fixture) = entries.get_mut(&id) {
             fixture.closed = true;
@@ -140,7 +141,7 @@ pub(super) fn close(id: u64) {
         }
     }
 }
-pub(super) fn state(id: u64) -> io::Result<Value> {
+pub(in crate::mobile) fn state(id: u64) -> io::Result<Value> {
     let mut entries = registry()?;
     let fixture = get(&mut entries, id)?;
     let mut state = super::login_images::fixture_pane_state(fixture.owner, &fixture.pane)?;
@@ -149,7 +150,7 @@ pub(super) fn state(id: u64) -> io::Result<Value> {
     state["fixture_closed"] = json!(fixture.closed);
     Ok(state)
 }
-pub(super) fn finish(id: u64) -> io::Result<()> {
+pub(in crate::mobile) fn finish(id: u64) -> io::Result<()> {
     let mut entries = registry()?;
     let fixture = get(&mut entries, id)?;
     if !fixture.closed || fixture.queued.is_some() || fixture.images.live_bytes()? != 0 {

@@ -159,8 +159,27 @@ fn folder_rows(
     }).collect()
 }
 
+pub(crate) fn preview_touches_vault(args: &Value) -> bool {
+    let is_vault = |raw: &str| Loc::parse(raw).is_ok_and(|loc| loc.is_vault());
+    if args
+        .get("targetDir")
+        .and_then(Value::as_str)
+        .is_some_and(is_vault)
+        || args
+            .get("baseDir")
+            .and_then(Value::as_str)
+            .is_some_and(is_vault)
+    {
+        return true;
+    }
+    args.get("sources")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().filter_map(Value::as_str).any(is_vault))
+}
+
 /// A cancellable background count; the first conflict check remains fast.
 pub(crate) fn folder_preview(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
+    let private = preview_touches_vault(args);
     let job = super::transfer::preview_job(rt, args)?;
     let rule = job.applies_update_rule();
     let args = args.clone();
@@ -168,7 +187,9 @@ pub(crate) fn folder_preview(rt: &Runtime, args: &Value) -> Result<Value, ApiErr
         "folder-preview",
         "Ordnerkonflikte zählen".to_string(),
         move |ctx| {
-            ctx.keep_names_private();
+            if private {
+                ctx.keep_names_private();
+            }
             let scan = crate::transfer::FolderPreviewScan::start(job)?;
             loop {
                 if ctx.cancelled() {

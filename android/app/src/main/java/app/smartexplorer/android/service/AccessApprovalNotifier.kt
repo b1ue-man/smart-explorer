@@ -22,6 +22,7 @@ import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.screen.ScreenConsentActivity
 import app.smartexplorer.android.screen.ScreenHostControl
 import app.smartexplorer.android.system.Notifications
+import app.smartexplorer.android.system.Permissions
 import app.smartexplorer.android.ui.AppNav
 import app.smartexplorer.android.ui.MainTab
 import app.smartexplorer.android.ui.NavRequest
@@ -155,6 +156,16 @@ private fun answerAction(
         .setAuthenticationRequired(unlocked)
         .build()
 
+/**
+ * Returns `true` when the active notification of a requesting device already shows the exact open
+ * [currentApprovalIds] and notifications can still be posted, avoiding redundant 5-second reposts.
+ */
+internal fun shouldSkipApprovalPost(
+    shownApprovalIds: Set<String>?,
+    currentApprovalIds: Set<String>,
+    canPostNotifications: Boolean,
+): Boolean = canPostNotifications && shownApprovalIds != null && shownApprovalIds == currentApprovalIds
+
 /** The lowest notification id of the question range not in [used]; `null` when all are taken. */
 internal fun freeApprovalNotificationId(used: Collection<Int>): Int? =
     (Notifications.ID_APPROVAL_FIRST until Notifications.ID_APPROVAL_FIRST + Notifications.APPROVAL_ID_COUNT).firstOrNull { it !in used }
@@ -244,8 +255,8 @@ object AccessApprovalNotifier {
     /** The notification of each requesting device with open questions. */
     private val notified = LinkedHashMap<String, Notice>()
 
-    /** A device's notification: its id and the number of open questions it announced. */
-    private class Notice(val id: Int, val count: Int)
+    /** A device's notification: its id and the exact open question ids it announced. */
+    private class Notice(val id: Int, val approvalIds: Set<String>)
     private val reported = HashSet<String>()
     private val answering = HashSet<String>()
     private var startedActivities = 0
@@ -397,14 +408,19 @@ object AccessApprovalNotifier {
     }
 
     /**
-     * Shows [device] as one notification or updates the one it has. A single question is posted on every
-     * refresh, as before. A notification of two or more questions is posted again only when their number
-     * changes, so one the person swiped away does not come back on every refresh. `true` when it shows
-     * the device's questions.
+     * Shows [device] as one notification or updates the one it has when its open question IDs
+     * changed. Skips re-posting while notifications are permitted and the exact same question IDs
+     * are already shown. Returns `true` when [device]'s questions are shown as a notification.
      */
     private fun postDevice(context: Context, device: DeviceApprovals): Boolean {
+        val canPost = Permissions.canPostNotifications(context)
+        if (!canPost) {
+            notified.remove(device.key)
+            return false
+        }
+        val currentIds = device.approvals.map { it.id }.toSet()
         val shown = notified[device.key]
-        if (device.count > 1 && shown != null && shown.count == device.count) return true
+        if (shouldSkipApprovalPost(shown?.approvalIds, currentIds, canPost)) return true
         val id = shown?.id ?: freeApprovalNotificationId(notified.values.map { it.id }) ?: return false
         Notifications.ensureChannels(context)
         val notification = if (device.count == 1) {
@@ -412,8 +428,11 @@ object AccessApprovalNotifier {
         } else {
             deviceApprovalsNotification(context, device, id)
         }
-        if (!Notifications.notify(context, id, notification)) return false
-        notified[device.key] = Notice(id, device.count)
+        if (!Notifications.notify(context, id, notification)) {
+            notified.remove(device.key)
+            return false
+        }
+        notified[device.key] = Notice(id, currentIds)
         return true
     }
 

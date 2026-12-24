@@ -176,11 +176,28 @@ pub(super) fn opened(key: &EngineKey) -> Option<Arc<Slot>> {
 /// Forgets every engine of `root`; open handles end separately
 /// (`docs_io::revoke`). Unpublished changes stay in the journal.
 pub(super) fn close_root(root: &RootId) -> Vec<Arc<Slot>> {
+    close_matching(&|key| key.root() == *root)
+}
+
+pub(super) fn close_device_keys(predicate: &dyn Fn(&str) -> bool) -> Vec<Arc<Slot>> {
+    close_matching(&|key| matches!(key, EngineKey::Device(device) if predicate(device)))
+}
+
+pub(super) fn matching_open_roots(predicate: &dyn Fn(&RootId) -> bool) -> Vec<RootId> {
+    lock(table())
+        .open
+        .keys()
+        .map(EngineKey::root)
+        .filter(|root| predicate(root))
+        .collect()
+}
+
+fn close_matching(predicate: &dyn Fn(&EngineKey) -> bool) -> Vec<Arc<Slot>> {
     let mut table = lock(table());
     let keys: Vec<EngineKey> = table
         .open
         .keys()
-        .filter(|key| key.root() == *root)
+        .filter(|key| predicate(key))
         .cloned()
         .collect();
     let mut slots = Vec::new();
@@ -413,22 +430,40 @@ pub(super) fn create(slot: &Slot, path: &str, dir: bool) -> io::Result<()> {
 /// special files are never listed by the engine, so a folder that still
 /// holds one stays (with `DirectoryNotEmpty`) instead of being followed.
 pub(super) fn delete(slot: &Slot, path: &str) -> io::Result<()> {
-    if !slot.writable {
+    delete_with_fs(&*slot.fs, slot.writable, path)
+}
+
+pub(super) fn delete_with_fs(
+    fs: &dyn MountFilesystem,
+    writable: bool,
+    path: &str,
+) -> io::Result<()> {
+    if !writable {
         return Err(read_only());
     }
-    let meta = slot.fs.stat(path)?;
-    if meta.is_dir && !meta.is_symlink {
-        for child in slot.fs.list_dir(path)? {
-            if child.is_symlink || child.special {
-                continue;
+    let mut stack: Vec<(String, Option<bool>)> = vec![(path.to_string(), None)];
+    while let Some((current, expanded)) = stack.pop() {
+        match expanded {
+            Some(is_dir) => fs.delete(&current, is_dir)?,
+            None => {
+                let meta = fs.stat(&current)?;
+                let is_dir = meta.is_dir && !meta.is_symlink;
+                if is_dir {
+                    let children = fs.list_dir(&current)?;
+                    let base = current.trim_end_matches('/').to_string();
+                    stack.push((current, Some(true)));
+                    for child in children.into_iter().rev() {
+                        if !child.is_symlink && !child.special {
+                            stack.push((format!("{base}/{}", child.name), None));
+                        }
+                    }
+                } else {
+                    fs.delete(&current, false)?;
+                }
             }
-            delete(
-                slot,
-                &format!("{}/{}", path.trim_end_matches('/'), child.name),
-            )?;
         }
     }
-    slot.fs.delete(path, meta.is_dir && !meta.is_symlink)
+    Ok(())
 }
 
 pub(super) fn rename(slot: &Slot, from: &str, to: &str) -> io::Result<()> {
@@ -453,3 +488,7 @@ pub(super) fn pending() -> serde_json::Value {
 pub(super) fn retry_pending(released: &dyn Fn(&RootId) -> bool) -> Vec<String> {
     pending_state::retry_pending(released)
 }
+
+#[cfg(test)]
+#[path = "docs_engines_tests.rs"]
+mod tests;

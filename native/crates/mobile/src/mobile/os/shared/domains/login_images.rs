@@ -24,7 +24,7 @@ struct Binding {
     generation: u64,
     closed: bool,
 }
-pub(super) struct Pane {
+pub(in crate::mobile) struct Pane {
     images: Arc<ImageAdmission>,
     binding: Mutex<Binding>,
 }
@@ -330,16 +330,19 @@ pub fn login_render_target_claim(owner: u64, width: u32, height: u32) -> Option<
 mod batches_login_image_task_tests;
 
 /// Read-only fixture diagnostics retain no bitmap or slice aliases.
-#[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-pub(super) fn fixture_state(owner: u64) -> io::Result<serde_json::Value> {
+#[allow(dead_code)]
+pub(in crate::mobile) fn fixture_state(owner: u64) -> io::Result<serde_json::Value> {
     fixture_pane_state(owner, &pane(owner)?)
 }
-#[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-pub(super) fn fixture_pane(owner: u64) -> io::Result<Arc<Pane>> {
+#[allow(dead_code)]
+pub(in crate::mobile) fn fixture_pane(owner: u64) -> io::Result<Arc<Pane>> {
     pane(owner)
 }
-#[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-pub(super) fn fixture_pane_state(owner: u64, pane: &Arc<Pane>) -> io::Result<serde_json::Value> {
+#[allow(dead_code)]
+pub(in crate::mobile) fn fixture_pane_state(
+    owner: u64,
+    pane: &Arc<Pane>,
+) -> io::Result<serde_json::Value> {
     let state = pane
         .binding
         .lock()

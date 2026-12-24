@@ -1,9 +1,12 @@
 //! Versions are selected through opaque in-process tokens, never client paths.
 use super::args::{invalid, io_error, str_arg};
+use super::sync_conflicts::vault_sites_of_job;
 use super::sync_jobs::find_job;
 use super::sync_run::{open_pair_for, spawn_for_snapshot};
 use crate::bisync::versions::{VersionEntry, VersionReason, VersionSide, VersionStore};
 use crate::bisync::PairSide;
+use crate::mobile::location::Loc;
+use crate::mobile::runtime::location_matches_vault_site;
 use crate::mobile::{ApiError, Runtime};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,10 +16,33 @@ struct Listed {
     job: String,
     source: String,
     target: String,
+    vault_sites: Vec<String>,
     entries: Vec<(String, VersionEntry)>,
 }
 static LISTED: Mutex<Option<Listed>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn forget_vault_site(site: &str) {
+    let mut guard = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let clear = guard.as_ref().is_some_and(|listed| {
+        listed.vault_sites.iter().any(|s| s == site)
+            || location_matches_vault_site(None, Loc::parse(&listed.source).ok().as_ref(), site)
+            || location_matches_vault_site(None, Loc::parse(&listed.target).ok().as_ref(), site)
+    });
+    if clear {
+        *guard = None;
+    }
+}
+
+pub(super) fn forget_matching(matches_endpoint: &dyn Fn(&str) -> bool) {
+    let mut guard = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard
+        .as_ref()
+        .is_some_and(|listed| matches_endpoint(&listed.source) || matches_endpoint(&listed.target))
+    {
+        *guard = None;
+    }
+}
 
 pub(super) fn list(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let job = find_job(str_arg(args, "id")?)?;
@@ -53,10 +79,12 @@ pub(super) fn list(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
                 VersionReason::Deleted => "deleted", VersionReason::Resolved => "resolved", VersionReason::Restored => "restored" }),
             "store": match entry.store { VersionStore::SyncRoot => "sync_root", VersionStore::AppData => "app_data" },
         })).collect();
+            let vault_sites = vault_sites_of_job(&job);
             *LISTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Listed {
                 job: job.id,
                 source: job.source,
                 target: job.target,
+                vault_sites,
                 entries,
             });
             Ok(json!({ "items": rows }))

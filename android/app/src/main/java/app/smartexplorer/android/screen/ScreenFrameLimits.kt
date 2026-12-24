@@ -68,8 +68,10 @@ internal object ScreenFrameLimits {
         return profiles.mapNotNull { profile ->
             val supported = caps.profileLevels.filter { it.profile == profile }
             if (supported.isEmpty()) return@mapNotNull null
-            val best = supported.filter { avc(it.level) != null }.maxWithOrNull(
-                compareBy({ avc(it.level)!!.blocks }, { avc(it.level)!!.blocksPerSecond }))
+            val best = supported
+                .mapNotNull { level -> avc(level.level)?.let { level to it } }
+                .maxWithOrNull(compareBy({ it.second.blocks }, { it.second.blocksPerSecond }))
+                ?.first
             val standard = best?.let { CodecCapabilities.createFromProfileLevel("video/avc",profile,it.level)?.videoCapabilities }
             Offer(profile,
                 minOf(actual.supportedWidths.upper,standard?.supportedWidths?.upper ?: 4096,MAX_SIDE),

@@ -65,13 +65,22 @@ pub(super) fn start(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         *recycling = true;
         Ok((base.clone(), plan))
     })?;
+    let vault_site = crate::mobile::location::Loc::parse(&base)
+        .ok()
+        .and_then(|loc| crate::mobile::runtime::canonical_vault_site(&loc));
+    let private = vault_site.is_some();
     let reservation = Reservation(source);
-    let pending = Pending::open();
+    let pending = Pending::open_for(vault_site);
     let token = pending.token();
     let task = rt.spawn_task(
         "reclaimRecycle",
         "Duplikatkopien in den Papierkorb".into(),
-        move |ctx| run(ctx, reservation, pending, base, plan),
+        move |ctx| {
+            if private {
+                ctx.keep_names_private();
+            }
+            run(ctx, reservation, pending, base, plan)
+        },
     );
     bind_task(token, &task);
     Ok(super::started(task, true))

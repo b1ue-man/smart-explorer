@@ -108,7 +108,10 @@ fn sign_in_task(ctx: &TaskCtx) -> Result<Value, ApiError> {
 
 pub(super) fn sign_out(rt: &Runtime) -> Result<Value, ApiError> {
     crate::cloud::disconnect(Provider::GDrive).map_err(|error| ApiError::new("internal", error))?;
-    // Open Drive sessions still hold the old access token.
+    // Open Drive sessions and provider roots still hold the old access token.
     rt.drop_backends(&|key| key.starts_with("gdrive:"));
+    super::sync_conflicts::forget_matching(&|location| location.starts_with("gdrive:"));
+    super::sync_versions::forget_matching(&|location| location.starts_with("gdrive:"));
+    super::docs_revoke::withdraw_gdrive();
     Ok(json!({}))
 }

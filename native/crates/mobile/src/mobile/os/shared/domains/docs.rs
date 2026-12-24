@@ -32,8 +32,12 @@ const FRESH: Duration = Duration::from_secs(15);
 /// Longest wait of `docs.retryPending` for running releases.
 const RELEASE_WAIT: Duration = Duration::from_secs(600);
 
-pub(super) fn handle(rt: &Runtime, method: &str, args: &Value) -> Option<Result<Value, ApiError>> {
+pub(super) fn install_vault_listener() {
     docs_vault::install(Arc::new(|root: &RootId| root_changed(root)));
+}
+
+pub(super) fn handle(rt: &Runtime, method: &str, args: &Value) -> Option<Result<Value, ApiError>> {
+    install_vault_listener();
     Some(match method {
         "docs.roots" => Ok(roots()),
         "docs.document" => doc_arg(args).and_then(|doc| document(&doc)),
@@ -74,7 +78,7 @@ pub(super) fn capacity_changed() {
 }
 
 /// A root came or went (vault unlocked or locked, settings changed).
-fn root_changed(root: &RootId) {
+pub(super) fn root_changed(root: &RootId) {
     forget_listings(root);
     emit(true, Vec::new(), false);
 }
@@ -170,14 +174,7 @@ struct Item {
 
 impl Item {
     fn json(&self) -> Value {
-        json!({
-            "documentId": self.id,
-            "name": self.name,
-            "dir": self.dir,
-            "size": self.size,
-            "mtime": self.mtime_ms,
-            "writable": self.writable,
-        })
+        json!({ "documentId": self.id, "name": self.name, "dir": self.dir, "size": self.size, "mtime": self.mtime_ms, "writable": self.writable })
     }
 }
 
@@ -195,14 +192,7 @@ fn root_title(root: &RootId) -> String {
 }
 
 fn folder(id: String, name: String, writable: bool) -> Item {
-    Item {
-        id,
-        name,
-        dir: true,
-        size: 0,
-        mtime_ms: 0,
-        writable,
-    }
+    Item { id, name, dir: true, size: 0, mtime_ms: 0, writable }
 }
 
 fn document(doc: &DocId) -> Result<Value, ApiError> {
@@ -270,6 +260,13 @@ fn listings() -> &'static Mutex<Listings> {
 pub(super) fn forget_listings(root: &RootId) {
     let mut listings = lock(listings());
     listings.known.retain(|doc, _| doc.root != *root);
+}
+
+pub(super) fn forget_device_listings(predicate: &dyn Fn(&str) -> bool) {
+    lock(listings())
+        .known
+        .retain(|doc, _| !doc.device_part().is_some_and(|(key, _)| predicate(key)));
+    emit(true, vec![DEVICES.to_string()], false);
 }
 
 fn children(doc: &DocId) -> Value {
@@ -385,8 +382,8 @@ fn list(doc: &DocId, key: &EngineKey, path: &str) -> Listing {
 /// An error for the picker. A vault's text never carries a path; an
 /// unreachable device reads „Gerät nicht erreichbar“.
 fn failure(doc: &DocId, error: io::Error) -> ApiError {
-    let errno = super::docs_io::errno_for(&error);
-    if doc.root == RootId::Devices && errno == libc::EHOSTUNREACH {
+    let code = super::docs_io::errno_for(&error);
+    if doc.root == RootId::Devices && code == crate::mobile::os_platform::errno::EHOSTUNREACH {
         return ApiError::new("network", OFFLINE_TEXT);
     }
     if matches!(doc.root, RootId::Vault(_)) {

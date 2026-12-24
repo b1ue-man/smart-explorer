@@ -80,14 +80,17 @@ pub(crate) fn load(rt: &Runtime) -> Result<Vec<EditRecord>, ApiError> {
         .map_err(|error| ApiError::from(error).context("Geöffnete Dateien lesen"))
 }
 
-pub(crate) fn save(rt: &Runtime, records: &[EditRecord]) {
-    if let Err(error) = write_json(&register_path(rt), &records) {
-        rt.log_error("Geöffnete Dateien speichern", &error.to_string());
-    }
+pub(crate) fn save(rt: &Runtime, records: &[EditRecord]) -> Result<(), ApiError> {
+    write_json(&register_path(rt), &records).map_err(|error| {
+        let message = error.to_string();
+        rt.log_error("Geöffnete Dateien speichern", &message);
+        ApiError::from(error).context("Geöffnete Dateien speichern")
+    })
 }
 
 /// Applies `change` to the register under its lock and saves it; an
-/// unreadable register is left untouched and reported.
+/// unreadable or unwritable register fails with `Err(ApiError)` instead of
+/// silently dropping persistence.
 pub(crate) fn update<R>(
     rt: &Runtime,
     change: impl FnOnce(&mut Vec<EditRecord>) -> R,
@@ -97,7 +100,7 @@ pub(crate) fn update<R>(
     let before = records.clone();
     let result = change(&mut records);
     if records != before {
-        save(rt, &records);
+        save(rt, &records)?;
     }
     Ok(result)
 }

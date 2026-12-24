@@ -76,6 +76,12 @@ mod text_view;
 mod transfer;
 #[path = "os/shared/trash.rs"]
 mod trash;
+#[cfg(target_os = "android")]
+#[path = "os/platform_android.rs"]
+mod os_platform;
+#[cfg(not(target_os = "android"))]
+#[path = "os/platform_host.rs"]
+mod os_platform;
 #[path = "os/unix_fd.rs"]
 mod unix_fd;
 
@@ -85,11 +91,14 @@ mod core_tests;
 #[cfg(test)]
 #[path = "os/shared/tests.rs"]
 mod facade_tests;
+#[cfg(test)]
+#[path = "os/shared/review_m7_runtime_tests.rs"]
+mod review_m7_runtime_tests;
 
 #[allow(unused_imports)]
 pub(crate) use config::HostSettings;
 #[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-pub use domains::{
+pub use os_platform::fixtures::{
     android_fixture_capture_consume_still, android_fixture_capture_finish,
     android_fixture_capture_open, android_fixture_capture_pull_address,
     android_fixture_capture_release_reader, android_fixture_capture_release_viewer,

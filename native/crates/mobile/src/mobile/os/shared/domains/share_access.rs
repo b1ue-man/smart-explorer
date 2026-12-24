@@ -482,9 +482,8 @@ pub(super) fn activity() -> u64 {
 
 /// From now on this process asks through the app (before: nobody, so every
 /// request ended as `approval_unavailable`).
-#[cfg(target_os = "android")]
-pub(super) fn install_notifier() {
-    crate::share::consent_launch::approvals().set_notifier(std::sync::Arc::new(AppConsent));
+pub(super) fn consent_notifier() -> std::sync::Arc<dyn ConsentNotifier> {
+    std::sync::Arc::new(AppConsent)
 }
 
 #[cfg(test)]

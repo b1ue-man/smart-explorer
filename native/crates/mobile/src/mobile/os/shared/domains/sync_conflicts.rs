@@ -1,20 +1,26 @@
-//! Conflict context per job (in memory, like the desktop session): the pair
-//! of the last run or dry run, its open conflicts, and resolved entries whose
-//! baseline update is not saved yet. Saving merges the resolved entries into
-//! the stored baseline, so a newer background run's baseline is kept.
+//! Conflict context per job (in memory, without holding open `BackendHandle`s):
+//! the pair id and open conflicts of the last run or dry run, plus resolved
+//! entries whose baseline update is not saved yet. Fresh backend pairs are
+//! opened only for the duration of `sync.resolve` or `sync.merge*` (`R2-4-004`).
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{json, Value};
 
-use super::args::{canceled, invalid, str_arg};
-use super::sync_jobs::find_job;
-use super::sync_run::{job_owned, open_pair_for, report_errors, run_bisync, spawn_for_snapshot};
-use crate::bisync::{Baseline, Conflict, ResolvePhase, Sig};
+use super::args::{invalid, str_arg};
+use super::sync_run::{job_owned, open_pair, open_pair_for};
+use crate::bisync::{Baseline, Conflict, Sig};
 use crate::linemerge::Row;
-use crate::mobile::{ApiError, Runtime};
+use crate::mobile::location::Loc;
+use crate::mobile::runtime::{canonical_vault_site, location_matches_vault_site};
+use crate::mobile::{ApiError, TaskCtx};
+use crate::syncjobs::SyncJob;
 use crate::vfs::BackendHandle;
+
+#[path = "sync_conflicts_tasks.rs"]
+mod tasks;
+pub(super) use tasks::{check, resolve};
 
 /// Largest text side the line merge accepts through its regular-file reader.
 const MAX_MERGE_BYTES: u64 = 16 * 1024 * 1024;
@@ -41,7 +47,10 @@ pub(super) struct MergeDraft {
 }
 
 struct JobConflicts {
-    pair: Arc<PairContext>,
+    pair_id: String,
+    source: String,
+    target: String,
+    vault_sites: Vec<String>,
     items: Vec<(String, Conflict)>,
     resolved: Baseline,
     merge: Option<MergeDraft>,
@@ -59,23 +68,69 @@ fn with_state<T>(work: impl FnOnce(&mut BTreeMap<String, JobConflicts>) -> T) ->
     work(&mut guard)
 }
 
-/// Replaces the job's context with the result of a run or dry run.
-pub(super) fn store_run(job_id: &str, pair: PairContext, conflicts: Vec<Conflict>) {
-    store_recorded_run(job_id, pair, conflicts, None);
+pub(super) fn vault_sites_of_job(job: &SyncJob) -> Vec<String> {
+    let mut sites = Vec::new();
+    let mut push = |site: String| {
+        if !site.is_empty() && !sites.contains(&site) {
+            sites.push(site);
+        }
+    };
+    push(job.vault_site_a.clone());
+    push(job.vault_site_b.clone());
+    for endpoint in [&job.source, &job.target] {
+        if let Ok(loc) = Loc::parse(endpoint) {
+            if let Some(site) = canonical_vault_site(&loc) {
+                push(site);
+            }
+        }
+    }
+    sites
 }
 
-pub(super) fn store_recorded_run(
-    job_id: &str,
-    pair: PairContext,
+/// Replaces the job's context with the result of a run or dry run (test helper
+/// and non-recorded runs). Drops `pair` immediately so no `BackendHandle` stays open.
+#[allow(dead_code)]
+pub(super) fn store_run(job_id: &str, pair: PairContext, conflicts: Vec<Conflict>) {
+    if conflicts.is_empty() {
+        forget(job_id);
+        return;
+    }
+    let source = pair.root_a.clone();
+    let target = pair.root_b.clone();
+    store_with_pending(job_id, &pair, &source, &target, Vec::new(), conflicts, None, Vec::new());
+}
+
+/// Records conflicts left by a real `sync.run`. When `conflicts` is empty, any
+/// previous conflict entry for `job.id` is removed instead of retained.
+pub(super) fn store_recorded_run_for_job(
+    job: &SyncJob,
+    pair: &PairContext,
     conflicts: Vec<Conflict>,
     state: Option<crate::bisync::StateKey>,
 ) {
-    store_with_pending(job_id, pair, conflicts, state, Vec::new());
+    if conflicts.is_empty() {
+        forget(&job.id);
+        return;
+    }
+    store_with_pending(
+        &job.id,
+        pair,
+        &job.source,
+        &job.target,
+        vault_sites_of_job(job),
+        conflicts,
+        state,
+        Vec::new(),
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn store_with_pending(
     job_id: &str,
-    pair: PairContext,
+    pair: &PairContext,
+    source: &str,
+    target: &str,
+    vault_sites: Vec<String>,
     mut conflicts: Vec<Conflict>,
     state: Option<crate::bisync::StateKey>,
     pending: Vec<Conflict>,
@@ -102,14 +157,17 @@ fn store_with_pending(
         .collect();
     let count = items.len();
     let context = JobConflicts {
-        pair: Arc::new(pair),
+        pair_id: pair.pair.clone(),
+        source: source.to_string(),
+        target: target.to_string(),
+        vault_sites,
         items,
         resolved: Baseline::new(),
         merge: None,
         state,
         pending: pending_names,
     };
-    with_state(|state| state.insert(job_id.to_string(), context));
+    with_state(|map| map.insert(job_id.to_string(), context));
     count
 }
 
@@ -123,8 +181,30 @@ pub(super) fn forget(job_id: &str) {
     with_state(|state| state.remove(job_id));
 }
 
-/// Pair and conflict of `cid`, for a resolution or merge.
-pub(super) fn lookup(job_id: &str, cid: &str) -> Result<(Arc<PairContext>, Conflict), ApiError> {
+pub(super) fn forget_vault_site(site: &str) {
+    with_state(|state| {
+        state.retain(|_, context| {
+            if context.vault_sites.iter().any(|s| s == site) {
+                return false;
+            }
+            let src_loc = Loc::parse(&context.source).ok();
+            let dst_loc = Loc::parse(&context.target).ok();
+            !location_matches_vault_site(None, src_loc.as_ref(), site)
+                && !location_matches_vault_site(None, dst_loc.as_ref(), site)
+        });
+    });
+}
+
+pub(super) fn forget_matching(matches_endpoint: &dyn Fn(&str) -> bool) {
+    with_state(|state| {
+        state.retain(|_, context| {
+            !matches_endpoint(&context.source) && !matches_endpoint(&context.target)
+        });
+    });
+}
+
+/// Expected pair id and conflict of `cid`, without holding open backends.
+pub(super) fn lookup(job_id: &str, cid: &str) -> Result<(String, Conflict), ApiError> {
     with_state(|state| {
         let context = state.get(job_id).ok_or_else(not_loaded)?;
         let conflict = context
@@ -133,8 +213,32 @@ pub(super) fn lookup(job_id: &str, cid: &str) -> Result<(Arc<PairContext>, Confl
             .find(|(id, _)| id == cid)
             .map(|(_, conflict)| conflict.clone())
             .ok_or_else(|| ApiError::new("not_found", "Konflikt ist nicht mehr offen."))?;
-        Ok((context.pair.clone(), conflict))
+        Ok((context.pair_id.clone(), conflict))
     })
+}
+
+pub(super) fn open_verified_pair(job: &SyncJob, expected_pair_id: &str) -> Result<PairContext, ApiError> {
+    let pair = open_pair(job)?;
+    if pair.pair != expected_pair_id {
+        return Err(invalid(
+            "Der Sync-Job hat sich geändert – bitte Konflikte neu prüfen.",
+        ));
+    }
+    Ok(pair)
+}
+
+pub(super) fn open_verified_pair_for(
+    ctx: &TaskCtx,
+    job: &SyncJob,
+    expected_pair_id: &str,
+) -> Result<PairContext, ApiError> {
+    let pair = open_pair_for(ctx, job)?;
+    if pair.pair != expected_pair_id {
+        return Err(invalid(
+            "Der Sync-Job hat sich geändert – bitte Konflikte neu prüfen.",
+        ));
+    }
+    Ok(pair)
 }
 
 fn not_loaded() -> ApiError {
@@ -176,7 +280,6 @@ pub(super) fn take_merge(job_id: &str, cid: &str) -> Option<MergeDraft> {
 }
 
 /// Records a finished resolution; saves the baseline once nothing is open.
-/// Returns the number of conflicts still open.
 pub(super) fn apply_resolution(
     job_id: &str,
     cid: &str,
@@ -208,7 +311,7 @@ fn save_resolved(job_id: &str) -> Result<(), ApiError> {
         state
             .get(job_id)
             .filter(|context| !context.resolved.is_empty())
-            .map(|context| (context.pair.pair.clone(), context.resolved.clone()))
+            .map(|context| (context.pair_id.clone(), context.resolved.clone()))
     }) else {
         return Ok(());
     };
@@ -233,8 +336,6 @@ fn save_resolved(job_id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Before a run or dry run replaces the context: nothing may be in progress
-/// and resolved entries must be saved.
 pub(super) fn settle_before_run(job_id: &str) -> Result<(), ApiError> {
     if job_owned(job_id) {
         return Err(ApiError::new(
@@ -302,122 +403,6 @@ pub(super) fn conflicts(args: &Value) -> Result<Value, ApiError> {
     }))
 }
 
-pub(super) fn check(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
-    let job = find_job(str_arg(args, "id")?)?;
-    super::args::reject_app_internal(&job.source)?;
-    super::args::reject_app_internal(&job.target)?;
-    settle_before_run(&job.id)?;
-    let title = format!("Konflikte prüfen: {}", job.name);
-    let task = spawn_for_snapshot(rt, job.clone(), title, move |ctx| {
-        ctx.message("Verbinde…");
-        let pair = open_pair_for(ctx, &job)?;
-        ctx.message("Probelauf…");
-        let out = run_bisync(ctx, &job, &pair, true)?;
-        if ctx.cancelled() {
-            return Err(canceled("Abgebrochen"));
-        }
-        report_errors(ctx, &out.errors);
-        if out.conflicts.is_empty() {
-            if let Some((path, message)) = out.errors.first() {
-                return Err(ApiError::new("internal", format!("{path}: {message}")));
-            }
-        }
-        let first_error = out
-            .errors
-            .first()
-            .map(|(path, message)| format!("{path}: {message}"));
-        let block = out.blocked.as_ref().map(|block| crate::syncjobs::Blocked {
-            kind: crate::syncjobs::block_kind(block),
-            detail: block.message(),
-            since: super::args::now_secs(),
-            confirmed: false,
-        });
-        if out.busy {
-            return Err(ApiError::new("busy", "Das Paar läuft bereits."));
-        }
-        let pending = if out.errors.is_empty() && !out.canceled {
-            match out.state.as_ref() {
-                Some(key) => {
-                    super::sync_merge::recovery::conflicts(&pair, key, &ctx.cancel_flag())?
-                }
-                None => Vec::new(),
-            }
-        } else {
-            Vec::new()
-        };
-        if out.errors.is_empty() && !out.canceled {
-            crate::syncjobs::update_job_state(&job.id, |state| {
-                state.blocked = block;
-            })
-            .map_err(|e| ApiError::new("internal", format!("Prüfergebnis speichern: {e}")))?;
-        }
-        let count = store_with_pending(&job.id, pair, out.conflicts, out.state, pending);
-        if let Some(error) = first_error {
-            ctx.set_failure_result(json!({ "conflicts": count, "errors": out.errors.len() }));
-            return Err(ApiError::new("internal", error));
-        }
-        ctx.message(&format!("{count} Konflikte gefunden"));
-        Ok(json!({ "conflicts": count, "errors": out.errors.len() }))
-    })?;
-    Ok(json!({ "taskId": task }))
-}
-
-fn phase_label(phase: ResolvePhase) -> &'static str {
-    match phase {
-        ResolvePhase::Preparing => "prüft beide Seiten",
-        ResolvePhase::BackingUp => "sichert die ersetzte Version",
-        ResolvePhase::Copying => "überträgt die gewählte Version",
-        ResolvePhase::Deleting => "übernimmt die Löschung",
-        ResolvePhase::ReadingSignatures => "prüft das Ergebnis",
-    }
-}
-
-pub(super) fn resolve(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
-    let job_id = str_arg(args, "id")?.to_string();
-    let cid = str_arg(args, "cid")?.to_string();
-    let keep_a = match str_arg(args, "choice")? {
-        "a" => true,
-        "b" => false,
-        other => return Err(invalid(format!("Unbekannte Wahl „{other}“."))),
-    };
-    let (pair, conflict) = lookup(&job_id, &cid)?;
-    let state = recorded_state(&job_id)?;
-    let variant_id = args
-        .get("variantId")
-        .filter(|v| !v.is_null())
-        .map(|v| {
-            v.as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| invalid("Ungültige Datei-ID"))
-        })
-        .transpose()?;
-    let title = format!("Konflikt lösen: {}", conflict.rel);
-    let job = find_job(&job_id)?;
-    let task = spawn_for_snapshot(rt, job, title, move |ctx| {
-        let cancel = ctx.cancel_flag();
-        if super::sync_merge::recovery::load(&pair, &state, &conflict.rel, &cancel)?.is_some() {
-            return Err(invalid("Hier ist eine Zusammenführung offen. Bitte den gespeicherten Auftrag unverändert wiederholen."));
-        }
-        let signatures = crate::bisync::resolve_recorded(
-            &*pair.a,
-            &pair.root_a,
-            &*pair.b,
-            &pair.root_b,
-            &conflict,
-            keep_a,
-            variant_id.as_deref(),
-            &state,
-            &cancel,
-            |phase| ctx.message(phase_label(phase)),
-        )
-        .map_err(|error| super::args::io_error("Konflikt konnte nicht gelöst werden", error))?;
-        let remaining = apply_resolution(&job_id, &cid, &conflict.rel, signatures)?;
-        Ok(json!({ "remaining": remaining }))
-    })?;
-    Ok(json!({ "taskId": task }))
-}
-
-/// Like a resolution, skipping the last open conflict saves the baseline.
 pub(super) fn skip(args: &Value) -> Result<Value, ApiError> {
     let job_id = str_arg(args, "id")?;
     let cid = str_arg(args, "cid")?;
@@ -429,7 +414,6 @@ pub(super) fn skip(args: &Value) -> Result<Value, ApiError> {
         }
         Ok::<_, ApiError>(context.items.is_empty())
     })?;
-    // Outside `with_state`: saving takes the state lock itself.
     if none_open {
         save_resolved(job_id)?;
     }

@@ -342,4 +342,57 @@ class ApiShapesTest {
         }
         assertTrue(JsonObject(emptyMap()).isEmpty())
     }
+
+    @Test
+    fun reviewR24018And008ParityContractsDecodeAndEncode() {
+        val vaultJob = decode(
+            SyncJob.serializer(),
+            """{"id":"vj-1","name":"Tresor","kind":"vault","vaultSiteA":"0123456789abcdef0123456789abcdef",
+                "vaultSiteB":"","source":"vault://0123456789abcdef0123456789abcdef/","target":"sftp://u@h:22/v"}""",
+        )
+        assertTrue(vaultJob.isVault)
+        assertEquals("0123456789abcdef0123456789abcdef", vaultJob.vaultSiteA)
+        assertEquals("", vaultJob.vaultSiteB)
+        val encodedVaultJob = Core.json.encodeToJsonElement(SyncJob.serializer(), vaultJob).jsonObject
+        assertEquals("vault", encodedVaultJob["kind"]!!.jsonPrimitive.content)
+        assertEquals("0123456789abcdef0123456789abcdef", encodedVaultJob["vaultSiteA"]!!.jsonPrimitive.content)
+
+        val execWithSignal = decode(
+            ExecResult.serializer(),
+            """{"stdout":"","stderr":"killed","exitCode":null,"signal":9,"timedOut":false,"truncated":false,"header":"Share-Host"}""",
+        )
+        assertNull(execWithSignal.exitCode)
+        assertEquals(9, execWithSignal.signal)
+        assertEquals("Share-Host", execWithSignal.header)
+
+        val verifiedDownload = decode(
+            UpdateDownload.serializer(),
+            """{"path":"/c/update/smart-explorer-android.apk","version":"0.5.232","sha256":"${"a".repeat(64)}"}""",
+        )
+        assertEquals("a".repeat(64), verifiedDownload.sha256)
+
+        val maskList = decode(
+            MaskList.serializer(),
+            """{"id":7,"name":"Kunden","enabled":true,"locked":false,"scopeMode":"deny",
+                "scopes":["/storage/emulated/0/Docs"],"scopePatterns":["*.log"],
+                "entries":[{"id":1,"kind":"literal","label":"Kunde A","caseSensitive":true,"wholeWord":false,
+                            "tolerance":{"level":"custom","trim":1,"innerTenths":2},"random":"on","value":"ACME"}],
+                "assignedValues":1}""",
+        )
+        assertEquals(7L, maskList.id)
+        assertEquals("deny", maskList.scopeMode)
+        assertEquals(2, maskList.entries.single().tolerance.innerTenths)
+        assertEquals("ACME", maskList.entries.single().value)
+
+        val maskInputJson = Core.json.encodeToJsonElement(
+            MaskListInput.serializer(),
+            MaskListInput(
+                name = "Kunden",
+                scopeMode = "allow",
+                addEntries = listOf(MaskNewEntry(value = "Geheim", label = "Label")),
+            ),
+        ).jsonObject
+        assertEquals("Kunden", maskInputJson["name"]!!.jsonPrimitive.content)
+        assertFalse("id" in maskInputJson)
+    }
 }

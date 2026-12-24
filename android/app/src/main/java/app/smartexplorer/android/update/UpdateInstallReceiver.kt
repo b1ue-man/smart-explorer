@@ -39,7 +39,11 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 }
             }
             UpdatePolicy.StatusAction.Failed ->
-                UpdateChecker.onInstallFailed(app, "Installation fehlgeschlagen ($status)${message?.let { ": $it" } ?: ""}")
+                UpdateChecker.onInstallFailed(
+                    app,
+                    "Installation fehlgeschlagen ($status)${message?.let { ": $it" } ?: ""}",
+                    evictCache = UpdatePolicy.shouldEvictCachedApkOnStatus(status),
+                )
         }
     }
 

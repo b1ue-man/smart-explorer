@@ -14,7 +14,9 @@ use super::crumbs;
 use super::error::ApiError;
 use super::fs_list::reject_trash;
 use super::location::{join, Loc};
-use super::runtime::{lock, Runtime, TaskCtx};
+use super::runtime::{
+    canonical_vault_site, location_matches_vault_site, lock, Runtime, TaskCtx,
+};
 use super::text_json::ranges_json;
 use super::text_view::{pick_bool, text_query};
 use crate::agent_proto::{ContentEvent, ContentQuery, ContentSummary, LineHit, SkipReason};
@@ -71,10 +73,41 @@ impl ContentSearches {
             .map(|(_, session)| session.clone())
             .ok_or_else(|| ApiError::not_found("Diese Suche ist nicht mehr vorhanden"))
     }
+
+    pub(crate) fn purge_vault_site(&self, site: &str) -> Vec<String> {
+        let mut removed = Vec::new();
+        {
+            let mut sessions = lock(&self.sessions);
+            sessions.retain(|(id, session)| {
+                let matches = location_matches_vault_site(
+                    session.vault_site.as_deref(),
+                    Some(&session.base),
+                    site,
+                );
+                if matches {
+                    session.cancel.store(true, Ordering::Release);
+                    {
+                        let mut data = lock(&session.data);
+                        data.events.clear();
+                        data.summary = None;
+                        data.canceled = true;
+                        data.done = true;
+                    }
+                    session.drained.notify_all();
+                    removed.push(id.clone());
+                }
+                !matches
+            });
+        }
+        removed.extend(self.replaces.purge_vault_site(site));
+        removed
+    }
 }
 
 pub(crate) struct SearchSession {
     base: Loc,
+    vault_site: Option<String>,
+    cancel: AtomicBool,
     data: Mutex<SearchData>,
     /// Woken when `poll` fetched events or the search was canceled.
     drained: Condvar,
@@ -96,8 +129,11 @@ struct SearchData {
 
 impl SearchSession {
     pub(crate) fn new(base: Loc) -> Arc<Self> {
+        let vault_site = canonical_vault_site(&base);
         Arc::new(Self {
             base,
+            vault_site,
+            cancel: AtomicBool::new(false),
             data: Mutex::new(SearchData::default()),
             drained: Condvar::new(),
         })
@@ -112,13 +148,16 @@ impl SearchSession {
     fn push(&self, event: Value, cancel: &AtomicBool) -> bool {
         let mut data = lock(&self.data);
         while data.events.len() >= MAX_BACKLOG {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) || self.cancel.load(Ordering::Acquire) {
                 return false;
             }
             data = match self.drained.wait_timeout(data, WAIT_STEP) {
                 Ok((guard, _)) => guard,
                 Err(poisoned) => poisoned.into_inner().0,
             };
+        }
+        if self.cancel.load(Ordering::Acquire) {
+            return false;
         }
         data.events.push_back(event);
         true

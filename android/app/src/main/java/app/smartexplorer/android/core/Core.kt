@@ -85,8 +85,12 @@ object Core {
         val result = withContext(Dispatchers.IO) {
             val raw = try {
                 NativeBridge.orError(NativeBridge.call(method, args.toString()))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: LinkageError) {
                 throw CoreException("internal", "Kernfunktion nicht verfügbar: ${e.message}")
+            } catch (t: Throwable) {
+                throw CoreException("internal", "Kernaufruf $method fehlgeschlagen: ${t.message ?: t.javaClass.simpleName}")
             }
             unwrap(raw)
         }
@@ -147,8 +151,8 @@ object Core {
             e.message ?: e.kind
         } catch (e: LinkageError) {
             "Kernbibliothek konnte nicht geladen werden: ${e.message}"
-        } catch (e: Exception) {
-            "Kernstart fehlgeschlagen: ${e.message ?: e.javaClass.simpleName}"
+        } catch (t: Throwable) {
+            "Kernstart fehlgeschlagen: ${t.message ?: t.javaClass.simpleName}"
         }
         if (failure != null) {
             Log.e(TAG, "core start failed: $failure")
@@ -176,33 +180,56 @@ object Core {
         }
     }
 
+    internal enum class PumpDirective { Continue, Backoff, Stop }
+
+    internal fun pumpOnce(
+        poll: (Int) -> String?,
+        accept: (String, JsonObject) -> Boolean = AppHostRuntime::acceptEvent,
+        deliver: (CoreEvent) -> Unit,
+        elapsedMs: () -> Long = SystemClock::elapsedRealtime,
+        logError: (String, Throwable) -> Unit = { msg, err -> Log.e(TAG, msg, err) },
+    ): PumpDirective = try {
+        val started = elapsedMs()
+        val raw = NativeBridge.orError(poll(POLL_TIMEOUT_MS))
+        val batch = CoreEvents.parse(json, raw, accept)
+        batch?.forEach(deliver)
+        val early = elapsedMs() - started < POLL_TIMEOUT_MS / 2
+        if (batch == null || (batch.isEmpty() && early)) PumpDirective.Backoff else PumpDirective.Continue
+    } catch (e: LinkageError) {
+        logError("event pump stopped: native pollEvents missing", e)
+        PumpDirective.Stop
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        PumpDirective.Stop
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        PumpDirective.Stop
+    } catch (t: Throwable) {
+        logError("event pump recovered from ${t.javaClass.simpleName}", t)
+        PumpDirective.Backoff
+    }
+
     /** Blocking poll loop on its own daemon thread; never touches the main thread. */
     private fun pumpEvents() {
-        while (true) {
-            val started = SystemClock.elapsedRealtime()
-            val raw = try {
-                NativeBridge.orError(NativeBridge.pollEvents(POLL_TIMEOUT_MS))
-            } catch (e: LinkageError) {
-                Log.e(TAG, "event pump stopped: native pollEvents missing", e)
-                return
-            }
-            val batch = CoreEvents.parse(json, raw, AppHostRuntime::acceptEvent)
-            batch?.forEach { event ->
-                when (event) {
-                    is CoreEvent.Task -> taskStore.upsert(event.task)
-                    // Right here, before any dispatching: the CPU may be awake only for this moment.
-                    is CoreEvent.Wake -> WakeKeeper.hold(event.ms)
-                    else -> Unit
-                }
-                eventFlow.tryEmit(event)
-            }
-            // Back off when the core reports an error or returns early without events, so a
-            // misbehaving poll can never spin.
-            val early = SystemClock.elapsedRealtime() - started < POLL_TIMEOUT_MS / 2
-            if (batch == null || (batch.isEmpty() && early)) {
-                try {
+        while (!Thread.currentThread().isInterrupted) {
+            val step = pumpOnce(
+                poll = NativeBridge::pollEvents,
+                deliver = { event ->
+                    when (event) {
+                        is CoreEvent.Task -> taskStore.upsert(event.task)
+                        // Right here, before any dispatching: the CPU may be awake only for this moment.
+                        is CoreEvent.Wake -> WakeKeeper.hold(event.ms)
+                        else -> Unit
+                    }
+                    eventFlow.tryEmit(event)
+                },
+            )
+            when (step) {
+                PumpDirective.Continue -> Unit
+                PumpDirective.Stop -> return
+                PumpDirective.Backoff -> try {
                     Thread.sleep(POLL_RETRY_MS)
-                } catch (e: InterruptedException) {
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
                     return
                 }
             }

@@ -2,6 +2,7 @@ package app.smartexplorer.android.api
 
 import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.CoreException
+import app.smartexplorer.android.service.TaskKeeper
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -265,6 +266,8 @@ data class ExecResult(
     val stdout: String = "",
     val stderr: String = "",
     val exitCode: Int? = null,
+    val signal: Int? = null,
+    val header: String? = null,
     val timedOut: Boolean = false,
     val truncated: Boolean = false,
 )
@@ -469,12 +472,9 @@ object ShareApi {
     suspend fun exec(location: String, command: String, shell: Boolean, timeoutSecs: Int): String = Core.request<TaskId>(
         "share.exec",
         buildJsonObject {
-            put("location", location)
-            put("command", command)
-            put("shell", shell)
-            put("timeoutSecs", timeoutSecs)
+            put("location", location); put("command", command); put("shell", shell); put("timeoutSecs", timeoutSecs)
         },
-    ).taskId
+    ).taskId.also(TaskKeeper::keepCpuAwake)
 
     private fun profileArgs(profileId: String): JsonObject = buildJsonObject { put("profileId", profileId) }
 

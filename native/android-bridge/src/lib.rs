@@ -5,8 +5,9 @@
 //! `smart_explorer::mobile` (api.md §1). They are instance methods (no
 //! `@JvmStatic`), so the second parameter is the object itself. No call ever
 //! throws a Java exception on purpose: failures come back as
-//! `{"err":{"kind":"internal",…}}`, panics are caught, and bridge problems
-//! are written to logcat. On every other target this library is empty.
+//! `{"err":{"kind":"internal",…}}`, panics are caught, pending JVM exceptions
+//! are cleared before returning sentinel values, and bridge problems are
+//! written to logcat. On every other target this library is empty.
 #![cfg(target_os = "android")]
 
 use jni::objects::{Global, JObject, JString, Reference};
@@ -30,6 +31,8 @@ mod io;
 
 const LOG_TAG: &str = "SmartExplorer";
 const ANDROID_LOG_ERROR: c_int = 6;
+const FALLBACK_ERR_JSON: &str =
+    r#"{"err":{"kind":"internal","message":"Antwort der JNI-Brücke konnte nicht erzeugt werden"}}"#;
 
 #[link(name = "log")]
 extern "C" {
@@ -37,7 +40,7 @@ extern "C" {
 }
 
 /// Writes one error line to logcat (liblog).
-fn log_error(text: &str) {
+pub(crate) fn log_error(text: &str) {
     let (Ok(tag), Ok(text)) = (CString::new(LOG_TAG), CString::new(text.replace('\0', " "))) else {
         return;
     };
@@ -47,12 +50,32 @@ fn log_error(text: &str) {
     }
 }
 
+/// Clears any pending Java exception on `env` so returning a Rust fallback
+/// value never leaves a live JVM exception armed on the calling thread.
+pub(crate) fn clear_pending_exception(env: &mut Env<'_>) {
+    if env.exception_check() {
+        env.exception_clear();
+    }
+}
+
+/// Clears any pending Java exception through an `EnvUnowned` wrapper (used in
+/// `Outcome::Err` / `Outcome::Panic` branches after `with_env` exits).
+pub(crate) fn clear_unowned_exception(unowned: &mut EnvUnowned<'_>) {
+    let _ = unowned
+        .with_env(|env| -> jni::errors::Result<()> {
+            clear_pending_exception(env);
+            Ok(())
+        })
+        .into_outcome();
+}
+
 fn err_json(message: &str) -> String {
     serde_json::json!({ "err": { "kind": "internal", "message": message } }).to_string()
 }
 
 /// Runs `work` with the JNI environment and returns its JSON as a Java
-/// string. JNI failures become an `err` envelope where possible.
+/// string. JNI failures become an `err` envelope where possible, and pending
+/// JVM exceptions are always cleared before returning.
 fn respond<'local>(
     unowned: &mut EnvUnowned<'local>,
     name: &str,
@@ -64,22 +87,35 @@ fn respond<'local>(
                 Ok(text) => text,
                 Err(error) => {
                     log_error(&format!("{name}: {error}"));
-                    if env.exception_check() {
-                        env.exception_clear();
-                    }
+                    clear_pending_exception(env);
                     err_json(&format!("JNI-Fehler: {error}"))
                 }
             };
-            JString::from_str(env, text)
+            match JString::from_str(env, text) {
+                Ok(java_str) => Ok(java_str),
+                Err(error) => {
+                    log_error(&format!("{name}: JString fehlgeschlagen: {error}"));
+                    clear_pending_exception(env);
+                    match JString::from_str(env, FALLBACK_ERR_JSON) {
+                        Ok(fallback) => Ok(fallback),
+                        Err(fallback_err) => {
+                            clear_pending_exception(env);
+                            Err(fallback_err)
+                        }
+                    }
+                }
+            }
         })
         .into_outcome();
     match outcome {
         Outcome::Ok(text) => text,
         Outcome::Err(error) => {
+            clear_unowned_exception(unowned);
             log_error(&format!("{name}: Antwort nicht erzeugt: {error}"));
             JString::default()
         }
         Outcome::Panic(_) => {
+            clear_unowned_exception(unowned);
             log_error(&format!("{name}: Panik in der JNI-Brücke"));
             JString::default()
         }
@@ -135,9 +171,7 @@ pub extern "system" fn Java_app_smartexplorer_android_core_NativeBridge_init<'lo
         let config = config_json.try_to_string(env)?;
         if let Err(error) = prepare_platform(env, &context) {
             log_error(&format!("init: Plattform vorbereiten: {error}"));
-            if env.exception_check() {
-                env.exception_clear();
-            }
+            clear_pending_exception(env);
             return Ok(err_json(&format!(
                 "Android-Anbindung fehlgeschlagen: {error}"
             )));

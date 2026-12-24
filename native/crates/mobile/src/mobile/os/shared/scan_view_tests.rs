@@ -7,8 +7,10 @@ use super::*;
 fn session() -> ScanSession {
     ScanSession {
         base: Loc::parse("/storage/emulated/0/tree").expect("local location"),
+        vault_site: None,
         filter: pass_all(false),
         data: Mutex::new(ScanData::default()),
+        cancel: AtomicBool::new(false),
         finished: AtomicBool::new(true),
     }
 }

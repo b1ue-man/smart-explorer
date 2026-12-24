@@ -73,10 +73,7 @@ pub fn screen_capture_begin(session: u64, width: u32, height: u32, kind: u32) ->
                 .ok()
         })
         .unwrap_or(0);
-    #[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-    if generation != 0 {
-        crate::screen::os::android_capture_fixture::observed_begin(session, generation);
-    }
+    crate::mobile::os_platform::observe_capture_begin(session, generation);
     generation
 }
 pub fn screen_capture_claim(

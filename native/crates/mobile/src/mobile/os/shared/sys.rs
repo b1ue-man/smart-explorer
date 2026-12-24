@@ -28,7 +28,7 @@ pub(crate) fn handle(rt: &Runtime, method: &str, args: &Value) -> Option<Result<
             "dataDir": rt.config().data_dir().to_string_lossy(),
             "cacheDir": rt.config().cache_dir.to_string_lossy(),
         })),
-        "task.list" => Ok(Value::Array(rt.hub().with(|state| state.tasks.snapshots()))),
+        "task.list" => Ok(Value::Array(rt.hub().read(|state| state.tasks.snapshots()))),
         "task.get" => task_get(rt, args),
         "task.cancel" => task_cancel(rt, args),
         "task.cancelAll" => {
@@ -124,7 +124,7 @@ fn crash_log(rt: &Runtime) -> Result<Value, ApiError> {
 fn task_get(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let id = str_arg(args, "id")?;
     rt.hub()
-        .with(|state| state.tasks.get(id).map(|record| record.snapshot()))
+        .read(|state| state.tasks.get(id).map(|record| record.snapshot()))
         .ok_or_else(|| ApiError::not_found(format!("Unbekannter Vorgang: {id}")))
 }
 

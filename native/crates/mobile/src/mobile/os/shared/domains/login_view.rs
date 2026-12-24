@@ -21,8 +21,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// app, growing); the oldest makes room beyond `MAX_SWITCHES`.
 static SWITCHES: Mutex<BTreeMap<u64, LoginSwitch>> = Mutex::new(BTreeMap::new());
 const MAX_SWITCHES: usize = 64;
-#[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-pub(super) fn fixture_session_id() -> Result<u64, String> {
+#[allow(dead_code)]
+pub(in crate::mobile) fn fixture_session_id() -> Result<u64, String> {
     NEXT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |id| {
         id.checked_add(1).filter(|next| *next <= i64::MAX as u64)
     })
@@ -268,16 +268,14 @@ pub(super) fn handle(method: &str, args: &Value) -> Option<Result<Value, ApiErro
 }
 /// Whole immutable frame transfer; callers must pre-admit the bitmap destination.
 pub(super) fn take_image_frame(id: u64) -> Option<crate::login::ViewerFrame> {
-    #[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-    if let Some(frame) = super::login_image_fixture::take(id) {
+    if let Some(frame) = crate::mobile::os_platform::take_fixture_login_frame(id) {
         return frame;
     }
     let session = SESSIONS.lock().ok()?.get(&id).cloned()?;
     session.take_frame()
 }
 pub fn login_close(id: u64) {
-    #[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-    super::login_image_fixture::close(id);
+    crate::mobile::os_platform::close_fixture_login(id);
     super::login_images::unbind(id);
     if let Some(session) = SESSIONS
         .lock()

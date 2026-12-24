@@ -57,7 +57,7 @@ pub(crate) fn list(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         .map(|entry| entry_json(&loc, entry, TreeInfo::default()))
         .collect();
     let volumes = rt.volumes();
-    let read_only = loc.kind == LocKind::Zip;
+    let read_only = is_listing_read_only(&loc, &*backend);
     let can_trash = match loc.kind {
         LocKind::Local => crumbs::volume_of(&loc.path, &volumes).is_some(),
         LocKind::Zip | LocKind::Trash => false,
@@ -139,13 +139,65 @@ pub(crate) fn reject_trash(loc: &Loc) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Rejects writes into read-only archives and the trash.
+/// Whether `fs.list` reports `readOnly: true` for `loc`.
+pub(crate) fn is_listing_read_only(loc: &Loc, backend: &dyn crate::vfs::Backend) -> bool {
+    match loc.kind {
+        LocKind::Zip | LocKind::Project | LocKind::Trash => true,
+        LocKind::Share => share_listing_read_only(loc, backend),
+        _ => false,
+    }
+}
+
+fn share_listing_read_only(loc: &Loc, backend: &dyn crate::vfs::Backend) -> bool {
+    if loc.is_root() {
+        return true;
+    }
+    let Some((target, _)) = crate::share::PeerOpenTarget::from_endpoint(&loc.location()) else {
+        return true;
+    };
+    let profiles = super::domains::current_share_profiles();
+    match target {
+        crate::share::PeerOpenTarget::RoomDevice { room_id, .. } => {
+            if profiles
+                .rooms
+                .iter()
+                .find(|room| room.id == room_id || room.room_id == room_id)
+                .is_some_and(|room| !room.policy.members_may_write)
+            {
+                return true;
+            }
+        }
+        crate::share::PeerOpenTarget::Direct { contact_id } => {
+            if profiles
+                .direct_contacts
+                .iter()
+                .find(|contact| contact.id == contact_id)
+                .is_some_and(|contact| {
+                    crate::share::device_view::granted_write(&profiles, contact) == Some(false)
+                })
+            {
+                return true;
+            }
+        }
+    }
+    !backend
+        .staged_write_capabilities(&loc.path)
+        .supports_mounted_writes()
+}
+
+/// Rejects writes into read-only archives, merged project views and the trash.
 pub(crate) fn require_writable(loc: &Loc) -> Result<(), ApiError> {
     reject_trash(loc)?;
     if loc.kind == LocKind::Zip {
         return Err(ApiError::new(
             "permission",
             "ZIP ist schreibgeschützt — zum Bearbeiten entpacken",
+        ));
+    }
+    if loc.kind == LocKind::Project {
+        return Err(ApiError::new(
+            "permission",
+            "Projektansicht ist schreibgeschützt",
         ));
     }
     Ok(())

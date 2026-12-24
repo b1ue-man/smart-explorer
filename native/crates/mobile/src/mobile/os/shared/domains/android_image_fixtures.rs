@@ -56,16 +56,16 @@ pub fn android_fixture_login_open(
     width: u32,
     height: u32,
 ) -> Result<u64, String> {
-    super::login_image_fixture::open(owner, heap, width, height).map_err(error)
+    crate::mobile::domains::login_image_fixture::open(owner, heap, width, height).map_err(error)
 }
 pub fn android_fixture_login_enqueue(session: u64, frame: u64, pattern: u32) -> Result<(), String> {
-    super::login_image_fixture::enqueue(session, frame, pattern).map_err(error)
+    crate::mobile::domains::login_image_fixture::enqueue(session, frame, pattern).map_err(error)
 }
 pub fn android_fixture_login_state(session: u64) -> Result<String, String> {
-    super::login_image_fixture::state(session)
+    crate::mobile::domains::login_image_fixture::state(session)
         .map(|value| value.to_string())
         .map_err(error)
 }
 pub fn android_fixture_login_finish(session: u64) -> Result<(), String> {
-    super::login_image_fixture::finish(session).map_err(error)
+    crate::mobile::domains::login_image_fixture::finish(session).map_err(error)
 }

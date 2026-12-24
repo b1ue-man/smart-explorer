@@ -306,9 +306,22 @@ internal object AppLaunch : Application.ActivityLifecycleCallbacks {
         catch (failure: Exception) { synchronized(approved) { approved.remove(id) }; throw failure }
     }
 
+    internal fun canShowConsentDialog(isFinishing: Boolean, isDestroyed: Boolean): Boolean =
+        !isFinishing && !isDestroyed
+
+    private fun repostConsentIfPending(app: Application, hostScope: CoroutineScope, id: String) {
+        hostScope.launch(Dispatchers.IO) {
+            val current = synchronized(diskLock) {
+                read(app, id)?.takeIf { it.state == "consent_required" && it.request.targetDeviceId == deviceId }
+            } ?: return@launch
+            runCatching { notifyConsent(app, current) }
+        }
+    }
+
     /** Notification opens the app's own Activity; an actual local dialog grants continuation. */
     fun showConsentForIntent(activity: Activity, intent: Intent?): Boolean {
         val id = intent?.getStringExtra(CONSENT_EXTRA) ?: return false
+        if (!canShowConsentDialog(activity.isFinishing, activity.isDestroyed)) return false
         val app = application ?: return false
         val hostScope = scope ?: return false
         intent.removeExtra(CONSENT_EXTRA)
@@ -317,13 +330,26 @@ internal object AppLaunch : Application.ActivityLifecycleCallbacks {
             if (record.state != "consent_required") return@launch
             if (record.request.targetDeviceId != deviceId) return@launch
             withContext(Dispatchers.Main.immediate) {
-                AlertDialog.Builder(activity).setTitle("Programmstart bestätigen")
-                    .setMessage("„${record.name}“ auf diesem Gerät starten?")
-                    .setNegativeButton("Abbrechen") { _, _ -> hostScope.launch { denyFromUserTap(id) } }
-                    .setPositiveButton("Starten") { dialog, _ ->
-                        dialog.dismiss()
-                        activity.window.decorView.post { hostScope.launch { confirmFromUserTap(activity, id) } }
-                    }.show()
+                if (!canShowConsentDialog(activity.isFinishing, activity.isDestroyed)) {
+                    repostConsentIfPending(app, hostScope, id)
+                    return@withContext
+                }
+                try {
+                    AlertDialog.Builder(activity)
+                        .setTitle("Programmstart bestätigen")
+                        .setMessage("„${record.name}“ auf diesem Gerät starten?")
+                        .setNegativeButton("Abbrechen") { _, _ -> hostScope.launch { denyFromUserTap(id) } }
+                        .setPositiveButton("Starten") { dialog, _ ->
+                            dialog.dismiss()
+                            activity.window.decorView.post { hostScope.launch { confirmFromUserTap(activity, id) } }
+                        }
+                        .setOnCancelListener {
+                            repostConsentIfPending(app, hostScope, id)
+                        }
+                        .show()
+                } catch (_: RuntimeException) {
+                    repostConsentIfPending(app, hostScope, id)
+                }
             }
         }
         return true

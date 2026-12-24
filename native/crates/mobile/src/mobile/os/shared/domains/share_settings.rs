@@ -104,6 +104,7 @@ pub(super) fn set_server(rt: &Runtime, args: &Value) -> Result<Value, ApiError> 
 /// The stored address with its transport security; a legacy value without
 /// scheme is rewritten as `tcp://host:port` first (B21).
 pub(super) fn server_info() -> Result<Value, ApiError> {
+    let _file_lock = super::share_server_upgrade::server_file_lock();
     let path = server_path();
     let migrated = crate::share::migrate_server_file(&path)
         .map_err(|error| super::args::io_error("Share-Server-Adresse umschreiben", error))?;

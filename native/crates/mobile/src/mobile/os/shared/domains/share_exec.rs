@@ -284,25 +284,13 @@ pub(super) fn cancel_target(args: &Value) -> Result<ExecCancelTarget, ApiError> 
 
 /// Changes whenever a command of another device starts or ends here, or a
 /// confirmation opens or ends (`share_access.rs`).
-#[cfg(target_os = "android")]
 pub(super) fn host_activity() -> u64 {
-    crate::share::exec_host_activity().wrapping_add(access::activity())
-}
-
-/// The Linux host tests run no exec host; only confirmations count.
-#[cfg(not(target_os = "android"))]
-pub(super) fn host_activity() -> u64 {
-    access::activity()
+    crate::mobile::os_platform::exec_host_activity().wrapping_add(access::activity())
 }
 
 /// Lets a starting or ending command wake the Share poller at once, so the
 /// app's notification follows within one `share.execJobs` round trip; from
 /// now on this phone asks its user through the app (PRM-M10).
-#[cfg(target_os = "android")]
 pub(super) fn watch_host_activity() {
-    crate::share::set_exec_host_listener(wake);
-    access::install_notifier();
+    crate::mobile::os_platform::install_exec_host_hooks(wake, access::consent_notifier());
 }
-
-#[cfg(not(target_os = "android"))]
-pub(super) fn watch_host_activity() {}

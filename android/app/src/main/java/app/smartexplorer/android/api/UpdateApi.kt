@@ -18,7 +18,7 @@ data class UpdateInfo(
 
 /** Result of the `update.download` task: the verified APK below `<cache>/update/`. */
 @Serializable
-data class UpdateDownload(val path: String, val version: String = "")
+data class UpdateDownload(val path: String, val version: String = "", val sha256: String = "")
 
 /** `sys.info` */
 @Serializable

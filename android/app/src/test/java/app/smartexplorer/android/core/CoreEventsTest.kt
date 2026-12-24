@@ -53,4 +53,59 @@ class CoreEventsTest {
         store.upsert(TaskInfo(id = "b", kind = "scan", title = "B", state = "canceled"))
         assertEquals("canceled", store.tasks.value.first { it.id == "b" }.state)
     }
+
+    @Test
+    fun reviewR24002PumpOnceRecoversFromThrowablesAndStopsOnFatalSignals() {
+        val delivered = mutableListOf<CoreEvent>()
+        val logged = mutableListOf<String>()
+        var clock = 0L
+
+        val okStep = Core.pumpOnce(
+            poll = { """{"ok":[{"type":"jobs"}]}""" },
+            accept = { _, _ -> true },
+            deliver = { delivered += it },
+            elapsedMs = { clock.also { clock += 20_000L } },
+            logError = { msg, _ -> logged += msg },
+        )
+        assertEquals(Core.PumpDirective.Continue, okStep)
+        assertEquals(listOf<CoreEvent>(CoreEvent.Jobs), delivered)
+
+        val runtimeErrStep = Core.pumpOnce(
+            poll = { throw IllegalStateException("bridge hiccup") },
+            accept = { _, _ -> true },
+            deliver = {},
+            elapsedMs = { 0L },
+            logError = { msg, _ -> logged += msg },
+        )
+        assertEquals(Core.PumpDirective.Backoff, runtimeErrStep)
+
+        val oomStep = Core.pumpOnce(
+            poll = { throw OutOfMemoryError("transient batch allocation") },
+            accept = { _, _ -> true },
+            deliver = {},
+            elapsedMs = { 0L },
+            logError = { msg, _ -> logged += msg },
+        )
+        assertEquals(Core.PumpDirective.Backoff, oomStep)
+
+        val linkageStep = Core.pumpOnce(
+            poll = { throw UnsatisfiedLinkError("pollEvents") },
+            accept = { _, _ -> true },
+            deliver = {},
+            elapsedMs = { 0L },
+            logError = { msg, _ -> logged += msg },
+        )
+        assertEquals(Core.PumpDirective.Stop, linkageStep)
+
+        val interruptedStep = Core.pumpOnce(
+            poll = { throw InterruptedException("shutdown") },
+            accept = { _, _ -> true },
+            deliver = {},
+            elapsedMs = { 0L },
+            logError = { msg, _ -> logged += msg },
+        )
+        assertEquals(Core.PumpDirective.Stop, interruptedStep)
+        assertTrue(Thread.interrupted())
+        assertEquals(3, logged.size)
+    }
 }

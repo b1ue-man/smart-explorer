@@ -310,7 +310,8 @@ pub(super) fn run_job(ctx: &TaskCtx, job: &SyncJob) -> Result<serde_json::Value,
         let value = serde_json::json!({ "summary": summary, "aToB": result.a_to_b,
             "bToA": result.b_to_a, "deleted": result.deleted, "conflicts": result.conflicts,
             "errors": result.errors, "omitted": omitted, "blocked": matches!(outcome, AttemptOutcome::Blocked(_)) });
-        super::sync_conflicts::store_recorded_run(&job.id, pair, out.conflicts, out.state);
+        super::sync_conflicts::store_recorded_run_for_job(job, &pair, out.conflicts, out.state);
+        drop(pair);
         Ok::<_, ApiError>((outcome, Some(result), value))
     }));
     let mut attempt = match attempt {

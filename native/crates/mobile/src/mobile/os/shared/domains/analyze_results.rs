@@ -4,10 +4,12 @@
 //! go first and the newest one always stays. A scan that ends without a
 //! result (error, cancel, panic) frees its slot at once.
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::analytics::{Approximations, DuplicateGroup, DuplicateSummary, ScanOutcome, SizeNode};
+use crate::mobile::location::Loc;
+use crate::mobile::runtime::location_matches_vault_site;
 use crate::mobile::ApiError;
 
 /// Registers a finished analysis under `task` (drill-down tests).
@@ -57,6 +59,8 @@ pub(super) enum Stored {
 struct Slot {
     token: u64,
     task: Option<String>,
+    vault_site: Option<String>,
+    cancel: Option<Arc<AtomicBool>>,
     result: Option<Stored>,
     /// Estimated heap bytes of `result`.
     bytes: u64,
@@ -76,12 +80,19 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    #[allow(dead_code)]
     pub(super) fn open() -> Self {
+        Self::open_for(None)
+    }
+
+    pub(super) fn open_for(vault_site: Option<String>) -> Self {
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         with_results(|slots| {
             slots.push_back(Slot {
                 token,
                 task: None,
+                vault_site,
+                cancel: None,
                 result: None,
                 bytes: 0,
             })
@@ -122,6 +133,42 @@ pub(super) fn bind_task(token: u64, task: &str) {
             slot.task = Some(task.to_string());
         }
     });
+}
+
+pub(super) fn bind_cancel(token: u64, cancel: Arc<AtomicBool>) {
+    with_results(|slots| {
+        if let Some(slot) = slots.iter_mut().find(|slot| slot.token == token) {
+            slot.cancel = Some(cancel);
+        }
+    });
+}
+
+/// Drops running and finished analysis/duplicate results belonging to `site`
+/// and signals their scan cancellation flags (`R2-4-003`).
+pub(in crate::mobile) fn purge_vault_site(site: &str) -> Vec<String> {
+    with_results(|slots| {
+        let mut tasks = Vec::new();
+        slots.retain(|slot| {
+            let base_loc = match &slot.result {
+                Some(Stored::Analysis { base, .. } | Stored::Duplicates { base, .. }) => {
+                    Loc::parse(base).ok()
+                }
+                _ => None,
+            };
+            let matches =
+                location_matches_vault_site(slot.vault_site.as_deref(), base_loc.as_ref(), site);
+            if matches {
+                if let Some(cancel) = &slot.cancel {
+                    cancel.store(true, Ordering::Release);
+                }
+                if let Some(task) = &slot.task {
+                    tasks.push(task.clone());
+                }
+            }
+            !matches
+        });
+        tasks
+    })
 }
 
 pub(super) fn with_stored<T>(
@@ -305,6 +352,8 @@ mod tests {
         Slot {
             token,
             task: Some(format!("t{token}")),
+            vault_site: None,
+            cancel: None,
             result: finished.then(|| Stored::Analysis {
                 outcome: ScanOutcome::complete(file("x")),
                 approx: Approximations::default(),
@@ -413,5 +462,24 @@ mod tests {
         assert!(release("review-task-stored"));
         assert!(!release("review-task-stored"));
         assert!(with_stored("review-task-stored", |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn review_r2_4_003_analyze_results_purge_vault_site_removes_only_matching_site() {
+        let site = "11223344556677889900aabbccddeeff";
+        let cancel_vault = Arc::new(AtomicBool::new(false));
+        let cancel_local = Arc::new(AtomicBool::new(false));
+        let pending_vault = Pending::open_for(Some(site.into()));
+        bind_task(pending_vault.token(), "task-vault-an");
+        bind_cancel(pending_vault.token(), cancel_vault.clone());
+        let pending_local = Pending::open_for(None);
+        bind_task(pending_local.token(), "task-local-an");
+        bind_cancel(pending_local.token(), cancel_local.clone());
+
+        let cancelled = purge_vault_site(site);
+        assert_eq!(cancelled, vec!["task-vault-an".to_string()]);
+        assert!(cancel_vault.load(Ordering::Acquire));
+        assert!(!cancel_local.load(Ordering::Acquire));
+        let _ = release("task-local-an");
     }
 }

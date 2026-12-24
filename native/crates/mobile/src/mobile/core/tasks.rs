@@ -234,6 +234,7 @@ pub(crate) struct TaskTable {
     records: Vec<TaskRecord>,
     prefix: String,
     next: u64,
+    urgent_seq: u64,
 }
 
 impl TaskTable {
@@ -243,6 +244,7 @@ impl TaskTable {
             records: Vec::new(),
             prefix: format!("t{:x}", run_tag.max(0)),
             next: 0,
+            urgent_seq: 0,
         }
     }
 
@@ -254,6 +256,7 @@ impl TaskTable {
         now_ms: i64,
     ) -> String {
         self.next = self.next.saturating_add(1);
+        self.urgent_seq = self.urgent_seq.saturating_add(1);
         let id = format!("{}-{}", self.prefix, self.next);
         self.records.push(TaskRecord {
             id: id.clone(),
@@ -344,6 +347,24 @@ impl TaskTable {
             }
         }
         (due, next)
+    }
+
+    /// Earliest instant at which a dirty task becomes deliverable, plus the
+    /// count of immediately deliverable terminal/unemitted tasks.
+    pub(crate) fn wake_summary(&self, now: Instant) -> (u64, usize, Option<Instant>) {
+        let mut immediate = 0usize;
+        let mut next: Option<Instant> = None;
+        for record in self.records.iter().filter(|record| record.dirty) {
+            let ready_at = match record.last_emit {
+                Some(last) if !record.state.is_finished() => (last + EMIT_INTERVAL).max(now),
+                _ => {
+                    immediate += 1;
+                    now
+                }
+            };
+            next = Some(next.map_or(ready_at, |current| current.min(ready_at)));
+        }
+        (self.urgent_seq, immediate, next)
     }
 
     fn trim_finished(&mut self) {

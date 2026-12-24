@@ -15,6 +15,31 @@ pub(crate) struct HubState {
     pub(crate) tasks: TaskTable,
     events: VecDeque<Value>,
     dropped: u64,
+    event_seq: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WakeStamp {
+    event_seq: u64,
+    urgent_seq: u64,
+    immediate_tasks: usize,
+    next_due: Option<Instant>,
+}
+
+impl WakeStamp {
+    pub(crate) fn needs_wakeup_from(self, before: Self) -> bool {
+        if self.event_seq != before.event_seq
+            || self.urgent_seq != before.urgent_seq
+            || self.immediate_tasks > before.immediate_tasks
+        {
+            return true;
+        }
+        match (before.next_due, self.next_due) {
+            (None, Some(_)) => true,
+            (Some(prev), Some(curr)) => curr < prev,
+            _ => false,
+        }
+    }
 }
 
 impl HubState {
@@ -23,6 +48,7 @@ impl HubState {
             tasks: TaskTable::new(run_tag),
             events: VecDeque::new(),
             dropped: 0,
+            event_seq: 0,
         }
     }
 
@@ -32,6 +58,22 @@ impl HubState {
             self.dropped = self.dropped.saturating_add(1);
         }
         self.events.push_back(event);
+        self.event_seq = self.event_seq.saturating_add(1);
+    }
+
+    pub(crate) fn wake_stamp(&self, now: Instant) -> WakeStamp {
+        let (urgent_seq, immediate_tasks, task_due) = self.tasks.wake_summary(now);
+        let next_due = if !self.events.is_empty() || self.dropped > 0 {
+            Some(now)
+        } else {
+            task_due
+        };
+        WakeStamp {
+            event_seq: self.event_seq,
+            urgent_seq,
+            immediate_tasks,
+            next_due,
+        }
     }
 
     /// Events that can be delivered now (at most `max`), and when the next

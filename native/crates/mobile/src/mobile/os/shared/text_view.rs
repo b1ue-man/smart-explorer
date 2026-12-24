@@ -10,7 +10,9 @@ use super::entry::extension;
 use super::error::ApiError;
 use super::fs_list::reject_trash;
 use super::location::Loc;
-use super::runtime::{lock, Runtime};
+use super::runtime::{
+    canonical_vault_site, location_matches_vault_site, lock, Runtime,
+};
 use super::text_find::{find, FindRequest, Found};
 use super::text_json::{colors_json, markdown_json, styled_line_json};
 use crate::agent_proto::{ContentQuery, TextMode};
@@ -77,8 +79,23 @@ impl TextDocs {
             return false;
         };
         let (_, doc) = docs.remove(index);
-        doc.cancel.store(true, Ordering::Release);
+        doc.close_now();
         true
+    }
+
+    pub(crate) fn purge_vault_site(&self, site: &str) {
+        let mut docs = lock(&self.docs);
+        docs.retain(|(_, doc)| {
+            let matches = location_matches_vault_site(
+                doc.vault_site.as_deref(),
+                doc.loc.as_ref(),
+                site,
+            );
+            if matches {
+                doc.close_now();
+            }
+            !matches
+        });
     }
 
     #[cfg(test)]
@@ -97,6 +114,8 @@ struct Highlighting {
 pub(crate) struct OpenDoc {
     doc: Arc<TextDocument>,
     name: String,
+    loc: Option<Loc>,
+    vault_site: Option<String>,
     /// Language found for the file (name, first line).
     detected: String,
     /// Set on close: ends the background work of this document.
@@ -108,21 +127,35 @@ pub(crate) struct OpenDoc {
 
 impl OpenDoc {
     pub(crate) fn new(doc: TextDocument, name: &str) -> Arc<Self> {
+        Self::new_at(doc, name, None)
+    }
+
+    pub(crate) fn new_at(doc: TextDocument, name: &str, loc: Option<Loc>) -> Arc<Self> {
         let first = doc
             .lines(0, 1)
             .ok()
             .and_then(|lines| lines.into_iter().next())
             .unwrap_or_default();
         let detected = shared_highlighter().detect(name, &first);
+        let vault_site = loc.as_ref().and_then(canonical_vault_site);
         Arc::new(Self {
             doc: Arc::new(doc),
             name: name.to_string(),
+            loc,
+            vault_site,
             detected,
             cancel: Arc::new(AtomicBool::new(false)),
             index_error: Mutex::new(None),
             highlighting: Mutex::new(None),
             last_used: Mutex::new(Instant::now()),
         })
+    }
+
+    fn close_now(&self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(current) = lock(&self.highlighting).take() {
+            current.stop.store(true, Ordering::Release);
+        }
     }
 
     fn is_markdown(&self) -> bool {
@@ -306,7 +339,7 @@ fn open(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     }
     .map_err(text_error)?;
     let name = loc.name().to_string();
-    let open = OpenDoc::new(document, &name);
+    let open = OpenDoc::new_at(document, &name, Some(loc.clone()));
     open.start_background();
     let markdown = open.is_markdown();
     let status = open.doc.status();

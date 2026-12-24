@@ -73,11 +73,22 @@ pub(super) fn set_contact_options(rt: &Runtime, args: &Value) -> Result<Value, A
 }
 
 /// `share.resetContactTrust {contactId}`: forgets the pinned identity and
-/// withdraws its authorization (Exec off); the contact stays.
+/// withdraws its authorization (Exec off); the contact stays, while pooled
+/// sessions and `SeDocumentsProvider` handles on the old identity close.
 pub(super) fn reset_contact_trust(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let contact_id = str_arg(args, "contactId")?;
     let now = crate::share::core_now_secs();
-    persist(rt, |profiles| profiles.reset_contact_trust(contact_id, now))
+    let out = persist(rt, |profiles| profiles.reset_contact_trust(contact_id, now))?;
+    let prefix = crate::share::PeerOpenTarget::Direct {
+        contact_id: contact_id.to_string(),
+    }
+    .endpoint_prefix();
+    let matches_direct = |loc: &str| loc == prefix || loc.starts_with(&format!("{prefix}/"));
+    rt.drop_backends(&matches_direct);
+    super::sync_conflicts::forget_matching(&matches_direct);
+    super::sync_versions::forget_matching(&matches_direct);
+    super::docs_revoke::withdraw_direct_contact(contact_id);
+    Ok(out)
 }
 
 /// `share.renameRoom {profileId, name}` (empty = „Raum“).
@@ -97,9 +108,34 @@ pub(super) fn rejoin_room(rt: &Runtime, args: &Value) -> Result<Value, ApiError>
 pub(super) fn reset_member_trust(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let profile_id = str_arg(args, "profileId")?;
     let device_id = str_arg(args, "deviceId")?;
-    persist(rt, |profiles| {
+    let mut room_id = String::new();
+    let out = persist(rt, |profiles| {
+        if let Some(room) = profiles.rooms.iter().find(|r| r.id == profile_id) {
+            room_id = room.room_id.clone();
+        }
         profiles.reset_member_trust(profile_id, device_id)
-    })
+    })?;
+    let prefixes: Vec<String> = [profile_id, room_id.as_str()]
+        .into_iter()
+        .filter(|rid| !rid.is_empty())
+        .map(|rid| {
+            crate::share::PeerOpenTarget::RoomDevice {
+                room_id: rid.to_string(),
+                device_id: device_id.to_string(),
+            }
+            .endpoint_prefix()
+        })
+        .collect();
+    let matches_member = |loc: &str| {
+        prefixes
+            .iter()
+            .any(|prefix| loc == prefix || loc.starts_with(&format!("{prefix}/")))
+    };
+    rt.drop_backends(&matches_member);
+    super::sync_conflicts::forget_matching(&matches_member);
+    super::sync_versions::forget_matching(&matches_member);
+    super::docs_revoke::withdraw_room_member(&[profile_id, room_id.as_str()], device_id);
+    Ok(out)
 }
 
 /// `share.moveExport {scope, path, offset}`: `-1` one place up, `1` down.

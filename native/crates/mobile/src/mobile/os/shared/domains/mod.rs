@@ -24,17 +24,18 @@ mod host_keys;
 mod job_json;
 #[path = "locations.rs"]
 mod locations;
+#[path = "masks.rs"]
+mod masks;
 #[path = "screen_host.rs"]
 mod screen_host;
 // SCR-M9 (U28): this phone as screen viewer.
-#[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-mod android_image_fixtures;
-#[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-mod login_image_fixture;
+#[cfg(feature = "android-instrumentation-fixtures")]
+#[path = "login_image_fixture.rs"]
+pub(in crate::mobile) mod login_image_fixture;
 #[path = "login_images.rs"]
-mod login_images;
+pub(in crate::mobile) mod login_images;
 #[path = "login_view.rs"]
-mod login_view;
+pub(in crate::mobile) mod login_view;
 #[path = "screen_view.rs"]
 mod screen_view;
 // DRV-M8: the documents provider (`docs.*`) and its proxy descriptors.
@@ -52,6 +53,8 @@ mod docs_engines;
 mod docs_ids;
 #[path = "docs_io.rs"]
 mod docs_io;
+#[path = "docs_revoke.rs"]
+mod docs_revoke;
 #[path = "docs_vault.rs"]
 mod docs_vault;
 // Project Sync (plan C7 „Android“, M10): `project.*`.
@@ -145,6 +148,16 @@ pub use screen_view::screen_pull;
 // U31 S2: the label of a vault for task titles outside this module.
 pub(crate) use vaults::label_of as vault_label;
 
+pub(in crate::mobile) fn current_share_profiles() -> crate::share::ShareProfiles {
+    docs_engines::profiles()
+}
+
+pub(in crate::mobile) fn purge_domain_vault_site(site: &str) -> Vec<String> {
+    sync_conflicts::forget_vault_site(site);
+    sync_versions::forget_vault_site(site);
+    analyze::purge_vault_site(site)
+}
+
 /// Handles a domain method; `None` = not a domain method.
 pub(crate) fn dispatch(
     rt: &Runtime,
@@ -168,6 +181,7 @@ pub(crate) fn dispatch(
         "app" => app_licenses::handle(method),
         "screen" => screen_host::handle(method, args).or_else(|| screen_view::handle(method, args)),
         "docs" => docs::handle(rt, method, args),
+        "masks" => masks::handle(method, args),
         "vault" => vaults::handle(rt, method, args),
         "project" => project::handle(rt, method, args),
         _ => None,
@@ -180,6 +194,7 @@ pub(crate) fn on_init(rt: &'static Runtime) {
     share_state::start_poller(rt);
     share_server_upgrade::start(rt);
     vaults::install_events(rt);
+    docs::install_vault_listener();
 }
 
 /// Before the embedded worker starts: Share CPU-hold requests become `wake`
@@ -256,7 +271,7 @@ fn connection_method(rt: &Runtime, method: &str, args: &Value) -> Option<Result<
         "conn.test" => connections::test(args),
         "conn.save" => connections::save(rt, args),
         "conn.delete" => connections::delete(rt, args),
-        "conn.forgetHostKey" => host_keys::forget(args),
+        "conn.forgetHostKey" => host_keys::forget(rt, args),
         "conn.trustHostKey" => host_keys::trust(args),
         "gdrive.status" => gdrive::status(),
         "gdrive.configure" => gdrive::configure(args),
@@ -362,12 +377,3 @@ fn update_method(rt: &Runtime, method: &str) -> Option<Result<Value, ApiError>> 
         _ => return None,
     })
 }
-
-#[cfg(all(target_os = "android", feature = "android-instrumentation-fixtures"))]
-pub use android_image_fixtures::{
-    android_fixture_capture_consume_still, android_fixture_capture_finish,
-    android_fixture_capture_open, android_fixture_capture_pull_address,
-    android_fixture_capture_release_reader, android_fixture_capture_release_viewer,
-    android_fixture_capture_retire, android_fixture_capture_state, android_fixture_login_enqueue,
-    android_fixture_login_finish, android_fixture_login_open, android_fixture_login_state,
-};

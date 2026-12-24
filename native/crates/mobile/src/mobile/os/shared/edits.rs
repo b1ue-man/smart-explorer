@@ -8,12 +8,17 @@ use super::edits_store::{self as store, EditRecord, MAX_EDITS};
 use super::entry::mime_of;
 use super::error::ApiError;
 use super::fs_list::{reject_trash, require_writable};
-use super::location::{parent_path, Loc};
-use super::runtime::{Runtime, TaskCtx};
+use super::location::Loc;
+use super::runtime::{lock, Runtime, TaskCtx};
 use crate::transfer::Endpoint;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[path = "edits_upload.rs"]
+mod edits_upload;
+use edits_upload::{run_overwrite, run_upload_copy};
 
 /// Copy folders without a register entry are removed once this old.
 const ORPHAN_MIN_AGE: Duration = Duration::from_secs(10 * 60);
@@ -91,12 +96,15 @@ fn make_room(rt: &Runtime) -> Result<(), ApiError> {
         (evicted, records.len() >= MAX_EDITS)
     })?;
     let root = store::open_root(rt);
+    let mut announced = lock(&rt.inner.announced_edits);
     for edit_id in evicted {
+        announced.remove(&edit_id);
         let dir = root.join(&edit_id);
         if let Err(error) = crate::transfer::remove_owned_tree(&root, &dir) {
             rt.record_error("Alte Kopien aufräumen", &error.to_string());
         }
     }
+    drop(announced);
     if full {
         return Err(ApiError::new(
             "busy",
@@ -113,7 +121,6 @@ fn download_one(
     loc: &Loc,
     root: &Path,
 ) -> Result<(PathBuf, PathBuf, i64), ApiError> {
-    // Fresh metadata: it is the baseline of the conflict check on upload.
     let (backend, path, meta) = rt.stat_fresh(loc)?;
     let meta = meta?;
     if meta.is_dir {
@@ -175,7 +182,7 @@ fn run_fetch(rt: &Runtime, ctx: &TaskCtx, loc: &Loc) -> Result<Value, ApiError> 
     };
     record.rebase_local();
     if let Err(error) = store::update(rt, |records| records.push(record)) {
-        // An unreadable register is never replaced by one with just this copy.
+        // An unreadable or unwritable register never hands out an unregistered copy.
         let _ = crate::transfer::remove_owned_tree(&root, &dir);
         return Err(error);
     }
@@ -216,31 +223,65 @@ fn materialize(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     Ok(json!({ "taskId": id }))
 }
 
+/// Inspects `records` against disk and updates in-memory announcement state so
+/// a failed `edits.json` write cannot trigger an endless `"edits"` event loop.
+fn evaluate_records(
+    rt: &Runtime,
+    records: &mut Vec<EditRecord>,
+) -> (Vec<Value>, Vec<String>, bool) {
+    let mut announced = lock(&rt.inner.announced_edits);
+    let mut live_ids = HashSet::new();
+    let mut announce = false;
+    let mut listing = Vec::new();
+    let mut known = Vec::new();
+    records.retain_mut(|record| {
+        let Some(state) = store::file_state(Path::new(&record.local_path)) else {
+            announced.remove(&record.edit_id);
+            return false;
+        };
+        live_ids.insert(record.edit_id.clone());
+        known.push(record.edit_id.clone());
+        let modified = state.0 != record.local_mtime_ms || state.1 != record.local_size;
+        if !modified {
+            announced.remove(&record.edit_id);
+        } else {
+            let already_mem = announced.get(&record.edit_id) == Some(&state);
+            if !record.notified && !already_mem {
+                record.notified = true;
+                announced.insert(record.edit_id.clone(), state);
+                announce = true;
+            } else if record.notified && !already_mem {
+                announced.insert(record.edit_id.clone(), state);
+            }
+        }
+        listing.push(json!({
+            "editId": record.edit_id,
+            "name": record.name,
+            "location": record.location,
+            "localPath": record.local_path,
+            "modified": modified,
+        }));
+        true
+    });
+    announced.retain(|id, _| live_ids.contains(id));
+    (listing, known, announce)
+}
+
 /// The register with a `modified` flag; copies that vanished are dropped and
-/// newly changed ones announced once with an `edits` event.
+/// newly changed ones announced at most once per `(edit_id, mtime, size)`.
 fn edits(rt: &Runtime) -> Result<Value, ApiError> {
-    let (listing, announce) = store::update(rt, |records| {
-        records.retain(|record| record.modified().is_some());
-        let mut announce = false;
-        let listing: Vec<Value> = records
-            .iter_mut()
-            .map(|record| {
-                let modified = record.modified().unwrap_or(false);
-                if modified && !record.notified {
-                    record.notified = true;
-                    announce = true;
-                }
-                json!({
-                    "editId": record.edit_id,
-                    "name": record.name,
-                    "location": record.location,
-                    "localPath": record.local_path,
-                    "modified": modified,
-                })
-            })
-            .collect();
+    let (listing, announce) = {
+        let _serialized = lock(&rt.inner.edits_lock);
+        let mut records = store::load(rt)?;
+        let before = records.clone();
+        let (listing, _, announce) = evaluate_records(rt, &mut records);
+        if records != before {
+            // `save` logs any write error; `announced_edits` keeps the
+            // deduplicated announcement state in memory even on ENOSPC.
+            let _ = store::save(rt, &records);
+        }
         (listing, announce)
-    })?;
+    };
     if announce {
         rt.emit(json!({ "type": "edits" }));
     }
@@ -248,30 +289,30 @@ fn edits(rt: &Runtime) -> Result<Value, ApiError> {
 }
 
 /// At start: forget copies that vanished, remove orphaned copy folders and
-/// announce changed copies.
+/// announce changed copies once.
 pub(crate) fn check_on_start(rt: &Runtime) {
-    let register = store::update(rt, |records| {
-        records.retain(|record| record.modified().is_some());
-        let changed = records.iter().any(|record| record.modified() == Some(true));
-        let known: Vec<String> = records
-            .iter()
-            .map(|record| record.edit_id.clone())
-            .collect();
-        (known, changed)
-    });
-    let (known, changed) = match register {
-        Ok(state) => state,
-        Err(error) => {
-            // Without a readable register no copy folder counts as orphaned.
-            rt.record_error("Alte Kopien aufräumen", &error.message);
-            return;
+    let (known, changed) = {
+        let _serialized = lock(&rt.inner.edits_lock);
+        let mut records = match store::load(rt) {
+            Ok(records) => records,
+            Err(error) => {
+                rt.record_error("Alte Kopien aufräumen", &error.message);
+                return;
+            }
+        };
+        let before = records.clone();
+        let (_, known, announce) = evaluate_records(rt, &mut records);
+        let any_modified = records.iter().any(|record| record.modified() == Some(true));
+        if records != before {
+            let _ = store::save(rt, &records);
         }
+        let changed = announce || any_modified;
+        (known, changed)
     };
     let root = store::open_root(rt);
     if let Ok(entries) = std::fs::read_dir(&root) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            // A download that has just started is not registered yet.
             let settled = entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
@@ -305,8 +346,6 @@ fn upload_edit(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         "copy" => false,
         other => return Err(ApiError::invalid(format!("Unbekannter Modus: {other}"))),
     };
-    // After a reported conflict the user may explicitly overwrite the newer remote file,
-    // like saving again after the desktop's conflict notice.
     let force = bool_or(args, "force", false);
     let loc = Loc::parse(&record.location)?;
     require_writable(&loc)?;
@@ -322,79 +361,6 @@ fn upload_edit(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     Ok(json!({ "taskId": id }))
 }
 
-fn run_overwrite(
-    rt: &Runtime,
-    ctx: &TaskCtx,
-    loc: &Loc,
-    record: EditRecord,
-    force: bool,
-) -> Result<Value, ApiError> {
-    // Fresh metadata: the pooled backend may answer stat from a cached listing.
-    let (backend, path, current) = rt.stat_fresh(loc)?;
-    let current = current?;
-    // Any other remote mtime than the baseline is a change, also an older one
-    // (a restored or synced version). A backend that cannot replace files
-    // reports that from the upload itself.
-    if !force && record.remote_mtime_ms != 0 && current.mtime_ms != record.remote_mtime_ms {
-        ctx.set_failure_result(json!({ "conflict": true }));
-        return Err(ApiError::new(
-            "conflict",
-            "Die Remote-Datei wurde seit dem Öffnen geändert",
-        ));
-    }
-    ctx.message("Lade hoch…");
-    let snapshot = store::file_state(Path::new(&record.local_path));
-    crate::transfer::upload_file(&*backend, Path::new(&record.local_path), &path)
-        .map_err(ApiError::internal)?;
-    // A failed stat must not reset the baseline to 0 ("unknown", which skips
-    // the check); an older value at worst reports a conflict to confirm.
-    let remote_mtime = match crate::vfs::sync_backend(backend.clone()).stat(&path) {
-        Ok(meta) => meta.mtime_ms,
-        Err(_) => current.mtime_ms.max(record.remote_mtime_ms),
-    };
-    rebase(rt, &record.edit_id, snapshot, Some(remote_mtime));
-    Ok(json!({ "location": loc.location() }))
-}
-
-fn run_upload_copy(
-    rt: &Runtime,
-    ctx: &TaskCtx,
-    loc: &Loc,
-    record: EditRecord,
-) -> Result<Value, ApiError> {
-    let (backend, _) = rt.resolve_live(loc)?;
-    let parent = parent_path(&loc.path).unwrap_or("/").to_string();
-    let snapshot = store::file_state(Path::new(&record.local_path));
-    let job = transfer_job(
-        Endpoint::Local,
-        vec![record.local_path.clone()],
-        Endpoint::Remote(backend),
-        parent.clone(),
-        record.local_path.clone(),
-        loc.at(&parent),
-    );
-    run_job(ctx, job)?.into_result(ctx)?;
-    rebase(rt, &record.edit_id, snapshot, None);
-    Ok(json!({ "location": loc.at(&parent) }))
-}
-
-/// After an upload the local copy as the upload read it (`snapshot`, taken
-/// just before) becomes the baseline, so a change saved meanwhile stays
-/// modified.
-fn rebase(rt: &Runtime, edit_id: &str, snapshot: Option<(i64, u64)>, remote: Option<i64>) {
-    let rebased = store::update(rt, |records| {
-        if let Some(record) = records.iter_mut().find(|record| record.edit_id == edit_id) {
-            record.rebase_to(snapshot);
-            if let Some(mtime) = remote {
-                record.remote_mtime_ms = mtime;
-            }
-        }
-    });
-    if let Err(error) = rebased {
-        rt.record_error("Hochladen", &error.message);
-    }
-}
-
 fn discard_edit(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let edit_id = str_arg(args, "editId")?.to_string();
     let removed = store::update(rt, |records| {
@@ -402,6 +368,7 @@ fn discard_edit(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         records.retain(|record| record.edit_id != edit_id);
         before != records.len()
     })?;
+    lock(&rt.inner.announced_edits).remove(&edit_id);
     let root = store::open_root(rt);
     let dir = root.join(&edit_id);
     if removed && dir.exists() {

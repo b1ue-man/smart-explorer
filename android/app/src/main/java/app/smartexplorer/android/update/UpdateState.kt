@@ -29,6 +29,7 @@ sealed interface UpdateState {
         val installing: Boolean = false,
         val needsConfirmation: Boolean = false,
         val error: String? = null,
+        val sha256: String = "",
     ) : UpdateState
 
     /** [info] set: the download failed (retry downloads); otherwise the check failed. */

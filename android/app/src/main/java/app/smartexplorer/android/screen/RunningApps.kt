@@ -1,11 +1,10 @@
 package app.smartexplorer.android.screen
 
-import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Process
 import app.smartexplorer.android.api.ScreenAppEntry
+import app.smartexplorer.android.system.StorageStatsAccess
 
 /**
  * „Was läuft“ of this phone as host (C5): the apps with a window from the accessibility service
@@ -17,11 +16,7 @@ internal object RunningApps {
     private const val MAX_APPS = 32
 
     /** Whether the user granted usage access (`PACKAGE_USAGE_STATS`). */
-    fun usageAccess(context: Context): Boolean {
-        val ops = context.getSystemService(AppOpsManager::class.java) ?: return false
-        val mode = ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
+    fun usageAccess(context: Context): Boolean = StorageStatsAccess.hasUsageAccess(context)
 
     fun list(context: Context): List<ScreenAppEntry> {
         val apps = current(context)

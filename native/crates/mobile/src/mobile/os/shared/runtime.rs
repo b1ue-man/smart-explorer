@@ -8,7 +8,7 @@ use super::pool::BackendPool;
 use super::tasks::TaskState;
 use crate::vfs::{Backend, BackendHandle, VfsMeta};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
@@ -50,9 +50,22 @@ impl Hub {
         }
     }
 
+    pub(crate) fn read<R>(&self, inspect: impl FnOnce(&HubState) -> R) -> R {
+        inspect(&lock(&self.state))
+    }
+
     pub(crate) fn with<R>(&self, apply: impl FnOnce(&mut HubState) -> R) -> R {
-        let result = apply(&mut lock(&self.state));
-        self.wake.notify_all();
+        let (result, wake) = {
+            let mut state = lock(&self.state);
+            let now = Instant::now();
+            let before = state.wake_stamp(now);
+            let result = apply(&mut state);
+            let after = state.wake_stamp(now);
+            (result, after.needs_wakeup_from(before))
+        };
+        if wake {
+            self.wake.notify_all();
+        }
         result
     }
 
@@ -100,6 +113,8 @@ pub(crate) struct RuntimeInner {
     pub(super) recent_lock: Mutex<()>,
     /// Serializes read-modify-write of `edits.json`.
     pub(super) edits_lock: Mutex<()>,
+    /// In-memory deduplication of `(mtime_ms, size)` states already announced via `"edits"`.
+    pub(super) announced_edits: Mutex<HashMap<String, (i64, u64)>>,
     /// Serializes read-modify-write of `favorites.txt`.
     pub(super) favorites_lock: Mutex<()>,
 }
@@ -135,6 +150,7 @@ impl Runtime {
                 texts: Default::default(),
                 recent_lock: Mutex::new(()),
                 edits_lock: Mutex::new(()),
+                announced_edits: Mutex::new(HashMap::new()),
                 favorites_lock: Mutex::new(()),
             }),
         }
@@ -253,6 +269,12 @@ impl Runtime {
     #[allow(dead_code)]
     pub(crate) fn drop_backends(&self, matches: &dyn Fn(&str) -> bool) {
         self.inner.pool.retain(|key| !matches(key));
+    }
+
+    /// Cancels and drops all in-memory cleartext caches and handles belonging
+    /// to `site` when a vault locks or becomes unavailable (`R2-4-003`).
+    pub(crate) fn purge_vault_site(&self, site: &str) {
+        runtime_vault::purge_vault_site(self, site);
     }
 
     /// Queues an event for `pollEvents`.
@@ -436,7 +458,7 @@ impl TaskCtx {
     }
 
     pub(crate) fn names_private(&self) -> bool {
-        self.hub.with(|state| {
+        self.hub.read(|state| {
             state
                 .tasks
                 .get(&self.id)
@@ -462,3 +484,7 @@ impl TaskCtx {
         });
     }
 }
+
+#[path = "runtime_vault.rs"]
+mod runtime_vault;
+pub(crate) use runtime_vault::{canonical_vault_site, location_matches_vault_site};

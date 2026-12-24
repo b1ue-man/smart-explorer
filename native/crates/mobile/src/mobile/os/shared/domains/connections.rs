@@ -211,9 +211,12 @@ pub(super) fn save(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         rt.log_error("conn.save", warning);
     }
     if let Some(previous) = &previous {
-        // Open sessions still use the old settings or credentials.
+        // Open sessions and provider engines still use the old settings or credentials.
         let scope = crate::connect::RemovedEndpointScope::for_saved_connection(previous);
         rt.drop_backends(&|key| scope.matches_key(key));
+        super::sync_conflicts::forget_matching(&|location| scope.matches_key(location));
+        super::sync_versions::forget_matching(&|location| scope.matches_key(location));
+        super::docs_revoke::withdraw_connection(&previous.account());
     }
     let mut value = connection_json(&edit.saved);
     // Shown after "Speichern": sync setups and drives left on the old address.
@@ -238,6 +241,7 @@ pub(super) fn delete(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         }
         None => crate::connect::CleanupReport::default(),
     };
+    super::docs_revoke::withdraw_connection(id);
     let notice = crate::share::removal::cleanup_notice(removal.headline, &report);
     if let Some(error) = &notice.error {
         rt.log_error("conn.delete", error);

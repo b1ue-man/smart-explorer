@@ -51,9 +51,13 @@ pub(super) fn join_segments(root: &str, segments: &[String]) -> String {
 }
 
 /// After a connection, device or room was removed: its pooled sessions are
-/// closed and its „Zuletzt“ entries dropped (favourites, folder preferences
-/// and mounts are cleaned by `connect::cleanup_removed_endpoint_state`).
+/// closed, its cached sync conflict/version handles and `SeDocumentsProvider`
+/// roots are withdrawn, and its „Zuletzt“ entries dropped (favourites, folder
+/// preferences and mounts are cleaned by `connect::cleanup_removed_endpoint_state`).
 pub(super) fn forget_endpoint(rt: &Runtime, scope: &RemovedEndpointScope) {
     rt.drop_backends(&|key| scope.matches_key(key));
     rt.forget_recent(&|location| scope.matches_key(location));
+    super::sync_conflicts::forget_matching(&|location| scope.matches_key(location));
+    super::sync_versions::forget_matching(&|location| scope.matches_key(location));
+    super::docs_revoke::withdraw_scope(scope);
 }

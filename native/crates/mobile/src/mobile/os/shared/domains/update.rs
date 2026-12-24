@@ -130,6 +130,7 @@ fn download_task(ctx: &TaskCtx, feed: &str, current: &str) -> Result<Value, ApiE
     Ok(json!({
         "path": dest.to_string_lossy(),
         "version": version,
+        "sha256": actual.to_ascii_lowercase(),
     }))
 }
 

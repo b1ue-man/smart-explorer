@@ -7,7 +7,9 @@ use super::entry::{entry_json, TreeInfo};
 use super::error::ApiError;
 use super::fs_list::reject_trash;
 use super::location::Loc;
-use super::runtime::{lock, Runtime, TaskCtx};
+use super::runtime::{
+    canonical_vault_site, location_matches_vault_site, lock, Runtime, TaskCtx,
+};
 use super::scanview::{tree_rows, visible_rows, window, TreeRows};
 use crate::filter::{CompiledFilter, FilterRetention};
 use crate::scanner::{RetentionHandle, ScanMessage, ScanOpts};
@@ -48,12 +50,33 @@ impl ScanRegistry {
             .map(|(_, session)| session.clone())
             .ok_or_else(|| ApiError::not_found("Dieses Suchergebnis ist nicht mehr vorhanden"))
     }
+
+    pub(crate) fn purge_vault_site(&self, site: &str) -> Vec<String> {
+        let mut sessions = lock(&self.sessions);
+        let mut removed_ids = Vec::new();
+        sessions.retain(|(id, session)| {
+            let matches = location_matches_vault_site(
+                session.vault_site.as_deref(),
+                Some(&session.base),
+                site,
+            );
+            if matches {
+                session.cancel.store(true, Ordering::Release);
+                *lock(&session.data) = ScanData::default();
+                removed_ids.push(id.clone());
+            }
+            !matches
+        });
+        removed_ids
+    }
 }
 
 struct ScanSession {
     base: Loc,
+    vault_site: Option<String>,
     filter: FilterDef,
     data: Mutex<ScanData>,
+    cancel: AtomicBool,
     /// Set when the scan task ended, however it ended.
     finished: AtomicBool,
 }
@@ -180,10 +203,13 @@ fn start(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
         crumbs::task_title(&base, &rt.volumes(), &super::domains::vault_label)
     );
     let private = base.is_vault();
+    let vault_site = canonical_vault_site(&base);
     let session = Arc::new(ScanSession {
         base,
+        vault_site,
         filter,
         data: Mutex::new(ScanData::default()),
+        cancel: AtomicBool::new(false),
         finished: AtomicBool::new(false),
     });
     let runtime = rt.clone();
@@ -225,7 +251,7 @@ fn run_scan(rt: &Runtime, ctx: &TaskCtx, session: &ScanSession) -> Result<Value,
     };
     let compiled = CompiledFilter::compile(&session.filter);
     loop {
-        if ctx.cancelled() {
+        if ctx.cancelled() || session.cancel.load(Ordering::Acquire) {
             handle.cancel.store(true, Ordering::Relaxed);
         }
         let message = match rx.recv_timeout(Duration::from_millis(200)) {

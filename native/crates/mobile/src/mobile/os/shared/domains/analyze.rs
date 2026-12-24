@@ -1,12 +1,5 @@
 //! `analyze.*` (storage analysis) and `reclaim.*` (duplicates): the desktop
-//! `analytics` scanners on a scan thread with the desktop stack size, live
-//! progress with phase and current folder, and the finished result kept per
-//! task for drill-down. A remote location is analysed by the device that
-//! holds its data, exactly as on the desktop (`analytics::scan_remote`: the
-//! host's own worker first, older paths only as fallback). Other apps'
-//! private folders (`Android/data`, `Android/obb`) are protected omissions,
-//! not read errors; Android's own figures (volume, other apps' data, the
-//! installed apps) fill in what no app may walk as approximate rows.
+//! `analytics` scanners on a scan thread with live progress and per-task drill-down.
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,7 +12,9 @@ use crate::analytics::{
     protected_count, protected_text, Approximations, NodeKind, PlatformTotals, ScanOutcome,
     ScanStatus, VolumeRoot,
 };
+use crate::mobile::crumbs;
 use crate::mobile::location::Loc;
+use crate::mobile::runtime::canonical_vault_site;
 use crate::mobile::{ApiError, Runtime, TaskCtx};
 
 #[path = "analyze_allocated.rs"]
@@ -29,12 +24,16 @@ pub(super) use allocated::overview;
 mod phases;
 #[path = "analyze_platform.rs"]
 mod platform;
+#[path = "analyze_reclaim_view.rs"]
+mod reclaim_view;
+pub(super) use reclaim_view::{groups, summary};
 #[path = "analyze_recycle.rs"]
 mod recycle;
 #[path = "analyze_results.rs"]
 mod results;
 
-use results::{bind_task, with_stored, Pending, Stored};
+use results::{bind_cancel, bind_task, with_stored, Pending, Stored};
+pub(in crate::mobile) use results::purge_vault_site;
 
 const MAX_NODE_CHILDREN: usize = 500;
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
@@ -115,6 +114,17 @@ fn started(task: String, remote: bool) -> Value {
     json!({ "taskId": task, "remote": remote })
 }
 
+fn scan_title_and_site(rt: &Runtime, prefix: &str, location: &str) -> (String, Option<String>) {
+    match Loc::parse(location) {
+        Ok(loc) if loc.is_vault() => {
+            let site = canonical_vault_site(&loc);
+            let label = crumbs::task_title(&loc, &rt.volumes(), &super::vault_label);
+            (format!("{prefix}: {label}"), site)
+        }
+        _ => (format!("{prefix}: {location}"), None),
+    }
+}
+
 /// `analyze.start {location, platform?:{volumeUsedBytes?, otherAppsBytes?,
 /// apps?}}` → `{taskId, remote}`: Android's figures for the volume of a
 /// local root (`analyze_platform.rs`); a remote root has none.
@@ -131,10 +141,14 @@ pub(super) fn start_analysis(rt: &Runtime, args: &Value) -> Result<Value, ApiErr
         }
         (place, totals)
     };
-    let pending = Pending::open();
+    let (title, vault_site) = scan_title_and_site(rt, "Speicheranalyse", &location);
+    let private = vault_site.is_some();
+    let pending = Pending::open_for(vault_site);
     let token = pending.token();
-    let title = format!("Speicheranalyse: {location}");
     let task = rt.spawn_task("analyze", title, move |ctx| {
+        if private {
+            ctx.keep_names_private();
+        }
         analysis_task(ctx, pending, location, (place, totals))
     });
     bind_task(token, &task);
@@ -148,6 +162,7 @@ fn analysis_task(
     (place, totals): (VolumeRoot, PlatformTotals),
 ) -> Result<Value, ApiError> {
     let scan_progress = crate::analytics::Progress::default();
+    bind_cancel(pending.token(), scan_progress.cancel.clone());
     let target = if is_local(&location) {
         Target::Local(location.clone())
     } else {
@@ -237,14 +252,7 @@ fn show(ctx: &TaskCtx, shown: &mut String, line: String) {
     }
 }
 
-/// `analyze.node {taskId, path, sort?}` → `{name, size, allocated,
-/// allocatedKnown, sort, measured, isDir, kind, children:[{name, size,
-/// allocated, isDir, childCount, kind}], location}`; `size` includes the
-/// approximate rows below, `allocated` is the occupied space
-/// (`analyze_allocated.rs`; `sort: allocated|size`), `kind` is
-/// `dir|file|aggregate`, or `protected|rest|apps` for the approximate rows.
-/// The apps row's name leads to the app list (`location` null), whose rows
-/// (`kind: "app"`) add `package, appBytes, dataBytes, cacheBytes`.
+/// `analyze.node {taskId, path, sort?}`: one directory level of a stored scan.
 pub(super) fn node(args: &Value) -> Result<Value, ApiError> {
     let task = str_arg(args, "taskId")?;
     let segments = string_list(args, "path")?;
@@ -340,10 +348,14 @@ pub(super) fn start_reclaim(rt: &Runtime, args: &Value) -> Result<Value, ApiErro
         .map_err(|_| invalid("Die Mindestgröße darf nicht negativ sein."))?
         .max(1);
     let remote = !is_local(&location);
-    let pending = Pending::open();
+    let (title, vault_site) = scan_title_and_site(rt, "Duplikate", &location);
+    let private = vault_site.is_some();
+    let pending = Pending::open_for(vault_site);
     let token = pending.token();
-    let title = format!("Duplikate: {location}");
     let task = rt.spawn_task("reclaim", title, move |ctx| {
+        if private {
+            ctx.keep_names_private();
+        }
         reclaim_task(ctx, pending, location, min_size)
     });
     bind_task(token, &task);
@@ -357,6 +369,7 @@ fn reclaim_task(
     min_size: u64,
 ) -> Result<Value, ApiError> {
     let progress = crate::analytics::ReclaimProgress::default();
+    bind_cancel(pending.token(), progress.cancel.clone());
     let remote = if is_local(&location) {
         None
     } else {
@@ -416,70 +429,6 @@ fn reclaim_task(
         allocated_known: report.allocated_known,
     });
     Ok(result)
-}
-
-/// `reclaim.summary {taskId}` → `{files, bytes, candidates, compared, groups,
-/// protectedCount, protectedText, errorCount, errorText, limit, allocatedKnown}`.
-pub(super) fn summary(args: &Value) -> Result<Value, ApiError> {
-    let task = str_arg(args, "taskId")?;
-    let (mut value, base) = with_stored(task, |stored| match stored {
-        Stored::Duplicates {
-            summary,
-            base,
-            allocated_known,
-            ..
-        } => {
-            let mut value = to_json(summary.view())?;
-            // Whether `reclaimable` is occupied space (2026-11-18).
-            value["allocatedKnown"] = json!(allocated_known);
-            Ok((value, base.clone()))
-        }
-        _ => Err(invalid("Dieser Task ist keine Duplikatsuche.")),
-    })?;
-    let remote = !is_local(&base);
-    value["remote"] = json!(remote);
-    // Never hold the result-store lock during a connection/capability query.
-    let can_recycle = if remote {
-        resolve_remote(&base).and_then(|(backend, root)| {
-            crate::vfs::supports_recycle(&*backend, &root)
-                .map_err(|error| ApiError::internal(error.to_string()))
-        })
-    } else {
-        Ok(true)
-    };
-    // A disconnected host must not hide the already completed report.
-    value["canRecycle"] = json!(can_recycle.as_ref().copied().unwrap_or(false));
-    if let Err(error) = can_recycle {
-        value["recycleNote"] = json!(error.to_string());
-    }
-    Ok(value)
-}
-
-pub(super) fn groups(args: &Value) -> Result<Value, ApiError> {
-    let task = str_arg(args, "taskId")?;
-    with_stored(task, |stored| {
-        let Stored::Duplicates { groups, base, .. } = stored else {
-            return Err(invalid("Dieser Task ist keine Duplikatsuche."));
-        };
-        let list: Vec<Value> = groups
-            .iter()
-            .map(|group| {
-                let items: Vec<Value> = group
-                    .items
-                    .iter()
-                    .map(|item| {
-                        json!({
-                            "location": location_for(base, &item.path),
-                            "mtimeMs": item.mtime_ms,
-                        })
-                    })
-                    .collect();
-                json!({ "size": group.size, "reclaimable": group.reclaimable, "items": items,
-                    "contentVerified": group.hash.algorithm == crate::analytics::HashAlgorithm::Sha256 })
-            })
-            .collect();
-        Ok(Value::Array(list))
-    })
 }
 
 pub(super) fn start_recycle(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {

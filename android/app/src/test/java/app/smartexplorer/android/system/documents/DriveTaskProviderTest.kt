@@ -238,6 +238,43 @@ class DriveTaskProviderTest {
         assertEquals(Notifications.CHANNEL_TRANSFERS, info.notification.channelId)
     }
 
+    @Test
+    fun review_r2_4_009_open_document_releases_native_handle_when_proxy_open_fails() {
+        val noStorageContext = object : android.content.ContextWrapper(context) {
+            override fun getSystemService(name: String): Any? =
+                if (name == Context.STORAGE_SERVICE) null else super.getSystemService(name)
+        }
+        val info = ProviderInfo().apply {
+            authority = DocumentIds.authority(context)
+            exported = true
+            grantUriPermissions = true
+            readPermission = android.Manifest.permission.MANAGE_DOCUMENTS
+            writePermission = android.Manifest.permission.MANAGE_DOCUMENTS
+        }
+        val providerNoStorage = SeDocumentsProvider().also { it.attachInfo(noStorageContext, info) }
+        try {
+            providerNoStorage.openDocument("gdrive/a.txt", "r", null)
+            fail("Fehlender StorageManager muss FileNotFoundException werfen")
+        } catch (_: FileNotFoundException) {
+            // expected
+        }
+        assertEquals(listOf(1L), fake.releasedHandles)
+
+        val throwingContext = object : android.content.ContextWrapper(context) {
+            override fun getSystemService(name: String): Any? =
+                if (name == Context.STORAGE_SERVICE) throw SecurityException("AppFuse gesperrt")
+                else super.getSystemService(name)
+        }
+        val providerSecurity = SeDocumentsProvider().also { it.attachInfo(throwingContext, info) }
+        try {
+            providerSecurity.openDocument("gdrive/b.txt", "r", null)
+            fail("SecurityException beim Proxy-Öffnen muss propagiert werden")
+        } catch (_: SecurityException) {
+            // expected
+        }
+        assertEquals(listOf(1L, 1L), fake.releasedHandles)
+    }
+
     private fun root(id: String, title: String, create: Boolean = false, localOnly: Boolean = false) =
         DocsRoot(rootId = id, documentId = id, title = title, create = create, localOnly = localOnly)
 }
@@ -250,6 +287,7 @@ private class FakeBackend : DocsBackend {
     var failEveryCall = false
     var calls = 0
     val openedModes = mutableListOf<String>()
+    val releasedHandles = mutableListOf<Long>()
     private val content = mutableMapOf<String, ByteArray>()
     private val handles = mutableMapOf<Long, String>()
 
@@ -287,5 +325,8 @@ private class FakeBackend : DocsBackend {
     }
     override fun size(handle: Long): Long = (content[handles[handle]]?.size ?: 0).toLong()
     override fun fsync(handle: Long): Int = 0
-    override fun release(handle: Long): Int = 0.also { handles.remove(handle) }
+    override fun release(handle: Long): Int = 0.also {
+        releasedHandles += handle
+        handles.remove(handle)
+    }
 }

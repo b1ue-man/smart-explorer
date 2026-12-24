@@ -5,8 +5,10 @@ use super::*;
 fn session(finished: bool) -> Arc<ScanSession> {
     Arc::new(ScanSession {
         base: Loc::parse("/storage/emulated/0").expect("local location"),
+        vault_site: None,
         filter: pass_all(false),
         data: Mutex::new(ScanData::default()),
+        cancel: AtomicBool::new(false),
         finished: AtomicBool::new(finished),
     })
 }

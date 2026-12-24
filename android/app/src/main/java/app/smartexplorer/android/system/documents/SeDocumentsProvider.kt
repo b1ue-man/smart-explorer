@@ -113,6 +113,7 @@ class SeDocumentsProvider : DocumentsProvider() {
     }
 
     override fun queryRoots(projection: Array<String>?): Cursor {
+        val app = requireAppContext()
         val roots = try {
             backend.roots()
         } catch (e: Exception) {
@@ -121,7 +122,7 @@ class SeDocumentsProvider : DocumentsProvider() {
             emptyList()
         }
         return DocumentsCursors.roots(projection, roots).also {
-            it.setNotificationUri(context!!.contentResolver, DocumentsContract.buildRootsUri(authority))
+            it.setNotificationUri(app.contentResolver, DocumentsContract.buildRootsUri(authority))
         }
     }
 
@@ -131,10 +132,11 @@ class SeDocumentsProvider : DocumentsProvider() {
     }
 
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<String>?, sortOrder: String?): Cursor {
+        val app = requireAppContext()
         val listing = core("queryChildDocuments") { backend.children(checked(parentDocumentId)) }
         return DocumentsCursors.children(projection, listing).also {
             it.setNotificationUri(
-                context!!.contentResolver,
+                app.contentResolver,
                 DocumentsContract.buildChildDocumentsUri(authority, parentDocumentId),
             )
         }
@@ -150,20 +152,27 @@ class SeDocumentsProvider : DocumentsProvider() {
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         val parsed = DocumentIds.openMode(mode)
             ?: throw IllegalArgumentException("Öffnungsmodus „$mode“ wird nicht unterstützt (kein Anhängen)")
+        val app = requireAppContext()
+        val parcelMode = ParcelFileDescriptor.parseMode(mode)
         val handle = backend.open(checked(documentId), mode)
         if (handle < 0) throw FileNotFoundException("Öffnen fehlgeschlagen (errno ${-handle})")
-        val app = context!!
         val thread = HandlerThread("se-doc-$handle").apply { start() }
         val callback = ProxyFileCallback(backend, handle, thread) {
             if (parsed.write) DocsCommitWorker.enqueue(app)
         }
         return try {
-            app.getSystemService(StorageManager::class.java)
-                .openProxyFileDescriptor(ParcelFileDescriptor.parseMode(mode), callback, Handler(thread.looper))
-        } catch (e: IOException) {
+            val storage = app.getSystemService(StorageManager::class.java)
+                ?: throw IOException("StorageManager nicht verfügbar")
+            storage.openProxyFileDescriptor(parcelMode, callback, Handler(thread.looper))
+        } catch (t: Throwable) {
             backend.release(handle)
             thread.quitSafely()
-            throw FileNotFoundException("Kein Dateideskriptor: ${e.javaClass.simpleName}")
+            when (t) {
+                is FileNotFoundException -> throw t
+                is SecurityException -> throw t
+                is Error -> throw t
+                else -> throw FileNotFoundException("Kein Dateideskriptor: ${t.javaClass.simpleName}")
+            }
         }
     }
 
@@ -178,6 +187,9 @@ class SeDocumentsProvider : DocumentsProvider() {
     override fun deleteDocument(documentId: String) {
         core("deleteDocument") { backend.delete(checked(documentId)) }
     }
+
+    private fun requireAppContext(): Context =
+        checkNotNull(context) { "SeDocumentsProvider ist keinem Context zugeordnet" }
 
     private fun checked(id: String): String =
         id.takeIf { DocumentIds.valid(it) } ?: throw FileNotFoundException("Unbekanntes Dokument")

@@ -14,7 +14,84 @@ import android.os.Parcel
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
+import java.util.NoSuchElementException
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Coordinates the single completion of an asynchronous `:access` screenshot request so that normal
+ * delivery, `transact` failure, `:access` binder death, and watchdog timeout release native arena
+ * leases and unblock `ScreenStillSource` at most once.
+ */
+internal class StillFlight<T>(
+    private val hardware: AutoCloseable,
+    private val software: AutoCloseable,
+    private val done: (T?) -> Unit,
+) {
+    private val answered = AtomicBoolean(false)
+    @Volatile private var cleanup: (() -> Unit)? = null
+
+    fun attachCleanup(action: () -> Unit) {
+        cleanup = action
+        if (answered.get()) runCleanup()
+    }
+
+    private fun runCleanup() {
+        val action = cleanup
+        cleanup = null
+        try {
+            action?.invoke()
+        } catch (_: RuntimeException) {
+            Unit
+        }
+    }
+
+    fun abort(): Boolean {
+        if (!answered.compareAndSet(false, true)) return false
+        try {
+            runCleanup()
+        } finally {
+            try {
+                software.close()
+            } finally {
+                try {
+                    hardware.close()
+                } finally {
+                    done(null)
+                }
+            }
+        }
+        return true
+    }
+
+    fun complete(produce: () -> Pair<T?, Boolean>): Boolean {
+        if (!answered.compareAndSet(false, true)) return false
+        runCleanup()
+        var value: T? = null
+        var softwareTransferred = false
+        try {
+            val outcome = produce()
+            value = outcome.first
+            softwareTransferred = outcome.second
+        } catch (_: RuntimeException) {
+            value = null
+            softwareTransferred = false
+        } finally {
+            try {
+                if (!softwareTransferred) software.close()
+            } finally {
+                try {
+                    hardware.close()
+                } finally {
+                    done(value)
+                }
+            }
+        }
+        return true
+    }
+}
 
 /**
  * The main process's access to [ScreenControlService], which runs in `:access` ([AccessLinkService]).
@@ -43,6 +120,12 @@ internal object AccessLink {
     const val INPUT_CONNECT_WAIT_MS = 1_000L
     /** Rebind stuck pending bindings only after this duration so slow `:access` cold starts are not livelocked. */
     private const val STUCK_BIND_MS = 5_000L
+    /** Watchdog ceiling for an accepted `takeScreenshot` call in `:access`. */
+    internal const val STILL_TIMEOUT_MS = 10_000L
+
+    private val stillWatchdog = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "access-still-watchdog").apply { isDaemon = true }
+    }
 
     private val lock = java.lang.Object()
     private var holders = 0
@@ -192,33 +275,72 @@ internal object AccessLink {
         } catch (error: Throwable) {
             hardware.close(); throw error
         }
-        val answered = AtomicBoolean(false)
-        val callback = callback { data ->
-            if (!answered.compareAndSet(false, true)) return@callback
-            var buffer: HardwareBuffer? = null
-            var notified = false
-            fun deliver(value: ScreenCaptureBitmap?) { notified = true; done(value) }
-            var delivered = false
+        val flight = StillFlight(hardware, software, done)
+        val target = binder() ?: run {
+            flight.abort()
+            return
+        }
+        val deathRecipient = IBinder.DeathRecipient {
+            Log.w(TAG, "Bedienungshilfe während Standbild beendet")
+            flight.abort()
+        }
+        try {
+            target.linkToDeath(deathRecipient, 0)
+        } catch (_: RemoteException) {
+            flight.abort()
+            return
+        }
+        var timeoutFuture: ScheduledFuture<*>? = null
+        flight.attachCleanup {
+            timeoutFuture?.cancel(false)
             try {
-                if (data.readInt() != 1) { deliver(null); return@callback }
-                val colorSpace = colorSpaceOf(data.readInt())
-                val created = HardwareBuffer.CREATOR.createFromParcel(data)
-                buffer = created
-                delivered = picture(created, colorSpace, expected, software, ::deliver)
-            } catch (error: RuntimeException) {
-                if (!notified) deliver(null)
-            } finally {
-                buffer?.close(); hardware.close()
-                if (!delivered) software.close()
+                target.unlinkToDeath(deathRecipient, 0)
+            } catch (_: NoSuchElementException) {
+                Unit
             }
         }
-        val sent = try {
-            call(AccessProtocol.STILL, { it.writeStrongBinder(callback) }) { _, _ -> true }
-        } catch (error: Throwable) {
-            software.close(); hardware.close(); throw error
+        timeoutFuture = try {
+            stillWatchdog.schedule({ flight.abort() }, STILL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (error: RuntimeException) {
+            flight.abort()
+            return
         }
-        if (sent != true && answered.compareAndSet(false, true)) {
-            software.close(); hardware.close(); done(null)
+        val callback = callback { data ->
+            flight.complete {
+                var buffer: HardwareBuffer? = null
+                try {
+                    if (data.readInt() != 1) {
+                        null to false
+                    } else {
+                        val colorSpace = colorSpaceOf(data.readInt())
+                        val created = HardwareBuffer.CREATOR.createFromParcel(data)
+                        buffer = created
+                        var bitmapOut: ScreenCaptureBitmap? = null
+                        val transferred = picture(created, colorSpace, expected, software) { bitmapOut = it }
+                        bitmapOut to transferred
+                    }
+                } finally {
+                    buffer?.close()
+                }
+            }
+        }
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        val sent = try {
+            data.writeStrongBinder(callback)
+            target.transact(AccessProtocol.STILL, data, reply, 0)
+        } catch (e: RemoteException) {
+            Log.w(TAG, "Standbild-Anfrage nicht zugestellt: ${e.javaClass.simpleName}")
+            false
+        } catch (error: Throwable) {
+            flight.abort()
+            throw error
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+        if (!sent) {
+            flight.abort()
         }
     }
 

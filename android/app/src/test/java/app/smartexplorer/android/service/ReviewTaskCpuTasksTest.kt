@@ -28,4 +28,22 @@ class ReviewTaskCpuTasksTest {
         assertTrue("an ended task is forgotten", cpu.kept().isEmpty())
         assertFalse(cpu.needed(listOf(task("remote", "running"))))
     }
+
+    @Test
+    fun reviewR24007FileTransferAndExtractMethodsRequestCpuWake() {
+        for (method in listOf(
+            "fs.transfer",
+            "fs.delete",
+            "fs.fetch",
+            "fs.materialize",
+            "fs.uploadEdit",
+            "fs.import",
+            "fs.extract",
+        )) {
+            assertTrue("$method must keep CPU awake across display off", app.smartexplorer.android.api.FilesApi.keepsCpuAwake(method))
+        }
+        for (nonWakeMethod in listOf("fs.folderPreview", "fs.properties", "scan.start")) {
+            assertFalse(app.smartexplorer.android.api.FilesApi.keepsCpuAwake(nonWakeMethod))
+        }
+    }
 }

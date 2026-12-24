@@ -28,12 +28,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Update checks against the feed (`update.check`), the APK download (`update.download`, SHA-256
- * checked by the core) and the install through a `PackageInstaller` session ([UpdateInstaller]).
- *
- * Automatic updates (plan 2026-12-03, E5): while `AppPrefs.autoUpdateCheck` is on, the hourly
- * [UpdateWorker] and the UI start (at most once per day) run [UpdatePolicy.autoAction]: check,
- * download a newer version and install it without a click wherever Android allows it. With the
- * setting off nothing is checked or installed automatically; the card's buttons still work.
+ * checked by the core and persisted in [UpdateStore]) and the install through a `PackageInstaller`
+ * session ([UpdateInstaller]) with SHA-256 revalidation immediately before commit.
  */
 object UpdateChecker {
     private const val TAG = "SmartExplorerUpdate"
@@ -61,7 +57,6 @@ object UpdateChecker {
         val app = context.applicationContext
         val now = System.currentTimeMillis()
         val last = AppPrefs.lastUpdateCheckMs.value
-        // A clock set back (now < last) counts as due.
         val due = !(now >= last && now - last < CHECK_INTERVAL_MS)
         scope.launch {
             restoreReady(app)
@@ -114,7 +109,7 @@ object UpdateChecker {
             try {
                 context.startActivity(confirm)
                 return UpdateInstaller.Outcome.Started
-            } catch (e: ActivityNotFoundException) {
+            } catch (_: ActivityNotFoundException) {
                 pendingConfirmation = null
             }
         }
@@ -124,9 +119,14 @@ object UpdateChecker {
             stateFlow.value = ready.copy(needsPermission = true)
             return UpdateInstaller.Outcome.NeedsPermission
         }
-        if (UpdateInstaller.apkFile(app, ready.path) == null) {
+        if (
+            UpdateInstaller.apkFile(app, ready.path) == null ||
+            !UpdatePolicy.isValidSha256Hex(ready.sha256) ||
+            !UpdatePolicy.isNewerSemver(ready.info.latest, BuildConfig.VERSION_NAME)
+        ) {
+            UpdateInstaller.deleteCachedApk(app, ready.path)
             UpdateStore.clearReadyApk(app)
-            stateFlow.value = UpdateState.Failed("Update-Datei nicht gefunden – bitte erneut laden.", ready.info)
+            stateFlow.value = UpdateState.Failed("Update-Datei ungültig oder veraltet – bitte erneut laden.", ready.info)
             return UpdateInstaller.Outcome.InvalidFile
         }
         scope.launch { installReady(app, userInitiated = true) }
@@ -152,13 +152,28 @@ object UpdateChecker {
         UpdateNotices.confirm(context, confirm, ready?.info?.latest ?: UpdateStore.readyApk(context)?.version)
     }
 
-    /** A failed install keeps the APK; the next automatic run (or the button) tries again. */
-    internal fun onInstallFailed(context: Context, message: String) {
-        Log.w(TAG, "update install failed: $message")
+    /**
+     * Handles an install failure. User aborts (`evictCache = false`) keep the verified ready APK;
+     * real installer errors (`evictCache = true`) delete the cached APK and clear [UpdateStore] so
+     * corrupt or downgraded cache files do not loop hourly.
+     */
+    internal fun onInstallFailed(context: Context, message: String, evictCache: Boolean = true) {
+        Log.w(TAG, "update install failed (evictCache=$evictCache): $message")
         pendingConfirmation = null
         UpdateStore.clearCommittedSession(context)
-        val ready = stateFlow.value as? UpdateState.Ready ?: return
-        stateFlow.value = ready.copy(installing = false, needsConfirmation = false, error = message)
+        val ready = stateFlow.value as? UpdateState.Ready
+        if (evictCache) {
+            val path = ready?.path ?: UpdateStore.readyApk(context)?.path
+            if (path != null) UpdateInstaller.deleteCachedApk(context, path)
+            UpdateStore.clearReadyApk(context)
+            if (ready != null) {
+                stateFlow.value = UpdateState.Failed(message, ready.info)
+            }
+            return
+        }
+        if (ready != null) {
+            stateFlow.value = ready.copy(installing = false, needsConfirmation = false, error = message)
+        }
     }
 
     /** MY_PACKAGE_REPLACED: whatever was pending belongs to the replaced version. */
@@ -202,16 +217,23 @@ object UpdateChecker {
         }
     }
 
-    /** A fresh process shows (and may install) the verified APK an earlier process left ready. */
+    /** A fresh process restores the verified APK an earlier process left ready only if strictly newer and hash-bound. */
     private fun restoreReady(app: Context) {
         if (stateFlow.value != UpdateState.Idle) return
         val stored = UpdateStore.readyApk(app) ?: return
-        if (stored.version == BuildConfig.VERSION_NAME || UpdateInstaller.apkFile(app, stored.path) == null) {
+        val file = UpdateInstaller.apkFile(app, stored.path)
+        val newer = UpdatePolicy.isNewerSemver(stored.version, BuildConfig.VERSION_NAME)
+        val hasHash = UpdatePolicy.isValidSha256Hex(stored.sha256)
+        if (!newer || !hasHash || file == null) {
+            file?.delete()
             UpdateStore.clearReadyApk(app)
             return
         }
         val info = UpdateInfo(current = BuildConfig.VERSION_NAME, latest = stored.version, available = true)
-        stateFlow.compareAndSet(UpdateState.Idle, UpdateState.Ready(info, stored.path, needsPermission = false))
+        stateFlow.compareAndSet(
+            UpdateState.Idle,
+            UpdateState.Ready(info, stored.path, needsPermission = false, sha256 = stored.sha256),
+        )
     }
 
     /** Whether the session committed last still waits (gentle constraints or the user's confirmation). */
@@ -237,7 +259,6 @@ object UpdateChecker {
             stateFlow.value = if (info.available) UpdateState.Available(info) else UpdateState.UpToDate(info.current)
         } catch (e: CoreException) {
             if (automatic) {
-                // Offline is normal: stay quiet and try again at the next run.
                 Log.w(TAG, "automatic update check failed: ${e.kind}: ${e.message}")
                 stateFlow.value = previous
             } else {
@@ -259,11 +280,10 @@ object UpdateChecker {
         }
         when (val now = stateFlow.value) {
             is UpdateState.Ready -> {
-                UpdateStore.setReadyApk(app, now.info.latest, now.path)
+                UpdateStore.setReadyApk(app, now.info.latest, now.path, now.sha256)
                 installReady(app, userInitiated)
             }
             is UpdateState.Failed -> if (!userInitiated && announcedVersion != info.latest) {
-                // The automatic download failed: point the user to the card, once per version.
                 announcedVersion = info.latest
                 UpdateNotices.available(app, info.latest)
             }
@@ -278,6 +298,12 @@ object UpdateChecker {
     private suspend fun installReady(app: Context, userInitiated: Boolean): UpdateInstaller.Outcome? {
         val ready = stateFlow.value as? UpdateState.Ready ?: return null
         if (ready.installing) return UpdateInstaller.Outcome.Started
+        if (!UpdatePolicy.isNewerSemver(ready.info.latest, BuildConfig.VERSION_NAME)) {
+            UpdateInstaller.deleteCachedApk(app, ready.path)
+            UpdateStore.clearReadyApk(app)
+            stateFlow.value = UpdateState.UpToDate(BuildConfig.VERSION_NAME)
+            return UpdateInstaller.Outcome.InvalidFile
+        }
         val plan = UpdatePolicy.installPlan(Build.VERSION.SDK_INT, Permissions.canInstallPackages(app), userInitiated)
         return when (plan) {
             UpdatePolicy.InstallPlan.NeedsPermission -> {
@@ -290,21 +316,33 @@ object UpdateChecker {
             }
             is UpdatePolicy.InstallPlan.Session -> {
                 val file = UpdateInstaller.apkFile(app, ready.path)
-                if (file == null) {
+                if (file == null || !UpdatePolicy.isValidSha256Hex(ready.sha256)) {
+                    UpdateInstaller.deleteCachedApk(app, ready.path)
                     UpdateStore.clearReadyApk(app)
-                    stateFlow.value = UpdateState.Failed("Update-Datei nicht gefunden – bitte erneut laden.", ready.info)
+                    stateFlow.value = UpdateState.Failed("Update-Datei oder Prüfsumme fehlt – bitte erneut laden.", ready.info)
                     return UpdateInstaller.Outcome.InvalidFile
                 }
                 pendingConfirmation = null
                 UpdateNotices.cancel(app)
                 stateFlow.value = ready.copy(needsPermission = false, installing = true, needsConfirmation = false, error = null)
                 try {
-                    val sessionId = withContext(Dispatchers.IO) { UpdateInstaller.commit(app, file, plan) }
+                    val sessionId = withContext(Dispatchers.IO) {
+                        UpdateInstaller.commit(app, file, ready.sha256, plan)
+                    }
                     UpdateStore.setCommittedSession(app, sessionId, System.currentTimeMillis())
                     Log.i(TAG, "update ${ready.info.latest} committed (session $sessionId, gentle=${plan.gentle})")
+                } catch (e: UpdateInstaller.CorruptApkException) {
+                    Log.w(TAG, "update ${ready.info.latest} failed SHA-256 revalidation", e)
+                    UpdateInstaller.deleteCachedApk(app, ready.path)
+                    UpdateStore.clearReadyApk(app)
+                    UpdateStore.clearCommittedSession(app)
+                    stateFlow.value = UpdateState.Failed(
+                        e.message ?: "Update-Datei beschädigt – bitte erneut laden.",
+                        ready.info,
+                    )
                 } catch (e: UpdateInstaller.InstallException) {
                     Log.w(TAG, "update ${ready.info.latest} not committed", e)
-                    stateFlow.value = ready.copy(needsPermission = false, error = e.message)
+                    stateFlow.value = ready.copy(needsPermission = false, installing = false, error = e.message)
                 }
                 UpdateInstaller.Outcome.Started
             }
@@ -319,10 +357,18 @@ object UpdateChecker {
             "done" -> {
                 val result = FilesApi.resultOf(task, UpdateDownload.serializer())
                     ?: throw CoreException("internal", "Download ohne Ergebnis")
-                UpdateState.Ready(info.copy(latest = result.version.ifBlank { info.latest }), result.path, needsPermission = false)
+                val sha256 = result.sha256.trim().lowercase()
+                if (!UpdatePolicy.isValidSha256Hex(sha256)) {
+                    throw CoreException("internal", "Download ohne gültige SHA-256-Prüfsumme")
+                }
+                UpdateState.Ready(
+                    info = info.copy(latest = result.version.ifBlank { info.latest }),
+                    path = result.path,
+                    needsPermission = false,
+                    sha256 = sha256,
+                )
             }
             "canceled" -> UpdateState.Available(info)
-            // A wrong checksum ends the task with the core's message ("Download beschädigt – nicht installiert").
             else -> UpdateState.Failed(task.message?.takeIf { it.isNotBlank() } ?: "Download fehlgeschlagen", info)
         }
     } catch (e: CoreException) {

@@ -31,10 +31,12 @@ fn number<'local>(
     match outcome {
         Outcome::Ok(value) => value,
         Outcome::Err(error) => {
+            super::clear_unowned_exception(unowned);
             super::log_error(&format!("{name}: {error}"));
             BRIDGE_ERROR
         }
         Outcome::Panic(_) => {
+            super::clear_unowned_exception(unowned);
             super::log_error(&format!("{name}: Panik in der JNI-Brücke"));
             BRIDGE_ERROR
         }

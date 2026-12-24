@@ -7,7 +7,7 @@
 //! picture's bytes are never logged.
 use jni::objects::{JByteBuffer, JObject, JString};
 use jni::sys::{jint, jlong};
-use jni::{EnvUnowned, Outcome};
+use jni::{Env, EnvUnowned, Outcome};
 use std::time::Duration;
 
 /// `screenPush` answer when the bridge itself failed (buffer unreadable).
@@ -15,10 +15,31 @@ const PUSH_BRIDGE_ERROR: jint = -3;
 /// `screenPull` answer when the bridge itself failed (buffer not direct).
 const PULL_BRIDGE_ERROR: jint = -4;
 
+fn direct_buffer_parts(env: &mut Env<'_>, buf: &JByteBuffer<'_>) -> Option<(*mut u8, usize)> {
+    let address = match env.get_direct_buffer_address(buf) {
+        Ok(addr) => addr,
+        Err(_) => {
+            super::clear_pending_exception(env);
+            return None;
+        }
+    };
+    let capacity = match env.get_direct_buffer_capacity(buf) {
+        Ok(cap) => cap,
+        Err(_) => {
+            super::clear_pending_exception(env);
+            return None;
+        }
+    };
+    if address.is_null() || capacity > isize::MAX as usize {
+        return None;
+    }
+    Some((address, capacity))
+}
+
 /// Runs `read` on the bytes `offset..offset + length` of the direct buffer
 /// `src`; `None` when the buffer is not direct or the range does not fit.
 pub(super) fn with_direct_bytes<R>(
-    env: &jni::Env<'_>,
+    env: &mut Env<'_>,
     src: &JByteBuffer<'_>,
     offset: jint,
     length: jint,
@@ -26,13 +47,8 @@ pub(super) fn with_direct_bytes<R>(
 ) -> Option<R> {
     let start = usize::try_from(offset).ok()?;
     let length = usize::try_from(length).ok()?;
-    let address = env.get_direct_buffer_address(src).ok()?;
-    let capacity = env.get_direct_buffer_capacity(src).ok()?;
-    if address.is_null()
-        || length > isize::MAX as usize
-        || capacity > isize::MAX as usize
-        || start.checked_add(length)? > capacity
-    {
+    let (address, capacity) = direct_buffer_parts(env, src)?;
+    if length > isize::MAX as usize || start.checked_add(length)? > capacity {
         return None;
     }
     // SAFETY: the range lies within the buffer's capacity (checked above);
@@ -46,15 +62,11 @@ pub(super) fn with_direct_bytes<R>(
 /// Runs `write` on the whole direct buffer `dst`; `None` when the buffer is
 /// not direct or has no address.
 fn with_direct_bytes_mut<R>(
-    env: &jni::Env<'_>,
+    env: &mut Env<'_>,
     dst: &JByteBuffer<'_>,
     write: impl FnOnce(&mut [u8]) -> R,
 ) -> Option<R> {
-    let address = env.get_direct_buffer_address(dst).ok()?;
-    let capacity = env.get_direct_buffer_capacity(dst).ok()?;
-    if address.is_null() || capacity > isize::MAX as usize {
-        return None;
-    }
+    let (address, capacity) = direct_buffer_parts(env, dst)?;
     // SAFETY: the address and capacity are the buffer's own; the app hands
     // the buffer over (the decoder's input buffer, not yet queued) and does
     // not touch it until this JNI call returns; the slice does not leave
@@ -86,16 +98,19 @@ pub extern "system" fn Java_app_smartexplorer_android_core_NativeBridge_screenPu
             let pushed = with_direct_bytes(env, &src, offset, length, |bytes| {
                 smart_explorer::mobile::screen_push(session, bytes, pts, flags as u32)
             });
+            super::clear_pending_exception(env);
             Ok(pushed.unwrap_or(PUSH_BRIDGE_ERROR))
         })
         .into_outcome();
     match outcome {
         Outcome::Ok(code) => code,
         Outcome::Err(error) => {
+            super::clear_unowned_exception(&mut unowned);
             super::log_error(&format!("screenPush: {error}"));
             PUSH_BRIDGE_ERROR
         }
         Outcome::Panic(_) => {
+            super::clear_unowned_exception(&mut unowned);
             super::log_error("screenPush: Panik in der JNI-Brücke");
             PUSH_BRIDGE_ERROR
         }
@@ -117,19 +132,25 @@ pub extern "system" fn Java_app_smartexplorer_android_core_NativeBridge_screenCo
                 return Ok(JString::default());
             };
             let timeout = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
-            match smart_explorer::mobile::screen_control(session, timeout) {
+            let result = match smart_explorer::mobile::screen_control(session, timeout) {
                 Some(message) => JString::from_str(env, message),
                 None => Ok(JString::default()),
+            };
+            if result.is_err() {
+                super::clear_pending_exception(env);
             }
+            result
         })
         .into_outcome();
     match outcome {
         Outcome::Ok(text) => text,
         Outcome::Err(error) => {
+            super::clear_unowned_exception(&mut unowned);
             super::log_error(&format!("screenControl: {error}"));
             JString::default()
         }
         Outcome::Panic(_) => {
+            super::clear_unowned_exception(&mut unowned);
             super::log_error("screenControl: Panik in der JNI-Brücke");
             JString::default()
         }
@@ -137,13 +158,7 @@ pub extern "system" fn Java_app_smartexplorer_android_core_NativeBridge_screenCo
 }
 
 /// `external fun screenPull(session: Long, dst: ByteBuffer, timeoutMs: Int):
-/// Int` — the next picture of the viewer session into `dst` (16-byte head,
-/// then the payload; `viewer_sink.rs`). Payload flag 0x100 carries the full
-/// little-endian GOP u64, followed by frame u64 with flag 0x80, then codec
-/// bytes. Both identity fields count toward the payload length; low-16 flag
-/// bits are only a hint. Returns the bytes written, −1 timeout, −2 the
-/// session ended, −3 `dst` too small (bytes 12–15 name the payload length),
-/// −4 the buffer was not direct.
+/// Int` — returns bytes written, −1 timeout, −2 ended, −3 too small, −4 not direct.
 #[no_mangle]
 pub extern "system" fn Java_app_smartexplorer_android_core_NativeBridge_screenPull<'local>(
     mut unowned: EnvUnowned<'local>,
@@ -161,16 +176,19 @@ pub extern "system" fn Java_app_smartexplorer_android_core_NativeBridge_screenPu
             let pulled = with_direct_bytes_mut(env, &dst, |bytes| {
                 smart_explorer::mobile::screen_pull(session, bytes, timeout)
             });
+            super::clear_pending_exception(env);
             Ok(pulled.unwrap_or(PULL_BRIDGE_ERROR))
         })
         .into_outcome();
     match outcome {
         Outcome::Ok(code) => code,
         Outcome::Err(error) => {
+            super::clear_unowned_exception(&mut unowned);
             super::log_error(&format!("screenPull: {error}"));
             PULL_BRIDGE_ERROR
         }
         Outcome::Panic(_) => {
+            super::clear_unowned_exception(&mut unowned);
             super::log_error("screenPull: Panik in der JNI-Brücke");
             PULL_BRIDGE_ERROR
         }

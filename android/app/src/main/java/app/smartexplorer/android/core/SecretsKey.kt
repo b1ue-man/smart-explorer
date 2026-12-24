@@ -74,32 +74,59 @@ internal object SecretsKey {
             false
         }
 
-    private fun load(file: File): ByteArray {
-        val wrapping = wrappingKey(createIfMissing = !file.exists())
-        if (file.exists()) {
+    private fun load(file: File): ByteArray = loadWithKey(file, ::wrappingKey)
+
+    internal fun loadWithKey(
+        file: File,
+        wrappingKeyProvider: (createIfMissing: Boolean) -> SecretKey,
+        unwrapForReadback: (SecretKey, ByteArray) -> ByteArray = ::unwrap,
+    ): ByteArray {
+        val existedBefore = file.exists()
+        val wrapping = wrappingKeyProvider(!existedBefore)
+        if (existedBefore) {
             return unwrap(wrapping, file.readBytes())
         }
         val key = ByteArray(KEY_BYTES).also { SecureRandom().nextBytes(it) }
-        val wrapped = wrap(wrapping, key)
-        val stage = File(file.parentFile, "$FILE_NAME.tmp")
-        stage.outputStream().use { out ->
-            out.write(wrapped)
-            out.fd.sync()
-        }
-        if (!stage.renameTo(file)) {
+        val stage = File(file.parentFile, "${file.name}.tmp")
+        var keepKey = false
+        try {
+            val wrapped = wrap(wrapping, key)
+            stage.outputStream().use { out ->
+                out.write(wrapped)
+                out.fd.sync()
+            }
+            // Read back through the Keystore on the staging file BEFORE publishing `file`, so a
+            // transient first-start readback failure never persists an unusable key file.
+            val stageReread = unwrapForReadback(wrapping, stage.readBytes())
+            val stageSame = stageReread.contentEquals(key)
+            stageReread.fill(0)
+            if (!stageSame) {
+                stage.delete()
+                throw IllegalStateException("staged wrapped data key does not open again")
+            }
+            if (!stage.renameTo(file)) {
+                stage.delete()
+                throw IllegalStateException("wrapped data key could not be stored")
+            }
+            try {
+                val reread = unwrapForReadback(wrapping, file.readBytes())
+                val same = reread.contentEquals(key)
+                reread.fill(0)
+                if (!same) {
+                    throw IllegalStateException("wrapped data key does not open again")
+                }
+            } catch (t: Throwable) {
+                file.delete()
+                throw t
+            }
+            keepKey = true
+            return key
+        } catch (t: Throwable) {
             stage.delete()
-            key.fill(0)
-            throw IllegalStateException("wrapped data key could not be stored")
+            throw t
+        } finally {
+            if (!keepKey) key.fill(0)
         }
-        // Read back through the Keystore before the key is ever used.
-        val reread = unwrap(wrapping, file.readBytes())
-        val same = reread.contentEquals(key)
-        reread.fill(0)
-        if (!same) {
-            key.fill(0)
-            throw IllegalStateException("wrapped data key does not open again")
-        }
-        return key
     }
 
     private fun wrappingKey(createIfMissing: Boolean): SecretKey {

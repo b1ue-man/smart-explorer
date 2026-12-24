@@ -1,21 +1,13 @@
-//! `search.content.replace.*` (api.md §4.14): "In Dateien ersetzen" of the
-//! app below a local or remote folder (plan docs/plaene/2026-11-28-ersetzen-
-//! masken-shell, part C). `vfs::content_replace` searches where the files lie
-//! and writes each file through the pooled backend of the location (the file
-//! checked unchanged first, an encrypted backup of the original kept in the
-//! replace journal); a dry run only counts. As the search, a run lives on a
-//! task thread and its events wait in the session until `poll` fetches them.
-//! `undo` restores a run from the journal, `history` lists the journal with
-//! the size of each run and the total, `discard` deletes one run.
-//! `content`, `fileNames` and `folderNames` choose what a run replaces (plan
-//! docs/plaene/2026-11-29-namen-sperre-mcp, D2): the content first, then the
-//! names, deepest first; names only with every match (`selection` `all`).
+//! `search.content.replace.*` (api.md §4.14): "In Dateien ersetzen" below a
+//! local or remote folder, with encrypted replace-journal undo support.
 use super::super::args::{opt_str, str_arg, u64_or};
 use super::super::crumbs;
 use super::super::error::ApiError;
 use super::super::fs_list::reject_trash;
-use super::super::location::{join, Loc};
-use super::super::runtime::{lock, Runtime, TaskCtx};
+use super::super::location::Loc;
+use super::super::runtime::{
+    canonical_vault_site, location_matches_vault_site, lock, Runtime, TaskCtx,
+};
 use super::super::text_json::byte_at_utf16;
 use super::super::text_view::pick_bool;
 use super::parse_query;
@@ -63,10 +55,38 @@ impl ReplaceSessions {
             .map(|(_, session)| session.clone())
             .ok_or_else(|| ApiError::not_found("Dieses Ersetzen ist nicht mehr vorhanden"))
     }
+
+    pub(crate) fn purge_vault_site(&self, site: &str) -> Vec<String> {
+        let mut sessions = lock(&self.sessions);
+        let mut removed = Vec::new();
+        sessions.retain(|(id, session)| {
+            let matches = location_matches_vault_site(
+                session.vault_site.as_deref(),
+                Some(&session.base),
+                site,
+            );
+            if matches {
+                session.cancel.store(true, Ordering::Release);
+                {
+                    let mut data = lock(&session.data);
+                    data.events.clear();
+                    data.summary = None;
+                    data.canceled = true;
+                    data.done = true;
+                }
+                session.drained.notify_all();
+                removed.push(id.clone());
+            }
+            !matches
+        });
+        removed
+    }
 }
 
 pub(crate) struct ReplaceSession {
     base: Loc,
+    vault_site: Option<String>,
+    cancel: AtomicBool,
     data: Mutex<ReplaceData>,
     drained: Condvar,
 }
@@ -86,8 +106,11 @@ struct ReplaceData {
 
 impl ReplaceSession {
     fn new(base: Loc) -> Arc<Self> {
+        let vault_site = canonical_vault_site(&base);
         Arc::new(Self {
             base,
+            vault_site,
+            cancel: AtomicBool::new(false),
             data: Mutex::new(ReplaceData::default()),
             drained: Condvar::new(),
         })
@@ -97,13 +120,16 @@ impl ReplaceSession {
     fn push(&self, event: Value, cancel: &AtomicBool) -> bool {
         let mut data = lock(&self.data);
         while data.events.len() >= MAX_BACKLOG {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) || self.cancel.load(Ordering::Acquire) {
                 return false;
             }
             data = match self.drained.wait_timeout(data, WAIT_STEP) {
                 Ok((guard, _)) => guard,
                 Err(poisoned) => poisoned.into_inner().0,
             };
+        }
+        if self.cancel.load(Ordering::Acquire) {
+            return false;
         }
         data.events.push_back(event);
         true
@@ -426,60 +452,6 @@ fn collect(
     }
 }
 
-fn location_of(base: &Loc, rel: &str) -> String {
-    if rel.is_empty() {
-        base.location()
-    } else {
-        base.at(&join(&base.path, rel))
-    }
-}
-
-/// One event of `poll`; progress and the before/after lines of a dry run
-/// are not events (the totals carry the progress).
-pub(crate) fn event_json(base: &Loc, event: ReplaceEvent) -> Option<Value> {
-    Some(match event {
-        ReplaceEvent::File {
-            rel, replacements, ..
-        } => json!({
-            "type": "file",
-            "location": location_of(base, &rel),
-            "rel": rel,
-            "replacements": replacements,
-        }),
-        ReplaceEvent::Skipped { rel, reason } => json!({
-            "type": "skipped",
-            "location": location_of(base, &rel),
-            "rel": rel,
-            "reason": reason.message(),
-            "reasonKey": reason.key(),
-        }),
-        // The paths as they were at the rename: deeper entries come first,
-        // so an entry's folders still have their old names then.
-        ReplaceEvent::Renamed {
-            rel_before,
-            rel_after,
-            folder,
-            replacements,
-        } => json!({
-            "type": "renamed",
-            "location": location_of(base, &rel_after),
-            "relBefore": rel_before,
-            "relAfter": rel_after,
-            "folder": folder,
-            "replacements": replacements,
-        }),
-        ReplaceEvent::Progress { .. } | ReplaceEvent::Preview { .. } => return None,
-    })
-}
-
-pub(crate) fn summary_json(summary: &ReplaceSummary) -> Value {
-    json!({
-        "filesSearched": summary.files_searched,
-        "filesChanged": summary.files_changed,
-        "replacements": summary.replacements,
-        "skipped": summary.skipped,
-        "namesChanged": summary.names_changed,
-        "undoId": summary.undo_id,
-        "canceled": summary.canceled,
-    })
-}
+#[path = "content_search_replace_json.rs"]
+mod replace_json;
+pub(crate) use replace_json::{event_json, summary_json};

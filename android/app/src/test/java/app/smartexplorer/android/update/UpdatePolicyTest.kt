@@ -118,4 +118,89 @@ class UpdatePolicyTest {
         assertEquals(-1, PackageInstaller.STATUS_PENDING_USER_ACTION)
         assertEquals(8, PackageInstaller.STATUS_FAILURE_TIMEOUT)
     }
+
+    @Test
+    fun reviewR24008SemverDowngradeAndStatusCacheEviction() {
+        assertTrue(UpdatePolicy.isNewerSemver("0.5.232", "0.5.231"))
+        assertTrue(UpdatePolicy.isNewerSemver("v0.6.0", "0.5.999"))
+        assertFalse(UpdatePolicy.isNewerSemver("0.5.231", "0.5.231"))
+        assertFalse(UpdatePolicy.isNewerSemver("0.5.230", "0.5.231"))
+        assertFalse(UpdatePolicy.isNewerSemver("0.5.232-rc.1", "0.5.232"))
+        assertTrue(UpdatePolicy.isNewerSemver("0.5.232", "0.5.232-rc.1"))
+        assertFalse(UpdatePolicy.isNewerSemver("not-a-version", "0.5.231"))
+
+        assertTrue(UpdatePolicy.isValidSha256Hex("a".repeat(64)))
+        assertTrue(UpdatePolicy.isValidSha256Hex("0123456789abcdefABCDEF".padEnd(64, '0')))
+        assertFalse(UpdatePolicy.isValidSha256Hex(""))
+        assertFalse(UpdatePolicy.isValidSha256Hex("a".repeat(63)))
+        assertFalse(UpdatePolicy.isValidSha256Hex("g".repeat(64)))
+
+        assertFalse(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_SUCCESS))
+        assertFalse(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_PENDING_USER_ACTION))
+        assertFalse(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_FAILURE_TIMEOUT))
+        assertFalse(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_FAILURE_ABORTED))
+        assertTrue(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_FAILURE))
+        assertTrue(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_FAILURE_INVALID))
+        assertTrue(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_FAILURE_CONFLICT))
+        assertTrue(UpdatePolicy.shouldEvictCachedApkOnStatus(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE))
+    }
+
+    @Test
+    fun reviewR24008CopyAndVerifySha256RejectsTamperedOrTruncatedApk() {
+        val payload = "smart-explorer-apk-payload-v0.5.232".encodeToByteArray()
+        val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+        val outOk = java.io.ByteArrayOutputStream()
+        UpdateInstaller.copyAndVerifySha256(
+            payload.inputStream(),
+            outOk,
+            payload.size.toLong(),
+            expectedSha,
+        )
+        assertTrue(payload.contentEquals(outOk.toByteArray()))
+
+        // Tampered digest throws CorruptApkException before commit.
+        val wrongSha = "0".repeat(64)
+        var threwWrongSha = false
+        try {
+            UpdateInstaller.copyAndVerifySha256(
+                payload.inputStream(),
+                java.io.ByteArrayOutputStream(),
+                payload.size.toLong(),
+                wrongSha,
+            )
+        } catch (_: UpdateInstaller.CorruptApkException) {
+            threwWrongSha = true
+        }
+        assertTrue(threwWrongSha)
+
+        // Missing digest or truncated length throws CorruptApkException.
+        var threwMissingSha = false
+        try {
+            UpdateInstaller.copyAndVerifySha256(
+                payload.inputStream(),
+                java.io.ByteArrayOutputStream(),
+                payload.size.toLong(),
+                "",
+            )
+        } catch (_: UpdateInstaller.CorruptApkException) {
+            threwMissingSha = true
+        }
+        assertTrue(threwMissingSha)
+
+        var threwTruncated = false
+        try {
+            UpdateInstaller.copyAndVerifySha256(
+                payload.inputStream(),
+                java.io.ByteArrayOutputStream(),
+                (payload.size + 4).toLong(),
+                expectedSha,
+            )
+        } catch (_: UpdateInstaller.CorruptApkException) {
+            threwTruncated = true
+        }
+        assertTrue(threwTruncated)
+    }
 }

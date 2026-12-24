@@ -176,11 +176,7 @@ fn start(args: &Value) -> Result<Value, ApiError> {
 /// opened by a tap there (`AnyLocal`, which the daemon admits only on
 /// Android). Host test builds of the bridge keep the default rule.
 fn bridge_admission() -> crate::share::tcp_forward::ListenerAdmission {
-    if cfg!(target_os = "android") {
-        crate::share::tcp_forward::ListenerAdmission::AnyLocal
-    } else {
-        crate::share::tcp_forward::ListenerAdmission::SameAccount
-    }
+    crate::mobile::os_platform::tcp_bridge_admission()
 }
 /// The request of `tcp.start`: no acknowledgement argument needed (the
 /// listener admits only this app's account) and no lifetime unless

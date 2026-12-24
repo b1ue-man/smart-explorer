@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use super::args::{canceled, invalid, str_arg};
 use super::sync_conflicts::{
-    apply_resolution, lookup, merge_len, recorded_state, set_merge, take_merge, MergeDraft,
-    PairContext,
+    apply_resolution, lookup, merge_len, open_verified_pair, open_verified_pair_for,
+    recorded_state, set_merge, take_merge, MergeDraft, PairContext,
 };
 use super::sync_jobs::find_job;
 use super::sync_run::{reserve_job, spawn_for_snapshot};
@@ -126,8 +126,9 @@ pub(super) fn rows(args: &Value) -> Result<Value, ApiError> {
             "Dateizugriff fehlt: Zugriff auf alle Dateien erlauben.",
         ));
     }
-    let (pair, conflict) = lookup(job_id, cid)?;
+    let (expected_pair_id, conflict) = lookup(job_id, cid)?;
     let key = recorded_state(job_id)?;
+    let pair = open_verified_pair(&job, &expected_pair_id)?;
     let draft = match recovery::load(&pair, &key, &conflict.rel, &cancel)? {
         Some(pending) => recovery::draft(cid, pending),
         None => match take_merge(job_id, cid) {
@@ -171,14 +172,16 @@ pub(super) fn apply(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let job_id = str_arg(args, "id")?.to_string();
     let cid = str_arg(args, "cid")?.to_string();
     let choices = choices(args)?;
-    let (pair, conflict) = lookup(&job_id, &cid)?;
+    let (expected_pair_id, conflict) = lookup(&job_id, &cid)?;
     let key = recorded_state(&job_id)?;
     if merge_len(&job_id, &cid) != Some(choices.len()) {
         return Err(invalid("Zusammenführung bitte neu laden."));
     }
     let title = format!("Zusammenführen: {}", conflict.rel);
     let job = find_job(&job_id)?;
+    let worker_job = job.clone();
     let task = spawn_for_snapshot(rt, job, title, move |ctx| {
+        let pair = open_verified_pair_for(ctx, &worker_job, &expected_pair_id)?;
         let mut draft =
             take_merge(&job_id, &cid).ok_or_else(|| invalid("Zusammenführung bitte neu laden."))?;
         if draft.pending.is_some() {
@@ -228,11 +231,13 @@ pub(super) fn apply(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
 pub(super) fn keep_both(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let job_id = str_arg(args, "id")?.to_string();
     let cid = str_arg(args, "cid")?.to_string();
-    let (pair, conflict) = lookup(&job_id, &cid)?;
+    let (expected_pair_id, conflict) = lookup(&job_id, &cid)?;
     let key = recorded_state(&job_id)?;
     let title = format!("Beide behalten: {}", conflict.rel);
     let job = find_job(&job_id)?;
+    let worker_job = job.clone();
     let task = spawn_for_snapshot(rt, job, title, move |ctx| {
+        let pair = open_verified_pair_for(ctx, &worker_job, &expected_pair_id)?;
         let cancel = ctx.cancel_flag();
         let mut draft = match take_merge(&job_id, &cid) {
             Some(draft) => draft,
@@ -273,14 +278,16 @@ pub(super) fn keep_both(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
 pub(super) fn retry(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let job_id = str_arg(args, "id")?.to_string();
     let cid = str_arg(args, "cid")?.to_string();
-    let (pair, conflict) = lookup(&job_id, &cid)?;
+    let (expected_pair_id, conflict) = lookup(&job_id, &cid)?;
     let key = recorded_state(&job_id)?;
     let job = find_job(&job_id)?;
+    let worker_job = job.clone();
     let task = spawn_for_snapshot(
         rt,
         job,
         format!("Merge wiederholen: {}", conflict.rel),
         move |ctx| {
+            let pair = open_verified_pair_for(ctx, &worker_job, &expected_pair_id)?;
             let cancel = ctx.cancel_flag();
             let pending = recovery::load(&pair, &key, &conflict.rel, &cancel)?
             .ok_or_else(|| invalid("Der gespeicherte Auftrag ist nicht mehr offen. Bitte Konflikte neu prüfen."))?;

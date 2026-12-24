@@ -47,16 +47,18 @@ pub(super) fn run(ctx: &TaskCtx, job: &SyncJob) -> Result<serde_json::Value, Api
                 Some(block) => block.message(),
                 None => super::super::run_summary(&out, omitted.as_deref(), false),
             };
-            if out.state.is_some() {
+            if out.state.is_some() && !out.conflicts.is_empty() {
                 // The conflict list of the app, as for ordinary setups.
                 if let Ok(pair) = super::super::open_pair_for(ctx, job) {
-                    super::super::sync_conflicts::store_recorded_run(
-                        &job.id,
-                        pair,
+                    super::super::sync_conflicts::store_recorded_run_for_job(
+                        job,
+                        &pair,
                         out.conflicts,
                         out.state,
                     );
                 }
+            } else {
+                super::super::sync_conflicts::forget(&job.id);
             }
             summary
         }

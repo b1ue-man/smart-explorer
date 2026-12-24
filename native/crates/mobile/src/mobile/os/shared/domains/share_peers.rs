@@ -98,7 +98,9 @@ pub(super) fn remove_device(rt: &Runtime, args: &Value) -> Result<Value, ApiErro
     }
     let removal = crate::share::removal::remove_direct_peer(default_home(), &current, contact_id)
         .map_err(internal)?;
-    Ok(finish_removal(rt, removal))
+    let out = finish_removal(rt, removal);
+    super::docs_revoke::withdraw_direct_contact(contact_id);
+    Ok(out)
 }
 
 pub(super) fn readmit(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
@@ -164,11 +166,24 @@ pub(super) fn leave_room(rt: &Runtime, args: &Value) -> Result<Value, ApiError> 
     room.auto_join = false;
     room.status = crate::share::ShareStatus::Offline;
     let room_id = room.room_id.clone();
+    let member_ids: Vec<String> = room.members.iter().map(|m| m.device_id.clone()).collect();
     let profiles = ShareProfiles::mutate_persisted(default_home(), |latest| {
         crate::share::profile_edits::merge_user_edits(latest, &previous, &edited)
     })
     .map_err(|error| internal(format!("Share-Profile speichern: {error}")))?;
     committed(profiles);
+    let matches_room = |loc: &str| {
+        [profile_id, room_id.as_str()].into_iter().any(|rid| {
+            !rid.is_empty() && {
+                let base = format!("share://room/{rid}");
+                loc == base || loc.starts_with(&format!("{base}/"))
+            }
+        })
+    };
+    rt.drop_backends(&matches_room);
+    super::sync_conflicts::forget_matching(&matches_room);
+    super::sync_versions::forget_matching(&matches_room);
+    super::docs_revoke::withdraw_room(&[profile_id, room_id.as_str()], &member_ids);
     reconfigure(rt);
     crate::daemon::send_share_command(ShareCmd::LeaveRoom { room_id })
         .map_err(|error| ApiError::new("network", format!("Raum verlassen: {error}")))?;
@@ -178,12 +193,20 @@ pub(super) fn leave_room(rt: &Runtime, args: &Value) -> Result<Value, ApiError> 
 pub(super) fn remove_room(rt: &Runtime, args: &Value) -> Result<Value, ApiError> {
     let profile_id = str_arg(args, "profileId")?;
     let current = load_profiles()?;
-    if !current.rooms.iter().any(|room| room.id == profile_id) {
+    let Some(existing) = current.rooms.iter().find(|room| room.id == profile_id) else {
         return Err(ApiError::new("not_found", "Raum nicht gefunden."));
-    }
+    };
+    let room_id = existing.room_id.clone();
+    let member_ids: Vec<String> = existing
+        .members
+        .iter()
+        .map(|member| member.device_id.clone())
+        .collect();
     let removal = crate::share::removal::remove_room(default_home(), &current, profile_id)
         .map_err(internal)?;
-    Ok(finish_removal(rt, removal))
+    let out = finish_removal(rt, removal);
+    super::docs_revoke::withdraw_room(&[profile_id, room_id.as_str()], &member_ids);
+    Ok(out)
 }
 
 fn exports_mut<'a>(
