@@ -63,31 +63,39 @@ pub(super) fn sid() -> io::Result<String> {
     let token = process_token()?;
     token_sid(&token)
 }
-fn token_sid(token: &Token) -> io::Result<String> {
+pub(super) fn owner_sid() -> io::Result<String> {
+    let token = process_token()?;
+    let data = token_info(&token, TokenOwner, size_of::<TOKEN_OWNER>())?;
+    let owner = unsafe { &*data.as_ptr().cast::<TOKEN_OWNER>() };
+    sid_to_string(owner.Owner)
+}
+fn token_info(token: &Token, class: TOKEN_INFORMATION_CLASS, min_size: usize) -> io::Result<Vec<u64>> {
     let mut size = 0;
     unsafe {
-        GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut size);
+        GetTokenInformation(token.0, class, ptr::null_mut(), 0, &mut size);
     }
-    if size == 0 || size > 64 * 1024 {
+    if (size as usize) < min_size || size > 64 * 1024 {
         return Err(io::Error::last_os_error());
     }
-    // u64 storage guarantees TOKEN_USER pointer alignment.
+    // u64 storage guarantees TOKEN_USER/TOKEN_OWNER pointer alignment.
     let mut data = vec![0u64; (size as usize).div_ceil(8)];
     if unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            data.as_mut_ptr().cast(),
-            size,
-            &mut size,
-        )
+        GetTokenInformation(token.0, class, data.as_mut_ptr().cast(), size, &mut size)
     } == 0
     {
         return Err(io::Error::last_os_error());
     }
-    let user = unsafe { &*data.as_ptr().cast::<TOKEN_USER>() };
+    Ok(data)
+}
+fn sid_to_string(sid: PSID) -> io::Result<String> {
+    if sid.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "process token has no SID",
+        ));
+    }
     let mut text = ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let mut length = 0;
@@ -99,6 +107,11 @@ fn token_sid(token: &Token) -> io::Result<String> {
         LocalFree(text.cast());
     }
     Ok(result)
+}
+fn token_sid(token: &Token) -> io::Result<String> {
+    let data = token_info(token, TokenUser, size_of::<TOKEN_USER>())?;
+    let user = unsafe { &*data.as_ptr().cast::<TOKEN_USER>() };
+    sid_to_string(user.User.Sid)
 }
 pub(super) fn matches_process(process: HANDLE, expected: &HostSession) -> io::Result<bool> {
     let current = current()?;

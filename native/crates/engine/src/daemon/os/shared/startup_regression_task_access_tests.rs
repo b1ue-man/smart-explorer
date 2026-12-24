@@ -48,6 +48,7 @@ impl Drop for AppData {
         // Restore access even after a failed assertion so TempDir can clean up.
         let _ = crate::creds::private_storage::ensure_directory(&self.app());
         let _ = crate::creds::private_storage::ensure_directory(&self.app().join("sync"));
+        let _ = crate::creds::private_storage::ensure_directory(&self.app().join("sync/jobs"));
         match &self.previous {
             Some(value) => std::env::set_var("APPDATA", value),
             None => std::env::remove_var("APPDATA"),
@@ -156,9 +157,13 @@ fn startup_regression_task_repairs_existing_jobs_cloud_and_control_writes() {
     legacy.max_delete_min = 0;
     crate::syncjobs::upsert(&legacy).unwrap();
 
-    // Before 0.5.170, this ordinary directory inherited its app-data access.
-    // The root's old non-inheritable DACL then removes its inherited ACEs.
+    // Before 0.5.170, these directories and job files inherited their app-data access.
+    // The root's old non-inheritable DACL then removes their inherited ACEs.
+    let legacy_path = crate::syncjobs::jobs_dir().join(format!("{}.conf", legacy.id));
     inherit_parent_directory_dacl(&app.join("sync"));
+    inherit_parent_directory_dacl(&app.join("sync/jobs"));
+    inherit_parent_directory_dacl(&job_path);
+    inherit_parent_directory_dacl(&legacy_path);
     install_0_5_170_directory_dacl(&app);
     let cloud_error = std::fs::read(&cloud_path).unwrap_err();
     assert_eq!(cloud_error.raw_os_error(), Some(5));

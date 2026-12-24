@@ -157,6 +157,11 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec![".se-session.txt".to_string()]);
+        let expected_name = session_marker_path(&dir)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(names, vec![expected_name]);
     }
 }

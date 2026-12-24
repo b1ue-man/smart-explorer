@@ -117,6 +117,7 @@ fn assert_drained_refusal(gates: Gates<'_>, expected: &str) {
     assert_eq!(outcome.from, "peer");
     assert!(!outcome.result.ok);
     assert!(outcome.result.message.contains(expected), "{outcome:?}");
+    run_requests::ack_outcome(dir.path(), &outcome).unwrap();
     // Turning the setting back on must not start a previous refused request.
     process(dir.path(), |_| panic!("refused request replayed"));
     assert!(run_requests::take_outcomes(dir.path()).is_empty());

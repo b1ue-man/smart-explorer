@@ -392,7 +392,9 @@ pub(super) fn show(
     .id(dialog_id())
     .collapsible(false)
     .resizable(true)
-    .default_width(480.0)
+    // Leave room for both permission cards, the consequences and one
+    // confirmation. Saved dimensions and smaller clients still take priority.
+    .default_size([480.0, 560.0])
     .vscroll(false)
     .open(&mut visible)
     .show(ctx, |ui| {

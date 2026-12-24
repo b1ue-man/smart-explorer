@@ -26,11 +26,19 @@ impl App {
         self.prepare_vaults(ctx);
         self.accel_targets.clear();
         let before_tabs = (self.active_tab, self.tab_id);
+        // Use the same single-row frame for tabs, navigation and filters.
+        // Reduce panel padding, never the controls or their hit targets.
+        let style = ctx.style();
+        let bar_frame = egui::Frame::side_top_panel(&style)
+            .inner_margin(egui::Margin::symmetric(8.0, 1.0));
+        let bar_height = style.spacing.interact_size.y + bar_frame.inner_margin.sum().y;
         egui::TopBottomPanel::top("tabbar")
-            .min_height(26.0)
+            .frame(bar_frame)
+            .min_height(bar_height)
             .show(ctx, |ui| self.ui_tabbar(ui));
         egui::TopBottomPanel::top("toolbar")
-            .min_height(28.0)
+            .frame(bar_frame)
+            .min_height(bar_height)
             .show(ctx, |ui| self.ui_toolbar(ui));
 
         let key = workspace_budget::key(ctx).with("active_tab");
@@ -56,7 +64,7 @@ impl App {
         }
         let compact = ctx.available_rect().height() < 470.0;
         let filter_space = ctx.available_rect().height();
-        egui::TopBottomPanel::top("filterbar").show(ctx, |ui| {
+        egui::TopBottomPanel::top("filterbar").frame(bar_frame).show(ctx, |ui| {
             self.workspace_controls(ui, sides, has_results);
             if self.show_filters {
                 let cap = (filter_space - if split { 255.0 } else { 205.0 })

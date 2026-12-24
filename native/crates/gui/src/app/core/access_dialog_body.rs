@@ -40,7 +40,23 @@ pub(in super::super) fn show(
     let title = label(draft, &provider.user_label, members);
     let footer = dialog_regions::actions_height(ui, &[&title, "Abbrechen"]);
     let key = egui::Id::new(("access_controls", &draft.key));
-    dialog_regions::show(ui, key, 0.0, footer, |ui, regions| {
+    // Keep the consequences beside the decision when there is room. Long
+    // program lists and small clients must still leave usable form space.
+    let subject = if members.is_some() { "Jedes Mitglied" } else { &draft.title };
+    let warnings = notes(draft, subject, provider, now);
+    let gap = ui.spacing().item_spacing.y;
+    let warning_height: f32 = warnings.iter()
+        .map(|note| dialog_regions::label_height(ui, note) + gap)
+        .sum();
+    let pin = warning_height + footer + gap <= ui.available_height() * 0.5;
+    let reserve = if pin { footer + warning_height } else { footer };
+    let warn = |ui: &mut egui::Ui| {
+        for note in &warnings {
+            ui.colored_label(theme::danger(ui), note.as_str());
+        }
+    };
+    let presented = draft.change(0);
+    dialog_regions::show(ui, key, 0.0, reserve, |ui, regions| {
         let blocked = regions.body(ui, |_| (), |ui, ()| {
             ui.strong(&draft.title);
             if let Some(members) = members {
@@ -53,9 +69,8 @@ pub(in super::super) fn show(
             }
             controls(ui, draft, &provider.user_label, crate::share::exec_run_as_supported());
             ui.separator();
-            let subject = if members.is_some() { "Jedes Mitglied" } else { &draft.title };
-            for note in notes(draft, subject, provider, now) {
-                ui.colored_label(theme::danger(ui), note);
+            if !pin {
+                warn(ui);
             }
             let problem = if members.is_some() {
                 ui.label("Laufende Befehle eines Mitglieds enden, wenn die Änderung seine Rechte einschränkt.");
@@ -71,16 +86,24 @@ pub(in super::super) fn show(
             }
             problem.is_some() || members.is_some_and(|m| m.is_empty())
         });
-        let current = label(draft, &provider.user_label, members);
+        if pin {
+            warn(ui);
+        }
+        // An edit can change the risk without changing the button caption.
+        // Present the new consequences before accepting that draft.
+        let unchanged = presented == draft.change(0);
+        if !unchanged {
+            ui.ctx().request_repaint();
+        }
         let mut choice = Choice::None;
         let actions = |ui: &mut egui::Ui| {
-            let confirm = egui::Button::new(RichText::new(&current).strong()).wrap();
-            let response = ui.add_enabled(!blocked && current == title, confirm);
+            let confirm = egui::Button::new(RichText::new(&title).strong()).wrap();
+            let response = ui.add_enabled(!blocked && unchanged, confirm);
             // Normalize relative hours to a constant epoch. The real expiry
             // is still evaluated exactly once by the caller at confirmation.
             let recipients: Vec<_> = members.unwrap_or_default().iter()
                 .map(|&(key, _, revision)| (key.to_owned(), revision)).collect();
-            let scope = (draft.key.clone(), draft.revision, recipients, draft.change(0));
+            let scope = (draft.key.clone(), draft.revision, recipients, presented);
             if dialog_regions::clicked_for(&response, scope) {
                 choice = Choice::Apply;
             }
@@ -88,11 +111,13 @@ pub(in super::super) fn show(
                 choice = Choice::Cancel;
             }
         };
-        if footer > ui.spacing().interact_size.y {
-            ui.vertical(actions);
-        } else {
-            ui.horizontal(actions);
-        }
+        ui.push_id((key, draft.revision, &title), |ui| {
+            if footer > ui.spacing().interact_size.y {
+                ui.vertical(actions);
+            } else {
+                ui.horizontal(actions);
+            }
+        });
         choice
     })
 }

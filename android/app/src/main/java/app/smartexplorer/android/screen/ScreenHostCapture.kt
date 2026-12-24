@@ -109,7 +109,7 @@ internal object ScreenHostCapture {
         session: HostSession,
         displaySize: () -> Pair<Int, Int>,
         onTeardown: (HostSession) -> Unit,
-    ) = synchronized(session.lock) {
+    ): Unit = synchronized(session.lock) {
         val config = session.config ?: return@synchronized
         val synthetic = session.start.source == "synthetic"
         val projection = session.projection

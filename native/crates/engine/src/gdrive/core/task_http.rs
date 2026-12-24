@@ -221,9 +221,17 @@ fn serve(stream: TcpStream, handler: &Handler, requests: &Mutex<Vec<Request>>, s
         for (name, value) in &answer.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
-        head.push_str(&format!("Content-Length: {}\r\n\r\n", answer.body.len()));
-        if writer.write_all(head.as_bytes()).is_err() || writer.write_all(&answer.body).is_err() {
-            return;
+        if answer.status == 204 {
+            head.push_str("\r\n");
+            if writer.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+        } else {
+            head.push_str(&format!("Content-Length: {}\r\n\r\n", answer.body.len()));
+            if writer.write_all(head.as_bytes()).is_err() || writer.write_all(&answer.body).is_err()
+            {
+                return;
+            }
         }
     }
 }

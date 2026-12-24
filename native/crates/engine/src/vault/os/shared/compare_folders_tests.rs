@@ -48,6 +48,10 @@ fn files_below(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 fn two_folders() -> Fx {
     let fx = Fx::new();
     fx.write(&fx.root_a, "/Projekt/a.txt", b"a");
+    // Ensure distinct filesystem mtime ticks on coarse-clock Linux kernels so
+    // the two independent 36-byte `dir.c9r` UUID files cannot collide under
+    // `CompareMode::MtimeSize`.
+    std::thread::sleep(std::time::Duration::from_millis(25));
     fx.write(&fx.root_b, "/Projekt/b.txt", b"b");
     fx
 }

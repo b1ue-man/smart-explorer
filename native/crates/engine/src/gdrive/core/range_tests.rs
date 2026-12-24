@@ -91,11 +91,16 @@ fn speed_task_gdrive_range_ignored_by_the_server_is_no_ranges() {
 #[test]
 fn gdrive_open_read_and_open_read_id_reject_non_200_responses() {
     for status in [204u16, 206u16] {
-        let server = Server::start(move |_| {
-            let mut answer = Answer::status(status, json!(null));
-            if status == 206 {
-                answer.body = b"partial".to_vec();
+        let server = Server::start(move |request| {
+            if request.query("alt").as_deref() != Some("media") {
+                return Answer::json(json!({ "id": "root" }));
             }
+            let mut answer = Answer::status(status, json!(null));
+            answer.body = if status == 206 {
+                b"partial".to_vec()
+            } else {
+                Vec::new()
+            };
             answer
         });
         let backend = backend_of(&server);

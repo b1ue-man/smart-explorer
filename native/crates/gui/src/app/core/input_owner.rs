@@ -49,27 +49,6 @@ fn security(ctx: &egui::Context) -> bool {
 }
 
 impl App {
-    pub(super) fn child_owns_input(&self) -> bool {
-        self.show_analytics
-            || self.copy_open
-            || self.show_disclaimer
-            || self.show_errors_dialog
-            || self.show_connect
-            || self.show_bisync_conflicts
-            || self.show_preview
-            || self.show_sync_jobs
-            || self.show_daemon_log
-            || self.show_share
-            || self.job_editor.is_some()
-            || self.merge.is_some()
-            || self.remote_ctx.is_some()
-            || self.picker.is_some()
-            || self.rename_open.is_some()
-            || (self.show_update_dialog && self.update_ready.is_some())
-            || self.unsigned_update_prompt.is_some()
-            || self.quickshare.send_dialog.open
-    }
-
     pub(super) fn explorer_input(&mut self, ctx: &egui::Context) -> bool {
         let section = selection_properties::is_open(ctx) || workspace_budget::temporary(ctx);
         // Escape can surrender a TextEdit at begin-pass. A still-visible
@@ -81,7 +60,7 @@ impl App {
             security: self.show_disclaimer || security(ctx),
             popup: popup(ctx) || omni_escape,
             sender: self.quickshare.send_dialog.open,
-            child: self.child_owns_input() || (self.text_tools.owns_keyboard() && self.text_tools.owner == crate::app::text_tools::KeyOwner::Explorer),
+            child: self.blocks_explorer_shortcuts() || (self.text_tools.owns_keyboard() && self.text_tools.owner == crate::app::text_tools::KeyOwner::Explorer),
             help: self.show_help,
             settings: self.settings.open,
             tool: self.text_tools.owns_keyboard(),
@@ -122,7 +101,7 @@ impl App {
     /// Keep processing view jobs, without handing an unrelated dialog's
     /// keystrokes to the text tools' global F4 or the results' Delete path.
     pub(in crate::app) fn ui_owned_text_windows(&mut self, ctx: &egui::Context) {
-        let blocked = self.child_owns_input() || self.settings.open || self.show_help || security(ctx);
+        let blocked = self.blocks_explorer_shortcuts() || self.settings.open || self.show_help || security(ctx);
         if !blocked && popup(ctx) {
             // The popup needs its own Escape during egui layout, but not a
             // concurrent result-list operation or the global hit shortcut.

@@ -237,7 +237,13 @@ fn early_copy_skips_omitted_filtered_collisions_and_pending_merges() {
     let b = std::path::Path::new(&fixture.b);
     std::fs::write(a.join("pending.txt"), b"partial-merge").unwrap();
     let ep = fixture.endpoints();
-    let key = merge_task_fixture::state(ep.a, ep.root_a, ep.b, ep.root_b);
+    let key = super::super::replica::identify(
+        ep,
+        &super::super::run_types::RunSettings::default(),
+        true,
+    )
+    .unwrap()
+    .key;
     merge_recovery::save(
         &key,
         &Recovery {

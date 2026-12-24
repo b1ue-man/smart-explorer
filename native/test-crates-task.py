@@ -551,6 +551,10 @@ def part_workspace():
     ok = (crates_built and part_ignored(env)) and ok
     ok = (crates_built and part_root_ignored()) and ok
     ok = (programs_built and part_programs_ignored()) and ok
+    if not WINDOWS:
+        ok = (programs_built and run("MCP HTTP bridge: Node tests",
+                                     ["node", "--test", "native/mcp-http-bridge/http-bridge.test.mjs"],
+                                     cwd=ROOT)) and ok
     return ok and registered and constants and installer_ok
 
 
@@ -1897,8 +1901,6 @@ def part_servers():
               "--no-fail-fast", "--", "--test-threads=1", "remote_drive_task_agent_"], cwd=ROOT,
              expect=["remote_drive_task_agent_root_is_kernel_confined_and_write_new_is_exclusive",
                      "remote_drive_task_agent_rejects_a_symlinked_root_before_serving"]) and ok
-    ok = run("MCP HTTP bridge: Node tests",
-             ["node", "--test", "native/mcp-http-bridge/http-bridge.test.mjs"], cwd=ROOT) and ok
     return ok
 
 

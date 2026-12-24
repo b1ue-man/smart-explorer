@@ -6,6 +6,29 @@ use super::*;
 pub(in crate::app) mod input_owner;
 
 impl App {
+    // Shared by owner selection, text tools and the final clipboard guard:
+    // a shortcut may itself have opened a child earlier in this pass.
+    fn blocks_explorer_shortcuts(&self) -> bool {
+        self.show_analytics
+            || self.copy_open
+            || self.show_disclaimer
+            || self.show_errors_dialog
+            || self.show_connect
+            || self.show_bisync_conflicts
+            || self.show_preview
+            || self.show_sync_jobs
+            || self.show_daemon_log
+            || self.show_share
+            || self.job_editor.is_some()
+            || self.merge.is_some()
+            || self.remote_ctx.is_some()
+            || self.picker.is_some()
+            || self.rename_open.is_some()
+            || (self.show_update_dialog && self.update_ready.is_some())
+            || self.unsigned_update_prompt.is_some()
+            || self.quickshare.send_dialog.open
+    }
+
     pub(in crate::app) fn update_keyboard(&mut self, ctx: &egui::Context) {
         // The native poller observes foreground key presses even in text fields
         // and dialogs. Drain before every early return so those commands cannot
@@ -361,7 +384,7 @@ impl App {
 
         // File-clipboard ops, triggered by egui's semantic Copy/Cut/Paste
         // events, the OS-level key poller above, or the key-combo fallback.
-        if !self.child_owns_input() && !self.settings.open && !self.show_help {
+        if !self.blocks_explorer_shortcuts() && !self.settings.open && !self.show_help {
             self.run_clipboard_keys(keys);
         }
     }

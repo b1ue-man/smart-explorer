@@ -397,6 +397,8 @@ mod tests {
 
         state.last_error = None;
         state.send_dialog.open = true;
+        state.discovery_lease_held = true;
+        state.next_lease_renew_at = Instant::now() + Duration::from_secs(60);
         let (cmd_tx, cmd_rx) = mpsc::channel();
         drop(cmd_tx);
         state.cmd_rx = Some(cmd_rx);

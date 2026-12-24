@@ -16,11 +16,25 @@ pub fn prepare_journal(root: &Path) -> io::Result<()> {
         ));
     }
     let sid = super::session::sid()?;
+    let default_owner = super::session::owner_sid().ok();
     let path: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
     let sid_text: Vec<u16> = sid.encode_utf16().chain(Some(0)).collect();
     let mut expected_sid = ptr::null_mut();
     if unsafe { ConvertStringSidToSidW(sid_text.as_ptr(), &mut expected_sid) } == 0 {
         return Err(io::Error::last_os_error());
+    }
+    let mut expected_owner = ptr::null_mut();
+    if let Some(ref owner_text) = default_owner {
+        if owner_text != &sid {
+            let wide: Vec<u16> = owner_text.encode_utf16().chain(Some(0)).collect();
+            if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut expected_owner) } == 0 {
+                let err = io::Error::last_os_error();
+                unsafe {
+                    LocalFree(expected_sid);
+                }
+                return Err(err);
+            }
+        }
     }
     let mut owner = ptr::null_mut();
     let mut existing = ptr::null_mut();
@@ -38,9 +52,13 @@ pub fn prepare_journal(root: &Path) -> io::Result<()> {
     };
     let same = status == ERROR_SUCCESS
         && !owner.is_null()
-        && unsafe { EqualSid(owner, expected_sid) } != 0;
+        && (unsafe { EqualSid(owner, expected_sid) } != 0
+            || (!expected_owner.is_null() && unsafe { EqualSid(owner, expected_owner) } != 0));
     unsafe {
         LocalFree(expected_sid);
+        if !expected_owner.is_null() {
+            LocalFree(expected_owner);
+        }
         if !existing.is_null() {
             LocalFree(existing);
         }
@@ -51,10 +69,13 @@ pub fn prepare_journal(root: &Path) -> io::Result<()> {
             "launch ledger owner is not the interactive user",
         ));
     }
-    let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{sid})")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let sddl_string = match default_owner.as_deref() {
+        Some(owner_text) if owner_text != sid => {
+            format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;{owner_text})")
+        }
+        _ => format!("D:P(A;OICI;FA;;;{sid})"),
+    };
+    let sddl: Vec<u16> = sddl_string.encode_utf16().chain(Some(0)).collect();
     let mut descriptor = ptr::null_mut();
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(

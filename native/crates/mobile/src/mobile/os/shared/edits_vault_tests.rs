@@ -104,7 +104,7 @@ fn review_r2_4_001_edits_save_error_propagates_and_deduplicates_dirty_announceme
     std::fs::write(&copy, b"v1").expect("write copy");
 
     // Obstruct `edits.json` with a directory so `write_private_atomic` fails deterministically.
-    let edits_path = files.join("edits.json");
+    let edits_path = super::store::register_path(&rt);
     std::fs::create_dir_all(&edits_path).expect("obstruct edits.json");
     let record = super::store::EditRecord {
         edit_id: "e-1".into(),
@@ -190,7 +190,12 @@ fn review_r2_4_018_upload_edit_overwrite_stages_reports_progress_and_handles_mis
     .expect("start conflict upload");
     let snap_conflict = wait_task(&rt, task_conflict["taskId"].as_str().expect("taskId"));
     assert_eq!(snap_conflict["state"], "failed");
-    assert_eq!(snap_conflict["error"]["kind"], "conflict");
+    assert!(
+        snap_conflict["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("gelöscht")),
+        "{snap_conflict}"
+    );
     assert_eq!(snap_conflict["result"]["conflict"], true);
     assert!(!target.exists());
 

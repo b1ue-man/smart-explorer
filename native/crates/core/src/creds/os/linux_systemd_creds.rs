@@ -130,13 +130,22 @@ impl ChildGuard {
     fn kill_and_reap(&mut self) {
         let _ = self.child.stdin.take();
         if !self.reaped {
-            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let exited_cleanly = matches!(self.child.try_wait(), Ok(Some(_)));
+            if !exited_cleanly {
                 let _ = self.child.kill();
             }
             let _ = self.child.wait();
             self.reaped = true;
-        }
-        if let Some(reader) = self.reader.take() {
+            if exited_cleanly {
+                if let Some(reader) = self.reader.take() {
+                    let _ = reader.join();
+                }
+            } else {
+                // On forced kill (timeout/broken pipe), a grandchild process may still
+                // hold stdout open; detach the bounded reader thread rather than blocking.
+                let _ = self.reader.take();
+            }
+        } else if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
     }
@@ -264,9 +273,9 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        // Hung child exceeding deadline: must kill, reap and join reader thread.
+        // Hung child exceeding deadline: must kill, reap and return promptly.
         let mut hung = Command::new("/bin/sh");
-        hung.args(["-c", "sleep 30"]);
+        hung.args(["-c", "exec sleep 30"]);
         let start = Instant::now();
         let err = run_command(hung, "decrypt", b"wrapped", Duration::from_millis(40)).unwrap_err();
         assert_eq!(err, "systemd-creds antwortet nicht");

@@ -238,7 +238,11 @@ fn apply_stage_spool_checks_destination_root_and_rel_limits() {
     )
     .unwrap_err()
     .into_io();
-    assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        super::super::apply_boundary::omitted(&err),
+        Some(super::super::omissions::OmissionKind::TooLargeForTarget)
+    );
     assert!(target
         .seen_roots
         .lock()

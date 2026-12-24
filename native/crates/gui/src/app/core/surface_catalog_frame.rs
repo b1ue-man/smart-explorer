@@ -26,9 +26,9 @@ pub fn open_surface(ctx: &egui::Context, target: PeerOpenTarget, label: String) 
     let id = window_id(&target);
     ctx.data_mut(|d| {
         let windows = d.get_temp_mut_or_insert_with(windows_id(), Vec::<Surface>::new);
-        if let Some(window) = windows.iter_mut().find(|w| w.target == target) {
-            window.label = label;
-        } else {
+        // A second launcher may use a different alias for the same endpoint.
+        // Raise the existing window without renaming it or replacing its state.
+        if !windows.iter().any(|w| w.target == target) {
             windows.push(Surface { target, label, id });
         }
         d.insert_temp(windows_id().with("raise"), Some(id));

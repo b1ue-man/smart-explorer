@@ -289,6 +289,7 @@ mod tests {
         let dir = DesktopDir::at(desktop_root.clone());
         dir.create().unwrap();
         std::fs::write(desktop_root.join("state.json"), b"{}").unwrap();
+        std::fs::create_dir_all(desktop_root.join("layout")).unwrap();
         std::fs::write(desktop_root.join("layout").join("main.json"), b"{}").unwrap();
 
         dir.delete_all().unwrap();

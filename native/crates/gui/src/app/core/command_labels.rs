@@ -22,7 +22,7 @@ pub(in crate::app) enum Command {
 
 pub(in crate::app) const ORDER: [Command; 7] = [
     Command::Recursive, Command::New, Command::Connect, Command::Sync,
-    Command::Settings, Command::Share, Command::View,
+    Command::Settings, Command::View, Command::Share,
 ];
 
 impl Command {
@@ -53,21 +53,26 @@ pub(in crate::app) struct Bar {
 
 impl Bar {
     pub(in crate::app) fn measure(ui: &egui::Ui) -> Self {
+        const MIN_PATH: f32 = 160.0;
+        const PREFERRED_PATH: f32 = 220.0;
         let icons = 7.0 * (22.0 + ui.spacing().item_spacing.x);
         let budget = ui.available_width() - icons - 8.0;
         let widths = ORDER.map(|cmd| width(ui, cmd.label()));
         let overflow = width(ui, "»") + 4.0;
+        // Keep the view menu beside navigation. Share can move to » on its
+        // own rather than forcing the whole command bar onto a second row.
+        let primary = widths[..ORDER.len() - 1].iter().sum::<f32>();
         let separate = ui.ctx().screen_rect().width() < 800.0
-            || budget - overflow - widths.iter().sum::<f32>() < 160.0;
-        let mut free = if separate { ui.available_width() } else { budget - 160.0 };
-        free -= overflow;
+            || budget - overflow - primary < MIN_PATH;
+        let path = (budget - overflow - primary).clamp(MIN_PATH, PREFERRED_PATH);
+        let mut free = if separate { ui.available_width() } else { budget } - overflow;
         let mut direct = 0;
         for w in widths {
-            if w > free { break; }
+            if w > free || (!separate && free - w < path) { break; }
             free -= w;
             direct += 1;
         }
-        let remaining = if separate { budget } else { 160.0 + free };
+        let remaining = if separate { budget } else { free };
         Self { separate, direct, remaining: remaining.max(1.0) }
     }
 }

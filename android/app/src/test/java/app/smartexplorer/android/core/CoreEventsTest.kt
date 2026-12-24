@@ -62,7 +62,7 @@ class CoreEventsTest {
 
         val okStep = Core.pumpOnce(
             poll = { """{"ok":[{"type":"jobs"}]}""" },
-            accept = { _, _ -> true },
+            accept = { true },
             deliver = { delivered += it },
             elapsedMs = { clock.also { clock += 20_000L } },
             logError = { msg, _ -> logged += msg },
@@ -72,7 +72,7 @@ class CoreEventsTest {
 
         val runtimeErrStep = Core.pumpOnce(
             poll = { throw IllegalStateException("bridge hiccup") },
-            accept = { _, _ -> true },
+            accept = { true },
             deliver = {},
             elapsedMs = { 0L },
             logError = { msg, _ -> logged += msg },
@@ -81,7 +81,7 @@ class CoreEventsTest {
 
         val oomStep = Core.pumpOnce(
             poll = { throw OutOfMemoryError("transient batch allocation") },
-            accept = { _, _ -> true },
+            accept = { true },
             deliver = {},
             elapsedMs = { 0L },
             logError = { msg, _ -> logged += msg },
@@ -90,7 +90,7 @@ class CoreEventsTest {
 
         val linkageStep = Core.pumpOnce(
             poll = { throw UnsatisfiedLinkError("pollEvents") },
-            accept = { _, _ -> true },
+            accept = { true },
             deliver = {},
             elapsedMs = { 0L },
             logError = { msg, _ -> logged += msg },
@@ -99,7 +99,7 @@ class CoreEventsTest {
 
         val interruptedStep = Core.pumpOnce(
             poll = { throw InterruptedException("shutdown") },
-            accept = { _, _ -> true },
+            accept = { true },
             deliver = {},
             elapsedMs = { 0L },
             logError = { msg, _ -> logged += msg },

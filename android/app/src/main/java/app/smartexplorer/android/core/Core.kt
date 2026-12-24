@@ -184,7 +184,7 @@ object Core {
 
     internal fun pumpOnce(
         poll: (Int) -> String?,
-        accept: (String, JsonObject) -> Boolean = AppHostRuntime::acceptEvent,
+        accept: (JsonObject) -> Boolean = AppHostRuntime::acceptEvent,
         deliver: (CoreEvent) -> Unit,
         elapsedMs: () -> Long = SystemClock::elapsedRealtime,
         logError: (String, Throwable) -> Unit = { msg, err -> Log.e(TAG, msg, err) },

@@ -404,7 +404,7 @@ mod tests {
                     "name": "Kundendaten",
                     "enabled": true,
                     "scopeMode": "deny",
-                    "scopePatterns": ["*.bak"],
+                    "scopePatterns": [".*\\.bak$"],
                     "addEntries": [
                         {
                             "kind": "literal",
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(saved["name"], "Kundendaten");
         assert_eq!(saved["enabled"], true);
         assert_eq!(saved["scopeMode"], "deny");
-        assert_eq!(saved["scopePatterns"], json!(["*.bak"]));
+        assert_eq!(saved["scopePatterns"], json!([".*\\.bak$"]));
         assert_eq!(saved["entries"].as_array().map(Vec::len), Some(1));
         assert_eq!(saved["entries"][0]["label"], "Projektname");
         assert_eq!(saved["entries"][0]["random"], "on");

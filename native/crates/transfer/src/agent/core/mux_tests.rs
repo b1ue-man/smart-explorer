@@ -339,8 +339,9 @@ fn agent_data_lz4_uses_data_lane_preserves_wire_order_and_credit() {
         let _ = out_rx.control.recv().unwrap();
         let (id, receiver) = mux.register();
         let activity = mux.activity();
-        let chunk = vec![5u8; 64 * 1024];
-        let cost = Frame::DataLz4(chunk.clone()).wire_len().unwrap() as u64;
+        let chunk = crate::agent_proto::pack_lz4(&vec![5u8; 64 * 1024]).unwrap();
+        let cost = crate::agent_proto::credit_cost(&Frame::DataLz4(chunk.clone()));
+        assert_eq!(cost, 64 * 1024);
         let fitting = CREDIT_INITIAL / cost;
         for _ in 0..fitting {
             assert!(route_frame(
