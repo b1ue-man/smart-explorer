@@ -410,13 +410,16 @@ import zipfile
 
 apk, library, *abis = sys.argv[1:]
 expected = {f"lib/{abi}/{library}" for abi in abis}
+# Compose / androidx.graphics:graphics-path ships libandroidx.graphics.path.so
+# for the configured ABIs; any other ABI or unexpected .so still fails.
+allowed = expected | {f"lib/{abi}/libandroidx.graphics.path.so" for abi in abis}
 with zipfile.ZipFile(apk) as archive:
     names = set(archive.namelist())
 missing = sorted(expected - names)
 if missing:
     sys.exit("APK lacks native libraries: " + ", ".join(missing))
 so_entries = {name for name in names if name.startswith("lib/") and name.endswith(".so")}
-unexpected = sorted(so_entries - expected)
+unexpected = sorted(so_entries - allowed)
 if unexpected:
     sys.exit("APK contains unexpected native libraries: " + ", ".join(unexpected))
 PY
