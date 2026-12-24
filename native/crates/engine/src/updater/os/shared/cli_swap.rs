@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use super::core::{copy_file_checked, sha256_file, unique_sibling, verify_sha256};
+use super::file_ops::{copy_file_checked, sha256_file, unique_sibling, verify_sha256};
 use super::os;
 
 /// What an interrupt must undo while the installed file is being swapped.
@@ -342,7 +342,7 @@ mod tests {
     }
 
     fn file_sha256(path: &std::path::Path) -> String {
-        super::super::core::sha256_file(path).unwrap()
+        super::super::file_ops::sha256_file(path).unwrap()
     }
 
     fn setup(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, String) {

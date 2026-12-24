@@ -37,7 +37,7 @@ use windows::Win32::Media::Audio::{
     WAVEFORMATEXTENSIBLE_0,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoTaskMemFree, CLSCTX_ALL,
 };
 
 use crate::screen::core::audio_wire::{CHANNELS, SAMPLE_RATE};
@@ -103,17 +103,7 @@ impl Drop for Event {
     }
 }
 
-/// COM on this thread (multithreaded apartment). Gemini round 3, 22: a
-/// thread already in a single-threaded apartment (`RPC_E_CHANGED_MODE`)
-/// keeps it and has COM all the same, as `mf_common::ensure_com` takes it;
-/// the audio endpoint works in either.
-fn com() -> io::Result<()> {
-    // SAFETY: no reserved pointer; S_FALSE (already initialised) is fine.
-    match unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
-        Err(error) if error.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => Ok(()),
-        result => result.map_err(os_error),
-    }
-}
+use crate::screen::os::com_apartment::Apartment;
 
 /// A fresh client of the default render endpoint.
 fn render_endpoint() -> io::Result<IAudioClient> {
@@ -240,11 +230,12 @@ pub struct Capture {
     rate: u32,
     channels: u16,
     samples: Samples,
+    _apartment: Apartment, // released after all audio interfaces
 }
 
 impl Capture {
     pub fn open() -> io::Result<Self> {
-        com()?;
+        let apartment = Apartment::enter()?;
         let keeper = match streams::PeriodKeeper::start() {
             Ok(keeper) => Some(keeper),
             Err(error) => {
@@ -305,6 +296,7 @@ impl Capture {
             rate,
             channels,
             samples,
+            _apartment: apartment,
         })
     }
 
@@ -369,6 +361,7 @@ impl Drop for Capture {
 pub struct Output {
     event: Event,
     path: Render,
+    _apartment: Apartment,
 }
 
 enum Render {
@@ -378,7 +371,7 @@ enum Render {
 
 impl Output {
     pub fn open() -> io::Result<Self> {
-        com()?;
+        let apartment = Apartment::enter()?;
         let event = Event::new()?;
         let path = match streams::LowRender::open(&event) {
             Ok(low) => Render::Low(low),
@@ -387,7 +380,11 @@ impl Output {
                 Render::Plain(streams::PlainRender::open(&event)?)
             }
         };
-        Ok(Self { event, path })
+        Ok(Self {
+            event,
+            path,
+            _apartment: apartment,
+        })
     }
 
     /// Waits until the device takes frames; how many 48 kHz stereo frames.

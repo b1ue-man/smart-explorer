@@ -12,13 +12,14 @@
 //! immediate messages to one client cannot overtake each other.
 
 use std::collections::hash_map::RandomState;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasher;
 use std::time::{Duration, Instant};
 
 use super::idle::Keepalive;
 use super::limits::{
     MAX_ROOMS_PER_CLIENT, MAX_ROOM_MEMBERS, MAX_WATCHES_PER_CLIENT, MAX_WRITER_QUEUED_BYTES,
+    WRITER_QUEUE_CAPACITY,
 };
 use super::{Out, PeerPresence};
 
@@ -81,6 +82,9 @@ pub(super) struct IdleOutbox {
     held: HashMap<PresenceKey, HeldPresence>,
     deferred: Vec<Deferred>,
     deferred_bytes: usize,
+    // Preserve replies across a saturated writer, including the transition
+    // to active mode where no regular tick would drain the remainder.
+    pending_acks: VecDeque<(bool, u32)>,
     route_digest: RandomState,
 }
 
@@ -92,6 +96,7 @@ impl IdleOutbox {
             held: HashMap::new(),
             deferred: Vec::new(),
             deferred_bytes: 0,
+            pending_acks: VecDeque::new(),
             route_digest: RandomState::new(),
         }
     }
@@ -119,16 +124,27 @@ impl IdleOutbox {
             keepalive
         } else {
             self.schedule = None;
-            self.flush(enqueue);
             self.keepalive
         };
-        enqueue_message(
-            &Out::IdleAck {
-                idle,
-                keepalive_secs: keepalive.secs(),
-            },
-            enqueue,
-        )
+        if self.pending_acks.len() == WRITER_QUEUE_CAPACITY {
+            return false;
+        }
+        self.pending_acks.push_back((idle, keepalive.secs()));
+        self.flush_acks(enqueue);
+        true
+    }
+
+    fn flush_acks(&mut self, enqueue: &mut impl FnMut(Vec<u8>) -> bool) -> bool {
+        while let Some(&(idle, keepalive_secs)) = self.pending_acks.front() {
+            if !idle && !self.flush(enqueue) {
+                return false;
+            }
+            if !enqueue_message(&Out::IdleAck { idle, keepalive_secs }, enqueue) {
+                return false;
+            }
+            self.pending_acks.pop_front();
+        }
+        true
     }
 
     /// Delivers deferred refreshes and `keepalive` once the tick is due.
@@ -137,7 +153,14 @@ impl IdleOutbox {
         now: Instant,
         enqueue: &mut impl FnMut(Vec<u8>) -> bool,
     ) -> IdleStatus {
-        let Some(schedule) = self.schedule.as_mut() else {
+        let retry = IdleStatus::Idle {
+            next_flush_at: now + Duration::from_millis(10),
+            keepalive_sent: false,
+        };
+        if !self.flush_acks(enqueue) {
+            return retry;
+        }
+        let Some(schedule) = self.schedule.as_ref() else {
             return IdleStatus::Active;
         };
         if now < schedule.next_flush_at {
@@ -149,16 +172,20 @@ impl IdleOutbox {
         // Fixed cadence independent of inbound traffic; a late wake-up
         // delivers once and restarts the cadence from now.
         let period = schedule.keepalive.duration();
+        if !self.flush(enqueue) || !enqueue_message(&Out::Keepalive, enqueue) {
+            return retry;
+        }
+        let Some(schedule) = self.schedule.as_mut() else {
+            return IdleStatus::Active;
+        };
         schedule.next_flush_at += period;
         if schedule.next_flush_at <= now {
             schedule.next_flush_at = now + period;
         }
         let next_flush_at = schedule.next_flush_at;
-        self.flush(enqueue);
-        let keepalive_sent = enqueue_message(&Out::Keepalive, enqueue);
         IdleStatus::Idle {
             next_flush_at,
-            keepalive_sent,
+            keepalive_sent: true,
         }
     }
 
@@ -275,7 +302,9 @@ impl IdleOutbox {
             .iter()
             .find(|deferred| &deferred.key == key)
             .map_or(0, |deferred| deferred.json.len());
-        self.deferred_bytes - replaced + bytes <= MAX_DEFERRED_BYTES
+        (replaced != 0 || self.deferred.len() < WRITER_QUEUE_CAPACITY - 1)
+            && self.pending_acks.is_empty()
+            && self.deferred_bytes - replaced + bytes <= MAX_DEFERRED_BYTES
     }
 
     fn defer(&mut self, key: PresenceKey, held: HeldPresence, json: Vec<u8>) {
@@ -294,14 +323,18 @@ impl IdleOutbox {
         }
     }
 
-    fn flush(&mut self, enqueue: &mut impl FnMut(Vec<u8>) -> bool) {
-        self.deferred_bytes = 0;
-        for deferred in std::mem::take(&mut self.deferred) {
-            // A refresh lost to a full queue leaves the older copy recorded.
-            if enqueue(deferred.json) {
-                self.hold(deferred.key, deferred.held);
+    fn flush(&mut self, enqueue: &mut impl FnMut(Vec<u8>) -> bool) -> bool {
+        // The channel consumes its argument even when full. Keep the original
+        // until accepted; the outbox holds at most one bounded writer batch.
+        while let Some(next) = self.deferred.first() {
+            if !enqueue(next.json.clone()) {
+                return false;
             }
+            let sent = self.deferred.remove(0);
+            self.deferred_bytes -= sent.json.len();
+            self.hold(sent.key, sent.held);
         }
+        true
     }
 
     fn remove_deferred(&mut self, matches: impl Fn(&PresenceKey) -> bool) {

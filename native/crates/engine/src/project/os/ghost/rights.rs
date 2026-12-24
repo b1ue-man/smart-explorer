@@ -251,12 +251,12 @@ pub(in crate::project::os) fn check_target(
     path: &str,
     parent: &Dir,
     current: &File,
-    previous: &Metadata,
+    previous: &(Metadata, File),
 ) -> io::Result<()> {
     parent_ok(parent, &named("Ordner", parent_of(path)))?;
     let target = named("Datei", path);
     let m = writable(current, &target)?;
-    let old = previous;
+    let old = &previous.0;
     if m.dev() != old.dev()
         || m.ino() != old.ino()
         || m.uid() != old.uid()
@@ -274,4 +274,12 @@ pub(in crate::project::os) fn check_target(
         ));
     }
     Ok(())
+}
+
+/// Match the Windows target snapshot contract without exposing the
+/// platform's file metadata to the shared merge orchestrator.
+pub(in crate::project::os) fn snapshot(_: &str, file: &File) -> io::Result<(Metadata, File)> {
+    // Pin the original inode through publication, even though Windows
+    // needs its original file handle released before a replace.
+    Ok((file.metadata()?, file.try_clone()?))
 }

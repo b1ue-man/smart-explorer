@@ -50,6 +50,10 @@ pub enum InboundDecision {
 }
 
 pub trait InboundCallbacks: Send {
+    /// Items are committed individually, even if a later item fails.
+    fn on_file_saved(&mut self, _path: &std::path::Path) {}
+    fn on_text_received(&mut self, _text: &QsReceivedText) {}
+    fn on_wifi_received(&mut self, _wifi: &QsReceivedWifi) {}
     fn on_offer(&mut self, offer: QsOfferSummary) -> oneshot::Receiver<InboundDecision>;
     fn on_progress(&mut self, transferred_bytes: u64, total_bytes: u64);
 }

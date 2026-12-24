@@ -114,6 +114,17 @@ fn textview_task_pack_folder() {
 fn textview_task_pack_invalid() {
     let root = tempfile::tempdir().unwrap();
     let store = store(root.path());
+    fs::create_dir_all(store.folder()).unwrap();
+    let notes = store.folder().join("Notizen.txt");
+    fs::write(&notes, "behalten").unwrap();
+    assert!(matches!(store.remove("Notizen.txt"), Err(TextViewError::PackNotFound(_))));
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "behalten");
+    let oversized = PackSource::Bytes {
+        file_name: "zu-gross.sublime-syntax".into(),
+        bytes: vec![b' '; 16 * 1024 * 1024 + 1],
+    };
+    assert!(store.add(oversized, None).is_err());
+    assert!(!store.folder().join("zu-gross.sublime-syntax").exists());
     let broken = store.add(bytes("kaputt.sublime-syntax", "name: x\ncontexts: ["), None);
     match broken {
         Err(TextViewError::InvalidPack(reason)) => {
@@ -157,4 +168,8 @@ fn textview_task_pack_invalid() {
         .expect("listed with its problem");
     assert_eq!(hand.problems.len(), 1);
     assert!(hand.languages.is_empty());
+    let huge = store.folder().join("huge.sublime-syntax");
+    fs::File::create(&huge).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+    let huge = store.list().into_iter().find(|pack| pack.name == "huge").unwrap();
+    assert!(huge.problems.iter().any(|issue| issue.contains("16 MiB")));
 }

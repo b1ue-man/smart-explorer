@@ -328,6 +328,7 @@ mod tests {
 
     #[test]
     fn shell_elevate_task_cancel_and_root_end_stop_the_whole_group() {
+        super::super::direct::check_cancel_and_failed_start(&sh("exec sleep 30"));
         let started = Instant::now();
         let mut child = spawn_direct(sh("sleep 300 & echo started; wait")).unwrap();
         assert_eq!(

@@ -22,8 +22,10 @@ pub(super) use super::handle_types::{HandleSnapshot, NodeHandle};
 /// the tests inspect it; the callbacks and the delete protocol run over
 /// `CallbackContext::filesystem`. A drive over the device tree (DRV-M6)
 /// has no engine.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) struct EngineRef(Option<Arc<MountEngine>>);
 
+#[cfg(any(test, feature = "test-support"))]
 impl std::ops::Deref for EngineRef {
     type Target = MountEngine;
 
@@ -36,6 +38,7 @@ impl std::ops::Deref for EngineRef {
 
 pub(super) struct CallbackContext {
     /// See `EngineRef`.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) engine: EngineRef,
     /// Data, metadata and namespace callbacks and the delete protocol of the
     /// handle table run over the frontend boundary (DRV-M2): the engine of
@@ -67,6 +70,7 @@ impl CallbackContext {
         cache_root_wide: Vec<u16>,
     ) -> io::Result<Self> {
         let filesystem: Arc<dyn MountFilesystem> = engine.clone();
+        #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_mut))]
         let mut context = Self::for_filesystem(
             filesystem,
             runtime,
@@ -77,7 +81,10 @@ impl CallbackContext {
             volume_serial,
             cache_root_wide,
         )?;
-        context.engine = EngineRef(Some(engine));
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            context.engine = EngineRef(Some(engine));
+        }
         Ok(context)
     }
 
@@ -96,6 +103,7 @@ impl CallbackContext {
         let case_sensitive_paths = filesystem.volume_facts().case_sensitive;
         let timeouts = CallbackTimeoutSupervisor::start(runtime.clone())?;
         Ok(Self {
+            #[cfg(any(test, feature = "test-support"))]
             engine: EngineRef(None),
             filesystem,
             runtime,

@@ -207,16 +207,24 @@ impl Coordinator {
             }
             l.save(&receipt.id)?;
         }
-        for outcome in run_requests::take_outcomes(&run_requests::default_dir()) {
+        let requests = run_requests::default_dir();
+        for outcome in run_requests::take_outcomes(&requests) {
             let mut links = Links::load(&outcome.job_id)?;
             if let Some(route) = links.routes.iter_mut().find(|r| {
                 r.device.device_id == outcome.from
                     && r.waiting.contains_key(&outcome.result.request_id)
             }) {
                 route.waiting.remove(&outcome.result.request_id);
-                route.finish(outcome.result);
+                route.finish(outcome.result.clone());
                 links.save(&outcome.job_id)?;
+            } else if !links.routes.iter().any(|route| {
+                route.device.device_id == outcome.from
+                    && (route.recent.contains(&outcome.result) || route.results.contains(&outcome.result))
+            }) {
+                // A missing route is not proof of delivery.
+                continue;
             }
+            run_requests::ack_outcome(&requests, &outcome)?;
         }
         for (key, id, values) in incoming {
             if values.is_empty() || !crate::partner::valid_job_id(&id) {

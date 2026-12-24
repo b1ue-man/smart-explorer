@@ -2,8 +2,14 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::archive::{archive_binary, archived_sha256, pinned_version, restore_pin, set_pin};
-use super::core::{replace_file_with_staged, staged_sha256_from_path, verify_sha256};
+use super::core::{normalize_version, staged_sha256_from_path};
 use super::feed::PayloadSpec;
+use super::file_ops::{replace_file_with_staged, verify_sha256};
+
+#[cfg(target_os = "android")]
+pub(super) const AUTO_UPDATE_SUPPORTED: bool = false;
+#[cfg(not(target_os = "android"))]
+pub(super) const AUTO_UPDATE_SUPPORTED: bool = true;
 
 const INSTALLED_APP: &str = "smart_explorer";
 const INSTALLED_UPDATER: &str = "smart_explorer_updater";
@@ -182,6 +188,46 @@ pub(super) fn mark_staged_executable(path: &Path) -> Result<(), String> {
     })
 }
 
+pub(super) fn prepare_replacement_executable(
+    pending: &Path,
+    target: &Path,
+    label: &str,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let base_mode = std::fs::metadata(target)
+        .ok()
+        .map(|meta| meta.permissions().mode() & 0o777)
+        .unwrap_or(0o755);
+    let exec_mode = if base_mode & 0o100 != 0 {
+        base_mode
+    } else {
+        base_mode | 0o755
+    };
+    std::fs::set_permissions(pending, std::fs::Permissions::from_mode(exec_mode))
+        .map_err(|error| format!("{label} ausfuehrbar machen ({}): {error}", pending.display()))?;
+    verify_installed_executable(pending, label)
+}
+
+pub(super) fn verify_installed_executable(path: &Path, label: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)
+        .map_err(|error| format!("{label} Rechte pruefen ({}): {error}", path.display()))?
+        .permissions()
+        .mode();
+    if mode & 0o111 == 0 {
+        return Err(format!(
+            "{label} ist nicht ausfuehrbar ({}: Modus {:o})",
+            path.display(),
+            mode & 0o777
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn can_reap_update_orphan(pid: u32) -> bool {
+    pid != std::process::id() && !process_alive(pid)
+}
+
 /// Free bytes for an unprivileged writer in `folder` (`statvfs`), the bound
 /// of a download without announced length (`download_bound.rs`).
 pub(super) fn available_space(folder: &Path) -> Option<u64> {
@@ -267,13 +313,14 @@ fn detach_from_terminal(command: &mut std::process::Command) {
 
 /// Revert to an archived binary.
 pub fn revert_to(archived: &Path, version: &str) -> Result<PathBuf, String> {
+    let version = normalize_version(version)?;
     if !archived.exists() {
         return Err("Archivierte Version nicht gefunden".into());
     }
     let archived_hash = rollback_sha256(archived)?;
     archive_binary(env!("CARGO_PKG_VERSION"))?;
     let previous_pin = pinned_version();
-    set_pin(version).map_err(|error| format!("Rollback-Pin speichern: {error}"))?;
+    set_pin(&version).map_err(|error| format!("Rollback-Pin speichern: {error}"))?;
     let cur_exe = match swap_in(archived, &archived_hash) {
         Ok(path) => path,
         Err(primary) => {
@@ -317,7 +364,7 @@ mod tests {
         let target = dir.path().join("se");
         std::fs::write(&target, b"old se").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let sha256 = super::super::core::sha256_file(&staged).unwrap();
+        let sha256 = super::super::file_ops::sha256_file(&staged).unwrap();
         let lock = super::super::cli_swap::UpdateLock::acquire(&target).unwrap();
         let install = super::super::cli_swap::install_cli_in_place;
         let replaced = install(&staged, &sha256, &target, lock).unwrap();

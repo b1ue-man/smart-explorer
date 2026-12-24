@@ -115,6 +115,10 @@ impl QuickShareHost {
             return Err("Quick Share ist im eingebetteten Android-Hintergrunddienst deaktiviert".into());
         }
         if self.service.is_none() {
+            if let Err(error) = QuickShareSettings::load_from(&self.settings_path) {
+                self.last_error = Some(error.clone());
+                return Err(error);
+            }
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -196,9 +200,13 @@ impl QuickShareHost {
             }
             QuickShareIpcRequest::SetVisibility { visibility } => {
                 if matches!(visibility, QsVisibility::Off) && self.service.is_none() {
-                    let mut settings = QuickShareSettings::load_from(&self.settings_path)?;
+                    let mut settings =
+                        QuickShareSettings::load_from(&self.settings_path).inspect_err(|error| {
+                            self.last_error = Some(error.clone());
+                        })?;
                     settings.visibility = QsVisibility::Off;
                     settings.save_to(&self.settings_path)?;
+                    self.last_error = None;
                     return Ok(QuickShareIpcReply::Snapshot(Box::new(self.offline_snapshot())));
                 }
                 let svc = self.ensure_started()?;
@@ -270,7 +278,10 @@ impl QuickShareHost {
                         svc.update_settings(dn, dd, lp, ble_enabled)?,
                     )));
                 }
-                let mut settings = QuickShareSettings::load_from(&self.settings_path)?;
+                let mut settings =
+                    QuickShareSettings::load_from(&self.settings_path).inspect_err(|error| {
+                        self.last_error = Some(error.clone());
+                    })?;
                 if let Some(v) = dn {
                     settings.device_name = v;
                 }
@@ -285,6 +296,7 @@ impl QuickShareHost {
                 }
                 settings.validate()?;
                 settings.save_to(&self.settings_path)?;
+                self.last_error = None;
                 Ok(QuickShareIpcReply::Snapshot(Box::new(self.offline_snapshot())))
             }
         }

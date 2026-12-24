@@ -24,6 +24,7 @@ impl WebdavBackend {
             .timeout_connect(CONNECT_TIMEOUT)
             .timeout_read(IO_INACTIVITY_TIMEOUT)
             .timeout_write(IO_INACTIVITY_TIMEOUT)
+            .redirects(0)
             .max_idle_connections_per_host(IDLE_CONNECTIONS_PER_HOST)
             .build();
         let metadata_agent = transport_builder()

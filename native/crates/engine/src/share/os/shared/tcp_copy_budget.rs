@@ -2,8 +2,9 @@
 //!
 //! Each pump direction holds a base buffer of `TCP_COPY_BYTES` while it runs.
 //! A base buffer grows once to `TCP_COPY_BYTES_GROWN` when a read fills it, and
-//! only if the total of all held copy buffers stays within
-//! `TCP_COPY_BUDGET_BYTES`. A direction returns its base buffer and its growth
+//! only if the total at growth admission fits TCP_COPY_BUDGET_BYTES. This is
+//! not a hard allocation cap: newly admitted streams always get their bases.
+//! A direction returns its base buffer and its growth
 //! when it ends, so the held total returns to its previous value.
 use crate::share::tcp_forward::{TCP_COPY_BUDGET_BYTES, TCP_COPY_BYTES, TCP_COPY_BYTES_GROWN};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,9 +23,9 @@ impl CopyBudget {
         }
     }
 
-    /// Holds base bytes. Not refused: base buffers keep the existing bounded
-    /// contract of `tcp_forward` (tunnel and stream caps); only growth is
-    /// limited by the capacity.
+    /// Account the mandatory 8 KiB per direction, even above the growth
+    /// threshold. Never block or refuse an already admitted tunnel stream.
+    /// The two role-specific slot sets bound these bases (tcp_forward).
     pub(crate) fn hold(&self, bytes: u64) {
         self.held.fetch_add(bytes, Ordering::AcqRel);
     }

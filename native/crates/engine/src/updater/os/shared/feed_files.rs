@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::core::{parse_sha256_file, sha256_file};
+use super::core::parse_sha256_file;
 use super::feed::{classify_feed, pin_release_feed, Feed};
+use super::file_ops::sha256_file;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 /// Per read, so a large download on a slow link is not cut off as a whole.
@@ -34,34 +35,28 @@ pub fn pinned_feed(feed: &str, version: &str) -> String {
     }
 }
 
-/// The feed's version (first line of `version.txt`), checked to look like
-/// a version so a wrong feed fails with a clear message.
+/// The feed's version (first line of `version.txt`), strictly validated as
+/// `MAJOR.MINOR.PATCH` and bounded to 64 KiB (`R2-2-006`).
 pub fn read_feed_version(feed: &str) -> Result<String, String> {
-    let version = classify_feed(feed).read_version()?;
-    let plausible = !version.is_empty()
-        && version.len() <= 64
-        && version.starts_with(|c: char| c.is_ascii_digit())
-        && version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    if plausible {
-        Ok(version)
-    } else {
-        Err(format!(
-            "Update-Feed liefert keine gültige Version: „{version}“"
-        ))
-    }
+    classify_feed(feed).read_version()
 }
 
 /// The SHA-256 of `name` from its `<name>.sha256` sidecar (sha256sum format).
 pub fn read_feed_sha256(feed: &str, name: &str) -> Result<String, String> {
     let hash_name = format!("{name}.sha256");
-    let mut raw = String::new();
+    let mut bytes = Vec::new();
     open_feed_file(feed, &hash_name)?
         .0
-        .take(MAX_SIDECAR_BYTES)
-        .read_to_string(&mut raw)
+        .take(MAX_SIDECAR_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|error| format!("Prüfsumme {hash_name} lesen: {error}"))?;
+    if bytes.len() as u64 > MAX_SIDECAR_BYTES {
+        return Err(format!(
+            "Prüfsumme {hash_name} überschreitet das Größenlimit von {MAX_SIDECAR_BYTES} Bytes"
+        ));
+    }
+    let raw = String::from_utf8(bytes)
+        .map_err(|error| format!("Prüfsumme {hash_name} ist kein gültiges UTF-8: {error}"))?;
     parse_sha256_file(&raw, &hash_name)
 }
 

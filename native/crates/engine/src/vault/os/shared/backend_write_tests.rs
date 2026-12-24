@@ -211,3 +211,21 @@ fn vault_task_backend_locked_fails_and_publishes_nothing() {
     );
     assert_eq!(vault.stored(&content), [stored_old]);
 }
+
+#[test]
+fn write_new_file_refuses_to_overwrite_existing_metadata_file() {
+    let vault = TestVault::new(CipherCombo::SivGcm, 220);
+    let backend = &vault.backend;
+    backend.create_dir("/Alpha").unwrap();
+    let content = vault.content("/");
+    let dir_entry = vault.encrypted("/", "Alpha");
+    let dir_file_rel = format!("{content}/{dir_entry}/dir.c9r");
+    let original = std::fs::read(vault.at(&dir_file_rel)).unwrap();
+    assert!(!original.is_empty());
+
+    let conflict = backend
+        .write_new_file(&dir_file_rel, b"forged-directory-id")
+        .expect_err("write_new_file must never overwrite existing metadata");
+    assert_eq!(conflict.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(vault.at(&dir_file_rel)).unwrap(), original);
+}

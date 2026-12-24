@@ -3,7 +3,7 @@
 
 use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisement, BluetoothLEAdvertisementDataSection,
-    BluetoothLEAdvertisementPublisher,
+    BluetoothLEAdvertisementPublisher, BluetoothLEAdvertisementPublisherStatus as Status,
 };
 use windows::Storage::Streams::DataWriter;
 
@@ -24,12 +24,22 @@ impl PlatformBleHandle {
             .map_err(|e| format!("Windows BLE-Task fehlgeschlagen: {e}"))?
     }
 
+    pub(crate) fn released(&self) -> bool {
+        self.publisher.Status().is_ok_and(|s| s == Status::Stopped || s == Status::Aborted)
+    }
+
     pub async fn stop(self) {
+        if let Err(error) = self.stop_checked().await {
+            eprintln!("{error}");
+        }
+    }
+
+    pub(crate) async fn stop_checked(self) -> Result<(), String> {
         let publisher = self.publisher;
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = publisher.Stop();
-        })
-        .await;
+        tokio::task::spawn_blocking(move || publisher.Stop())
+            .await
+            .map_err(|e| format!("Windows BLE-Stop-Task: {e}"))?
+            .map_err(|e| format!("Windows BLE-Werbung beenden: {e}"))
     }
 }
 

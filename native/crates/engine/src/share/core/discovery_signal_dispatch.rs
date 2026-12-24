@@ -59,7 +59,7 @@ impl DiscoverySignalRuntime {
         {
             Ok(()) => DiscoveryDispatchOutcome::Handled,
             Err(error) => {
-                let _ = events.send(ShareEvent::Error(error));
+                let _ = events.try_send(ShareEvent::Error(error));
                 DiscoveryDispatchOutcome::Reconnect
             }
         }
@@ -401,7 +401,7 @@ impl DiscoverySignalRuntime {
         self.abort_all_exchanges(error, events);
         self.abort_pending("Discovery-Protokoll wurde abgebrochen", events);
         self.state.advertisements.clear();
-        let _ = events.send(ShareEvent::Error(error.into()));
+        let _ = events.try_send(ShareEvent::Error(error.into()));
     }
 }
 

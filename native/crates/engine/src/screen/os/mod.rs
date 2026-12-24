@@ -86,6 +86,11 @@ pub mod codec_runtime_install;
 #[cfg_attr(target_os = "android", allow(dead_code))]
 #[path = "shared/host_worker_client.rs"]
 pub mod host_worker_client;
+#[cfg(target_os = "linux")]
+use session_detect::active_session as worker_session;
+#[cfg(not(target_os = "linux"))]
+#[path = "shared/worker_session_stub.rs"]
+mod worker_session;
 #[path = "shared/host_worker_main.rs"]
 pub mod host_worker_main;
 // Android shows sessions in the app (`bridge_backend::BridgeIndicator`); the
@@ -253,6 +258,9 @@ mod mf_capture_output;
 #[cfg(windows)]
 #[path = "windows/mf_common.rs"]
 mod mf_common;
+#[cfg(windows)]
+#[path = "windows/com_apartment.rs"]
+mod com_apartment;
 #[cfg(windows)]
 #[path = "windows/mf_decoder.rs"]
 mod mf_decoder;

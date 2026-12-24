@@ -59,24 +59,7 @@ impl VfsSource {
             }
         }
         let mut guard = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
-        let reusable = matches!(guard.as_ref(), Some((pos, _)) if *pos <= offset);
-        if !reusable {
-            *guard = Some(self.open_stream(offset)?);
-        }
-        let Some((pos, reader)) = guard.as_mut() else {
-            return Ok(0);
-        };
-        if *pos < offset {
-            let skip = offset - *pos;
-            let skipped = io::copy(&mut reader.by_ref().take(skip), &mut io::sink())?;
-            *pos += skipped;
-            if skipped < skip {
-                return Ok(0);
-            }
-        }
-        let n = read_fully(reader, buf)?;
-        *pos += n as u64;
-        Ok(n)
+        read_stream(&mut guard, offset, buf, || self.open_stream(offset))
     }
 
     fn open_stream(&self, offset: u64) -> io::Result<(u64, ReadStream)> {
@@ -100,15 +83,16 @@ impl TextSource for VfsSource {
             return Ok(0);
         }
         if buf.len() as u64 >= BLOCK {
-            return self.read_raw(offset, buf);
+            let wanted = (self.len - offset).min(buf.len() as u64) as usize;
+            return self.read_raw(offset, &mut buf[..wanted]);
         }
         let start = offset / BLOCK * BLOCK;
         let mut cached = self.block.lock().unwrap_or_else(PoisonError::into_inner);
         if cached.as_ref().map(|(s, _)| *s) != Some(start) {
             let size = BLOCK.min(self.len - start) as usize;
             let mut block = vec![0u8; size];
-            let n = self.read_raw(start, &mut block)?;
-            block.truncate(n);
+            *cached = None;
+            self.read_raw(start, &mut block)?;
             *cached = Some((start, block));
         }
         let Some((_, block)) = cached.as_ref() else {
@@ -124,15 +108,69 @@ impl TextSource for VfsSource {
     }
 }
 
+// Take ownership before either operation: even an Err can mean that
+// the underlying reader advanced. Only put a known cursor back.
+fn read_stream(
+    slot: &mut Option<(u64, ReadStream)>,
+    offset: u64,
+    buf: &mut [u8],
+    open: impl FnOnce() -> io::Result<(u64, ReadStream)>,
+) -> io::Result<usize> {
+    let (pos, mut reader) = match slot.take() {
+        Some(stream) if stream.0 <= offset => stream,
+        _ => open()?,
+    };
+    let skip = offset - pos;
+    if skip > 0 && io::copy(&mut reader.by_ref().take(skip), &mut io::sink())? != skip {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let n = read_fully(&mut reader, buf)?;
+    *slot = Some((offset + n as u64, reader));
+    Ok(n)
+}
+
 fn read_fully(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
         match reader.read(&mut buf[filled..]) {
-            Ok(0) => break,
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => filled += n,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }
     Ok(filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Partial(bool);
+
+    impl Read for Partial {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0 {
+                return Err(io::Error::other("connection reset"));
+            }
+            self.0 = true;
+            buf[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn textview_task_stream_error_discards_partial_read_and_skip_offsets() {
+        for offset in [0, 3] {
+            let mut slot: Option<(u64, ReadStream)> = Some((0, Box::new(Partial(false))));
+            let mut buf = [0; 2];
+            assert!(read_stream(&mut slot, offset, &mut buf, || unreachable!()).is_err());
+            assert!(slot.is_none());
+            read_stream(&mut slot, offset, &mut buf, || {
+                Ok((offset, Box::new(io::Cursor::new(b"ok"))))
+            }).unwrap();
+            assert_eq!(buf, *b"ok");
+            assert_eq!(slot.unwrap().0, offset + 2);
+        }
+    }
 }

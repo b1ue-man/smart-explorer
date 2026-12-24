@@ -168,7 +168,7 @@ where
         }
     };
 
-    // 6. Validate IntroductionFrame & disk space BEFORE presenting offer
+    // 6. Validate the introduction. Only Accept determines the target volume.
     let mut plan = match validate_introduction(
         &cfg.transfer_id,
         &sender_name,
@@ -190,21 +190,6 @@ where
             return Err(err.message);
         }
     };
-
-    if let Some(avail) = storage.available_space() {
-        if avail < plan.total_bytes {
-            let _ = chan
-                .send_sharing(&SharingFrame::Response(SharingConnectionResponseFrame {
-                    status: RESP_NOT_ENOUGH_SPACE,
-                }))
-                .await;
-            let _ = chan.send_disconnect(false, false).await;
-            return Err(format!(
-                "Nicht genügend Speicherplatz im Zielordner ({avail} < {} Bytes)",
-                plan.total_bytes
-            ));
-        }
-    }
 
     // 7. Await explicit user consent with KEEP_ALIVE handling
     let mut decision_rx = callbacks.on_offer(plan.summary.clone());
@@ -398,14 +383,26 @@ where
                     .ok_or_else(|| "PayloadTransferFrame ohne PayloadChunk".to_string())?;
 
                 if header.payload_type == PAYLOAD_TYPE_FILE {
-                    let delta = process_file_chunk(
+                    let before = saved_paths.len();
+                    let result = process_file_chunk(
                         &cfg.transfer_id,
                         &storage,
                         &mut plan,
                         &header,
                         &chunk,
                         &mut saved_paths,
-                    )?;
+                    );
+                    let delta = match result {
+                        Ok(delta) => delta,
+                        Err(error) => {
+                            let _ = chan.send_payload_canceled(header.id, chunk.offset).await;
+                            let _ = chan.send_sharing(&SharingFrame::Cancel).await;
+                            return Err(error);
+                        }
+                    };
+                    for path in &saved_paths[before..] {
+                        callbacks.on_file_saved(path);
+                    }
                     transferred_bytes = transferred_bytes.saturating_add(delta);
                     callbacks.on_progress(transferred_bytes, plan.total_bytes);
                 } else if header.payload_type == PAYLOAD_TYPE_BYTES {
@@ -423,6 +420,7 @@ where
                             )?;
                             transferred_bytes = transferred_bytes.saturating_add(data.len() as u64);
                             ptxt.completed = true;
+                            callbacks.on_text_received(&rec);
                             received_texts.push(rec);
                             callbacks.on_progress(transferred_bytes, plan.total_bytes);
                         } else if let Some(pwifi) = plan.wifi.get_mut(&pid) {
@@ -432,12 +430,14 @@ where
                             let creds = WifiCredentials::decode(&data)
                                 .map_err(|e| format!("WifiCredentials ungültig: {e}"))?;
                             pwifi.completed = true;
-                            received_wifi.push(QsReceivedWifi {
+                            let record = QsReceivedWifi {
                                 ssid: pwifi.ssid.clone(),
                                 security: pwifi.security,
                                 password: creds.password,
                                 hidden_ssid: creds.hidden_ssid,
-                            });
+                            };
+                            callbacks.on_wifi_received(&record);
+                            received_wifi.push(record);
                         } else {
                             let ctrl = SharingFrame::decode(&data)
                                 .map_err(|e| format!("Steuerrahmen ungültig: {e}"))?;

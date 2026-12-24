@@ -260,12 +260,7 @@ fn lease_existing(base: &Path, ids: &[MountId]) -> io::Result<Vec<Box<dyn Any + 
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         }
-        #[cfg(windows)]
-        let lease = crate::mount::os::windows::CacheLease::acquire(base, id)?;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let lease = crate::mount::os::linux_os::CacheLease::acquire(base, id)?;
-        #[cfg(any(windows, target_os = "linux", target_os = "android"))]
-        leases.push(Box::new(lease) as Box<dyn Any + Send>);
+        leases.push(crate::daemon::mount_platform::acquire_cache_lease(base, id)?);
     }
     Ok(leases)
 }

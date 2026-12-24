@@ -17,11 +17,27 @@ impl UplinkRuntime {
         let Some(record) = self.state.sharing.clone() else {
             return;
         };
-        let (private, _) = targets(&record);
-        if matches!(self.adapter.sharing_active(&private), Ok(Some(false))) {
+        let (private_active, public_active) = {
+            let (private, public) = targets(&record);
+            (
+                self.adapter.sharing_active(&private),
+                self.adapter.sharing_active(&public),
+            )
+        };
+        self.apply_reconciled_record(record, private_active, public_active, UplinkState::save);
+    }
+
+    fn apply_reconciled_record(
+        &mut self,
+        record: SharingRecord,
+        private_active: Result<Option<bool>, String>,
+        public_active: Result<Option<bool>, String>,
+        save_state: impl FnOnce(&UplinkState) -> Result<(), String>,
+    ) {
+        if matches!(private_active, Ok(Some(false))) && matches!(public_active, Ok(Some(false))) {
             let mut stopped = self.state.clone();
             stopped.sharing = None;
-            if let Err(error) = stopped.save() {
+            if let Err(error) = save_state(&stopped) {
                 self.state.last_error = Some(error);
                 self.stop_due = true;
                 self.policy
@@ -31,7 +47,9 @@ impl UplinkRuntime {
             }
         } else {
             // A durable start intent also covers an unknown/partially applied
-            // operation. Reconcile it by stopping before any new automatic start.
+            // operation (including half-enabled ICS_PUBLIC on the public
+            // adapter when enabling ICS_PRIVATE failed). Reconcile it by
+            // stopping before any new automatic start.
             self.policy
                 .resume(record.private_index, record.public_index);
             self.stop_due = true;
@@ -284,4 +302,72 @@ fn targets(record: &SharingRecord) -> (UplinkTarget, UplinkTarget) {
             adapter_id: record.public_id.clone(),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_record() -> SharingRecord {
+        SharingRecord {
+            private_index: 7,
+            private_name: "Ethernet 2".into(),
+            private_id: "{00000000-0000-0000-0000-000000000007}".into(),
+            public_index: 3,
+            public_name: "Wi-Fi".into(),
+            public_id: "{00000000-0000-0000-0000-000000000003}".into(),
+            since: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn reconcile_keeps_record_and_schedules_stop_when_public_sharing_is_still_active() {
+        let record = sample_record();
+
+        // Half-enabled ICS_PUBLIC (`private = false`, `public = true`) must NOT clear
+        // the durable sharing record; it must schedule a stop to clean up `public`.
+        let mut half_active = UplinkRuntime::new();
+        half_active.state.sharing = Some(record.clone());
+        let mut saved_calls = 0usize;
+        half_active.apply_reconciled_record(
+            record.clone(),
+            Ok(Some(false)),
+            Ok(Some(true)),
+            |_| {
+                saved_calls += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(saved_calls, 0);
+        assert!(half_active.state.sharing.is_some());
+        assert!(half_active.stop_due);
+        assert_eq!(half_active.policy.sharing(), Some((7, 3)));
+
+        // Unknown public state (`Ok(None)`) also reconciles conservatively via stop.
+        let mut unknown_public = UplinkRuntime::new();
+        unknown_public.state.sharing = Some(record.clone());
+        unknown_public.apply_reconciled_record(record.clone(), Ok(Some(false)), Ok(None), |_| {
+            Ok(())
+        });
+        assert!(unknown_public.state.sharing.is_some());
+        assert!(unknown_public.stop_due);
+
+        // Only when BOTH private and public report inactive (`Ok(Some(false))`) is
+        // the durable sharing record cleared without scheduling a stop.
+        let mut both_inactive = UplinkRuntime::new();
+        both_inactive.state.sharing = Some(record.clone());
+        both_inactive.apply_reconciled_record(
+            record,
+            Ok(Some(false)),
+            Ok(Some(false)),
+            |_| {
+                saved_calls += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(saved_calls, 1);
+        assert!(both_inactive.state.sharing.is_none());
+        assert!(!both_inactive.stop_due);
+        assert_eq!(both_inactive.policy.sharing(), None);
+    }
 }

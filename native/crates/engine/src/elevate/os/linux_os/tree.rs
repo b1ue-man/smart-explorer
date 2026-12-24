@@ -52,7 +52,10 @@ impl Tree {
     /// group, KILL after `KILL_AFTER` unless reaped by then.
     pub fn terminate(&self) {
         self.stop_namespaces();
-        let _ = self.terminate_after(KILL_AFTER);
+        if self.terminate_after(KILL_AFTER).is_none() {
+            // Exhausted thread quota: never leave a TERM-resistant group.
+            self.signal(libc::SIGKILL);
+        }
     }
 
     /// TERM now, KILL after `delay`; the handle answers whether the KILL

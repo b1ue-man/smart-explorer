@@ -9,13 +9,40 @@ use crate::vfs::BackendHandle;
 
 use super::backend_server::{emit, Sink};
 
-fn join_path(parent: &str, name: &str) -> String {
-    if parent.is_empty() {
-        name.to_string()
-    } else if parent == "/" {
-        format!("/{name}")
+#[path = "backend_destination.rs"]
+mod backend_destination;
+#[cfg(test)]
+use backend_destination::backend_ancestors;
+pub(super) use backend_destination::validate_backend_destination;
+use backend_destination::{
+    join_path, require_plain_backend_directory, validate_backend_file_destination,
+};
+
+fn check_not_cancelled(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "daemon backend put-tree canceled",
+        ))
     } else {
-        format!("{}/{}", parent.trim_end_matches('/'), name)
+        Ok(())
+    }
+}
+
+struct CancellableWriter<'a, W: ?Sized> {
+    inner: &'a mut W,
+    cancel: &'a AtomicBool,
+}
+
+impl<W: Write + ?Sized> Write for CancellableWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        check_not_cancelled(self.cancel)?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        check_not_cancelled(self.cancel)?;
+        self.inner.flush()
     }
 }
 
@@ -58,7 +85,7 @@ pub(super) fn handle_put_tree_backend(
             break;
         }
     }
-    publish_backend_tree(backend, root, receiver.finish()?)?;
+    publish_backend_tree(backend, root, receiver.finish()?, cancel)?;
     emit(sink, id, &Frame::Ok)
 }
 
@@ -74,9 +101,12 @@ fn publish_backend_tree(
     backend: &BackendHandle,
     root: &str,
     mut tree: BufferedTree,
+    cancel: &AtomicBool,
 ) -> io::Result<u64> {
+    check_not_cancelled(cancel)?;
     validate_backend_destination(backend, root)?;
     for entry in &tree.entries {
+        check_not_cancelled(cancel)?;
         let destination = join_path(root, entry.relative.as_str());
         if entry.is_dir {
             validate_backend_destination(backend, &destination)?;
@@ -94,15 +124,18 @@ fn publish_backend_tree(
             validate_backend_file_destination(backend, &destination)?;
         }
     }
+    check_not_cancelled(cancel)?;
     backend.mkdir_all(root)?;
     require_plain_backend_directory(backend, root)?;
     for entry in tree.entries.iter().filter(|entry| entry.is_dir) {
+        check_not_cancelled(cancel)?;
         let destination = join_path(root, entry.relative.as_str());
         validate_backend_destination(backend, &destination)?;
         backend.mkdir_all(&destination)?;
         require_plain_backend_directory(backend, &destination)?;
     }
     for entry in tree.entries.iter_mut().filter(|entry| !entry.is_dir) {
+        check_not_cancelled(cancel)?;
         let destination = join_path(root, entry.relative.as_str());
         if let Some(parent) = destination.rsplit_once('/').map(|(parent, _)| parent) {
             if !parent.is_empty() {
@@ -115,13 +148,18 @@ fn publish_backend_tree(
         let staged = crate::vfs::unique_staging_path(&**backend, &destination, "daemon-tree")?;
         let result = (|| {
             let mut writer = backend.open_write(&staged)?;
+            let mut cancellable = CancellableWriter {
+                inner: &mut *writer,
+                cancel,
+            };
             entry
                 .file
                 .as_ref()
                 .ok_or_else(|| io::Error::other("daemon tree file has no buffered content"))?
-                .copy_to_writer(&mut writer)?;
-            writer.flush()?;
+                .copy_to_writer(&mut cancellable)?;
+            cancellable.flush()?;
             drop(writer);
+            check_not_cancelled(cancel)?;
             backend.promote_staged(&staged, &destination)
         })();
         if result.is_err() {
@@ -131,101 +169,6 @@ fn publish_backend_tree(
         drop(entry.file.take());
     }
     Ok(tree.file_count())
-}
-
-pub(super) fn validate_backend_destination(backend: &BackendHandle, path: &str) -> io::Result<()> {
-    for ancestor in backend_ancestors(path)? {
-        match backend.stat(&ancestor) {
-            Ok(metadata) if metadata.is_symlink => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("daemon tree destination ancestor is link-like: {ancestor}"),
-                ));
-            }
-            Ok(metadata) if !metadata.is_dir => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotADirectory,
-                    format!("daemon tree destination ancestor is not a directory: {ancestor}"),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn require_plain_backend_directory(backend: &BackendHandle, path: &str) -> io::Result<()> {
-    let metadata = backend.stat(path)?;
-    if metadata.is_symlink || !metadata.is_dir {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("daemon tree destination is not a plain directory: {path}"),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_backend_file_destination(backend: &BackendHandle, path: &str) -> io::Result<()> {
-    match backend.stat(path) {
-        Ok(metadata) if metadata.is_dir || metadata.is_symlink => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "daemon tree file destination is a directory or link-like entry",
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-fn backend_ancestors(path: &str) -> io::Result<Vec<String>> {
-    let unc = path.starts_with("//") && !path.starts_with("///");
-    let absolute = path.starts_with('/') && !unc;
-    let bytes = path.as_bytes();
-    let drive_prefixed =
-        bytes.get(1) == Some(&b':') && bytes.first().is_some_and(u8::is_ascii_alphabetic);
-    let drive_absolute = drive_prefixed && bytes.get(2) == Some(&b'/');
-    if drive_prefixed && !drive_absolute {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "daemon tree destination uses a drive-relative path",
-        ));
-    }
-    let mut current = if absolute { "/" } else { "" }.to_string();
-    let mut ancestors = if absolute {
-        vec!["/".to_string()]
-    } else {
-        Vec::new()
-    };
-    for (index, component) in path
-        .split('/')
-        .filter(|component| !component.is_empty())
-        .enumerate()
-    {
-        if matches!(component, "." | "..") || component.contains('\\') || component.contains('\0') {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "daemon tree destination contains an unsafe path component",
-            ));
-        }
-        if drive_absolute && index == 0 {
-            current = format!("{component}/");
-        } else if unc && index == 0 {
-            current = format!("//{component}");
-            continue;
-        } else {
-            current = join_path(&current, component);
-        }
-        ancestors.push(current.clone());
-    }
-    if ancestors.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "daemon tree destination root is empty",
-        ));
-    }
-    Ok(ancestors)
 }
 
 #[cfg(test)]
@@ -467,5 +410,46 @@ mod tests {
         assert_eq!(std::fs::read(victim.join("sentinel")).unwrap(), b"keep");
         assert!(!victim.join("nested").exists());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn publish_backend_tree_honors_cancel_after_spool_and_cleans_stage() {
+        let root = test_root("publish_cancel");
+        std::fs::create_dir_all(&root).unwrap();
+        let existing = root.join("first.txt");
+        std::fs::write(&existing, b"original").unwrap();
+
+        let mut receiver = crate::agent_proto::BufferedTreeReceiver::create("daemon-tree", 99)
+            .expect("create buffered tree receiver");
+        assert!(!receiver
+            .accept(Frame::TreeEntry {
+                rel: "first.txt".into(),
+                is_dir: false,
+                size: 7,
+                mtime_ms: 0,
+            })
+            .unwrap());
+        assert!(!receiver.accept(Frame::Data(b"replace".to_vec())).unwrap());
+        assert!(!receiver
+            .accept(Frame::TreeEntry {
+                rel: "second.txt".into(),
+                is_dir: false,
+                size: 4,
+                mtime_ms: 0,
+            })
+            .unwrap());
+        assert!(!receiver.accept(Frame::Data(b"more".to_vec())).unwrap());
+        assert!(receiver.accept(Frame::End).unwrap());
+        let staged_tree = receiver.finish().unwrap();
+
+        let backend = local_backend();
+        let cancel = AtomicBool::new(true);
+        let err = super::publish_backend_tree(&backend, &root.to_string_lossy(), staged_tree, &cancel)
+            .expect_err("canceled publish_backend_tree must fail with Interrupted");
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        assert!(!root.join("second.txt").exists());
+        assert!(!has_stage(&root));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

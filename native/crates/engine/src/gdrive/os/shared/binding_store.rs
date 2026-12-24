@@ -153,6 +153,13 @@ pub(super) fn write_hint_cache(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::support_dirs::write_private_atomic(path, bytes)
 }
 
+pub(super) type CacheFileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+
+pub(super) fn file_stamp(path: &Path) -> CacheFileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
 fn digest(value: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(value.as_bytes())

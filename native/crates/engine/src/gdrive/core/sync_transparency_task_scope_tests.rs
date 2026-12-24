@@ -116,3 +116,38 @@ fn sync_transparency_task_drive_feed_relearns_ancestry_after_a_folder_move() {
         &mut relearn
     ));
 }
+
+#[test]
+fn change_scope_reuses_cached_disk_ids_until_cache_stamp_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let account = temp.path().join("account_cache.json");
+    let legacy = temp.path().join("legacy_cache.json");
+    crate::support_dirs::write_private_atomic(
+        &account,
+        br#"{"version":2,"ids":{"Vaults/vault/doc.txt":"id-1","Other/ignore.txt":"id-other"},"mimes":{}}"#,
+    )
+    .unwrap();
+
+    let mut scope = ChangeScope::for_test("Vaults/vault", "vault");
+    scope.refresh_disk_known(&account, &legacy);
+    assert_eq!(scope.disk_known, HashSet::from(["id-1".to_string()]));
+    let first_stamp = scope.account_stamp;
+    assert!(first_stamp.is_some());
+
+    // Without stamp change, cached disk_known stays intact without reparsing.
+    scope.disk_known.insert("sentinel-in-memory".to_string());
+    scope.refresh_disk_known(&account, &legacy);
+    assert!(scope.disk_known.contains("sentinel-in-memory"));
+
+    // Updating the cache file (different byte length -> different stamp) reloads disk_known.
+    crate::support_dirs::write_private_atomic(
+        &account,
+        br#"{"version":2,"ids":{"Vaults/vault/doc.txt":"id-1","Vaults/vault/new.txt":"id-2"},"mimes":{}}"#,
+    )
+    .unwrap();
+    scope.refresh_disk_known(&account, &legacy);
+    assert_eq!(
+        scope.disk_known,
+        HashSet::from(["id-1".to_string(), "id-2".to_string()])
+    );
+}

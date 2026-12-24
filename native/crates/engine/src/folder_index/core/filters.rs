@@ -1,6 +1,6 @@
 /// Folder names that should never end up in the index. Covers:
 ///   - Windows system-reserved directories
-///   - User-profile noise (AppData, Downloads - mostly cached/installer junk)
+///   - User-profile noise (AppData - application caches and runtime state)
 ///   - Program/system roots (Program Files variants, ProgramData, Windows*)
 ///   - Dev caches (node_modules)
 ///
@@ -19,7 +19,6 @@ const SKIP_NAMES: &[&str] = &[
     "DumpStack.log.tmp",
     // User-profile heavyweight roots
     "AppData",
-    "Downloads",
     // Program installs
     "Program Files",
     "Program Files (x86)",

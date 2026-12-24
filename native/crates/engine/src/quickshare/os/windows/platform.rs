@@ -48,6 +48,61 @@ pub fn promote_no_replace(part_path: &Path, dest_path: &Path) -> io::Result<()> 
     }
 }
 
+use crate::quickshare::os::source;
+pub(crate) use crate::quickshare::os::source::ensure_directory;
+
+pub(crate) struct PinnedDirectory {
+    path: PathBuf,
+    pins: Vec<std::fs::File>,
+}
+
+impl PinnedDirectory {
+    pub(crate) fn pin(path: &Path) -> io::Result<Self> {
+        Ok(Self { path: path.to_owned(), pins: source::directory(path)? })
+    }
+
+    fn verify(&self) -> io::Result<()> {
+        let current = source::directory(&self.path)?;
+        let last = |pins: &[std::fs::File]| {
+            pins.last().ok_or_else(|| io::Error::other("Zielordner fehlt"))
+                .and_then(source::identity)
+        };
+        if last(&current)? != last(&self.pins)? {
+            return Err(io::Error::other("Zielordner ausgetauscht"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn create(&self, name: &Path) -> io::Result<std::fs::File> {
+        self.verify()?;
+        std::fs::OpenOptions::new().write(true).create_new(true).open(self.path.join(name))
+    }
+
+    fn verify_part(&self, name: &Path, file: &std::fs::File) -> io::Result<PathBuf> {
+        use std::os::windows::fs::OpenOptionsExt;
+        self.verify()?;
+        let path = self.path.join(name);
+        let current = std::fs::OpenOptions::new().access_mode(0x80)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)?;
+        if source::identity(&current)? != source::identity(file)? {
+            return Err(io::Error::other("Staging-Datei ausgetauscht"));
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn promote(
+        &self, name: &Path, file: &std::fs::File, destination: &Path,
+    ) -> io::Result<()> {
+        let part = self.verify_part(name, file)?;
+        promote_no_replace(&part, &self.path.join(destination))
+    }
+
+    pub(crate) fn remove(&self, name: &Path, file: &std::fs::File) -> io::Result<()> {
+        std::fs::remove_file(self.verify_part(name, file)?)
+    }
+}
+
 pub fn available_disk_space(dir: &Path) -> Option<u64> {
     let wide = wide_nul(dir);
     let mut free_available: u64 = 0;

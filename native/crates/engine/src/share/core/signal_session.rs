@@ -150,7 +150,7 @@ impl Session {
         mode: SignalMode,
     ) -> Option<End> {
         if self.schedule.stale(now, mode) {
-            let _ = runtime.events.send(ShareEvent::Status(
+            let _ = runtime.events.try_send(ShareEvent::Status(
                 "Share-Server-Verbindung ist nach dem Ruhezustand veraltet; neuer Aufbau".into(),
             ));
             // The probe stays pending and is answered after reconnecting.
@@ -185,20 +185,20 @@ impl Session {
         mode: SignalMode,
     ) -> Option<End> {
         if self.schedule.stale(now, mode) {
-            let _ = runtime.events.send(ShareEvent::Error(
+            let _ = runtime.events.try_send(ShareEvent::Error(
                 "Share-Signaling ist verstummt; Verbindung wird neu aufgebaut".into(),
             ));
             return Some(End::Reconnect);
         }
         if self.schedule.pong_expired(now) {
-            let _ = runtime.events.send(ShareEvent::Error(
+            let _ = runtime.events.try_send(ShareEvent::Error(
                 "Share-Signaling hat den Keepalive nicht beantwortet; Verbindung wird neu aufgebaut"
                     .into(),
             ));
             return Some(End::Reconnect);
         }
         if self.schedule.probe_expired(now) {
-            let _ = runtime.events.send(ShareEvent::Status(
+            let _ = runtime.events.try_send(ShareEvent::Status(
                 "Share-Server antwortet nach dem Netzwechsel nicht; neuer Aufbau".into(),
             ));
             return Some(End::Reconnect);
@@ -291,7 +291,7 @@ impl Session {
         now: Now,
     ) -> Option<End> {
         let error = self.publish(connection, runtime, now).err()?;
-        let _ = runtime.events.send(ShareEvent::Error(format!(
+        let _ = runtime.events.try_send(ShareEvent::Error(format!(
             "Share-Presence konnte nicht erneuert werden: {error}"
         )));
         Some(End::Reconnect)

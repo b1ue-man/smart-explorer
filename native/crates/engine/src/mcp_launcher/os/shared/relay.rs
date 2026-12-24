@@ -16,11 +16,13 @@
 //! the relay ends this connection instead of starting another runtime.
 use crate::mcp_launcher::core::relay::{tools_list_changed, RelayBook, Route};
 use crate::mcp_launcher::{os, GenerationChild, Installation};
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Write;
+#[path = "relay_buffer.rs"]
+mod buffer;
+use buffer::{pump, Backlog, EVENT_CAPACITY};
 use std::path::Path;
 use std::process::Command;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -47,27 +49,29 @@ const GAVE_UP: &str = "Smart Explorer could not start its MCP runtime again; the
 enum Event {
     Host(Option<Vec<u8>>),
     Runtime(u64, Option<Vec<u8>>),
+    Written(u64),
 }
 
 struct Running {
     generation: u64,
     child: GenerationChild,
-    input: Option<Box<dyn Write + Send>>,
+    input: Option<SyncSender<Vec<u8>>>,
+    busy: bool,
     started: Instant,
     answered: bool,
 }
 
 struct Relay {
     book: RelayBook,
-    queue: VecDeque<Vec<u8>>,
+    queue: Backlog,
     host_open: bool,
-    events: Sender<Event>,
+    events: SyncSender<Event>,
     inbox: Receiver<Event>,
     generation: u64,
 }
 
 pub fn run(root: &Path) -> Result<i32, String> {
-    let (events, inbox) = channel();
+    let (events, inbox) = sync_channel(EVENT_CAPACITY);
     let host = events.clone();
     std::thread::Builder::new()
         .name("se-relay-host".into())
@@ -75,7 +79,7 @@ pub fn run(root: &Path) -> Result<i32, String> {
         .map_err(|e| e.to_string())?;
     let mut relay = Relay {
         book: RelayBook::default(),
-        queue: VecDeque::new(),
+        queue: Backlog::default(),
         host_open: true,
         events,
         inbox,
@@ -87,6 +91,7 @@ pub fn run(root: &Path) -> Result<i32, String> {
             return Ok(0);
         };
         relay.serve(&mut running);
+        running.input = None;
         let code = running
             .child
             .wait()
@@ -113,25 +118,6 @@ pub fn run(root: &Path) -> Result<i32, String> {
             return Ok(if code == 0 { 1 } else { code });
         }
         eprintln!("se-mcp-launcher: runtime ended (exit {code}); starting the confirmed generation on this connection");
-    }
-}
-
-/// Reads newline-terminated lines until end of input; `None` marks the end.
-fn pump<R: Read, E>(input: R, mut send: impl FnMut(Option<Vec<u8>>) -> Result<(), E>) {
-    let mut reader = BufReader::new(input);
-    loop {
-        let mut line = Vec::new();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => {
-                let _ = send(None);
-                return;
-            }
-            Ok(_) => {
-                if send(Some(line)).is_err() {
-                    return;
-                }
-            }
-        }
     }
 }
 
@@ -163,42 +149,31 @@ impl Relay {
         };
         self.generation += 1;
         let generation = self.generation;
-        if let Some(output) = child.stdout.take() {
-            let events = self.events.clone();
-            std::thread::Builder::new()
-                .name("se-relay-runtime".into())
-                .spawn(move || pump(output, |line| events.send(Event::Runtime(generation, line))))
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(mut errors) = child.stderr.take() {
-            std::thread::Builder::new()
-                .name("se-relay-errors".into())
-                .spawn(move || {
-                    let _ = std::io::copy(&mut errors, &mut std::io::stderr());
-                })
-                .map_err(|e| e.to_string())?;
-        }
+        let replay = if generation > 1 {
+            self.book.replay(generation)
+        } else {
+            Vec::new()
+        };
+        let input = match buffer::connect(&mut child, self.events.clone(), generation, replay) {
+            Ok(input) => input,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("relay pipe setup: {error}"));
+            }
+        };
         let mut running = Running {
             generation,
-            input: child.stdin.take(),
+            input: Some(input),
+            busy: false,
             child,
             started: Instant::now(),
             answered: false,
         };
-        if generation > 1 {
-            for line in self.book.replay(generation) {
-                write_line(&mut running.input, &line);
-            }
-            if self.book.announces_tool_changes() {
-                self.to_host(&tools_list_changed());
-            }
+        if generation > 1 && self.book.announces_tool_changes() {
+            self.to_host(&tools_list_changed());
         }
-        while let Some(line) = self.queue.pop_front() {
-            self.deliver(&mut running, line);
-        }
-        if !self.host_open {
-            running.input = None;
-        }
+        self.deliver(&mut running);
         Ok(Some(running))
     }
 
@@ -225,10 +200,18 @@ impl Relay {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             match event {
-                Event::Host(Some(line)) => self.deliver(running, line),
+                Event::Host(Some(_)) if !self.host_open => continue,
+                Event::Host(Some(line)) => {
+                    self.enqueue(line);
+                    self.deliver(running);
+                }
                 Event::Host(None) => {
                     self.host_open = false;
-                    running.input = None;
+                    self.deliver(running);
+                }
+                Event::Written(generation) if generation == running.generation => {
+                    running.busy = false;
+                    self.deliver(running);
                 }
                 Event::Runtime(generation, Some(line)) if generation == running.generation => {
                     running.answered = true;
@@ -236,18 +219,34 @@ impl Relay {
                         self.to_host(&line);
                     }
                     if !self.host_open {
-                        running.input = None;
+                        self.deliver(running);
                     }
                 }
                 Event::Runtime(generation, None) if generation == running.generation => return,
-                Event::Runtime(..) => {}
+                Event::Runtime(..) | Event::Written(_) => {}
             }
         }
     }
 
-    fn deliver(&mut self, running: &mut Running, line: Vec<u8>) {
-        if self.book.host_to_runtime(&line) == Route::Forward {
-            write_line(&mut running.input, &line);
+    // A slow runtime stdin cannot block reading its stdout. Only the
+    // writer thread touches the pipe, with one outstanding write at a time.
+    fn deliver(&mut self, running: &mut Running) {
+        while !running.busy {
+            let Some(input) = &running.input else { return };
+            let Some(line) = self.queue.pop() else {
+                if !self.host_open {
+                    running.input = None;
+                }
+                return;
+            };
+            if self.book.host_to_runtime(&line) == Route::Forward {
+                if input.try_send(line).is_err() {
+                    running.input = None;
+                } else {
+                    running.busy = true;
+                }
+                return;
+            }
         }
     }
 
@@ -255,9 +254,17 @@ impl Relay {
     /// is answered here. `false`: the connection must end.
     fn wait(&mut self, duration: Duration) -> bool {
         let until = Instant::now() + duration;
+        let mut drain = EVENT_CAPACITY;
         loop {
+            if !self.host_open {
+                return false;
+            }
             let left = until.saturating_duration_since(Instant::now());
             let event = if left.is_zero() {
+                if drain == 0 {
+                    return self.host_open;
+                }
+                drain -= 1;
                 match self.inbox.try_recv() {
                     Ok(event) => event,
                     Err(_) => return self.host_open,
@@ -286,7 +293,7 @@ impl Relay {
                     self.host_open = false;
                     return false;
                 }
-                Event::Runtime(..) => {}
+                Event::Runtime(..) | Event::Written(_) => {}
             }
         }
     }
@@ -296,17 +303,19 @@ impl Relay {
     /// and the host expects no answer to a request it cancelled.
     fn enqueue(&mut self, line: Vec<u8>) {
         self.book.observe_queued(&line);
-        if let Some(cancelled) = RelayBook::cancelled_request(&line) {
-            let waiting = self
-                .queue
-                .iter()
-                .position(|queued| RelayBook::is_request_with_key(queued, &cancelled));
-            if let Some(index) = waiting {
-                self.queue.remove(index);
-                return;
+        if let Err(line) = self.queue.push(line) {
+            const LIMIT: &str = "MCP relay backlog full (64 MiB or 1024 messages); request not forwarded.";
+            eprintln!("se-mcp-launcher: {LIMIT}");
+            let answers = RelayBook::refusal(&line, LIMIT);
+            if answers.is_empty() {
+                // A notification or a response has no error channel. Never
+                // keep operating a session after silently discarding it.
+                self.host_open = false;
+            }
+            for answer in answers {
+                self.to_host(&answer);
             }
         }
-        self.queue.push_back(line);
     }
 
     fn end_ghost_session(&mut self) {
@@ -318,19 +327,19 @@ impl Relay {
         }
         // Bound the drain to events already waiting behind runtime EOF.
         // Further host traffic must not keep this connection alive.
-        let _ = self.events.send(Event::Host(None));
-        while let Ok(event) = self.inbox.try_recv() {
+        for _ in 0..EVENT_CAPACITY {
+            let Ok(event) = self.inbox.try_recv() else { break };
             match event {
                 Event::Host(Some(line)) => self.enqueue(line),
                 Event::Host(None) => break,
-                Event::Runtime(..) => {}
+                Event::Runtime(..) | Event::Written(_) => {}
             }
         }
         self.refuse_queue(GHOST_ENDED);
     }
 
     fn refuse_queue(&mut self, reason: &str) {
-        while let Some(line) = self.queue.pop_front() {
+        while let Some(line) = self.queue.pop() {
             for answer in RelayBook::refusal(&line, reason) {
                 self.to_host(&answer);
             }
@@ -346,16 +355,6 @@ impl Relay {
         {
             self.host_open = false;
         }
-    }
-}
-
-fn write_line(input: &mut Option<Box<dyn Write + Send>>, line: &[u8]) {
-    let failed = input
-        .as_mut()
-        .is_some_and(|pipe| pipe.write_all(line).and_then(|()| pipe.flush()).is_err());
-    if failed {
-        // The runtime is ending; its open requests are answered when it has.
-        *input = None;
     }
 }
 

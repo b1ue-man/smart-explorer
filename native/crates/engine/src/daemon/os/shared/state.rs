@@ -1,5 +1,5 @@
 use super::platform;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Default tick (seconds) between schedule evaluations. Kept short so real-time
@@ -219,7 +219,10 @@ pub(super) fn scheduling_controls() -> SchedulingControls {
 }
 
 pub fn write_heartbeat() {
-    let _ = std::fs::write(heartbeat_path(), now_secs().to_string());
+    let _ = crate::support_dirs::write_private_atomic(
+        &heartbeat_path(),
+        now_secs().to_string().as_bytes(),
+    );
     // Project Sync (plan C4 „Fassung des eigenen Dienstes“, N7-01): this
     // version's share host gate is in force.
     let _ = crate::project::host_gate::announce();
@@ -246,15 +249,47 @@ pub fn is_running() -> bool {
 }
 
 /// The last `lines` lines of the daemon log (for the GUI log viewer).
+/// Reads a bounded tail window near EOF and decodes losslessly so a single
+/// non-UTF-8 byte or multi-megabyte log never blanks out or stalls the viewer.
 pub fn read_log_tail(lines: usize) -> String {
-    match std::fs::read_to_string(log_path()) {
-        Ok(s) => {
-            let mut tail: Vec<&str> = s.lines().rev().take(lines).collect();
-            tail.reverse();
-            tail.join("\n")
-        }
-        Err(_) => "(noch kein Protokoll)".to_string(),
+    read_log_tail_from(&log_path(), lines)
+}
+
+fn read_log_tail_from(path: &std::path::Path, lines: usize) -> String {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return "(noch kein Protokoll)".to_string();
+    };
+    if lines == 0 {
+        return String::new();
     }
+    let window = (lines.saturating_mul(512)).clamp(64 * 1024, 1024 * 1024) as u64;
+    let Ok(end) = file.seek(SeekFrom::End(0)) else {
+        return "(noch kein Protokoll)".to_string();
+    };
+    let start = end.saturating_sub(window);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return "(noch kein Protokoll)".to_string();
+    }
+    let mut raw = Vec::new();
+    if file
+        .take(window.saturating_add(64 * 1024))
+        .read_to_end(&mut raw)
+        .is_err()
+    {
+        return "(noch kein Protokoll)".to_string();
+    }
+    let mut slice = raw.as_slice();
+    if start > 0 {
+        let mut skip = 0usize;
+        while skip < 3 && skip < slice.len() && (slice[skip] & 0b1100_0000) == 0b1000_0000 {
+            skip += 1;
+        }
+        slice = &slice[skip..];
+    }
+    let decoded = String::from_utf8_lossy(slice);
+    let mut tail: Vec<&str> = decoded.lines().rev().take(lines).collect();
+    tail.reverse();
+    tail.join("\n")
 }
 
 pub fn request_stop() -> io::Result<()> {
@@ -402,5 +437,29 @@ mod tests {
         write_control(&path, "first").unwrap();
         write_control(&path, "second").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "second");
+    }
+
+    #[test]
+    fn read_log_tail_tolerates_non_utf8_bytes_and_bounds_large_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("absent.log");
+        assert_eq!(read_log_tail_from(&missing, 10), "(noch kein Protokoll)");
+
+        let log_file = directory.path().join("daemon.log");
+        let mut bytes = Vec::new();
+        for idx in 0..2000usize {
+            bytes.extend_from_slice(format!("zeile-{idx:04}-äöü-padding-0123456789abcdef\n").as_bytes());
+        }
+        bytes.extend_from_slice(b"vorletzte-\xff\xfe-zeile\nletzte-zeile\n");
+        std::fs::write(&log_file, &bytes).unwrap();
+        assert!(bytes.len() > 64 * 1024);
+
+        let tail = read_log_tail_from(&log_file, 3);
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "zeile-1999-äöü-padding-0123456789abcdef");
+        assert!(lines[1].starts_with("vorletzte-"));
+        assert!(lines[1].ends_with("-zeile"));
+        assert_eq!(lines[2], "letzte-zeile");
     }
 }

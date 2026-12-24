@@ -224,3 +224,20 @@ fn textview_task_index_cancel_and_restart() {
     doc.build_index(&cancel, &mut |_| {}).unwrap();
     assert_eq!(doc.line_count(), Some(1));
 }
+
+#[test]
+fn textview_task_early_eof_never_publishes_a_complete_index() {
+    struct Short;
+    impl TextSource for Short {
+        fn len(&self) -> u64 { 8 }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            let n = 4usize.saturating_sub(offset as usize).min(buf.len());
+            buf[..n].fill(b'x');
+            Ok(n)
+        }
+    }
+    let doc = TextDocument::open(Arc::new(Short)).unwrap();
+    assert!(doc.build_index(&AtomicBool::new(false), &mut |_| {}).is_err());
+    assert!(!doc.status().complete);
+    assert_eq!(doc.line_count(), None);
+}

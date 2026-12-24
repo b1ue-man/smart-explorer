@@ -42,7 +42,7 @@ pub fn save_favorites(favorites: &[String]) -> std::io::Result<()> {
         crate::vault::PlaceList::Favorites,
         favorites,
     );
-    std::fs::write(favorites_path(), global.join("\n"))
+    crate::support_dirs::write_private_atomic(&favorites_path(), global.join("\n").as_bytes())
 }
 
 fn dir_sort_path() -> PathBuf {
@@ -80,5 +80,5 @@ pub fn save_dir_sort(map: &HashMap<String, bool>) -> std::io::Result<()> {
         .map(|(p, v)| format!("{}\t{}", p, *v as u8))
         .collect();
     lines.sort();
-    std::fs::write(dir_sort_path(), lines.join("\n"))
+    crate::support_dirs::write_private_atomic(&dir_sort_path(), lines.join("\n").as_bytes())
 }

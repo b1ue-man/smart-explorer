@@ -285,13 +285,9 @@ impl MountManager {
 
 /// Linux: a vault drive appears only below the vault place on tmpfs
 /// (S2-V7, decision S3 OE2); a folder elsewhere is refused before the start.
-#[cfg(target_os = "linux")]
+#[allow(dead_code)]
 pub(super) fn vault_place_refusal(config: &MountConfig) -> Option<String> {
-    use crate::mount::os::linux_os::mount_point::{place_kind, PlaceKind};
-    let folder = config.location_directory()?;
-    (vault_site(config).is_some() && place_kind(folder) != PlaceKind::Vault).then(|| {
-        "Tresor-Laufwerke brauchen einen Arbeitsspeicher-Einhängeort unter $XDG_RUNTIME_DIR/smart-explorer/Tresore".to_string()
-    })
+    crate::daemon::mount_platform::vault_place_refusal(config)
 }
 
 #[cfg(test)]

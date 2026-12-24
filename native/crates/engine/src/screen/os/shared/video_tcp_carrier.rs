@@ -150,20 +150,30 @@ pub fn spawn_host_tcp(
         if let Ok(result) = connected.encode() {
             let _ = out.send((VIDEO_TCP_RESULT, result)).await;
         }
-        route.set_record(Some(Arc::new(TcpRecordSender {
+        let mut writer = writer;
+        let mut interrupted = writer.interruptions();
+        let sender: Arc<dyn RecordSender> = Arc::new(TcpRecordSender {
             writer: Mutex::new(writer),
             link: link_key(info.path),
-        })));
+        });
+        let installed = Arc::downgrade(&sender);
+        route.set_record(Some(sender));
         // The viewer sends nothing on the link; its end ends the carrier.
         let reason = loop {
-            match reader.recv().await {
+            let received = tokio::select! {
+                _ = &mut interrupted => break "TCP-Bildübertragung abgebrochen".to_string(),
+                result = reader.recv() => result,
+            };
+            match received {
                 Ok(Some(_)) => continue,
                 Ok(None) => break "die Gegenstelle hat die TCP-Verbindung beendet".to_string(),
                 Err(error) => break error.to_string(),
             }
         };
         route.note(&format!("direct TCP link ended: {reason}"));
-        route.record_ended(&reason);
+        if let Some(installed) = installed.upgrade() {
+            route.record_ended_if_current(&installed, &reason);
+        }
     })
 }
 

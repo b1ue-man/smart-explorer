@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 
 use super::{
-    app_release_asset_name, format_http_error, github_repo, http_download, http_get_string, os,
-    parse_sha256_file, parse_ver, signed_size, staged_payload_path, tag_to_version, verify_sha256,
-    Feed, ReleaseManifest, HTTP_TIMEOUT, UPDATE_USER_AGENT,
+    app_release_asset_name, format_http_error, github_repo, http_download, http_get_string,
+    normalize_version, os, parse_sha256_file, parse_ver, signed_size, staged_payload_path,
+    tag_to_version, verify_sha256, Feed, ReleaseManifest, HTTP_TIMEOUT, UPDATE_USER_AGENT,
 };
 use crate::updater::config::update_source_str;
 use crate::updater::feed_trust::{read_trust, UnsignedConsent, UnsignedFeed};
@@ -99,14 +99,15 @@ pub fn download_version(
     version: &str,
     consent: &UnsignedConsent,
 ) -> Result<RollbackDownload, String> {
+    let version = normalize_version(version)?;
     let raw = update_source_str().ok_or("Keine Update-Quelle konfiguriert")?;
     let (owner, repo) =
         github_repo(&raw).ok_or("Frühere Versionen sind nur über einen GitHub-Feed abrufbar")?;
     // Every published version keeps its assets in its GitHub release; the
     // former `release/v*` branch feeds no longer carry binaries.
     let base = format!("https://github.com/{owner}/{repo}/releases/download/v{version}");
-    let trust = read_trust(&Feed::Http(base.clone()), version)?;
-    if let Some(kind) = trust.missing_consent(version, consent) {
+    let trust = read_trust(&Feed::Http(base.clone()), &version)?;
+    if let Some(kind) = trust.missing_consent(&version, consent) {
         return Ok(RollbackDownload::NeedsConsent(kind));
     }
     let spec = os::app_payload_spec();
@@ -117,7 +118,7 @@ pub fn download_version(
         &hash_url,
         spec.hash_name,
         "rollback_download",
-        version,
+        &version,
         trust.manifest(),
     )
     .map(RollbackDownload::Ready)
@@ -128,20 +129,18 @@ pub fn download_version(
 /// Answers `UpdateMsg::Staged`, or `UpdateMsg::UnsignedConsentNeeded` for an
 /// unsigned release without `consent` for `version` (E12).
 pub fn download_update(version: &str, consent: &UnsignedConsent) -> Result<UpdateMsg, String> {
+    let version = normalize_version(version)?;
     let raw = update_source_str().ok_or("Keine Update-Quelle konfiguriert")?;
     let (owner, repo) =
         github_repo(&raw).ok_or("Versionen sind nur ueber einen GitHub-Feed abrufbar")?;
     let release = Feed::Http(format!(
         "https://github.com/{owner}/{repo}/releases/download/v{version}"
     ));
-    let trust = read_trust(&release, version)?;
-    if let Some(feed) = trust.missing_consent(version, consent) {
-        return Ok(UpdateMsg::UnsignedConsentNeeded {
-            version: version.to_string(),
-            feed,
-        });
+    let trust = read_trust(&release, &version)?;
+    if let Some(feed) = trust.missing_consent(&version, consent) {
+        return Ok(UpdateMsg::UnsignedConsentNeeded { version, feed });
     }
-    stage_with_trust(&release, version, &trust).map(UpdateMsg::Staged)
+    stage_with_trust(&release, &version, &trust).map(UpdateMsg::Staged)
 }
 
 fn download_with_required_sha256(
@@ -169,5 +168,6 @@ fn download_with_required_sha256(
     let _ = std::fs::remove_file(&dest);
     http_download(url, &dest, size)?;
     verify_sha256(&dest, &hash)?;
+    os::mark_staged_executable(&dest)?;
     Ok(dest)
 }

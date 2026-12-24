@@ -85,6 +85,10 @@ impl LoadedModule {
         Ok(())
     }
 
+    pub(super) fn base_key(&self) -> usize {
+        self.handle as usize
+    }
+
     pub(super) fn symbol(
         &self,
         name: &'static [u8],

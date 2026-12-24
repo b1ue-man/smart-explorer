@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use super::super::bridge_late::{self as late, MAX_PENDING};
 #[path = "bridge_admission.rs"]
 mod admission;
 pub use admission::{claim_admission, hold_admission, AdmissionHold, AdmissionPermit};
@@ -20,7 +21,6 @@ type EventSink = fn(Value);
 type ResultSink = fn(LaunchRequest, String, DispatchReceipt);
 type ConsentSink = fn(LaunchRequest);
 const WAIT: Duration = Duration::from_secs(10);
-const MAX_PENDING: usize = 64;
 const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -96,6 +96,7 @@ struct State {
     consents: Option<ConsentSink>,
     catalogs: BTreeMap<String, Arc<Reply<io::Result<AndroidCatalog>>>>,
     launches: BTreeMap<String, Attempt>,
+    late: late::Replies<Attempt>,
     consent_requests: BTreeMap<String, (LaunchRequest, String)>,
     icon_requests: BTreeMap<String, IconAttempt>,
 }
@@ -250,9 +251,9 @@ pub(super) fn dispatch(
         json!({"type":"appsHostLaunch","challenge":challenge,"request":request,"expected_session":expected,
         "fingerprint":fingerprint,"expires_at_unix_ms":deadline,"dispatch_id":dispatch_id}),
     );
-    // On timeout keep the attempt: a late local reply can settle the durable
-    // OutcomeUnknown receipt, and must never lead to an automatic retry.
-    match reply.wait() {
+    // Preserve the claimed invocation window, then release the active slot.
+    // A late local reply may still settle the durable OutcomeUnknown receipt.
+    let result = (|| match reply.wait() {
         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             let end = admission::claimed_until(dispatch_id)?;
             if let Some(end) = end {
@@ -264,7 +265,16 @@ pub(super) fn dispatch(
             Err(error)
         }
         result => result,
+    })();
+    if result.is_err() {
+        let mut state = state()
+            .lock()
+            .map_err(|_| failed("Android app bridge poisoned"))?;
+        if let Some(attempt) = state.launches.remove(&challenge) {
+            state.late.retain_for_reply(challenge, attempt, std::time::Instant::now());
+        }
     }
+    result
 }
 pub fn finish_launch(
     challenge: &str,
@@ -286,11 +296,13 @@ pub fn finish_launch(
         let mut state = state()
             .lock()
             .map_err(|_| failed("Android app bridge poisoned"))?;
-        let attempt = state
-            .launches
-            .remove(challenge)
+        let attempt = state.launches.remove(challenge)
+            .or_else(|| state.late.take(challenge, std::time::Instant::now()))
             .ok_or_else(|| failed("unknown/expired Android launch challenge"))?;
         if status == LaunchState::ConsentRequired {
+            if state.launches.len() + state.consent_requests.len() >= MAX_PENDING {
+                return Err(failed("android_local_launch_queue_budget_exceeded"));
+            }
             state.consent_requests.insert(
                 attempt.request.request_id.to_string(),
                 (attempt.request.clone(), attempt.dispatch_id.clone()),

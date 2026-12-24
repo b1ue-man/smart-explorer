@@ -15,6 +15,10 @@ use super::exec_supervisor_protocol::{
 };
 use super::exec_terminal::ExecTerminalSize;
 #[cfg(debug_assertions)]
+use super::exec_probe::{
+    error_marker, output_marker, platform_test_command, root_exits_first_command,
+};
+#[cfg(debug_assertions)]
 use super::exec_types::ExecId;
 use super::exec_types::{ExecCommand, ExecProviderStatus, ExecStart};
 
@@ -119,11 +123,11 @@ impl ContainedExec {
         let shell = super::platform_exec::resolve_shell(&mut request, &environment)?;
         // An elevated start runs through `se elevated run`, which asks this
         // device's user (`exec_host_options.rs`).
-        super::exec_types::host_options::wrap_elevated(
+        super::exec_elevated::wrap_elevated(
             &mut request,
             &environment,
             account.as_ref(),
-            std::env::consts::OS,
+            super::exec_elevated::host(),
         )?;
         self.inner.configure(&request)?;
         self.inner.send(&SupervisorCommand::Start(SupervisorStart {
@@ -370,46 +374,6 @@ fn run_root_exits_first_test() -> io::Result<()> {
     }
     process.terminate_all(StopReason::RootExited)?;
     process.confirm_empty(Instant::now() + Duration::from_secs(10))
-}
-
-#[cfg(all(debug_assertions, not(windows)))]
-fn platform_test_command() -> &'static str {
-    "printf 'SE-EXEC\\000'; printf 'SE-ERR\\000' >&2; exit 7"
-}
-
-#[cfg(all(debug_assertions, not(windows)))]
-fn output_marker() -> &'static [u8] {
-    b"SE-EXEC\0"
-}
-
-#[cfg(all(debug_assertions, not(windows)))]
-fn error_marker() -> &'static [u8] {
-    b"SE-ERR\0"
-}
-
-#[cfg(all(debug_assertions, not(windows)))]
-fn root_exits_first_command() -> &'static str {
-    "setsid sh -c 'trap \"\" TERM; while :; do sleep 1; done' & exit 9"
-}
-
-#[cfg(all(debug_assertions, windows))]
-fn platform_test_command() -> &'static str {
-    "<nul set /p =SE-EXEC & <nul set /p =SE-ERR 1>&2 & exit /b 7"
-}
-
-#[cfg(all(debug_assertions, windows))]
-fn output_marker() -> &'static [u8] {
-    b"SE-EXEC"
-}
-
-#[cfg(all(debug_assertions, windows))]
-fn error_marker() -> &'static [u8] {
-    b"SE-ERR"
-}
-
-#[cfg(all(debug_assertions, windows))]
-fn root_exits_first_command() -> &'static str {
-    "start \"\" /b cmd /D /S /C \"ping -t 127.0.0.1 >nul\" & exit /b 9"
 }
 
 #[cfg(test)]

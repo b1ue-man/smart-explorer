@@ -1,4 +1,8 @@
 pub mod host;
+// Keep the timeout/late-reply policy testable without Android or JNI.
+#[cfg(any(test, target_os = "android"))]
+#[path = "android/bridge_late.rs"]
+mod bridge_late;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 pub mod platform;

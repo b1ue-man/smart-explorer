@@ -1,7 +1,7 @@
 //! POLLRDHUP observes a received FIN even when ordinary input remains queued.
 use std::{io, net::TcpStream, os::fd::AsRawFd};
 
-pub(super) fn probe(stream: &TcpStream) -> io::Result<(bool, bool)> {
+pub(in crate::daemon) fn probe(stream: &TcpStream) -> io::Result<(bool, bool)> {
     let mut descriptor = libc::pollfd {
         fd: stream.as_raw_fd(),
         events: libc::POLLIN | libc::POLLRDHUP,

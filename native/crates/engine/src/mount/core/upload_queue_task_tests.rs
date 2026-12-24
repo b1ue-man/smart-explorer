@@ -162,3 +162,49 @@ fn speed_task_drive_write_back_publishes_newest_content() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn promoted_delayed_entry_updates_queued_set_and_prevents_duplicate_enqueue() -> io::Result<()> {
+    use super::QueueState;
+
+    let directory = FixtureDirectory::new();
+    let backend = OptimizationBackend::new();
+    let engine = engine(&directory, &backend);
+    let handle = engine.open_file(
+        "/dup.txt",
+        OpenFileOptions {
+            writable: true,
+            disposition: OpenDisposition::CreateNew,
+        },
+    )?;
+    engine.write(handle, 0, b"data")?;
+    let entry = engine
+        .entries
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .cloned()
+        .expect("open dirty entry");
+    engine.close(handle)?;
+    engine.finish_write_back();
+
+    // Test QueueState invariants directly: promoting a due delayed entry must
+    // insert its key into `queued`, preventing a subsequent `push` from adding
+    // a duplicate pending entry and keeping `bytes` live until completion.
+    let id = super::entry_key(&entry);
+    let now = Instant::now();
+
+    let mut state = QueueState::default();
+    state.bytes.insert(id, 4);
+    state.delayed.push((now - Duration::from_millis(10), Arc::clone(&entry)));
+    state.promote_due(now);
+    assert!(state.queued.contains(&id), "promoted entry must mark queued");
+    assert_eq!(state.pending.len(), 1);
+
+    // A second close/push while promoted in pending must coalesce to 1 pending item.
+    state.push(Arc::clone(&entry));
+    assert_eq!(state.pending.len(), 1, "must not duplicate pending entry");
+    assert!(state.bytes.contains_key(&id));
+    Ok(())
+}

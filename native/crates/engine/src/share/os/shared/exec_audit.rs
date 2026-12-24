@@ -101,6 +101,17 @@ impl AuditEvent<'_> {
     }
 }
 
+/// A replay, mismatch or refusal owns no reservation, so it must neither
+/// overwrite nor forget the running job's audit context.
+pub(super) fn note_prepared(
+    admission: &Result<super::exec_registry::ExecAdmission, super::exec_registry::ExecRegistryError>,
+    access: StartAccess,
+) {
+    if let Ok(super::exec_registry::ExecAdmission::Prepared(reservation)) = admission {
+        note_start(&reservation.lease.exec_id, access);
+    }
+}
+
 /// Notes what the access rights decided about the start `exec_id` before
 /// its job runs; its `started` and `finished` entries carry it.
 pub fn note_start(exec_id: &ExecId, access: StartAccess) {
@@ -111,12 +122,52 @@ pub fn note_start(exec_id: &ExecId, access: StartAccess) {
     noted.drain(..overflow);
 }
 
-/// The start `exec_id` will not run (the registry refused it).
-pub fn forget_start(exec_id: &ExecId) {
-    NOTED_STARTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(id, _)| id != exec_id);
+/// Bounded, secret-free diagnostics: do not log the error text, paths
+/// or any field of the audit event. Success resets only the affected file.
+#[derive(Clone, Debug)]
+pub struct AuditWriteFailure {
+    pub file: &'static str,
+    pub kind: io::ErrorKind,
+    pub failures: u64,
+    pub at: String,
+}
+
+static FAILURES: Mutex<[Option<AuditWriteFailure>; 2]> = Mutex::new([None, None]);
+
+pub fn write_failures() -> Vec<AuditWriteFailure> {
+    FAILURES.lock().unwrap_or_else(PoisonError::into_inner)
+        .iter().flatten().cloned().collect()
+}
+
+fn diagnose(class: Class, result: io::Result<()>) {
+    diagnose_in(&FAILURES, class, result);
+}
+
+fn diagnose_in(
+    errors: &Mutex<[Option<AuditWriteFailure>; 2]>,
+    class: Class,
+    result: io::Result<()>,
+) {
+    let index = usize::from(class == Class::Rejections);
+    let mut failures = errors.lock().unwrap_or_else(PoisonError::into_inner);
+    let slot = &mut failures[index];
+    let Err(error) = result else {
+        *slot = None;
+        return;
+    };
+    let count = slot.as_ref().map_or(1, |old| old.failures.saturating_add(1));
+    let file = class.names().0;
+    let kind = error.kind();
+    *slot = Some(AuditWriteFailure { file, kind, failures: count, at: now_text() });
+    drop(failures);
+    if count.is_power_of_two() {
+        use std::io::Write;
+        let _ = writeln!(io::stderr(), "Audit: {file} schreiben/rotieren: {kind:?} ({count})");
+    }
+}
+
+pub(super) fn diagnose_access(result: io::Result<()>) {
+    diagnose(Class::Executions, result);
 }
 
 fn noted_start(exec_id: &ExecId, take: bool) -> Option<StartAccess> {
@@ -137,11 +188,12 @@ pub fn record(event: AuditEvent<'_>) {
         _ => None,
     };
     let directory = crate::support_dirs::app_data_dir();
-    let _ = files::append(
+    let result = files::append(
         &directory,
         event.class(),
         &line_with(&event, access.as_ref()),
     );
+    diagnose(event.class(), result);
 }
 
 /// Appends one access-log line (`access_audit.rs`) to the file of

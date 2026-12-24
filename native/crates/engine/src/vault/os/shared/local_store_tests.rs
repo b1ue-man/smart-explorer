@@ -152,3 +152,76 @@ fn vault_task_favorites_and_recent_inside_vault_sealed() {
     assert!(!shows_vault(&drive.join("x").to_string_lossy()));
     assert!(!shows_vault("/home/anna/Dokumente"));
 }
+
+#[test]
+fn daemon_vault_mount_snapshots_expose_mounted_paths_and_drive_roots() {
+    use crate::mount::{
+        DriveLetter, DriveSelection, MountConfig, MountId, MountMode, MountRecovery, MountSnapshot,
+        MountSource, MountStatus,
+    };
+    use std::path::PathBuf;
+
+    let site_a = "0123456789abcdef0123456789abcdef".to_string();
+    let site_b = "fedcba9876543210fedcba9876543210".to_string();
+    let mk = |id: &str, source: MountSource, status: MountStatus| MountSnapshot {
+        config: MountConfig::new(
+            MountId::parse(id).unwrap(),
+            source,
+            DriveSelection::Automatic,
+            MountMode::ReadWrite,
+            id,
+        )
+        .unwrap(),
+        status,
+        capacity: None,
+        recovery: MountRecovery::Clean,
+        recovery_required_compat: false,
+    };
+    let z = DriveLetter::parse('Z').unwrap();
+    let y = DriveLetter::parse('Y').unwrap();
+    let snapshots = vec![
+        mk(
+            "vault-linux",
+            MountSource::Vault {
+                site_id: site_a.clone(),
+            },
+            MountStatus::MountedAt {
+                path: PathBuf::from("/home/anna/MeinTresor"),
+            },
+        ),
+        mk(
+            "vault-win",
+            MountSource::Vault {
+                site_id: site_b.clone(),
+            },
+            MountStatus::Mounted { drive: z },
+        ),
+        mk(
+            "vault-conflict",
+            MountSource::Vault {
+                site_id: site_b.clone(),
+            },
+            MountStatus::Conflict {
+                drive: y,
+                path: "/doc.txt".into(),
+                detail: "conflict".into(),
+            },
+        ),
+        mk(
+            "vault-stopped",
+            MountSource::Vault {
+                site_id: site_a.clone(),
+            },
+            MountStatus::Unmounted,
+        ),
+    ];
+    let roots = super::mounts::daemon_vault_mount_roots(&snapshots);
+    assert_eq!(
+        roots,
+        vec![
+            (site_a, PathBuf::from("/home/anna/MeinTresor")),
+            (site_b.clone(), PathBuf::from("Z:\\")),
+            (site_b, PathBuf::from("Y:\\")),
+        ]
+    );
+}

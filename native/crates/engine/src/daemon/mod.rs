@@ -56,6 +56,12 @@ mod quickshare_modules;
 pub use quickshare_modules::*;
 #[path = "os/shared/embedded.rs"]
 mod embedded;
+#[cfg(windows)]
+#[path = "os/windows/exec_connect.rs"]
+mod exec_connect_platform;
+#[cfg(not(windows))]
+#[path = "os/linux_os/exec_connect.rs"]
+mod exec_connect_platform;
 #[path = "os/shared/exec_ipc.rs"]
 mod exec_ipc;
 #[path = "os/shared/exec_state.rs"]
@@ -170,6 +176,15 @@ mod mount_job;
 mod mount_launch;
 #[path = "os/shared/mount_manager.rs"]
 mod mount_manager;
+#[cfg(windows)]
+#[path = "os/windows/mount_ops.rs"]
+mod mount_platform;
+#[cfg(target_os = "linux")]
+#[path = "os/linux_os/mount_ops.rs"]
+mod mount_platform;
+#[cfg(target_os = "android")]
+#[path = "os/android/mount_ops.rs"]
+mod mount_platform;
 #[path = "os/shared/mount_probe_client.rs"]
 mod mount_probe_client;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -342,16 +357,15 @@ pub use host_state::{
     defer_scheduling_until_reported, host_state, set_host_state, set_storage_access,
     storage_access, HostState,
 };
-pub use ipc::mutate_exec_grant;
 pub use ipc::{
     drain_share_worker_events, ensure_worker_ready, exec_share, hand_off_running_worker,
-    open_share_backend, open_share_backend_for, refresh_share_worker_checked,
+    mutate_exec_grant, open_share_backend, open_share_backend_for, refresh_share_worker_checked,
     request_daemon_replacement, send_share_command, share_command, share_worker_snapshot,
     ShareCommandReply, ShareWorkerSnapshot, WorkerHandoff,
 };
-pub use ipc_client::vault_status_peek;
 pub use ipc_client::{
-    drive_devices_peek, drive_devices_watch_peek, share_worker_peek, worker_answers,
+    drive_devices_peek, drive_devices_watch_peek, share_worker_peek, vault_status_peek,
+    worker_answers,
 };
 pub use ipc_protocol::screen::{RateCeilingState, StreamRequest};
 #[allow(unused_imports)] // E17 surfaces: CLI/MCP, desktop GUI, Android bridge
@@ -382,10 +396,10 @@ pub use live::{
 };
 pub use mount_client::{
     connect_mount_host, discard_mount_recovery, import_mount_recovery, list_mount_recoveries,
-    list_mounts, reactivate_mount_recovery, retry_mount, save_remove_mount, start_mount,
-    stop_mount, MountHostConfig, MountHostSession,
+    list_mounts, list_mounts_if_running, ensure_mounted_for, mount_path_for,
+    reactivate_mount_recovery, retry_mount, save_remove_mount, start_mount, stop_mount,
+    MountHostConfig, MountHostSession,
 };
-pub use mount_client::{ensure_mounted_for, mount_path_for};
 pub use mount_probe_client::probe_share_mount_capabilities;
 #[allow(unused_imports)]
 pub use platform::DriveInfo;
@@ -462,7 +476,6 @@ pub fn windows_remote_task_rooted(
 #[cfg(test)]
 #[path = "os/shared/windows_remote_task_tests.rs"]
 mod windows_remote_task_tests;
-
 #[path = "os/shared/due.rs"]
 mod due;
 #[path = "os/shared/job_recheck.rs"]
@@ -475,12 +488,9 @@ mod own_writes;
 mod realtime;
 #[path = "os/shared/remote_watch.rs"]
 mod remote_watch;
-
 #[path = "os/shared/connect_triggers.rs"]
 mod connect_triggers;
-
 #[path = "os/shared/guardian.rs"]
 mod guardian;
 pub use guardian::run_guardian;
-
 pub use state::log as log_worker;

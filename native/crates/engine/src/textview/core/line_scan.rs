@@ -89,6 +89,7 @@ pub(crate) fn walk_lines(
     source: &dyn TextSource,
     layout: Layout,
     start: u64,
+    len: u64,
     chunk_size: usize,
     visitor: &mut dyn LineVisitor,
 ) -> io::Result<WalkEnd> {
@@ -99,9 +100,19 @@ pub(crate) fn walk_lines(
     let mut line_start = start;
     let mut pending_cr: Option<u64> = None;
     loop {
-        let n = read_full_at(source, chunk_start, &mut buf)?;
+        let remaining = len.checked_sub(chunk_start).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "Ungültiger Textoffset")
+        })?;
+        let wanted = remaining.min(chunk_size as u64) as usize;
+        let n = read_full_at(source, chunk_start, &mut buf[..wanted])?;
+        if n != wanted {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("Textquelle vorzeitig beendet bei Byte {} von {len}", chunk_start + n as u64),
+            ));
+        }
         let chunk = &buf[..n];
-        let last = n < chunk_size;
+        let last = n as u64 == remaining;
         if !visitor.chunk(chunk_start, chunk) {
             return Ok(WalkEnd::Stopped);
         }

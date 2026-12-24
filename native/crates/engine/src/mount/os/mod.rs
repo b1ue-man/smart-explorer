@@ -15,3 +15,13 @@ pub mod shared {
 /// host (DRV-M4, Linux only) and, from DRV-M8, the documents provider.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod linux_os;
+
+#[cfg(windows)]
+#[path = "windows/runtime_info.rs"]
+pub(super) mod runtime_info_os;
+#[cfg(target_os = "linux")]
+#[path = "linux_os/runtime_info.rs"]
+pub(super) mod runtime_info_os;
+#[cfg(not(any(windows, target_os = "linux")))]
+#[path = "android_runtime_info.rs"]
+pub(super) mod runtime_info_os;

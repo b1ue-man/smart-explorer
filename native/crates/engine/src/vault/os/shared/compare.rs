@@ -196,10 +196,22 @@ pub fn compare_job_in(
     if !job.is_vault() {
         return Err(invalid("Das ist kein Tresor-Job"));
     }
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Vergleich abgebrochen",
+        ));
+    }
     let session = key_session(job)?;
     let sides = prepare(store, resolve, job)
         .map_err(|outcome| io::Error::other(outcome.unavailable.unwrap_or_default()))?;
     let preview = preview_vault_job_in(store, resolve, job, cancel);
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Vergleich abgebrochen",
+        ));
+    }
     if let Some(reason) = preview
         .unavailable
         .clone()
@@ -230,7 +242,7 @@ pub fn compare_job_in(
         DirMap::build(ios[0].backend.as_ref(), &ios[0].root, &session, cancel)?,
         DirMap::build(ios[1].backend.as_ref(), &ios[1].root, &session, cancel)?,
     ];
-    let mut helds = file_items(job, &preview, &ios, &maps, &session);
+    let mut helds = file_items(job, &preview, &ios, &maps, &session, cancel)?;
     if wanted.contains(&CompareGroup::Structure) {
         helds.extend(super::health::job_findings(&job.id, &ios, &maps, &session));
     }

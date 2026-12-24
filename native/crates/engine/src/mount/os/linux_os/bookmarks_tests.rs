@@ -304,3 +304,28 @@ fn bookmark_uri_and_targets_follow_the_rules() {
     assert_eq!(set.kde, Path::new("/d/user-places.xbel"));
     assert!(Targets::resolve(None, None, None).is_err());
 }
+
+#[test]
+fn concurrent_bookmark_atomic_writes_use_distinct_temp_files_without_collision() {
+    let fixture = fixture();
+    let target = fixture.targets.gtk.clone();
+    std::thread::scope(|scope| {
+        for idx in 0..8usize {
+            let target = target.clone();
+            scope.spawn(move || {
+                for round in 0..8usize {
+                    let line = format!("file:///srv/drive-{idx}-{round} Drive\n");
+                    super::bookmarks::write_atomic(&target, line.as_bytes())
+                        .expect("concurrent bookmark write_atomic must not collide");
+                }
+            });
+        }
+    });
+    assert!(target.is_file());
+    let leftovers = fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|item| item.file_name().to_string_lossy().ends_with(".tmp"))
+        .count();
+    assert_eq!(leftovers, 0);
+}

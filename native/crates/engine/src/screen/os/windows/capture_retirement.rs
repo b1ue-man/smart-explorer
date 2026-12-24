@@ -189,7 +189,10 @@ impl Drop for CaptureResources {
         let started = std::thread::Builder::new()
             .name("screen-wgc-retirement".into())
             .spawn(move || {
-                super::mf_common::ensure_com();
+                while let Err(error) = super::mf_common::ensure_com() {
+                    eprintln!("WGC cleanup: {error}; retrying COM initialization");
+                    std::thread::sleep(Duration::from_secs(1));
+                }
                 loop {
                     let mut guard = worker
                         .lock()

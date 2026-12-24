@@ -17,9 +17,7 @@ use crate::mount::{MountConfig, MountId, MountSnapshot, MountStatus};
 use std::sync::Arc;
 
 use super::super::ipc_host::ShareHost;
-#[cfg(any(windows, target_os = "linux"))]
-use super::{random_token, write_capabilities};
-use super::{snapshot, start_cache, MountManager};
+use super::{random_token, snapshot, start_cache, write_capabilities, MountManager};
 
 impl MountManager {
     pub(in crate::daemon) fn start(
@@ -42,8 +40,9 @@ impl MountManager {
         let _lifecycle = self.lifecycle_guard()?;
         // Windows and Linux record the drive in the registry; a registry
         // that failed to load is never written over.
-        #[cfg(any(windows, target_os = "linux"))]
-        self.ensure_registry_ready()?;
+        if crate::daemon::mount_platform::SUPPORTS_MANAGED_MOUNTS {
+            self.ensure_registry_ready()?;
+        }
         self.start_locked_retained(config, host, false, lease, start_cache::StartEntry::New)
     }
 
@@ -174,9 +173,7 @@ impl MountManager {
             self.install_vault_hooks(host);
         }
 
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            let _ = host;
+        if !crate::daemon::mount_platform::SUPPORTS_MANAGED_MOUNTS {
             if let Ok(mut state) = self.state_guard() {
                 state.remove(&key);
             }
@@ -187,98 +184,117 @@ impl MountManager {
             .to_string());
         }
 
-        #[cfg(any(windows, target_os = "linux"))]
+        let (cache_root, pending) = match start_cache::prepare(self, &key, &config.id) {
+            Ok(prepared) => prepared,
+            Err(error) => return self.fail_start(&key, error),
+        };
+        let existing_folders: Vec<std::path::PathBuf> = {
+            let state = self.state_guard()?;
+            state
+                .iter()
+                .filter(|(other, _)| other.as_str() != key)
+                .filter_map(|(_, entry)| {
+                    entry
+                        .config
+                        .location_directory()
+                        .map(std::path::Path::to_path_buf)
+                })
+                .collect()
+        };
+        let (config, folder_added) =
+            match crate::daemon::mount_platform::assign_mount_folder(config, &existing_folders) {
+                Ok((placed, added)) => {
+                    if added {
+                        let mut state = self.state_guard()?;
+                        let entry = state
+                            .get_mut(&key)
+                            .ok_or_else(|| "Laufwerk-Start wurde abgebrochen".to_string())?;
+                        entry.config = placed.clone();
+                    }
+                    (placed, added)
+                }
+                Err(error) => return self.fail_start(&key, error),
+            };
+        let backend = match backend_of(&config, host, &cache_root) {
+            Ok(backend) => backend,
+            Err(error) if super::termination::is_vault_locked(&error) => {
+                return self.defer_until_unlock(&key, error, pending)
+            }
+            Err(error) => return self.fail_start(&key, error),
+        };
+        let capabilities =
+            super::super::ipc_protocol::MountBackendCapabilities::from_backend(&backend);
+        // The device tree opens its devices one by one (DRV-M6): their
+        // write guarantees are checked per device, not here.
+        if config.mode == crate::mount::MountMode::ReadWrite && !config.source.is_device_tree() {
+            let staged_write = capabilities.staged_write();
+            if !staged_write.supports_mounted_writes() {
+                return self.fail_start(
+                    &key,
+                    write_capabilities::missing(backend.scheme(), staged_write),
+                );
+            }
+        }
+        if !registry_recorded || folder_added {
+            if let Err(error) = super::super::mount_registry::upsert(&config) {
+                return self.fail_start(&key, format!("Laufwerk-Registry sichern: {error}"));
+            }
+            let mut state = self.state_guard()?;
+            let entry = state
+                .get_mut(&key)
+                .ok_or_else(|| "Laufwerk-Start wurde abgebrochen".to_string())?;
+            entry.registry_recorded = true;
+        }
+        let launch_token = match random_token() {
+            Ok(token) => token,
+            Err(error) => return self.fail_start(&key, error),
+        };
+        let Some(ipc_addr) = super::super::ipc_storage::read_ipc_addr() else {
+            return self.fail_start(&key, "Laufwerk-IPC-Adresse ist nicht verfuegbar".into());
+        };
+        if !ipc_addr.ip().is_loopback() {
+            return self.fail_start(&key, "Laufwerk-IPC-Adresse ist nicht lokal".into());
+        }
         {
-            let (cache_root, pending) = match start_cache::prepare(self, &key, &config.id) {
-                Ok(prepared) => prepared,
-                Err(error) => return self.fail_start(&key, error),
-            };
-            #[cfg(windows)]
-            let folder_added = false;
-            #[cfg(target_os = "linux")]
-            let (config, folder_added) = match self.with_folder(&key, config) {
-                Ok(placed) => placed,
-                Err(error) => return self.fail_start(&key, error),
-            };
-            let backend = match backend_of(&config, host, &cache_root) {
-                Ok(backend) => backend,
-                Err(error) if super::termination::is_vault_locked(&error) => {
-                    return self.defer_until_unlock(&key, error, pending)
-                }
-                Err(error) => return self.fail_start(&key, error),
-            };
-            let capabilities =
-                super::super::ipc_protocol::MountBackendCapabilities::from_backend(&backend);
-            // The device tree opens its devices one by one (DRV-M6): their
-            // write guarantees are checked per device, not here.
-            if config.mode == crate::mount::MountMode::ReadWrite && !config.source.is_device_tree()
-            {
-                let staged_write = capabilities.staged_write();
-                if !staged_write.supports_mounted_writes() {
-                    return self.fail_start(
-                        &key,
-                        write_capabilities::missing(backend.scheme(), staged_write),
-                    );
-                }
+            let mut state = self.state_guard()?;
+            let entry = state
+                .get_mut(&key)
+                .ok_or_else(|| "Laufwerk-Start wurde abgebrochen".to_string())?;
+            entry.backend = Some(backend);
+            entry.capabilities = Some(capabilities);
+            entry.launch_token = Some(launch_token.clone());
+        }
+        // A running vault drive holds the session of its vault (C3.3).
+        if let Some(site) = &vault_site {
+            let place = config.location_directory().map(std::path::PathBuf::from);
+            if let Err(error) = crate::vault::vault_drive_bridge().started(site, &key, place) {
+                let cause = format!("{}: {error}", crate::vault::VAULT_LOCKED_CODE);
+                return self.defer_until_unlock(&key, cause, pending);
             }
-            if !registry_recorded || folder_added {
-                if let Err(error) = super::super::mount_registry::upsert(&config) {
-                    return self.fail_start(&key, format!("Laufwerk-Registry sichern: {error}"));
-                }
+        }
+        let spawned = crate::daemon::mount_platform::spawn_mount_host(
+            &config,
+            &launch_token,
+            ipc_addr,
+            &cache_root,
+        );
+        if let (Err(_), Some(site)) = (&spawned, &vault_site) {
+            // No host ran: the consumer goes without the lock rule.
+            crate::vault::vault_drive_bridge().ended(site, &key, None, true);
+        }
+        match spawned {
+            Ok(child) => {
                 let mut state = self.state_guard()?;
                 let entry = state
                     .get_mut(&key)
                     .ok_or_else(|| "Laufwerk-Start wurde abgebrochen".to_string())?;
-                entry.registry_recorded = true;
+                entry.child = Some(child);
+                Ok(snapshot(entry))
             }
-            let launch_token = match random_token() {
-                Ok(token) => token,
-                Err(error) => return self.fail_start(&key, error),
-            };
-            let Some(ipc_addr) = super::super::ipc_storage::read_ipc_addr() else {
-                return self.fail_start(&key, "Laufwerk-IPC-Adresse ist nicht verfuegbar".into());
-            };
-            if !ipc_addr.ip().is_loopback() {
-                return self.fail_start(&key, "Laufwerk-IPC-Adresse ist nicht lokal".into());
-            }
-            {
-                let mut state = self.state_guard()?;
-                let entry = state
-                    .get_mut(&key)
-                    .ok_or_else(|| "Laufwerk-Start wurde abgebrochen".to_string())?;
-                entry.backend = Some(backend);
-                entry.capabilities = Some(capabilities);
-                entry.launch_token = Some(launch_token.clone());
-            }
-            // A running vault drive holds the session of its vault (C3.3).
-            if let Some(site) = &vault_site {
-                let place = config.location_directory().map(std::path::PathBuf::from);
-                if let Err(error) = crate::vault::vault_drive_bridge().started(site, &key, place) {
-                    let cause = format!("{}: {error}", crate::vault::VAULT_LOCKED_CODE);
-                    return self.defer_until_unlock(&key, cause, pending);
-                }
-            }
-            let spawned = spawn_host(&config, &launch_token, ipc_addr, &cache_root);
-            if let (Err(_), Some(site)) = (&spawned, &vault_site) {
-                // No host ran: the consumer goes without the lock rule.
-                crate::vault::vault_drive_bridge().ended(site, &key, None, true);
-            }
-            match spawned {
-                Ok(child) => {
-                    let mut state = self.state_guard()?;
-                    let entry = state
-                        .get_mut(&key)
-                        .ok_or_else(|| "Laufwerk-Start wurde abgebrochen".to_string())?;
-                    entry.child = Some(child);
-                    Ok(snapshot(entry))
-                }
-                Err(error) => self.fail_start(&key, format!("Laufwerk-Host starten: {error}")),
-            }
+            Err(error) => self.fail_start(&key, format!("Laufwerk-Host starten: {error}")),
         }
     }
 
-    // Android starts no drive host, so it never fails a start this way.
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub(super) fn fail_start(&self, key: &str, detail: String) -> Result<MountSnapshot, String> {
         let mut state = self.state_guard()?;
         let entry = state
@@ -295,59 +311,10 @@ impl MountManager {
         entry.status = MountStatus::Failed { detail };
         Ok(snapshot(entry))
     }
-
-    /// The folder of a Linux drive; `true` when it was resolved now and
-    /// must be stored. The table entry carries it from here on.
-    #[cfg(target_os = "linux")]
-    fn with_folder(&self, key: &str, config: MountConfig) -> Result<(MountConfig, bool), String> {
-        use crate::mount::os::linux_os::mount_point;
-        use std::path::{Path, PathBuf};
-
-        let others: Vec<PathBuf> = {
-            let state = self.state_guard()?;
-            state
-                .iter()
-                .filter(|(other, _)| other.as_str() != key)
-                .filter_map(|(_, entry)| entry.config.location_directory().map(Path::to_path_buf))
-                .collect()
-        };
-        let used = |folder: &Path| others.iter().any(|other| other == folder);
-        if let Some(folder) = config.location_directory() {
-            if used(folder) {
-                return Err(format!(
-                    "Der Einhängeort {} gehört schon zu einem anderen Laufwerk",
-                    folder.display()
-                ));
-            }
-            if let Some(refusal) = super::termination::vault_place_refusal(&config) {
-                return Err(refusal);
-            }
-            return Ok((config, false));
-        }
-        let root = match config.source {
-            crate::mount::MountSource::Vault { .. } => mount_point::vaults_root(),
-            _ => mount_point::drives_root(),
-        }
-        .map_err(|error| format!("Einhängeort: {error}"))?;
-        let folder = mount_point::default_location(&root, &config.label, |candidate| {
-            used(candidate) || !mount_point::folder_is_free(candidate)
-        })
-        .map_err(|error| format!("Einhängeort: {error}"))?;
-        let config = config
-            .with_location_directory(Some(folder))
-            .map_err(|error| format!("Einhängeort: {error}"))?;
-        let mut state = self.state_guard()?;
-        let entry = state
-            .get_mut(key)
-            .ok_or_else(|| "Laufwerk-Start wurde abgebrochen".to_string())?;
-        entry.config = config.clone();
-        Ok((config, true))
-    }
 }
 
 /// The backend the host is handed: the rooted backend of the source, or for
 /// the device tree the placeholder of the handshake.
-#[cfg(any(windows, target_os = "linux"))]
 fn backend_of(
     config: &MountConfig,
     host: &ShareHost,
@@ -362,62 +329,15 @@ fn backend_of(
             let policy = crate::vault::mount_policy(site_id)?;
             crate::vault::note_mount_binding(config.id.as_str(), policy.binding);
         }
-        rooted(backend, config).map_err(|error| format!("Laufwerk-Wurzel absichern: {error}"))
-    })
-}
-
-#[cfg(windows)]
-fn rooted(
-    backend: crate::vfs::BackendHandle,
-    config: &MountConfig,
-) -> std::io::Result<crate::vfs::BackendHandle> {
-    super::super::rooted_backend::RootedBackend::open_windows(
-        backend,
-        config.source.root(),
-        config.mode,
-        config.root_security,
-    )
-}
-
-/// Linux drives show every name a POSIX system can hold (DRV-M1, DRV-M4).
-#[cfg(target_os = "linux")]
-fn rooted(
-    backend: crate::vfs::BackendHandle,
-    config: &MountConfig,
-) -> std::io::Result<crate::vfs::BackendHandle> {
-    super::super::rooted_backend::RootedBackend::new_in(
-        backend,
-        config.source.root(),
-        config.mode,
-        config.root_security,
-        crate::mount::PathDialect::Posix,
-    )
-}
-
-#[cfg(windows)]
-fn spawn_host(
-    config: &MountConfig,
-    launch_token: &str,
-    ipc_addr: std::net::SocketAddr,
-    cache_root: &std::path::Path,
-) -> std::io::Result<super::super::mount_host_process::MountHostProcess> {
-    super::super::mount_process::spawn(&config.id, launch_token, ipc_addr, cache_root)
-}
-
-#[cfg(target_os = "linux")]
-fn spawn_host(
-    config: &MountConfig,
-    launch_token: &str,
-    ipc_addr: std::net::SocketAddr,
-    cache_root: &std::path::Path,
-) -> std::io::Result<super::super::mount_host_process::MountHostProcess> {
-    let folder = config.location_directory().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "das Laufwerk hat keinen Einhängeort",
+        super::super::rooted_backend::RootedBackend::new_in(
+            backend,
+            config.source.root(),
+            config.mode,
+            config.root_security,
+            crate::daemon::mount_platform::HOST_PATH_DIALECT,
         )
-    })?;
-    super::super::mount_process::spawn(&config.id, launch_token, ipc_addr, cache_root, folder)
+        .map_err(|error| format!("Laufwerk-Wurzel absichern: {error}"))
+    })
 }
 
 /// A failed/deferred synchronous start owns no child. Never retain its lease

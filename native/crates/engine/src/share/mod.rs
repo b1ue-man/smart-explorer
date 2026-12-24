@@ -144,6 +144,8 @@ mod discovery_wire;
 mod endpoint_routes;
 #[path = "core/exec.rs"]
 mod exec;
+#[path = "os/shared/exec_elevated.rs"]
+mod exec_elevated;
 #[path = "os/shared/exec_audit.rs"]
 mod exec_audit;
 #[path = "core/exec_auth.rs"]
@@ -160,6 +162,12 @@ mod exec_grant_runtime;
 mod exec_heartbeat;
 #[path = "core/exec_job.rs"]
 mod exec_job;
+#[cfg(all(debug_assertions, windows))]
+#[path = "os/windows/exec_probe.rs"]
+mod exec_probe;
+#[cfg(all(debug_assertions, not(windows)))]
+#[path = "os/unix_exec_probe.rs"]
+mod exec_probe;
 #[path = "core/exec_platform.rs"]
 mod exec_platform;
 #[path = "core/exec_policy.rs"]

@@ -1,14 +1,17 @@
+//! Pure folder-create journal domain types, generation hashing and record
+//! validation (`R2-2-012`); host filesystem persistence lives in
+//! `gdrive/os/shared/folder_create_journal_store.rs`.
+use super::folder_create_journal_store::{claim, clear, load};
+pub(super) use super::folder_create_journal_store::record_dir;
 use super::GDriveBackend;
 use serde::{Deserialize, Serialize};
-use std::fs::OpenOptions;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io;
 
 const RECORD_VERSION: u32 = 1;
-const RECORD_ROOT: &str = "pending-folder-creates";
-const RECORD_FILE: &str = "record.json";
-const STAGED_RECORD_FILE: &str = "record.tmp";
+pub(super) const RECORD_ROOT: &str = "pending-folder-creates";
+pub(super) const RECORD_FILE: &str = "record.json";
+pub(super) const STAGED_RECORD_FILE: &str = "record.tmp";
+pub(super) const MAX_RECORD_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct PendingFolderCreate {
@@ -25,12 +28,6 @@ struct DiskRecord {
     create: PendingFolderCreate,
 }
 
-pub(super) fn record_dir() -> PathBuf {
-    crate::support_dirs::app_data_dir()
-        .join("gdrive")
-        .join(RECORD_ROOT)
-}
-
 pub(super) fn account_key(stable_permission_id: &str) -> String {
     use sha2::{Digest, Sha256};
 
@@ -38,6 +35,60 @@ pub(super) fn account_key(stable_permission_id: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(super) fn generation_key(account_key: &str, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    digest.update(account_key.as_bytes());
+    digest.update([0]);
+    digest.update(key.as_bytes());
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(super) fn resolved_prefix(generation: &str) -> String {
+    format!("{generation}.resolved-")
+}
+
+pub(super) fn serialize_disk_record(create: &PendingFolderCreate) -> io::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(&DiskRecord {
+        version: RECORD_VERSION,
+        create: create.clone(),
+    })
+    .map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(super) fn parse_disk_record(
+    text: &str,
+    account_key: &str,
+    key: &str,
+) -> io::Result<PendingFolderCreate> {
+    let record: DiskRecord = serde_json::from_str(text).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Drive folder journal record is invalid: {error}"),
+        )
+    })?;
+    if record.version != RECORD_VERSION
+        || record.create.account_key != account_key
+        || record.create.key != key
+        || record.create.id.is_empty()
+        || record.create.name.is_empty()
+        || record.create.parent_id.is_empty()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Drive folder journal record does not match its account and path",
+        ));
+    }
+    Ok(record.create)
 }
 
 impl GDriveBackend {
@@ -103,249 +154,9 @@ impl GDriveBackend {
     }
 }
 
-fn generation_key(account_key: &str, key: &str) -> String {
-    use sha2::{Digest, Sha256};
-
-    let mut digest = Sha256::new();
-    digest.update(account_key.as_bytes());
-    digest.update([0]);
-    digest.update(key.as_bytes());
-    digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn active_dir(root: &Path, generation: &str) -> PathBuf {
-    root.join(format!("{generation}.pending"))
-}
-
-fn resolved_prefix(generation: &str) -> String {
-    format!("{generation}.resolved-")
-}
-
-fn load(root: &Path, account_key: &str, key: &str) -> io::Result<Option<PendingFolderCreate>> {
-    load_generations(root, account_key, key, true)
-}
-
-fn load_resolved(
-    root: &Path,
-    account_key: &str,
-    key: &str,
-) -> io::Result<Option<PendingFolderCreate>> {
-    load_generations(root, account_key, key, false)
-}
-
-fn load_generations(
-    root: &Path,
-    account_key: &str,
-    key: &str,
-    include_active: bool,
-) -> io::Result<Option<PendingFolderCreate>> {
-    let generation = generation_key(account_key, key);
-    let active_name = format!("{generation}.pending");
-    let resolved_prefix = resolved_prefix(&generation);
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let mut found: Option<PendingFolderCreate> = None;
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let matches = (include_active && name == active_name) || name.starts_with(&resolved_prefix);
-        if !matches {
-            continue;
-        }
-        if !entry.file_type()?.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Drive folder journal generation is not a directory",
-            ));
-        }
-        let create = load_generation(&entry.path(), account_key, key)?;
-        if found.as_ref().is_some_and(|current| current != &create) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Drive folder journal contains conflicting generations",
-            ));
-        }
-        found = Some(create);
-    }
-    Ok(found)
-}
-
-fn load_generation(
-    directory: &Path,
-    account_key: &str,
-    key: &str,
-) -> io::Result<PendingFolderCreate> {
-    let text = std::fs::read_to_string(directory.join(RECORD_FILE)).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Drive folder journal generation is incomplete: {error}"),
-        )
-    })?;
-    let record: DiskRecord = serde_json::from_str(&text).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Drive folder journal record is invalid: {error}"),
-        )
-    })?;
-    if record.version != RECORD_VERSION
-        || record.create.account_key != account_key
-        || record.create.key != key
-        || record.create.id.is_empty()
-        || record.create.name.is_empty()
-        || record.create.parent_id.is_empty()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Drive folder journal record does not match its account and path",
-        ));
-    }
-    Ok(record.create)
-}
-
-fn claim(root: &Path, proposed: &PendingFolderCreate) -> io::Result<(PendingFolderCreate, bool)> {
-    std::fs::create_dir_all(root)?;
-    if let Some(existing) = load(root, &proposed.account_key, &proposed.key)? {
-        return Ok((existing, false));
-    }
-    let generation = generation_key(&proposed.account_key, &proposed.key);
-    let active = active_dir(root, &generation);
-    match std::fs::create_dir(&active) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let existing = load(root, &proposed.account_key, &proposed.key)?.ok_or_else(|| {
-                io::Error::other("Drive folder reservation disappeared during claim")
-            })?;
-            return Ok((existing, false));
-        }
-        Err(error) => return Err(error),
-    }
-
-    // Close the scan/create race with a concurrent resolver: if an atomically
-    // renamed generation exists, release our still-empty claim and use it.
-    match load_resolved(root, &proposed.account_key, &proposed.key) {
-        Ok(Some(existing)) => {
-            std::fs::remove_dir(&active)?;
-            return Ok((existing, false));
-        }
-        Ok(None) => {}
-        Err(error) => {
-            let _ = std::fs::remove_dir(&active);
-            return Err(error);
-        }
-    }
-    write_generation(&active, proposed)?;
-    Ok((proposed.clone(), true))
-}
-
-fn write_generation(directory: &Path, create: &PendingFolderCreate) -> io::Result<()> {
-    let staged = directory.join(STAGED_RECORD_FILE);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)?;
-    serde_json::to_writer_pretty(
-        &mut file,
-        &DiskRecord {
-            version: RECORD_VERSION,
-            create: create.clone(),
-        },
-    )
-    .map_err(io::Error::other)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    std::fs::rename(staged, directory.join(RECORD_FILE))
-}
-
-fn clear(root: &Path, expected: &PendingFolderCreate) -> io::Result<()> {
-    let generation = generation_key(&expected.account_key, &expected.key);
-    let active = active_dir(root, &generation);
-    let tombstone = unique_tombstone(root, &generation)?;
-    match std::fs::rename(&active, &tombstone) {
-        Ok(()) => clear_generation(&tombstone, expected)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
-    // A crash after the rename leaves a discoverable resolved generation. A
-    // later exact-ID reconciliation clears it here without touching any newer
-    // active generation at the original path.
-    let prefix = resolved_prefix(&generation);
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            clear_generation(&entry.path(), expected)?;
-        }
-    }
-    Ok(())
-}
-
-fn clear_generation(directory: &Path, expected: &PendingFolderCreate) -> io::Result<()> {
-    let moved = load_generation(directory, &expected.account_key, &expected.key)?;
-    if &moved != expected {
-        return Err(io::Error::other(
-            "refusing to clear a different Drive folder reservation generation",
-        ));
-    }
-    let mut saw_record = false;
-    for entry in std::fs::read_dir(directory)? {
-        let entry = entry?;
-        if entry.file_name() != RECORD_FILE || !entry.file_type()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Drive folder journal generation contains an unexpected entry",
-            ));
-        }
-        saw_record = true;
-    }
-    if !saw_record {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Drive folder journal generation has no record",
-        ));
-    }
-    // Remove only the validated leaf and then the now-empty directory. Never
-    // recurse through an attacker-controlled link/reparse child.
-    std::fs::remove_file(directory.join(RECORD_FILE))?;
-    std::fs::remove_dir(directory)
-}
-
-fn unique_tombstone(root: &Path, generation: &str) -> io::Result<PathBuf> {
-    static NEXT_TOMBSTONE: AtomicU64 = AtomicU64::new(0);
-
-    for _ in 0..1_000 {
-        let nonce = NEXT_TOMBSTONE.fetch_add(1, Ordering::Relaxed);
-        let path = root.join(format!(
-            "{}.resolved-{}-{nonce:016x}",
-            generation,
-            std::process::id()
-        ));
-        match std::fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(path),
-            Ok(_) => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate Drive folder-journal tombstone",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::folder_create_journal_store::{active_dir, claim, clear, load, unique_tombstone};
     use super::*;
 
     fn create(id: &str) -> PendingFolderCreate {
@@ -436,5 +247,27 @@ mod tests {
             load(storage.path(), &new.account_key, &new.key).unwrap(),
             Some(new)
         );
+    }
+
+    #[test]
+    fn claim_creates_private_journal_directories_and_record_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("journal");
+        let original = create("private-id");
+        assert_eq!(claim(&root, &original).unwrap(), (original.clone(), true));
+        let generation = generation_key(&original.account_key, &original.key);
+        let active = active_dir(&root, &generation);
+        let record = active.join(RECORD_FILE);
+        assert!(record.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let root_mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(&active).unwrap().permissions().mode() & 0o777;
+            let file_mode = std::fs::metadata(&record).unwrap().permissions().mode() & 0o777;
+            assert_eq!(root_mode, 0o700);
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
     }
 }

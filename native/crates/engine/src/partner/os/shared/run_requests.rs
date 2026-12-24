@@ -145,23 +145,52 @@ fn read_request(path: &Path, name: &str) -> Result<RunRequest, String> {
 
 /// Keeps the result of a counterpart's request for the link.
 pub fn record_outcome(dir: &Path, outcome: &RequestOutcome) -> io::Result<()> {
+    let path = outcome_path(dir, outcome)?;
+    let bytes = serde_json::to_vec(outcome).map_err(io::Error::other)?;
+    let _guard = outcome_lock(dir)?;
+    crate::support_dirs::write_private_atomic(&path, &bytes)
+}
+
+fn outcome_lock(dir: &Path) -> io::Result<std::fs::File> {
+    let folder = dir.join("results");
+    crate::support_dirs::ensure_private_dir(&folder)?;
+    let lock = crate::support_dirs::open_private_lock(&folder.join(".lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn outcome_path(dir: &Path, outcome: &RequestOutcome) -> io::Result<PathBuf> {
     if !valid_job_id(&outcome.job_id) || !valid_request_id(&outcome.result.request_id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "ungültige Kennung",
         ));
     }
-    let bytes = serde_json::to_vec(outcome).map_err(io::Error::other)?;
-    let path = dir.join("results").join(format!(
+    Ok(dir.join("results").join(format!(
         "{}.{}.{}.json",
         super::store::coordinator_key(&outcome.from),
         outcome.job_id,
         outcome.result.request_id
-    ));
-    crate::support_dirs::write_private_atomic(&path, &bytes)
+    )))
 }
 
-/// Takes the kept results of counterparts' requests (each file removed).
+/// Acknowledge only the saved value; another producer may have replaced
+/// this request while the coordinator was writing the route.
+pub fn ack_outcome(dir: &Path, outcome: &RequestOutcome) -> io::Result<()> {
+    let path = outcome_path(dir, outcome)?;
+    let _guard = outcome_lock(dir)?;
+    let raw = match crate::support_dirs::read_private_text(&path, MAX_REQUEST_BYTES) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if serde_json::from_str::<RequestOutcome>(&raw)? == *outcome {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Read pending results. Acknowledge each only after durable processing.
 pub fn take_outcomes(dir: &Path) -> Vec<RequestOutcome> {
     let results = dir.join("results");
     let Ok(entries) = std::fs::read_dir(&results) else {
@@ -182,11 +211,9 @@ pub fn take_outcomes(dir: &Path) -> Vec<RequestOutcome> {
             .and_then(|text| {
                 serde_json::from_str::<RequestOutcome>(&text).map_err(|error| error.to_string())
             }) {
-            Ok(outcome) => out.push(outcome),
+            Ok(outcome) if outcome_path(dir, &outcome).is_ok_and(|p| p == path) => out.push(outcome),
+            Ok(_) => crate::worker_log::log(&format!("run-requests result {name}: invalid identity")),
             Err(error) => crate::worker_log::log(&format!("run-requests result {name}: {error}")),
-        }
-        if let Err(error) = std::fs::remove_file(&path) {
-            crate::worker_log::log(&format!("run-requests result {name}: not removed: {error}"));
         }
     }
     out

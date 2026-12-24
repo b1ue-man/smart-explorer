@@ -155,6 +155,12 @@ impl Backend for GDriveBackend {
             self.api_url(&format!("files/{}?alt=media", cloud_urlenc(&id)))
         };
         let resp = self.authenticated_stream(&url, None)?;
+        if resp.status() != 200 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Drive GET returned unexpected HTTP status {}", resp.status()),
+            ));
+        }
         Ok(Box::new(resp.into_reader()))
     }
 
@@ -174,6 +180,12 @@ impl Backend for GDriveBackend {
             self.api_url(&format!("files/{}?alt=media", cloud_urlenc(&id)))
         };
         let resp = self.authenticated_stream(&url, None)?;
+        if resp.status() != 200 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Drive GET returned unexpected HTTP status {}", resp.status()),
+            ));
+        }
         Ok(Box::new(resp.into_reader()))
     }
 

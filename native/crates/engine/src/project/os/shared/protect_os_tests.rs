@@ -323,6 +323,33 @@ fn project_protect_task_binding_conflict_and_view_authorization() {
         std::fs::read_to_string(view_root.join("a.txt")).unwrap(),
         "v2-from-view\n"
     );
+    // Crash between publication and directory confirmation. The live
+    // bytes match mine; a preview must not acknowledge the receipt.
+    let home = agent::views_meta_root().join(&vid);
+    let journal = std::fs::read_dir(home.join("journal")).unwrap()
+        .next().unwrap().unwrap().path();
+    let receipt = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap()
+    };
+    let mut pending = receipt();
+    pending["done"] = false.into();
+    std::fs::remove_file(home.join("merged")).unwrap();
+    crate::support_dirs::write_private_atomic(&journal, &serde_json::to_vec(&pending).unwrap()).unwrap();
+    resumed.reconcile(Vec::new(), None, false, |_| Ok(()), &cancel).unwrap();
+    assert_eq!(receipt()["done"], false);
+    assert!(resumed.reconcile(Vec::new(), None, true, |_| Ok(()), &cancel).unwrap().merged);
+    assert_eq!(receipt()["done"], true);
+    // A previous discard invalidated the index and removed the work tree.
+    let work = resumed.path().to_owned();
+    drop(resumed);
+    std::fs::rename(home.join("index.json"), home.join("discarded.json")).unwrap();
+    std::fs::remove_file(work.join("a.txt")).unwrap();
+    std::fs::remove_dir(&work).unwrap();
+    assert!(View::resume(&off_rec, &vid).is_err());
+    agent::discard(&off_rec, &vid, &cancel).unwrap();
+    assert!(!home.join("discarded.json").exists());
+    assert!(!home.join("base").exists());
+    cleanup.view_id = None;
 }
 
 #[test]

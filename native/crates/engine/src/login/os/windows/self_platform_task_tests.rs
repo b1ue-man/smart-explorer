@@ -43,3 +43,13 @@ fn login_selbst_task_windows_grant_pipe_names_the_client_token() {
     assert!(connect_grants().is_err());
     STOP.store(true, Ordering::SeqCst);
 }
+
+#[test]
+fn login_selbst_task_grant_response_waits_for_close_with_stop_and_deadline() {
+    let stop = AtomicBool::new(false);
+    wait_for_close(&stop, || unreachable!(), || Ok(true)).unwrap();
+    let error = wait_for_close(&stop, || Duration::from_secs(2), || Ok(false)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    stop.store(true, Ordering::SeqCst);
+    wait_for_close(&stop, || unreachable!(), || unreachable!()).unwrap();
+}

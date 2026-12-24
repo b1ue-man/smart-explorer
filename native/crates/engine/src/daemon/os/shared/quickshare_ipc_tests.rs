@@ -281,3 +281,57 @@ fn quickshare_host_zero_idle_independent_tick_and_shutdown() {
     host.shutdown();
     assert!(!host.is_running());
 }
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn quickshare_host_preserves_corrupt_settings_file_on_cold_writes() {
+    use super::ipc_host_quickshare::QuickShareHost;
+    use crate::quickshare::SETTINGS_FILE_NAME;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join(SETTINGS_FILE_NAME);
+    let corrupt = b"{ \"device_name\": \"Important-Custom-Config\", broken_json ";
+    std::fs::write(&cfg_path, corrupt).unwrap();
+
+    let mut host = QuickShareHost::with_settings_path(cfg_path.clone(), "Fallback-PC".into());
+
+    for req in [
+        QuickShareIpcRequest::SetVisibility {
+            visibility: QsVisibility::Everyone,
+        },
+        QuickShareIpcRequest::SetVisibility {
+            visibility: QsVisibility::Off,
+        },
+        QuickShareIpcRequest::RenewDiscoveryLease {
+            client_id: "gui-1".into(),
+            ttl_secs: Some(15),
+        },
+        QuickShareIpcRequest::UpdateSettings {
+            device_name: QsSettingPatch::Set("Overwrite-Attempt".into()),
+            download_dir: QsSettingPatch::Keep,
+            listen_port: QsSettingPatch::Keep,
+            ble_enabled: None,
+        },
+    ] {
+        assert!(
+            host.handle(req.clone()).is_err(),
+            "corrupt settings file must fail closed on {req:?}"
+        );
+        assert!(!host.is_running());
+        assert_eq!(
+            std::fs::read(&cfg_path).unwrap(),
+            corrupt,
+            "corrupt settings file must not be overwritten with defaults on {req:?}"
+        );
+    }
+
+    let QuickShareIpcReply::Snapshot(snap) = host.handle(QuickShareIpcRequest::Status).unwrap()
+    else {
+        panic!("expected Snapshot");
+    };
+    assert!(!snap.running);
+    assert!(
+        snap.last_error.is_some(),
+        "offline snapshot must surface settings parse error"
+    );
+}

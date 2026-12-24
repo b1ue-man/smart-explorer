@@ -138,23 +138,49 @@ fn recipients_path() -> PathBuf {
     crate::support_dirs::sync_data_dir().join("rdp-krdp-recipients.json")
 }
 
-fn read_recipients() -> Vec<Viewer> {
-    std::fs::read_to_string(recipients_path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+const RECIPIENT_LIMIT: usize = 8 * 1024 * 1024;
+
+fn read_recipients(path: &std::path::Path) -> Result<Option<Vec<Viewer>>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    // Older versions created this non-secret list with the user's umask
+    // (often 0644). Accept that format, but no links or foreign writers.
+    let unreadable = |e| format!("KRdp-Empfängerliste nicht lesbar: {e}");
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let metadata = file.metadata().map_err(unreadable)?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+        return Err("Unsichere KRdp-Empfängerliste".into());
+    }
+    let mut bytes = Vec::new();
+    file.take((RECIPIENT_LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() > RECIPIENT_LIMIT {
+        return Err("KRdp-Empfängerliste zu groß".into());
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| format!("Ungültige KRdp-Empfängerliste: {e}"))
 }
 
-fn write_recipients(viewers: &[Viewer]) {
-    let path = recipients_path();
-    let staged = path.with_extension("json.tmp");
-    let written = serde_json::to_vec(viewers)
-        .map_err(std::io::Error::other)
-        .and_then(|bytes| std::fs::write(&staged, bytes))
-        .and_then(|()| std::fs::rename(&staged, &path));
-    if let Err(error) = written {
-        eprintln!("RDP-Anmeldung: Empfänger des KRdp-Kennworts nicht speicherbar: {error}");
+fn write_recipients(path: &std::path::Path, viewers: &[Viewer]) -> Result<(), String> {
+    let bytes = serde_json::to_vec(viewers).map_err(|e| e.to_string())?;
+    if bytes.len() > RECIPIENT_LIMIT {
+        return Err("KRdp-Empfängerliste zu groß".into());
     }
+    crate::support_dirs::write_private_atomic(path, &bytes)
+        .map_err(|e| format!("KRdp-Empfänger nicht speicherbar: {e}"))
 }
 
 /// The KRdp user and its password, added once; `status_only` checks the
@@ -194,8 +220,12 @@ fn provision(viewer: &Viewer) -> Result<String, String> {
     let wallet = Wallet::open()?;
     let mut password = wallet.read()?;
     let mut changed = false;
-    let mut recipients = read_recipients();
-    if password.is_empty() {
+    let saved = read_recipients(&recipients_path())?;
+    // A pre-existing password with no recipient record cannot be given
+    // a trustworthy history. Rotate it before issuing a new binding.
+    let rotate = password.is_empty() || saved.is_none();
+    let mut recipients = saved.unwrap_or_default();
+    if rotate {
         password = new_password()?;
         wallet.write(&password)?;
         recipients.clear();
@@ -208,10 +238,10 @@ fn provision(viewer: &Viewer) -> Result<String, String> {
     if !recipients.contains(viewer) {
         recipients.push(viewer.clone());
     }
-    write_recipients(&recipients);
     if changed {
         restart()?;
     }
+    write_recipients(&recipients_path(), &recipients)?;
     Ok(password)
 }
 
@@ -226,8 +256,14 @@ pub(super) fn coverage_ended(steers: &dyn Fn(&Viewer) -> bool, steering_remains:
         return;
     }
     let _change = CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
-    let recipients = read_recipients();
-    let recipient_ended = recipients.iter().any(|viewer| !steers(viewer));
+    let recipient_ended = match read_recipients(&recipients_path()) {
+        Ok(Some(recipients)) => recipients.iter().any(|viewer| !steers(viewer)),
+        Ok(None) => true,
+        Err(reason) => {
+            eprintln!("RDP-Anmeldung: {reason}; vorsorglicher Kennwortwechsel");
+            true
+        }
+    };
     let result = (|| -> Result<(), String> {
         let listed = users_without(&general("Users")?, KRDP_USER);
         if !recipient_ended && steering_remains {
@@ -245,10 +281,33 @@ pub(super) fn coverage_ended(steers: &dyn Fn(&Viewer) -> bool, steering_remains:
                 }
             }
         }
-        write_recipients(&[]);
-        restart()
+        // Never skip the live revocation on a storage failure, nor
+        // forget the recipients while a failed restart is outstanding.
+        restart()?;
+        write_recipients(&recipients_path(), &[])
     })();
     if let Err(error) = result {
         eprintln!("RDP-Anmeldung: KRdp-Kennwort von {KRDP_USER} nicht erneuert: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rdp_task_krdp_recipient_errors_are_not_empty_lists() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("recipients.json");
+        assert!(read_recipients(&file).unwrap().is_none());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&file, b"[]").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_recipients(&file).unwrap().unwrap().is_empty());
+        write_recipients(&file, &[]).unwrap();
+        assert!(read_recipients(&file).unwrap().unwrap().is_empty());
+        crate::support_dirs::write_private_atomic(&file, b"{").unwrap();
+        assert!(read_recipients(&file).is_err());
+        assert!(write_recipients(&file.join("cannot-write"), &[]).is_err());
     }
 }

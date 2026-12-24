@@ -112,6 +112,7 @@ impl ShareProfiles {
                 || record.node_id != peer.node_id
                 || record.fingerprint != peer.fingerprint
         });
+        self.removal_revision = self.removal_revision.saturating_add(1);
         self.removed_direct_peers.push(RemovedDirectPeer {
             device_id: peer.device_id.clone(),
             device_name: peer.device_name.clone(),

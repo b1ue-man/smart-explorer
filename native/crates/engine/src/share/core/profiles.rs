@@ -71,6 +71,9 @@ pub struct ShareProfiles {
     /// user pairs them again deliberately.
     #[serde(default)]
     pub removed_direct_peers: Vec<RemovedDirectPeer>,
+    /// Event cursor survives readmission and is independent of wall time.
+    #[serde(default)]
+    pub removal_revision: u64,
     #[serde(default)]
     pub rooms: Vec<RoomProfile>,
     /// F1 „Rechte offen“ (plan 2026-10-31): connections that exist without
@@ -105,6 +108,7 @@ impl Default for ShareProfiles {
             legacy_direct_requests: Vec::new(),
             legacy_direct_request_tombstones: Vec::new(),
             removed_direct_peers: Vec::new(),
+            removal_revision: 0,
             rooms: Vec::new(),
             pending_rights: Vec::new(),
             code_rights: None,

@@ -17,7 +17,7 @@ pub(super) use registration_error::RegistrationError;
 
 #[path = "bindings_capacity.rs"]
 mod capacity;
-use capacity::{can_displace, displacement, Capacity};
+use capacity::{displacement, Capacity, Pending, Reservation};
 
 #[cfg(test)]
 pub(super) use super::rooms::join_room;
@@ -80,6 +80,7 @@ pub(super) struct ServerPolicy {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) registering: HashMap<u64, Pending>,
     pub(super) next_id: u64,
     pub(super) next_discovery_id: u64,
     pub(super) clients: HashMap<u64, Client>,
@@ -175,6 +176,7 @@ fn register_rounds(
     capabilities: &HashSet<String>,
     identity: &ClientIdentity,
 ) -> Result<u64, RegistrationError> {
+    let mut slot = Reservation::new(state);
     let mut evictions = 0_usize;
     let mut saves = 0_usize;
     // The copy generation the binding must reach on disk; fixed by the first round
@@ -183,7 +185,10 @@ fn register_rounds(
     loop {
         let (registration, displaced) = {
             let mut state = lock_state(state);
-            try_register_locked(
+            // No other registration can observe a gap between the pending
+            // place, a retry, and insertion into clients.
+            slot.release_locked(&mut state);
+            let result = try_register_locked(
                 &mut state,
                 writer,
                 source,
@@ -191,7 +196,19 @@ fn register_rounds(
                 capabilities,
                 identity,
                 &mut need,
-            )
+            );
+            if matches!(result.0, Registration::Save | Registration::Retry) {
+                if let Some(&key) = identity.proven() {
+                    let cap = Capacity::of(&state, source);
+                    let victim = if cap.any() {
+                        displacement(&state, device_id, source, &cap).map(|(id, _)| id)
+                    } else {
+                        None
+                    };
+                    slot.hold_locked(&mut state, Pending { key, source, victim });
+                }
+            }
+            result
         };
         for (client_id, displaced_writer) in displaced {
             displaced_writer.close();
@@ -248,7 +265,8 @@ fn try_register_locked(
                 .clients
                 .values()
                 .filter(|client| client.identity.proven() == Some(key))
-                .count();
+                .count()
+                + state.registering.values().filter(|slot| &slot.key == key).count();
             if same_key >= limits.max_clients_per_key {
                 return (Registration::Failed(RegistrationError::KeyFull), Vec::new());
             }
@@ -256,7 +274,7 @@ fn try_register_locked(
             // refuses, and that no older client may displace, binds nothing, takes no
             // token and saves nothing. The limits are checked again after the bindings.
             let capacity = Capacity::of(state, source);
-            if capacity.any() && !can_displace(state, device_id, source, &capacity) {
+            if capacity.any() && displacement(state, device_id, source, &capacity).is_none() {
                 return (Registration::Failed(capacity.refusal()), Vec::new());
             }
             // Only a new entry takes a token; a bound one (own or another key's) does not.
@@ -328,7 +346,7 @@ fn try_register_locked(
     let capacity = Capacity::of(state, source);
     if capacity.any() {
         let victim = if identity.proven().is_some() {
-            displacement(state, source, &capacity)
+            displacement(state, device_id, source, &capacity)
         } else {
             None
         };

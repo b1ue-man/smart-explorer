@@ -172,7 +172,7 @@ pub fn saved_location<'a>(
         .map(|(connection, path, _)| (connection, path))
 }
 
-fn hosts_equal(a: &str, b: &str) -> bool {
+pub(super) fn hosts_equal(a: &str, b: &str) -> bool {
     a.trim_matches(['[', ']'])
         .eq_ignore_ascii_case(b.trim_matches(['[', ']']))
 }

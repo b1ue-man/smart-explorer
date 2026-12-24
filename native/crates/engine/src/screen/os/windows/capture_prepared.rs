@@ -62,7 +62,7 @@ impl PreparedWindows {
             ));
         }
         monitors::ensure_dpi_aware();
-        super::mf_common::ensure_com();
+        super::mf_common::ensure_com().map_err(refused)?;
         if !secure_desktop::session_active() {
             return Err(refused(capture_source::SESSION_INACTIVE));
         }

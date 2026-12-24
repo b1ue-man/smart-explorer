@@ -23,6 +23,18 @@ pub(crate) const SEALED_FILE: &str = "lists.sealed";
 pub(crate) const STATE_FILE: &str = "state.json";
 const LOCK_FILE: &str = "store.lock";
 
+fn check_sizes(sealed: u64, state: u64) -> Result<(), MaskError> {
+    for (name, size, limit) in [
+        (SEALED_FILE, sealed, MAX_SEALED_BYTES),
+        (STATE_FILE, state, MAX_STATE_BYTES),
+    ] {
+        if size > limit {
+            return Err(MaskError::Io(format!("{name}: Größenlimit {limit} Byte überschritten")));
+        }
+    }
+    Ok(())
+}
+
 static PROCESS_LOCK: Mutex<()> = Mutex::new(());
 
 /// Handle of a mask store; clones share their cache.
@@ -181,7 +193,7 @@ impl MaskStore {
             };
         };
         let key = self
-            .key(false)?
+            .key()?
             .ok_or_else(|| MaskError::Unreadable("Schlüssel fehlt im Geheimnisspeicher".into()))?;
         let doc = doc::open(&sealed, &key).map_err(MaskError::Unreadable)?;
         let recorded = self
@@ -202,16 +214,22 @@ impl MaskStore {
     /// guard. A switch-on of the lockdown reaches the hook's records before
     /// the sealed file, a switch-off after it.
     pub(crate) fn save(&self, doc: &mut StoreDoc, before: &StoreDoc) -> Result<(), MaskError> {
-        doc.generation = before.generation.max(doc.generation) + 1;
-        let key = self
-            .key(true)?
-            .ok_or_else(|| MaskError::Io("Schlüssel nicht verfügbar".into()))?;
+        doc.generation = before.generation.max(doc.generation).checked_add(1)
+            .ok_or_else(|| MaskError::Io("Maskengeneration erschöpft".into()))?;
+        let (key, fresh) = match self.key()? {
+            Some(key) => (key, false),
+            None => (generate_key().map_err(MaskError::Io)?, true),
+        };
+        let sealed = doc::seal(doc, &key).map_err(MaskError::Io)?;
+        let state = doc.state().encode();
+        check_sizes(sealed.len() as u64, state.len() as u64)?;
+        if fresh {
+            self.inner.side.set(side::KEY, &encode_key(&key)).map_err(MaskError::Io)?;
+        }
         self.inner
             .side
             .set(side::MARKER, "1")
             .map_err(MaskError::Io)?;
-        let sealed = doc::seal(doc, &key).map_err(MaskError::Io)?;
-        let state = doc.state().encode();
         let lockdown = doc.lockdown();
         if lockdown {
             self.inner
@@ -261,6 +279,8 @@ impl MaskStore {
     }
 
     pub(crate) fn write_side_and_state(&self, doc: &StoreDoc) -> Result<(), MaskError> {
+        let state = doc.state().encode();
+        check_sizes(0, state.len() as u64)?;
         let flag = if doc.lockdown() { "1" } else { "0" };
         self.inner
             .side
@@ -270,31 +290,16 @@ impl MaskStore {
             .side
             .set(side::MARKER, "1")
             .map_err(MaskError::Io)?;
-        self.write(STATE_FILE, &doc.state().encode())
+        self.write(STATE_FILE, &state)
     }
 
-    fn key(&self, create: bool) -> Result<Option<StoreKey>, MaskError> {
+    fn key(&self) -> Result<Option<StoreKey>, MaskError> {
         match &self.inner.key {
             KeySource::Fixed(key) => Ok(Some(key.clone())),
-            KeySource::Secrets => {
-                match self
-                    .inner
-                    .side
-                    .get(side::KEY)
-                    .map_err(MaskError::Unreadable)?
-                {
-                    Some(text) => decode_key(&text).map(Some).map_err(MaskError::Unreadable),
-                    None if create => {
-                        let key = generate_key().map_err(MaskError::Io)?;
-                        self.inner
-                            .side
-                            .set(side::KEY, &encode_key(&key))
-                            .map_err(MaskError::Io)?;
-                        Ok(Some(key))
-                    }
-                    None => Ok(None),
-                }
-            }
+            KeySource::Secrets => self.inner.side.get(side::KEY)
+                .map_err(MaskError::Unreadable)?
+                .map(|text| decode_key(&text).map_err(MaskError::Unreadable))
+                .transpose(),
         }
     }
 
@@ -393,4 +398,16 @@ pub(crate) fn read_bounded(path: &Path, max: u64) -> std::io::Result<Option<Vec<
 
 fn io(error: std::io::Error) -> MaskError {
     MaskError::Io(error.to_string())
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn masks_task_store_write_limits_match_both_read_limits() {
+        assert!(check_sizes(MAX_SEALED_BYTES, MAX_STATE_BYTES).is_ok());
+        assert!(check_sizes(MAX_SEALED_BYTES + 1, 0).is_err());
+        assert!(check_sizes(0, MAX_STATE_BYTES + 1).is_err());
+    }
 }

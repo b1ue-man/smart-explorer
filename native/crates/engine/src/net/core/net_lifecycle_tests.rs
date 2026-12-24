@@ -112,6 +112,10 @@ fn multiple_leases_share_one_session_and_disconnect_once() {
     assert_eq!(platform.disconnect_count.load(Ordering::SeqCst), 0);
     drop(second);
     assert_eq!(platform.disconnect_count.load(Ordering::SeqCst), 1);
+    let next = registry.connect("//elsewhere/test", None, None).unwrap();
+    let entries = lock_unpoisoned(&registry.entries);
+    assert_eq!(entries.len(), 1);
+    assert!(entries.contains_key(&super::lease_key(next.share())));
 }
 
 #[test]

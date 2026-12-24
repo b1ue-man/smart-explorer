@@ -380,7 +380,7 @@ impl ScreenEncoder for AsyncEncoder {
             .clone()
             .ok_or_else(|| io::Error::other("MF encoder has no capture grant"))?;
         let maximum = mf_capture_output::capture_limit(&grant, image, request, self.setup.size)?;
-        ensure_com();
+        ensure_com()?;
         let (limit, fps) = (self.limit, self.setup.fps);
         let (api, peak) = (self.api.as_ref(), self.peak);
         let target = floored(api, request.target_bps, self.bitrate);

@@ -50,22 +50,42 @@ pub fn saved_and_path(url: &str) -> Option<(SavedConnection, String)> {
     Some((connection.clone(), path))
 }
 
-/// Is this endpoint a remote URL (`sftp://...`, `ftp://...`, `ftps://...`,
-/// `webdav://...`, `smb://...`) rather than a local/UNC path? Used by the sync runner and the
-/// in-app picker to decide whether a saved connection must be re-opened.
+/// Is this endpoint a non-local URL (`sftp://...`, `ftp://...`, `ftps://...`,
+/// `webdav://...`, `smb://...`, `gdrive://...`, `share://...`, `vault://...`,
+/// `vault-store://...`, `project://...`) rather than a local/UNC path? Used by
+/// the sync runner and the in-app picker to decide whether a non-local backend
+/// or saved connection must be opened.
 pub fn is_remote_url(s: &str) -> bool {
-    let s = s.trim_start().to_ascii_lowercase();
-    [
-        "sftp://",
-        "ftp://",
-        "ftps://",
-        "webdav://",
-        "smb://",
-        "gdrive://",
-        "share://",
-    ]
-    .iter()
-    .any(|p| s.starts_with(p))
+    let trimmed = s.trim_start();
+    match super::location::EndpointSpec::parse(trimmed) {
+        Ok(super::location::EndpointSpec::Local(_)) => false,
+        Ok(_) => true,
+        Err(_) => {
+            if trimmed.starts_with('/')
+                || trimmed.starts_with('\\')
+                || (trimmed.as_bytes().get(1) == Some(&b':')
+                    && trimmed.as_bytes()[0].is_ascii_alphabetic())
+            {
+                return false;
+            }
+            let Some((scheme, _)) = trimmed.split_once("://") else {
+                return false;
+            };
+            matches!(
+                scheme.to_ascii_lowercase().as_str(),
+                "sftp"
+                    | "ftp"
+                    | "ftps"
+                    | "webdav"
+                    | "smb"
+                    | "gdrive"
+                    | "share"
+                    | crate::vault::VAULT_SCHEME
+                    | crate::vault::VAULT_STORE_SCHEME
+                    | crate::project::PROJECT_SCHEME
+            )
+        }
+    }
 }
 
 /// Build the `gdrive://` endpoint string for a chosen Drive folder.
@@ -148,5 +168,36 @@ mod tests {
     fn enc_userinfo() {
         assert_eq!(enc("user"), "user");
         assert_eq!(enc("a@b:c/d"), "a%40b%3Ac%2Fd");
+    }
+
+    #[test]
+    fn is_remote_url_classifies_vault_store_and_project_locators() {
+        for remote in [
+            "sftp://alice@nas:22/srv",
+            "ftp://nas/pub",
+            "ftps://nas:990/pub",
+            "webdav://alice@cloud:443/dav",
+            "smb://alice@nas/share",
+            "gdrive:///Docs",
+            "share://direct/contact-a/Gate",
+            "vault://0123456789abcdef0123456789abcdef/Docs",
+            "VAULT://Mein Tresor/Akten",
+            "vault-store://0123456789abcdef0123456789abcdef",
+            "project://ProjektA/Docs",
+        ] {
+            assert!(is_remote_url(remote), "{remote}");
+        }
+        for non_remote in [
+            "/home/alice/Docs",
+            "/tmp/sftp://literal",
+            r"C:\Users\alice",
+            r"\\server\share\dir",
+            "relative/path",
+            "http://example.org/x",
+            "vaults://unknown",
+            "",
+        ] {
+            assert!(!is_remote_url(non_remote), "{non_remote}");
+        }
     }
 }

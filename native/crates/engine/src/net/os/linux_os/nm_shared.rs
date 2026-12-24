@@ -127,27 +127,76 @@ fn random_uuid() -> io::Result<String> {
     ))
 }
 
-/// Existing Smart Explorer sharing profiles for `iface`.
-fn find_profiles(connection: &Connection, iface: &str) -> io::Result<Vec<OwnedObjectPath>> {
+type Settings = HashMap<String, HashMap<String, OwnedValue>>;
+
+// Private ownership journal, separate from the daemon's start intent (written
+// before enable). Keep the UUID across stops, including a crash during AddConnection.
+fn owner_path(iface: &str) -> std::path::PathBuf {
+    let name: String = iface.bytes().map(|b| format!("{b:02x}")).collect();
+    crate::support_dirs::app_data_dir().join(format!("lan_uplink_nm_{name}.uuid"))
+}
+
+fn uuid_v4(value: &str) -> bool {
+    value.len() == 36 && value.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        14 => b == b'4',
+        19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+        _ => b.is_ascii_hexdigit(),
+    })
+}
+
+fn owner(iface: &str) -> io::Result<Option<String>> {
+    let path = owner_path(iface);
+    match std::fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+        Ok(meta) if !meta.is_file() || meta.len() != 36 => return Err(eio("Profil-ID ungültig")),
+        Ok(_) => {}
+    }
+    let id = crate::support_dirs::read_private_text(&path, 36).map_err(eio)?;
+    if !uuid_v4(&id) {
+        return Err(eio("Profil-UUID ungültig"));
+    }
+    Ok(Some(id))
+}
+
+fn matching_uuid(all: &Settings, iface: &str, expected: Option<&str>) -> Option<String> {
+    let field = |section: &str, key: &str| {
+        String::try_from(all.get(section)?.get(key)?.clone()).ok()
+    };
+    let uuid = field("connection", "uuid")?;
+    (uuid_v4(&uuid)
+        && expected.is_none_or(|id| id == uuid.as_str())
+        && field("connection", "id")? == profile_name(iface)
+        && field("connection", "type")? == "802-3-ethernet"
+        && field("connection", "interface-name")? == iface
+        && !bool::try_from(all.get("connection")?.get("autoconnect")?.clone()).ok()?
+        && field("ipv4", "method")? == "shared"
+        && field("ipv6", "method")? == "ignore")
+        .then_some(uuid)
+}
+
+fn find_profile(
+    connection: &Connection,
+    iface: &str,
+    expected: Option<&str>,
+) -> io::Result<Option<(OwnedObjectPath, String)>> {
     let settings = proxy(connection, SETTINGS_PATH, SETTINGS_IFACE)?;
     let paths: Vec<OwnedObjectPath> = settings.call("ListConnections", &()).map_err(eio)?;
-    let wanted = profile_name(iface);
-    let mut found = Vec::new();
+    let mut found = None;
     for path in paths {
-        // The proxy borrows the path; finish with it before the path moves.
-        let id = {
+        let all: Settings = {
             let profile = proxy(connection, path.as_str(), CONNECTION_IFACE)?;
-            let all: HashMap<String, HashMap<String, OwnedValue>> =
-                match profile.call("GetSettings", &()) {
-                    Ok(all) => all,
-                    Err(_) => continue,
-                };
-            all.get("connection")
-                .and_then(|section| section.get("id"))
-                .and_then(|value| String::try_from(value.clone()).ok())
+            match profile.call("GetSettings", &()) {
+                Ok(all) => all,
+                Err(_) => continue,
+            }
         };
-        if id.as_deref() == Some(wanted.as_str()) {
-            found.push(path);
+        if let Some(uuid) = matching_uuid(&all, iface, expected) {
+            if found.is_some() {
+                return Err(eio("Mehrdeutige LAN-Uplink-Profile; keine Änderung"));
+            }
+            found = Some((path, uuid));
         }
     }
     Ok(found)
@@ -163,13 +212,20 @@ pub fn enable_shared(connection: &Connection, iface: &str) -> io::Result<()> {
     }
     let device = device_path(connection, iface)?
         .ok_or_else(|| eio(format!("NetworkManager kennt {iface} nicht")))?;
-    let profile = match find_profiles(connection, iface)?.into_iter().next() {
-        Some(existing) => existing,
+    let expected = owner(iface)?;
+    let existing = find_profile(connection, iface, expected.as_deref())?;
+    let uuid = match (&existing, expected) {
+        (Some((_, id)), _) => id.clone(),
+        (None, Some(id)) => id,
+        (None, None) => random_uuid()?,
+    };
+    crate::support_dirs::write_private_atomic(&owner_path(iface), uuid.as_bytes()).map_err(eio)?;
+    let profile = match existing {
+        Some((path, _)) => path,
         None => {
-            let uuid = random_uuid()?;
             let mut connection_section: HashMap<&str, Value<'_>> = HashMap::new();
             connection_section.insert("id", Value::from(profile_name(iface)));
-            connection_section.insert("uuid", Value::from(uuid));
+            connection_section.insert("uuid", Value::from(uuid.clone()));
             connection_section.insert("type", Value::from("802-3-ethernet"));
             connection_section.insert("interface-name", Value::from(iface.to_string()));
             connection_section.insert("autoconnect", Value::from(false));
@@ -187,6 +243,11 @@ pub fn enable_shared(connection: &Connection, iface: &str) -> io::Result<()> {
                 .map_err(|error| access_error("Profil anlegen", error))?
         }
     };
+    let current: Settings = proxy(connection, profile.as_str(), CONNECTION_IFACE)?
+        .call("GetSettings", &()).map_err(eio)?;
+    if matching_uuid(&current, iface, Some(&uuid)).is_none() {
+        return Err(eio("Geändertes Uplink-Profil nicht aktiviert"));
+    }
     let specific: OwnedObjectPath = OwnedObjectPath::try_from("/").map_err(eio)?;
     manager(connection)?
         .call::<_, _, OwnedObjectPath>("ActivateConnection", &(profile, device, specific))
@@ -203,22 +264,41 @@ pub fn disable_shared(connection: &Connection, iface: &str) -> io::Result<()> {
             "Schnittstellenname ungueltig",
         ));
     }
-    let mut first_error = None;
-    for path in find_profiles(connection, iface)? {
-        let profile = proxy(connection, path.as_str(), CONNECTION_IFACE)?;
-        if let Err(error) = profile.call::<_, _, ()>("Delete", &()) {
-            first_error.get_or_insert(access_error("Profil entfernen", error));
-        }
+    let expected = owner(iface)?;
+    let Some((path, uuid)) = find_profile(connection, iface, expected.as_deref())? else {
+        return Ok(());
+    };
+    if expected.is_none() {
+        // Adopt only a unique legacy profile matching every setting we wrote.
+        crate::support_dirs::write_private_atomic(&owner_path(iface), uuid.as_bytes()).map_err(eio)?;
     }
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(()),
+    let profile = proxy(connection, path.as_str(), CONNECTION_IFACE)?;
+    let current: Settings = profile.call("GetSettings", &()).map_err(eio)?;
+    if matching_uuid(&current, iface, Some(&uuid)).is_none() {
+        return Err(eio("Geändertes Uplink-Profil nicht entfernt"));
     }
+    profile.call("Delete", &()).map_err(|error| access_error("Profil entfernen", error))
 }
 
-/// Whether the shared profile is the active connection on `iface`.
+/// Check the active connection's UUID, not just its non-unique display name.
 pub fn shared_active(connection: &Connection, iface: &str) -> io::Result<bool> {
-    Ok(active_profile_id(connection, iface)?.as_deref() == Some(profile_name(iface).as_str()))
+    if active_profile_id(connection, iface)?.as_deref() != Some(profile_name(iface).as_str()) {
+        return Ok(false);
+    }
+    let expected = owner(iface)?;
+    let Some((_, uuid)) = find_profile(connection, iface, expected.as_deref())? else {
+        return Ok(false);
+    };
+    let Some(path) = device_path(connection, iface)? else { return Ok(false) };
+    let active: OwnedObjectPath = proxy(connection, path.as_str(), DEVICE_IFACE)?
+        .get_property("ActiveConnection").map_err(eio)?;
+    if active.as_str() == "/" {
+        return Ok(false);
+    }
+    let id: String = proxy(connection, active.as_str(),
+        "org.freedesktop.NetworkManager.Connection.Active")?
+        .get_property("Uuid").map_err(eio)?;
+    Ok(id == uuid)
 }
 
 fn access_error(step: &str, error: zbus::Error) -> io::Error {
@@ -243,6 +323,25 @@ mod tests {
     fn lan_cleanup_task_uuids_are_version_4() {
         let uuid = random_uuid().unwrap();
         assert_eq!(uuid.len(), 36);
+        let value = |text: &str| OwnedValue::try_from(Value::from(text.to_owned())).unwrap();
+        let mut settings: Settings = HashMap::from([
+            ("connection".into(), HashMap::from([
+                ("uuid".into(), value(&uuid)),
+                ("id".into(), value(&profile_name("eth0"))),
+                ("type".into(), value("802-3-ethernet")),
+                ("interface-name".into(), value("eth0")),
+                ("autoconnect".into(), OwnedValue::from(false)),
+            ])),
+            ("ipv4".into(), HashMap::from([("method".into(), value("shared"))])),
+            ("ipv6".into(), HashMap::from([("method".into(), value("ignore"))])),
+        ]);
+        assert_eq!(matching_uuid(&settings, "eth0", None), Some(uuid.clone()));
+        assert!(matching_uuid(&settings, "eth0", Some(&uuid)).is_some());
+        assert!(matching_uuid(&settings, "eth0", Some("foreign")).is_none());
+        assert!(matching_uuid(&settings, "eth1", None).is_none());
+        settings.get_mut("ipv4").unwrap().insert("method".into(), value("manual"));
+        assert!(matching_uuid(&settings, "eth0", Some(&uuid)).is_none());
+        assert!(matching_uuid(&settings, "eth0", None).is_none());
         assert_eq!(&uuid[14..15], "4");
         assert!(matches!(&uuid[19..20], "8" | "9" | "a" | "b"));
     }

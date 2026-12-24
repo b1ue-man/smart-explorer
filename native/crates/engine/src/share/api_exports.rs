@@ -131,7 +131,10 @@ pub fn exec_audit_tail(lines: usize) -> std::io::Result<Vec<String>> {
     exec_audit::tail(lines)
 }
 
-pub use self::exec_audit::{ExecAuditEntry, MAX_VIEW_ENTRIES as MAX_EXEC_AUDIT_VIEW};
+pub use self::exec_audit::{
+    write_failures as exec_audit_write_failures, AuditWriteFailure, ExecAuditEntry,
+    MAX_VIEW_ENTRIES as MAX_EXEC_AUDIT_VIEW,
+};
 
 /// The last `lines` entries (at most `MAX_EXEC_AUDIT_VIEW`) of this host's
 /// Exec audit log as the GUIs show them: newest first, every field cleaned.

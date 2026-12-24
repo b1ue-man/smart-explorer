@@ -78,7 +78,6 @@ pub(super) fn start(
 
 fn run(shared: &Shared, mut probe: Box<dyn StateProbe + Send>, window: bool) {
     crate::screen::os::worker_thread::raise_priority();
-    crate::screen::os::mf_common::ensure_com();
     let mut schedule = Schedule::default();
     let mut interval_set: Option<(Duration, Option<CapturePath>)> = None;
     loop {
@@ -103,6 +102,13 @@ fn run(shared: &Shared, mut probe: Box<dyn StateProbe + Send>, window: bool) {
                 std::mem::take(&mut state.renew),
             )
         };
+        if let Err(error) = crate::screen::os::mf_common::ensure_com() {
+            let meta = lock(&shared.slot).meta.clone();
+            publish(shared, Err(error), meta);
+            lock(&shared.slot).renew |= renew;
+            let _ = idle(shared, MAX_BLOCK);
+            continue;
+        }
         if !matches!(state_before_capture(window, probe.as_mut()), Ok(None)) {
             lock(&shared.slot).renew |= renew;
             let _ = idle(shared, MAX_BLOCK);

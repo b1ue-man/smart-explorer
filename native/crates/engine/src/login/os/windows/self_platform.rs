@@ -370,6 +370,45 @@ pub(super) fn start_grant_pipe(stop: &'static AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
+// DisconnectNamedPipe discards unread output. Existing clients close the
+// handle after receiving the response. Observe that close on the NOWAIT
+// pipe rather than blocking the grant service in FlushFileBuffers forever.
+fn wait_for_grant_read(pipe: &pipe::ClientStream, stop: &AtomicBool) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED};
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    let start = std::time::Instant::now();
+    wait_for_close(stop, || start.elapsed(), || {
+        // SAFETY: the connected pipe outlives this call and no data or
+        // counters are requested, so every optional output may be null.
+        let connected = unsafe {
+            PeekNamedPipe(pipe.raw(), null_mut(), 0, null_mut(), null_mut(), null_mut())
+        };
+        if connected == 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error().map(|code| code as u32) {
+                Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) => Ok(true),
+                _ => Err(error),
+            };
+        }
+        Ok(false)
+    })
+}
+
+fn wait_for_close(
+    stop: &AtomicBool,
+    elapsed: impl Fn() -> Duration,
+    mut closed: impl FnMut() -> io::Result<bool>,
+) -> io::Result<()> {
+    while !stop.load(Ordering::SeqCst) && !closed()? {
+        if elapsed() >= Duration::from_secs(2) {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 fn serve_grants(mut pipe: pipe::ClientStream, stop: &'static AtomicBool) {
     while !stop.load(Ordering::SeqCst) {
         match pipe::accept(&pipe, Duration::from_secs(1), || {
@@ -394,6 +433,8 @@ fn serve_grants(mut pipe: pipe::ClientStream, stop: &'static AtomicBool) {
                             let mut framed = pipe::Prefixed::new(&mut pipe, first[0]);
                             if let Err(error) = self_channel::serve(&mut framed, &caller) {
                                 eprintln!("login grant channel: {error}");
+                            } else if let Err(error) = wait_for_grant_read(&pipe, stop) {
+                                eprintln!("login grant response: {error}");
                             }
                         }
                         _ => {}

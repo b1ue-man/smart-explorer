@@ -22,21 +22,97 @@ fn c_path(path: &Path) -> io::Result<CString> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
 }
 
-/// Atomically promotes `part_path` to `dest_path` without replacing an existing
-/// destination. Uses raw `libc::syscall(libc::SYS_renameat2, ...)` so it compiles
-/// on both glibc and `x86_64-unknown-linux-musl`.
+/// Retain the directory file descriptor for creation, promotion and cleanup.
+/// A path change aborts promotion but must not redirect cleanup.
+pub(crate) struct PinnedDirectory {
+    dir: std::fs::File,
+    path: PathBuf,
+}
+
+use std::os::fd::AsRawFd;
+use crate::quickshare::os::source;
+
+/// Create only relative to previously validated, open directories. A
+/// symlink swap cannot redirect mkdir into an unrelated directory tree.
+pub(crate) fn ensure_directory(path: &Path) -> io::Result<()> {
+    let mut parent = source::directory(Path::new("."))?;
+    let flags = libc::O_DIRECTORY | libc::O_PATH;
+    for segment in path.components() {
+        let leaf = Path::new(segment.as_os_str());
+        let fd = parent.as_raw_fd();
+        parent = match source::open_at(fd, leaf, flags) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let name = c_path(leaf)?;
+                // SAFETY: fd is pinned by parent and name is NUL-terminated.
+                if unsafe { libc::mkdirat(fd, name.as_ptr(), 0o777) } != 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(err);
+                    }
+                }
+                source::open_at(fd, leaf, flags)?
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(())
+}
+
+impl PinnedDirectory {
+    pub(crate) fn pin(path: &Path) -> io::Result<Self> {
+        Ok(Self { dir: source::directory(path)?, path: path.to_owned() })
+    }
+
+    pub(crate) fn create(&self, name: &Path) -> io::Result<std::fs::File> {
+        source::open_at(self.dir.as_raw_fd(), name, libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY)
+    }
+
+    fn verify_part(&self, name: &Path, file: &std::fs::File) -> io::Result<()> {
+        let now = source::open_at(self.dir.as_raw_fd(), name, libc::O_PATH)?;
+        if source::identity(file)? != source::identity(&now)? {
+            return Err(io::Error::other("Staging-Datei ausgetauscht"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn promote(
+        &self, name: &Path, file: &std::fs::File, destination: &Path,
+    ) -> io::Result<()> {
+        if source::identity(&source::directory(&self.path)?)? != source::identity(&self.dir)? {
+            return Err(io::Error::other("Zielordner ausgetauscht"));
+        }
+        self.verify_part(name, file)?;
+        rename_at(self.dir.as_raw_fd(), name, destination)
+    }
+
+    pub(crate) fn remove(&self, name: &Path, file: &std::fs::File) -> io::Result<()> {
+        self.verify_part(name, file)?;
+        unlink_at(self.dir.as_raw_fd(), &c_path(name)?)
+    }
+}
+
+fn unlink_at(dir: i32, name: &CString) -> io::Result<()> {
+    // SAFETY: name is NUL-terminated and the caller keeps the directory open.
+    if unsafe { libc::unlinkat(dir, name.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Preserve the standalone platform helper's existing two-path API.
 pub fn promote_no_replace(part_path: &Path, dest_path: &Path) -> io::Result<()> {
-    let src = c_path(part_path)?;
-    let dst = c_path(dest_path)?;
-    // SAFETY: both C strings are NUL-terminated and live for the duration of the syscall.
+    rename_at(libc::AT_FDCWD, part_path, dest_path)
+}
+
+fn rename_at(dir: i32, part: &Path, dest: &Path) -> io::Result<()> {
+    let src = c_path(part)?;
+    let dst = c_path(dest)?;
+    // SAFETY: NUL-terminated strings are live and dir is a borrowed fd or AT_FDCWD.
     let rc = unsafe {
         libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            src.as_ptr(),
-            libc::AT_FDCWD,
-            dst.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            libc::SYS_renameat2, dir, src.as_ptr(), dir, dst.as_ptr(), libc::RENAME_NOREPLACE,
         )
     };
     if rc == 0 {
@@ -45,8 +121,14 @@ pub fn promote_no_replace(part_path: &Path, dest_path: &Path) -> io::Result<()> 
     let err = io::Error::last_os_error();
     match err.raw_os_error() {
         Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP) => {
-            std::fs::hard_link(part_path, dest_path)?;
-            let _ = std::fs::remove_file(part_path);
+            // SAFETY: same arguments as above, no symlink-follow flag.
+            if unsafe { libc::linkat(dir, src.as_ptr(), dir, dst.as_ptr(), 0) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if let Err(error) = unlink_at(dir, &src) {
+                // Publication already happened. Never retry under a second name.
+                eprintln!("Quick Share: Staging-Link nicht entfernt: {error}");
+            }
             Ok(())
         }
         _ => Err(err),
@@ -94,5 +176,35 @@ pub fn firewall_note(bound_port: Option<u16>, configured_port: Option<u16>) -> S
             "Linux-Firewall: Peer-Setup öffnet 5353/UDP (mDNS); konfigurierter TCP-Port {port} muss bei aktiver Host-Firewall eingehend erlaubt sein."
         ),
         (None, None) => "Linux-Firewall: Peer-Setup öffnet 5353/UDP (mDNS); für eingehende Transfers hinter einer Host-Firewall festen TCP-Port konfigurieren.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::quickshare::core::inbound::InboundStorage;
+    use crate::quickshare::os::shared::staging::{
+        find_safe_existing_ancestor, FsInboundStorage, StagedFile,
+    };
+
+    #[test]
+    fn quickshare_pinned_directory_rejects_replacement_and_cleans_original() {
+        let dst = tempfile::tempdir().unwrap();
+        let original = dst.path().join("downloads");
+        let moved = dst.path().join("moved");
+        std::fs::create_dir(&original).unwrap();
+        let part = StagedFile::create(original.clone(), "file".into(), "test", 42, 0).unwrap();
+        std::fs::rename(&original, &moved).unwrap();
+        std::fs::create_dir(&original).unwrap();
+        let name = std::fs::read_dir(&moved).unwrap().next().unwrap().unwrap().file_name();
+        std::fs::write(original.join(&name), b"unrelated").unwrap();
+        assert!(part.promote_collision_free().is_err());
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
+        assert_eq!(std::fs::read(original.join(name)).unwrap(), b"unrelated");
+        assert!(!original.join("file").exists());
+
+        let link_dir = dst.path().join("symlink-dl");
+        std::os::unix::fs::symlink(dst.path(), &link_dir).unwrap();
+        assert!(find_safe_existing_ancestor(&link_dir).is_none());
+        assert!(FsInboundStorage::new(link_dir).available_space().is_none());
     }
 }

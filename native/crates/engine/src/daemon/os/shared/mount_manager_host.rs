@@ -65,10 +65,7 @@ impl MountManager {
         config.device_tree = entry.config.source.is_device_tree();
         // R1/DRV-M4: the Linux FUSE host serves POSIX names; a saved drive
         // carries no dialect, the platform of the host decides.
-        #[cfg(target_os = "linux")]
-        {
-            config.path_dialect = crate::mount::PathDialect::Posix;
-        }
+        crate::daemon::mount_platform::apply_host_grant_dialect(&mut config);
         Ok(HostGrant {
             config,
             scheme,

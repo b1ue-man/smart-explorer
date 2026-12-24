@@ -5,7 +5,7 @@ use windows_sys::Win32::Networking::WinSock::{
     SIO_TCP_INFO, TCPSTATE_ESTABLISHED, WSAPOLLFD,
 };
 
-pub(super) fn probe(stream: &TcpStream) -> io::Result<(bool, bool)> {
+pub(in crate::daemon) fn probe(stream: &TcpStream) -> io::Result<(bool, bool)> {
     let socket = stream.as_raw_socket() as usize;
     let version = 0u32;
     let mut returned = 0u32;

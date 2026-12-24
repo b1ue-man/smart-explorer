@@ -11,6 +11,8 @@
 
 #[path = "os/shared/cleanup.rs"]
 mod cleanup;
+#[path = "core/cleanup_report.rs"]
+mod cleanup_report;
 #[path = "os/shared/connection_edit.rs"]
 mod connection_edit;
 #[path = "os/shared/connection_edit_refs.rs"]

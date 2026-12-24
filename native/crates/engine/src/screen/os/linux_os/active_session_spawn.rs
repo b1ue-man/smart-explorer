@@ -99,6 +99,21 @@ pub fn has_own_session(env: &dyn Fn(&str) -> Option<String>) -> bool {
     super::super::detect(env) != super::super::SessionKind::None
 }
 
+pub(crate) fn account_name(session: &ActiveSession) -> Option<&str> {
+    Some(session.account.name.as_str())
+}
+
+/// A root worker must not advertise its own codecs without a display.
+pub(crate) fn tiles_only_without_session() -> bool {
+    // SAFETY: geteuid takes no pointer and has no side effects.
+    let root = unsafe { libc::geteuid() } == 0;
+    restrict_codecs(root, &|name| std::env::var(name).ok())
+}
+
+pub(super) fn restrict_codecs(root: bool, env: &dyn Fn(&str) -> Option<String>) -> bool {
+    root && !has_own_session(env)
+}
+
 /// The session a process of this worker starts in: `None` for a worker
 /// with own session variables (unchanged path) and when no session is
 /// followed (then the process finds no display, `no_display`).

@@ -72,9 +72,14 @@ pub(super) async fn run_actor(
                 }
             }
             _ = tick.tick() => {
-                let mut need_reconcile = false;
+                let mut need_reconcile = ble.needs_reconcile()
+                    || listener.as_ref().is_some_and(|l| l.accept_task.is_finished());
                 {
                     let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = now_unix_secs();
+                    if listener.is_none() && st.visibility(now).is_active_at(now) {
+                        need_reconcile = true;
+                    }
                     if st.sweep_expired_leases() || st.sweep_temporary_visibility() {
                         need_reconcile = true;
                     }
@@ -104,7 +109,7 @@ async fn reconcile(
         st.sweep_expired_leases();
         st.sweep_temporary_visibility();
         let now = now_unix_secs();
-        let vis = st.settings.effective_visibility(now).is_active_at(now);
+        let vis = st.visibility(now).is_active_at(now);
         (
             vis,
             st.has_active_leases(),
@@ -115,7 +120,8 @@ async fn reconcile(
     };
 
     let need_restart = match listener {
-        Some(l) if visible => l.configured_port != cfg_port || l.device_name != device_name,
+        Some(l) if visible => l.accept_task.is_finished()
+            || l.configured_port != cfg_port || l.device_name != device_name,
         _ => false,
     };
     if (!visible || need_restart) && listener.is_some() {
@@ -136,9 +142,25 @@ async fn reconcile(
                 let shared_acc = Arc::clone(shared);
                 let sem_acc = Arc::clone(inbound_sem);
                 let accept_task = tokio::spawn(async move {
+                    let mut failures = 0u32;
                     loop {
-                        let Ok((stream, _peer)) = tcp.accept().await else {
-                            break;
+                        let (stream, _peer) = match tcp.accept().await {
+                            Ok(pair) => {
+                                failures = 0;
+                                pair
+                            }
+                            Err(error) => {
+                                failures += 1;
+                                shared_acc.lock().unwrap_or_else(|e| e.into_inner()).last_error =
+                                    Some(format!("Quick-Share-Empfang: {error}"));
+                                // A finished task is observed by the 500 ms tick,
+                                // which withdraws mDNS before rebinding.
+                                let Some(delay) = accept_backoff(failures) else {
+                                    return;
+                                };
+                                tokio::time::sleep(delay).await;
+                                continue;
+                            }
                         };
                         let _ = stream.set_nodelay(true);
                         let Ok(permit) = Arc::clone(&sem_acc).try_acquire_owned() else {
@@ -182,13 +204,17 @@ async fn reconcile(
         None
     } else if discovering {
         Some(QsBleMode::Notify)
-    } else if visible {
+    } else if visible && listener.is_some() {
         Some(QsBleMode::Silent)
     } else {
         None
     };
     ble.set_mode(desired_ble).await;
     shared.lock().unwrap_or_else(|e| e.into_inner()).ble_status = ble.status();
+}
+
+fn accept_backoff(failures: u32) -> Option<Duration> {
+    (failures < 8).then(|| Duration::from_millis((50u64 << failures.saturating_sub(1)).min(500)))
 }
 
 async fn handle_inbound_connection(
@@ -278,6 +304,23 @@ struct ServiceInboundCb {
 }
 
 impl InboundCallbacks for ServiceInboundCb {
+    fn on_file_saved(&mut self, path: &std::path::Path) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+            .update_transfer(&self.transfer_id, |rec| {
+                rec.saved_paths.push(path.to_string_lossy().into_owned());
+            });
+    }
+
+    fn on_text_received(&mut self, text: &crate::quickshare::QsReceivedText) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+            .update_transfer(&self.transfer_id, |rec| rec.received_texts.push(text.clone()));
+    }
+
+    fn on_wifi_received(&mut self, wifi: &crate::quickshare::QsReceivedWifi) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+            .update_transfer(&self.transfer_id, |rec| rec.received_wifi.push(wifi.clone()));
+    }
+
     fn on_offer(&mut self, offer: QsOfferSummary) -> oneshot::Receiver<InboundDecision> {
         let (tx, rx) = oneshot::channel();
         let notify_body = format_offer_notification(&offer);
@@ -347,4 +390,54 @@ fn format_offer_notification(offer: &QsOfferSummary) -> String {
         "{} möchte {what} senden · PIN {}",
         offer.sender_name, offer.pin_code
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quickshare::{QsReceivedText, QsReceivedWifi, QuickShareSettings};
+
+    #[test]
+    fn quickshare_accept_retries_are_bounded_before_rebind() {
+        assert_eq!(accept_backoff(1), Some(Duration::from_millis(50)));
+        assert_eq!(accept_backoff(3), Some(Duration::from_millis(200)));
+        assert_eq!(accept_backoff(7), Some(Duration::from_millis(500)));
+        assert_eq!(accept_backoff(8), None);
+    }
+
+    #[test]
+    fn quickshare_partial_items_survive_cancel_and_failure() {
+        for terminal in [QsTransferState::Cancelled, QsTransferState::Failed] {
+            let mut state = ServiceSharedState::new(
+                "unused".into(), QuickShareSettings::default(), "receiver".into(),
+            );
+            let (tx, _rx) = oneshot::channel();
+            state.register_offer(QsOfferSummary {
+                offer_id: "id".into(), sender_name: "sender".into(),
+                sender_device_type: Default::default(), pin_code: "1234".into(),
+                received_at_unix: 1, expires_at_unix: 2, total_bytes: 10,
+                files: vec![], text_title: None, text_kind: None, wifi_ssid: None, wifi_security: None,
+            }, tx).unwrap();
+            let shared = Arc::new(Mutex::new(state));
+            let mut cb = ServiceInboundCb { shared: shared.clone(), transfer_id: "id".into() };
+            cb.on_file_saved(std::path::Path::new("first (1).txt"));
+            cb.on_text_received(&QsReceivedText {
+                title: None, kind: QsTextKind::Plain, preview: "text".into(),
+                truncated: false, saved_path: None, safe_open_url: None,
+            });
+            cb.on_wifi_received(&QsReceivedWifi {
+                ssid: "wifi".into(), security: Default::default(),
+                password: String::new(), hidden_ssid: false,
+            });
+            cb.on_progress(7, 10);
+            let mut st = shared.lock().unwrap();
+            st.finish_inbound("id", terminal, vec![], vec![], vec![], Some("stop".into()));
+            let record = &st.transfers[0];
+            assert_eq!(record.state, terminal);
+            assert_eq!(record.transferred_bytes, 7);
+            assert_eq!(record.saved_paths, ["first (1).txt"]);
+            assert_eq!(record.received_texts[0].preview, "text");
+            assert_eq!(record.received_wifi[0].ssid, "wifi");
+        }
+    }
 }

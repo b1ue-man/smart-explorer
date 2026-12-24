@@ -192,3 +192,32 @@ fn android_task_webdav_promote_replaces_with_one_move_overwrite_true() {
         );
     }
 }
+
+#[test]
+fn webdav_stage_times_release_on_discard_post_move_failure_and_bound_capacity() {
+    let server = Server::start(&["/stage"]);
+    let backend = server.backend();
+
+    // Missing stage discarded -> stage_times entry still removed cleanly.
+    backend
+        .remember_stage_time("/missing.se-copy-1", 1_700_000_000_000, 1_700_000_000_000, None)
+        .unwrap();
+    assert_eq!(backend.stage_times.lock().unwrap().len(), 1);
+    backend.discard_copy_stage("/missing.se-copy-1").unwrap();
+    assert!(backend.stage_times.lock().unwrap().is_empty());
+
+    // MOVE succeeds, post-move stat("/new") returns 404 -> stage_times("/stage") still cleared.
+    backend
+        .remember_stage_time("/stage", 1_700_000_000_000, 1_700_000_000_000, None)
+        .unwrap();
+    assert!(backend.rename("/stage", "/new").is_err());
+    assert!(!backend.stage_times.lock().unwrap().contains_key("/stage"));
+
+    // Capacity cap prevents unbounded growth across abandoned writers.
+    for i in 0..4_200usize {
+        backend
+            .remember_stage_time(&format!("/s-{i}"), 1_700_000_000_000, 1_700_000_000_000, None)
+            .unwrap();
+    }
+    assert!(backend.stage_times.lock().unwrap().len() <= 4096);
+}

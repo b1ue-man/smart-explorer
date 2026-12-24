@@ -78,7 +78,7 @@ fn install_at(
 ) -> Result<DriveRuntimeInstallOutcome, String> {
     let mut direct = None;
     let gate = Gate::at(place.gate.clone(), GATE);
-    let attempt = gate.run(&|| DokanyRuntime::preflight().is_ok(), || {
+    let attempt = gate.run(&|| DokanyRuntime::inspect_system32().is_ok(), || {
         let result = install_now(local_msi, &place.download);
         let attempt = attempt_of(&result);
         direct = Some(result);
@@ -111,7 +111,7 @@ fn install_now(
     local_msi: Option<&Path>,
     download: &Path,
 ) -> Result<DriveRuntimeInstallOutcome, String> {
-    match DokanyRuntime::preflight() {
+    match DokanyRuntime::inspect_system32() {
         Ok(_) => return Ok(DriveRuntimeInstallOutcome::AlreadyReady),
         Err(error) if absent(&error) => {}
         Err(error) => {
@@ -134,7 +134,7 @@ fn install_now(
     };
 
     if exit_code == 0 {
-        DokanyRuntime::preflight().map_err(|error| {
+        DokanyRuntime::inspect_system32().map_err(|error| {
             format!(
                 "Dokany-Installer war erfolgreich, aber DLL-API {DOKANY_LIBRARY_API_VERSION} / Treiberprotokoll {DOKANY_DRIVER_PROTOCOL_VERSION} ist danach nicht einsatzbereit: {error}"
             )
@@ -163,7 +163,7 @@ pub(super) fn select_installing(
     };
     with_install(
         || {
-            if let Err(error) = DokanyRuntime::preflight() {
+            if let Err(error) = DokanyRuntime::inspect_system32() {
                 if absent(&error) {
                     return Err(classify(error));
                 }
@@ -192,7 +192,7 @@ pub fn runtime_installing() -> bool {
 
 /// The window's note about Dokany; `None` when it is ready.
 pub fn runtime_note() -> Option<String> {
-    match DokanyRuntime::preflight() {
+    match DokanyRuntime::inspect_system32() {
         Ok(_) => None,
         Err(error) if absent(&error) => Some(match Gate::named(GATE).progress() {
             Progress::Running => "Dokany 2.3.1 wird installiert …".to_string(),

@@ -424,3 +424,41 @@ fn android_background_task_deferred_bytes_stay_within_one_writer_queue() {
     assert_eq!(outbox.deferred_len(), 2, "over budget: sent immediately");
     assert_eq!(sent.last(), Some(&half));
 }
+
+#[test]
+fn idle_flush_retries_before_keepalive_and_leave_ack() {
+    use super::limits::WRITER_QUEUE_CAPACITY;
+    for leave in [false, true] {
+        let clock = TestClock::new(START_UNIX);
+        let (writer, rx) = Writer::test_raw_channel(1);
+        writer.enable_idle(&clock.timing(Keepalive::default()));
+        writer.set_idle(true, None);
+        assert_eq!(tags(&rx), ["idle_ack"]);
+        for id in 0..WRITER_QUEUE_CAPACITY {
+            let lookup = format!("lookup-{id}");
+            let message = Out::DirectAvailable {
+                lookup_id: lookup.clone(),
+                presence: presence("peer", &lookup, &clock, "10.0.0.1:1"),
+            };
+            assert!(writer.offer(&message));
+            assert_eq!(tags(&rx), ["direct_available"]);
+            assert!(writer.offer(&message));
+        }
+        // The extra refresh used the immediate slot. Leave it occupied
+        // during the initial tick to exercise backpressure.
+        assert_eq!(writer.idle_deferred_len(), WRITER_QUEUE_CAPACITY - 1);
+        if leave {
+            writer.set_idle(false, None);
+        } else {
+            clock.advance(Keepalive::default().duration());
+            writer.idle_tick(clock.now());
+        }
+        for _ in 0..WRITER_QUEUE_CAPACITY {
+            assert_eq!(tags(&rx), ["direct_available"]);
+            clock.advance(SECOND);
+            writer.idle_tick(clock.now());
+        }
+        assert_eq!(tags(&rx), [if leave { "idle_ack" } else { "keepalive" }]);
+        assert_eq!(writer.idle_deferred_len(), 0);
+    }
+}

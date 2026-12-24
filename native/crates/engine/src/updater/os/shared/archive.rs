@@ -2,7 +2,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::config::appdata_dir;
-use super::core::{parse_sha256_file, parse_ver, sha256_file};
+use super::core::{normalize_version, parse_sha256_file, parse_ver};
+use super::file_ops::sha256_file;
 use super::os;
 use super::staging::cleanup_abandoned_staging;
 use super::types::VerifiedPayload;
@@ -31,27 +32,46 @@ pub fn cleanup_old_binaries() {
                 Some(d) => d.to_path_buf(),
                 None => return,
             };
-            let prefix = old_binary_prefix(&exe);
             for _ in 0..10 {
-                let mut any_left = false;
-                if let Ok(rd) = std::fs::read_dir(&dir) {
-                    for e in rd.flatten() {
-                        let name = e.file_name().to_string_lossy().to_string();
-                        if name.starts_with(&prefix)
-                            && name.ends_with(os::binary_suffix())
-                            && std::fs::remove_file(e.path()).is_err()
-                        {
-                            any_left = true;
-                        }
-                    }
-                }
-                if !any_left {
+                if !cleanup_old_binaries_in(&dir, &exe) {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
         })
         .ok();
+}
+
+/// Removes leftover `_old` binaries and `<name>.update-{old,pending}.<pid>.<nanos>`
+/// files whose owning process is no longer running. Returns `true` if any
+/// matching file could not yet be deleted (e.g. still locked on Windows).
+pub(super) fn cleanup_old_binaries_in(dir: &Path, exe: &Path) -> bool {
+    let prefix = old_binary_prefix(exe);
+    let mut any_left = false;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let legacy_old = name.starts_with(&prefix) && name.ends_with(os::binary_suffix());
+            let swap_orphan = update_swap_orphan_pid(&name)
+                .is_some_and(|pid| os::can_reap_update_orphan(pid));
+            if (legacy_old || swap_orphan) && std::fs::remove_file(e.path()).is_err() {
+                any_left = true;
+            }
+        }
+    }
+    any_left
+}
+
+fn update_swap_orphan_pid(name: &str) -> Option<u32> {
+    let (base, rest) = name
+        .split_once(".update-old.")
+        .or_else(|| name.split_once(".update-pending."))?;
+    if base.is_empty() {
+        return None;
+    }
+    let (pid, nanos) = rest.split_once('.')?;
+    nanos.parse::<u128>().ok()?;
+    pid.parse::<u32>().ok()
 }
 
 pub(super) fn versions_dir() -> Option<PathBuf> {
@@ -82,34 +102,25 @@ pub(super) fn pinned_version_checked() -> Result<Option<String>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("Update-Pin {} lesen: {error}", path.display())),
     };
-    let version = raw.trim();
-    if version.is_empty()
-        || !version
-            .chars()
-            .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == '-' || ch.is_ascii_alphabetic())
-    {
-        return Err(format!(
+    let version = normalize_version(raw.trim()).map_err(|_| {
+        format!(
             "Update-Pin {} ist beschaedigt: {:?}",
             path.display(),
             raw
-        ));
-    }
-    Ok(Some(version.to_string()))
+        )
+    })?;
+    Ok(Some(version))
 }
 
 pub(super) fn set_pin(version: &str) -> std::io::Result<()> {
-    if version.trim().is_empty()
-        || !version
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')
-    {
-        return Err(std::io::Error::new(
+    let normalized = normalize_version(version).map_err(|_| {
+        std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "Ungueltige Rollback-Version",
-        ));
-    }
+        )
+    })?;
     let path = pin_path();
-    write_atomic(&path, version.as_bytes())
+    write_atomic(&path, normalized.as_bytes())
 }
 
 /// Resume automatic updates (clears the rollback pin).
@@ -166,6 +177,7 @@ pub(super) fn archive_binary(version: &str) -> Result<VerifiedPayload, String> {
         .sync_all()
         .map_err(|error| format!("Archiv synchronisieren: {error}"))?;
     let hash = sha256_file(temp.path())?;
+    os::mark_staged_executable(temp.path())?;
     temp.persist(&dest)
         .map_err(|error| format!("Archiv atomar einsetzen: {}", error.error))?;
     write_atomic(&archive_sidecar(&dest), format!("{hash}\n").as_bytes())

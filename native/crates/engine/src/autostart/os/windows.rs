@@ -1,3 +1,7 @@
+#[path = "windows_launch.rs"]
+mod windows_launch;
+use windows_launch::{spawn_launch_plan, DaemonLaunchPlan};
+
 const RUN_VALUE: &str = "SmartExplorerSync";
 /// Run value of the drive restore (DRV-M3, strand S2 C2).
 const DRIVES_RUN_VALUE: &str = "SmartExplorerDrives";
@@ -73,77 +77,13 @@ fn refresh_enabled_entry(exe: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-fn daemon_command(
-    exe: &std::path::Path,
-    handoff_generation: Option<&str>,
-    retiring_generation: Option<&str>,
-) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-
-    let mut command = std::process::Command::new(exe);
-    command
-        .arg("--sync-daemon")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    if let Some(generation) = handoff_generation {
-        command.env(super::DAEMON_HANDOFF_ENV, generation);
-    } else {
-        command.env_remove(super::DAEMON_HANDOFF_ENV);
-    }
-    if let Some(generation) = retiring_generation {
-        command.env(super::DAEMON_RETIRING_GENERATION_ENV, generation);
-    } else {
-        command.env_remove(super::DAEMON_RETIRING_GENERATION_ENV);
-    }
-    command
-}
-
 fn spawn_daemon(
     exe: &std::path::Path,
     handoff_generation: Option<&str>,
     retiring_generation: Option<&str>,
 ) -> std::io::Result<()> {
-    clear_standard_handle_inheritance()?;
-    daemon_command(exe, handoff_generation, retiring_generation)
-        .spawn()
-        .map(|_| ())
-}
-
-/// A terminal caller may itself have inherited stdout/stderr pipe handles from
-/// an automation host. Rust's Windows process launcher inherits every handle
-/// whose `HANDLE_FLAG_INHERIT` bit remains set, even when the child's selected
-/// standard streams are redirected to NUL. Clear that bit before launching the
-/// long-lived daemon so an exited `se` process cannot leave its caller waiting
-/// forever for pipe EOF.
-fn clear_standard_handle_inheritance() -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-
-    for handle in [
-        std::io::stdin().as_raw_handle(),
-        std::io::stdout().as_raw_handle(),
-        std::io::stderr().as_raw_handle(),
-    ] {
-        clear_handle_inheritance(handle)?;
-    }
-    Ok(())
-}
-
-fn clear_handle_inheritance(handle: std::os::windows::io::RawHandle) -> std::io::Result<()> {
-    use windows_sys::Win32::Foundation::{
-        SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-    };
-
-    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-        return Ok(());
-    }
-    let changed = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
-    if changed == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    let plan = DaemonLaunchPlan::build(exe, handoff_generation, retiring_generation)?;
+    spawn_launch_plan(&plan)
 }
 
 /// Is the daemon registered to start at logon?
@@ -300,48 +240,62 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    fn decode_env_map(block: &[u16]) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        for entry in block.split(|&u| u == 0) {
+            if entry.is_empty() {
+                break;
+            }
+            let text = String::from_utf16_lossy(entry);
+            let split_at = if let Some(rest) = text.strip_prefix('=') {
+                rest.find('=').map(|idx| idx + 1)
+            } else {
+                text.find('=')
+            };
+            if let Some(pos) = split_at {
+                map.insert(text[..pos].to_string(), text[pos + 1..].to_string());
+            }
+        }
+        map
+    }
+
     #[test]
     fn handoff_command_marks_only_replacement_children() {
         let exe = std::path::Path::new(r"C:\Program Files\Smart Explorer\se.exe");
-        let handoff = super::daemon_command(
+        let handoff = super::DaemonLaunchPlan::build(
             exe,
             Some("0123456789abcdef0123456789abcdef"),
             Some("fedcba9876543210fedcba9876543210"),
-        );
-        assert_eq!(handoff.get_program(), exe.as_os_str());
+        )
+        .unwrap();
+        assert!(!handoff.inherit_handles);
         assert_eq!(
-            handoff.get_args().collect::<Vec<_>>(),
-            vec![std::ffi::OsStr::new("--sync-daemon")]
-        );
-        assert_eq!(
-            handoff
-                .get_envs()
-                .find(|(name, _)| *name == std::ffi::OsStr::new(super::super::DAEMON_HANDOFF_ENV))
-                .map(|(_, value)| value),
-            Some(Some(std::ffi::OsStr::new(
-                "0123456789abcdef0123456789abcdef"
-            )))
+            String::from_utf16_lossy(&handoff.application[..handoff.application.len() - 1]),
+            r"C:\Program Files\Smart Explorer\se.exe"
         );
         assert_eq!(
-            handoff
-                .get_envs()
-                .find(|(name, _)| {
-                    *name == std::ffi::OsStr::new(super::super::DAEMON_RETIRING_GENERATION_ENV)
-                })
-                .map(|(_, value)| value),
-            Some(Some(std::ffi::OsStr::new(
-                "fedcba9876543210fedcba9876543210"
-            )))
+            String::from_utf16_lossy(&handoff.command_line[..handoff.command_line.len() - 1]),
+            r#""C:\Program Files\Smart Explorer\se.exe" --sync-daemon"#
+        );
+        let handoff_env = decode_env_map(&handoff.environment);
+        assert_eq!(
+            handoff_env
+                .get(super::super::DAEMON_HANDOFF_ENV)
+                .map(String::as_str),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            handoff_env
+                .get(super::super::DAEMON_RETIRING_GENERATION_ENV)
+                .map(String::as_str),
+            Some("fedcba9876543210fedcba9876543210")
         );
 
-        let ordinary = super::daemon_command(exe, None, None);
-        assert_eq!(
-            ordinary
-                .get_envs()
-                .find(|(name, _)| *name == std::ffi::OsStr::new(super::super::DAEMON_HANDOFF_ENV))
-                .map(|(_, value)| value),
-            Some(None)
-        );
+        let ordinary = super::DaemonLaunchPlan::build(exe, None, None).unwrap();
+        assert!(!ordinary.inherit_handles);
+        let ordinary_env = decode_env_map(&ordinary.environment);
+        assert!(!ordinary_env.contains_key(super::super::DAEMON_HANDOFF_ENV));
+        assert!(!ordinary_env.contains_key(super::super::DAEMON_RETIRING_GENERATION_ENV));
     }
 
     #[test]
@@ -357,10 +311,26 @@ mod tests {
             0
         );
 
-        super::clear_handle_inheritance(handle).unwrap();
+        let comspec = std::env::var_os("ComSpec")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        let plan =
+            super::DaemonLaunchPlan::build_with_args(&comspec, &["/c", "exit", "0"], None, None)
+                .unwrap();
+        assert!(
+            !plan.inherit_handles,
+            "daemon launch must use bInheritHandles = FALSE"
+        );
+        super::spawn_launch_plan(&plan).unwrap();
+
         let mut flags = 0;
         assert_ne!(unsafe { GetHandleInformation(handle, &mut flags) }, 0);
-        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+        assert_eq!(
+            flags & HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+            "parent handle table must not be mutated during daemon launch"
+        );
+        let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
     }
 
     #[test]

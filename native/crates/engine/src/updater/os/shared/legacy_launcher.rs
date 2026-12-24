@@ -39,7 +39,7 @@ struct FeedBoundary {
 pub fn complete_legacy_launcher(
     request: &LegacyLauncherRequest<'_>,
 ) -> Result<Option<CompletedLegacyLauncher>, String> {
-    validate_version(request.version)?;
+    let version = validate_version(request.version)?;
     for hash in [
         request.app_sha256,
         request.cli_sha256,
@@ -50,7 +50,7 @@ pub fn complete_legacy_launcher(
     if !crate::mcp_launcher::staged_runtime_managed(
         request.cli_staged,
         request.cli_sha256,
-        request.version,
+        &version,
     )? {
         return Ok(None);
     }
@@ -58,7 +58,7 @@ pub fn complete_legacy_launcher(
     let boundary = FeedBoundary {
         root: request.installation_root.into(),
         source,
-        version: request.version.into(),
+        version: version.clone(),
         app_sha256: request.app_sha256.into(),
         cli_sha256: request.cli_sha256.into(),
         helper_sha256: request.helper_sha256.into(),
@@ -68,18 +68,18 @@ pub fn complete_legacy_launcher(
     // E12: a signed release binds the three payloads the earlier app staged
     // and the launcher. Callers of this bridge predate the consent dialog,
     // so an unsigned feed keeps the earlier sidecar-only check.
-    let trust = crate::updater::feed_trust::read_trust(&feed, request.version)?;
+    let trust = crate::updater::feed_trust::read_trust(&feed, &version)?;
     refuse_unsigned_plain_http(&feed, &trust)?;
     if let Some(manifest) = trust.manifest() {
         boundary.check_signed(manifest)?;
     }
     let mut staging = StagingGuard::new();
     let payload = feed
-        .fetch_launcher_exe(request.version, trust.manifest())?
+        .fetch_launcher_exe(&version, trust.manifest())?
         .ok_or_else(|| {
             format!(
                 "legacy_launcher_required: managed runtime {} requires a verified launcher from {}",
-                request.version,
+                version,
                 feed.display()
             )
         })?;
@@ -87,7 +87,7 @@ pub fn complete_legacy_launcher(
     if !payload.sha256().eq_ignore_ascii_case(&launcher_sha256) {
         return Err("legacy_launcher_feed_changed: launcher hash changed during download".into());
     }
-    crate::mcp_launcher::verify_staged_launcher(payload.path(), payload.sha256(), request.version)?;
+    crate::mcp_launcher::verify_staged_launcher(payload.path(), payload.sha256(), &version)?;
     boundary.check(Some(payload.sha256()))?;
     Ok(Some(CompletedLegacyLauncher {
         payload,
@@ -224,16 +224,9 @@ fn validate_hash(hash: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_version(version: &str) -> Result<(), String> {
-    if version.is_empty()
-        || version.len() > 64
-        || !version
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
-    {
-        return Err("legacy_launcher_expected_version_invalid".into());
-    }
-    Ok(())
+fn validate_version(version: &str) -> Result<String, String> {
+    crate::updater::core::normalize_version(version)
+        .map_err(|_| "legacy_launcher_expected_version_invalid".into())
 }
 
 #[cfg(test)]

@@ -22,11 +22,13 @@
 //! a picture never holds the link that input and control requests use.
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use crate::screen::core::frame_budget::FrameLimits;
 use crate::screen::core::host_backend::{ScreenSource, SourceFrame, SourceRefusal};
@@ -55,42 +57,12 @@ mod input_limit;
 pub mod session_queries;
 #[path = "host_worker_stream.rs"]
 mod stream;
-#[cfg(target_os = "linux")]
-use crate::screen::os::session_detect::active_session::{
-    process as session_mark, spawn as session_target, ActiveSession,
-};
+use super::worker_session::{process as session_mark, spawn as session_target, ActiveSession};
 pub use backend::{watch_registry, WorkerBackend, WorkerProgram};
 
-#[cfg(target_os = "linux")]
 pub(super) fn session_account_name(session: &ActiveSession) -> Option<&str> {
-    Some(session.account.name.as_str())
+    session_target::account_name(session)
 }
-
-/// No other platform runs a worker outside the user's session.
-#[cfg(not(target_os = "linux"))]
-#[allow(dead_code)]
-mod session_target {
-    pub struct ActiveSession;
-    impl ActiveSession {
-        pub fn generation(&self) -> &str {
-            ""
-        }
-    }
-    pub fn for_worker() -> Option<ActiveSession> {
-        None
-    }
-    pub fn apply(_: &ActiveSession, _: &mut std::process::Command) {}
-    pub fn still_current(_: &str) -> bool {
-        true
-    }
-    pub fn mark_host(_: Option<&ActiveSession>, _: &mut std::process::Command) {}
-}
-#[cfg(not(target_os = "linux"))]
-pub(super) fn session_account_name(_: &session_target::ActiveSession) -> Option<&str> {
-    None
-}
-#[cfg(not(target_os = "linux"))]
-use session_target as session_mark;
 
 /// The V9 start switch of the host process (`StartRequest::ScreenHostWorker`).
 pub const SCREEN_HOST_WORKER_SWITCH: &str = "--screen-host-worker";
@@ -105,66 +77,9 @@ pub(super) use crate::screen::core::worker_limits::INPUT_TIMEOUT;
 /// Time a closed host process gets to exit before it is killed.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
-struct SpawnJob {
-    command: Command,
-    started: mpsc::Sender<io::Result<Child>>,
-}
-
-static SPAWNER: Mutex<Option<mpsc::Sender<SpawnJob>>> = Mutex::new(None);
-
-fn start_spawner() -> io::Result<mpsc::Sender<SpawnJob>> {
-    let (jobs, queue) = mpsc::channel::<SpawnJob>();
-    std::thread::Builder::new()
-        .name("screen-host-spawner".into())
-        .spawn(move || {
-            for mut job in queue {
-                let _ = job.started.send(job.command.spawn());
-            }
-        })?;
-    Ok(jobs)
-}
-
-/// Starts `command` from the long-lived spawner thread.
-fn spawn(command: Command) -> io::Result<Child> {
-    let (started, answer) = mpsc::channel();
-    let mut job = SpawnJob { command, started };
-    let mut slot = SPAWNER.lock().unwrap_or_else(PoisonError::into_inner);
-    for _ in 0..2 {
-        let sender = match slot.as_ref() {
-            Some(sender) => sender.clone(),
-            None => {
-                let sender = start_spawner()?;
-                *slot = Some(sender.clone());
-                sender
-            }
-        };
-        match sender.send(job) {
-            Ok(()) => {
-                drop(slot);
-                return answer
-                    .recv()
-                    .map_err(|_| io::Error::other("the screen host spawner ended"))?;
-            }
-            Err(mpsc::SendError(returned)) => {
-                job = returned;
-                *slot = None;
-            }
-        }
-    }
-    Err(io::Error::other("the screen host spawner does not start"))
-}
-
-/// Waits up to `limit` for the exit of `child`.
-fn wait_for(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
-    let deadline = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => return None,
-        }
-    }
-}
+#[path = "host_worker_spawner.rs"]
+mod spawner;
+use spawner::{spawn, wait_for};
 
 struct SourceFacts {
     generation: AtomicU64,

@@ -49,6 +49,8 @@ mod extensions;
 mod file_list;
 #[path = "core/folder_create_journal.rs"]
 mod folder_create_journal;
+#[path = "os/shared/folder_create_journal_store.rs"]
+mod folder_create_journal_store;
 #[path = "core/folder_reservation.rs"]
 mod folder_reservation;
 #[path = "core/http.rs"]

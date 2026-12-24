@@ -1,7 +1,7 @@
 //! Host filesystem staging (link-safe directories, exclusive `.part` files,
 //! atomic no-replace promotion) and symlink-safe outbound source collection.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -12,62 +12,25 @@ use crate::quickshare::core::quarantine::{
 };
 use crate::quickshare::core::types::MAX_FILES_PER_TRANSFER;
 
-use super::super::platform;
+use super::super::{platform, source_handle::Sources};
 
 /// Ensures `root` and every relative subdirectory segment exist and are NOT
 /// redirecting links (`crate::local_access::metadata_is_link_like` rejects
 /// symlinks/junctions while allowing Windows 11 OneDrive cloud data reparse points).
 pub fn ensure_safe_target_dir(root: &Path, sub_segments: &[String]) -> Result<PathBuf, String> {
-    check_not_link(root)?;
-    if !root.exists() {
-        std::fs::create_dir_all(root)
-            .map_err(|e| format!("Download-Ordner `{}` erstellen: {e}", root.display()))?;
+    if root.as_os_str().is_empty() {
+        return Err("Download-Ordner fehlt".into());
     }
-    check_dir_not_link(root)?;
-
-    let mut current = root.to_path_buf();
-    for seg in sub_segments {
-        current.push(seg);
-        if current.exists() {
-            check_dir_not_link(&current)?;
-        } else {
-            std::fs::create_dir(&current)
-                .map_err(|e| format!("Zielunterordner `{}` erstellen: {e}", current.display()))?;
-            check_dir_not_link(&current)?;
+    let mut target = root.to_owned();
+    for segment in sub_segments {
+        if sanitize_leaf_name(segment) != *segment {
+            return Err("Ungültiges Quick-Share-Unterverzeichnis".into());
         }
+        target.push(segment);
     }
-    Ok(current)
-}
-
-fn check_not_link(path: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if crate::local_access::metadata_is_link_like(path, &meta) {
-                return Err(format!(
-                    "Zielpfad `{}` ist ein Symlink oder eine Junction und wird aus Sicherheitsgründen abgewiesen",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Zielpfad `{}` prüfen: {e}", path.display())),
-    }
-}
-
-fn check_dir_not_link(path: &Path) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("Zielordner `{}` prüfen: {e}", path.display()))?;
-    if crate::local_access::metadata_is_link_like(path, &meta) {
-        return Err(format!(
-            "Zielordner `{}` ist ein Symlink oder eine Junction und wird abgewiesen",
-            path.display()
-        ));
-    }
-    if !meta.is_dir() {
-        return Err(format!("Zielpfad `{}` ist kein Ordner", path.display()));
-    }
-    Ok(())
+    platform::ensure_directory(&target)
+        .map_err(|e| format!("Zielordner `{}` sicher anlegen: {e}", target.display()))?;
+    Ok(target)
 }
 
 /// Finds the deepest existing directory ancestor of `target` read-only without
@@ -102,8 +65,9 @@ pub(crate) fn find_safe_existing_ancestor(target: &Path) -> Option<PathBuf> {
 pub struct StagedFile {
     target_dir: PathBuf,
     sanitized_name: String,
-    part_path: PathBuf,
-    file: Option<File>,
+    dir: platform::PinnedDirectory,
+    part_name: PathBuf,
+    file: File,
     declared_size: u64,
     written: u64,
     promoted: bool,
@@ -118,46 +82,55 @@ impl StagedFile {
         declared_size: u64,
     ) -> Result<Self, String> {
         let mut nonce = [0u8; 4];
-        let _ = getrandom::getrandom(&mut nonce);
+        getrandom::getrandom(&mut nonce).map_err(|e| format!("Staging-Zufallsquelle: {e}"))?;
         let nonce_hex = u32::from_be_bytes(nonce);
         let clean_tid = sanitize_leaf_name(transfer_id);
         let part_name = format!(".se-qs-{clean_tid}-{payload_id}-{nonce_hex:08x}.part");
-        let part_path = target_dir.join(part_name);
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part_path)
-            .map_err(|e| format!("Staging-Datei `{}` anlegen: {e}", part_path.display()))?;
+        let single_leaf = |name: &str| {
+            Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+        };
+        if !single_leaf(&part_name) || sanitize_leaf_name(&sanitized_name) != sanitized_name {
+            return Err("Ungültiger Quick-Share-Dateiname".into());
+        }
+        let dir = platform::PinnedDirectory::pin(&target_dir)
+            .map_err(|e| format!("Zielordner fixieren: {e}"))?;
+        let part_name = PathBuf::from(part_name);
+        let file = dir.create(&part_name)
+            .map_err(|e| format!("Staging-Datei anlegen: {e}"))?;
         Ok(Self {
             target_dir,
             sanitized_name,
-            part_path,
-            file: Some(file),
+            dir,
+            part_name,
+            file,
             declared_size,
             written: 0,
             promoted: false,
         })
     }
 
-    pub fn promote_collision_free(mut self) -> Result<PathBuf, String> {
+    pub fn promote_collision_free(self) -> Result<PathBuf, String> {
+        self.promote_synced(File::sync_data)
+    }
+
+    fn promote_synced(mut self, sync: impl FnOnce(&File) -> io::Result<()>) -> Result<PathBuf, String> {
         if self.written != self.declared_size {
             return Err(format!(
                 "Datei `{}` unvollständig ({} != {} Bytes)",
                 self.sanitized_name, self.written, self.declared_size
             ));
         }
-        if let Some(mut f) = self.file.take() {
-            f.flush()
-                .map_err(|e| format!("Staging-Datei `{}` flushen: {e}", self.sanitized_name))?;
-            let _ = f.sync_data();
-        }
+        self.file.flush()
+            .map_err(|e| format!("Staging-Datei `{}` flushen: {e}", self.sanitized_name))?;
+        sync(&self.file)
+            .map_err(|e| format!("Staging-Datei `{}` synchronisieren: {e}", self.sanitized_name))?;
         for attempt in 0..=1008u32 {
             let mut rnd = [0u8; 4];
             let _ = getrandom::getrandom(&mut rnd);
             let candidate_name =
                 collision_candidate_name(&self.sanitized_name, attempt, u32::from_be_bytes(rnd));
             let dest = self.target_dir.join(&candidate_name);
-            match platform::promote_no_replace(&self.part_path, &dest) {
+            match self.dir.promote(&self.part_name, &self.file, Path::new(&candidate_name)) {
                 Ok(()) => {
                     self.promoted = true;
                     return Ok(dest);
@@ -197,11 +170,7 @@ impl InboundFileSink for StagedFile {
             ));
         }
         if !data.is_empty() {
-            let f = self
-                .file
-                .as_mut()
-                .ok_or_else(|| "Staging-Datei bereits geschlossen".to_string())?;
-            f.write_all(data)
+            self.file.write_all(data)
                 .map_err(|e| format!("Schreiben in `{}` fehlgeschlagen: {e}", self.sanitized_name))?;
             self.written = next;
         }
@@ -215,9 +184,10 @@ impl InboundFileSink for StagedFile {
 
 impl Drop for StagedFile {
     fn drop(&mut self) {
-        self.file.take();
         if !self.promoted {
-            let _ = std::fs::remove_file(&self.part_path);
+            if let Err(error) = self.dir.remove(&self.part_name, &self.file) {
+                let _ = writeln!(io::stderr(), "Quick Share: Staging-Datei nicht entfernt: {error}");
+            }
         }
     }
 }
@@ -301,6 +271,12 @@ pub struct CollectedSendFiles {
 /// Collects regular local files from input paths (expanding directories recursively
 /// without ever following symlinks or Windows junctions). Rejects empty folders (`B9`).
 pub fn collect_send_files(paths: &[PathBuf]) -> Result<CollectedSendFiles, String> {
+    collect_with_sources(paths, &mut Sources::default())
+}
+
+pub(super) fn collect_with_sources(
+    paths: &[PathBuf], sources: &mut Sources,
+) -> Result<CollectedSendFiles, String> {
     if paths.is_empty() {
         return Err("Keine Dateien oder Ordner zum Senden angegeben".into());
     }
@@ -321,7 +297,7 @@ pub fn collect_send_files(paths: &[PathBuf]) -> Result<CollectedSendFiles, Strin
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| format!("Dateiname `{}` ist kein gültiges UTF-8", raw.display()))?
                 .to_string();
-            push_file_item(raw, name, None, meta.len(), &mut items, &mut total_bytes)?;
+            push_file_item(raw, name, None, meta.len(), &mut items, &mut total_bytes, sources)?;
         } else if meta.is_dir() {
             let root_name = raw
                 .file_name()
@@ -336,6 +312,7 @@ pub fn collect_send_files(paths: &[PathBuf]) -> Result<CollectedSendFiles, Strin
                 &mut items,
                 &mut total_bytes,
                 &mut skipped_links,
+                sources,
             )?;
             if items.len() == before {
                 return Err(format!(
@@ -367,6 +344,7 @@ fn walk_dir_no_links(
     items: &mut Vec<OutboundFileItem>,
     total_bytes: &mut u64,
     skipped_links: &mut Vec<String>,
+    sources: &mut Sources,
 ) -> Result<(), String> {
     if depth >= 16 {
         return Err(format!(
@@ -403,6 +381,7 @@ fn walk_dir_no_links(
                 meta.len(),
                 items,
                 total_bytes,
+                sources,
             )?;
         } else if meta.is_dir() {
             let next_parent = format!("{rel_parent}/{name}");
@@ -413,6 +392,7 @@ fn walk_dir_no_links(
                 items,
                 total_bytes,
                 skipped_links,
+                sources,
             )?;
         }
     }
@@ -426,6 +406,7 @@ fn push_file_item(
     size: u64,
     items: &mut Vec<OutboundFileItem>,
     total_bytes: &mut u64,
+    sources: &mut Sources,
 ) -> Result<(), String> {
     if items.len() >= MAX_FILES_PER_TRANSFER {
         return Err(format!(
@@ -435,6 +416,7 @@ fn push_file_item(
     *total_bytes = total_bytes
         .checked_add(size)
         .ok_or_else(|| "Gesamtgröße der Quelldateien überläuft u64".to_string())?;
+    sources.remember(path)?;
     let (file_type, mime_type) = guess_file_type_and_mime(&name);
     items.push(OutboundFileItem {
         source: OutboundSource::Path(path.to_path_buf()),
@@ -445,4 +427,19 @@ fn push_file_item(
         mime_type: mime_type.to_string(),
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quickshare_sync_failure_removes_stage_without_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = StagedFile::create(dir.path().into(), "data".into(), "test", 42, 3).unwrap();
+        file.write_chunk(0, b"abc").unwrap();
+        let error = file.promote_synced(|_| Err(io::Error::other("sync failed"))).unwrap_err();
+        assert!(error.contains("sync failed"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }

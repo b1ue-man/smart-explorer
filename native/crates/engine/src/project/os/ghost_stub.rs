@@ -76,6 +76,9 @@ pub(super) fn prepare(_: &str, _: &File, _: Option<&File>, _: &Dir, _: u32) -> R
 pub(super) fn preflight(_: &Dir, _: &str, _: bool) -> Result<()> {
     unsupported()
 }
+pub(super) fn snapshot(_: &str, _: &File) -> Result<Metadata> {
+    unsupported()
+}
 pub(super) fn check_target(_: &str, _: &Dir, _: &File, _: &Metadata) -> Result<()> {
     unsupported()
 }

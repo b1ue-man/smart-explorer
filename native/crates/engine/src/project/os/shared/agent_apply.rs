@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Serialize, Deserialize)]
-struct Receipt {
+pub(super) struct Receipt {
     path: String,
     mine: Option<Stamp>,
     before: Option<Stamp>,
@@ -29,15 +29,21 @@ fn journal(view: &View, path: &str) -> PathBuf {
         .join(Stamp::bytes(path.as_bytes(), 0).hash)
 }
 
+pub(super) enum Completion {
+    Pending,
+    Visible(Receipt),
+    Done,
+}
+
 pub(super) fn completed(
     view: &View,
     path: &str,
     mine: Option<&Stamp>,
     current: Option<&Stamp>,
-) -> io::Result<bool> {
+) -> io::Result<Completion> {
     let saved = match private::read_private_text(&journal(view, path), 1024 * 1024) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Completion::Pending),
         Err(e) => return Err(e),
     };
     let receipt: Receipt = serde_json::from_str(&saved)?;
@@ -51,15 +57,36 @@ pub(super) fn completed(
             "{path}: nach Teilübergabe im Projekt geändert"
         )));
     }
-    if receipt.done || receipt.after.as_ref() == current {
-        return Ok(true);
+    if receipt.done {
+        return Ok(Completion::Done);
+    }
+    if receipt.after.as_ref() == current {
+        return Ok(Completion::Visible(receipt));
     }
     if receipt.before.as_ref() != current {
         return Err(io::Error::other(format!(
             "{path}: unklare Teilübergabe – Sicherung und Projekt prüfen"
         )));
     }
-    Ok(false)
+    Ok(Completion::Pending)
+}
+
+impl Receipt {
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The rename/unlink is visible, but its directory sync or the
+    /// subsequent receipt write failed. Do not replay the mutation.
+    pub(super) fn confirm(mut self, view: &View, mine: &Dir, live: &Dir) -> io::Result<()> {
+        unchanged(mine, &self.path, &self.mine)?;
+        unchanged(live, &self.path, &self.after)?;
+        let (parent, _) = tree::parent(live, &self.path, false)?;
+        platform::flush_parent(&parent)?;
+        unchanged(live, &self.path, &self.after)?;
+        self.done = true;
+        private::write_private_atomic(&journal(view, &self.path), &serde_json::to_vec(&self)?)
+    }
 }
 
 fn backup(view: &View, live: &Dir, w: &Write) -> io::Result<Option<String>> {
@@ -115,13 +142,10 @@ pub(super) fn publish(
     } else {
         None
     };
-    #[cfg(windows)]
     let previous = original
         .as_ref()
         .map(|f| ghost::snapshot(&w.path, f))
         .transpose()?;
-    #[cfg(not(windows))]
-    let previous = original.as_ref().map(|f| f.metadata()).transpose()?;
     let mut note = Receipt {
         path: w.path.clone(),
         mine: w.mine.clone(),
@@ -177,7 +201,6 @@ pub(super) fn publish(
             unchanged(live, &w.path, &w.before)?;
             cancelled(cancel)?;
             recheck()?;
-            #[cfg(windows)]
             drop(original);
             parent.rename(stage, &parent, name, w.before.is_some())
         })();
@@ -190,7 +213,6 @@ pub(super) fn publish(
         unchanged(live, &w.path, &w.before)?;
         cancelled(cancel)?;
         recheck()?;
-        #[cfg(windows)]
         drop(original);
         parent.remove(name, false)?;
     }

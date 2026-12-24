@@ -72,7 +72,7 @@ pub fn set_update_source(path: &str) -> std::io::Result<()> {
             Err(error) => Err(error),
         }
     } else {
-        std::fs::write(override_path(), path)
+        crate::support_dirs::write_private_atomic(&override_path(), path.as_bytes())
     }
 }
 
@@ -99,6 +99,6 @@ pub fn set_startup_check(enabled: bool) -> std::io::Result<()> {
             Err(error) => Err(error),
         }
     } else {
-        std::fs::write(startup_check_path(), "0")
+        crate::support_dirs::write_private_atomic(&startup_check_path(), b"0")
     }
 }

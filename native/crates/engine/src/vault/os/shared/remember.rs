@@ -46,18 +46,15 @@ impl SecretStore for OsSecretStore {
     }
 }
 
-/// Saves the site's flag as `remember`, reading the current entry first so
-/// a concurrent change of other settings survives.
+/// Saves the site's flag as `remember` atomically under the registry lock so
+/// a concurrent change of other settings survives (`R2-2-013`).
 fn set_flag(store: &RegistryStore, site: &str, remember: bool) -> Result<(), String> {
-    let mut current = store
-        .get(site)
-        .map_err(|error| format!("Tresorliste lesen: {error}"))?
-        .ok_or_else(|| "Tresorort ist nicht eingetragen".to_string())?;
-    if current.remember_password == remember {
-        return Ok(());
-    }
-    current.remember_password = remember;
-    store.save(&current)
+    store
+        .update(site, |record| {
+            record.remember_password = remember;
+            Ok(())
+        })
+        .map(|_| ())
 }
 
 /// Stores `password` for the site, then sets the flag. A failed store

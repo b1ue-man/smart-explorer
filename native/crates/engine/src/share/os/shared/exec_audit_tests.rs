@@ -377,3 +377,44 @@ fn luecken_task_audit_view_reads_at_most_its_bound() {
     assert_eq!(view_in(directory.path(), 0).unwrap().len(), 1);
     assert_eq!(view_in(directory.path(), 7).unwrap().len(), 7);
 }
+
+#[test]
+fn exec_audit_replays_cannot_replace_or_forget_prepared_access() {
+    use crate::share::exec_registry::{ExecAdmission, ExecRegistry, ExecRegistryError, ExecRegistryLimits};
+    use crate::share::exec_types::ExecAuthorization;
+
+    let registry = ExecRegistry::new(ExecRegistryLimits { history: 3, terminal_cache: 3 });
+    registry.apply_authorization(&principal(), 1, 1, true).unwrap();
+    let mut start = shell_start();
+    start.exec_id = ExecId::parse("d7".repeat(16)).unwrap();
+    let prepare = |start: &ExecStart, approval| {
+        let auth = ExecAuthorization {
+            policy_revision: 1, authorization_epoch: 1, session_id: "session".into(),
+        };
+        let result = registry.prepare(principal(), auth, start, 10);
+        note_prepared(&result, StartAccess {
+            capability: Capability::ExecCommands, account_profile: "own", approval,
+        });
+        result
+    };
+    assert!(matches!(prepare(&start, "once"), Ok(ExecAdmission::Prepared(_))));
+    assert!(matches!(prepare(&start, "always"), Ok(ExecAdmission::AlreadyRunning(_))));
+    start.cwd = None;
+    assert!(matches!(prepare(&start, "always"), Err(ExecRegistryError::DuplicateMismatch)));
+    assert_eq!(noted_start(&start.exec_id, true).unwrap().approval, "once");
+}
+
+#[test]
+fn exec_audit_diagnoses_write_failure_without_event_or_error_text() {
+    let errors = Mutex::new([None, None]);
+    for _ in 0..2 {
+        diagnose_in(&errors, Class::Executions, Err(io::Error::other("secret-text")));
+    }
+    diagnose_in(&errors, Class::Rejections, Ok(()));
+    let failure = errors.lock().unwrap()[0].clone().unwrap();
+    assert_eq!(failure.failures, 2);
+    assert_eq!(failure.kind, io::ErrorKind::Other);
+    assert!(!format!("{failure:?}").contains("secret-text"));
+    diagnose_in(&errors, Class::Executions, Ok(()));
+    assert!(errors.lock().unwrap()[0].is_none());
+}

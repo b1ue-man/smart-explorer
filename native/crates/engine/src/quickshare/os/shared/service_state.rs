@@ -24,6 +24,9 @@ pub struct PendingOfferEntry {
 
 pub struct ServiceSharedState {
     pub settings_path: PathBuf,
+    pub(super) settings_writes: std::sync::Arc<std::sync::Mutex<()>>,
+    pub(super) settings_load_error: Option<String>,
+    pub(super) force_off: bool,
     pub settings: QuickShareSettings,
     pub default_device_name: String,
     pub default_download_dir: PathBuf,
@@ -43,6 +46,9 @@ impl ServiceSharedState {
         let default_download_dir = platform::default_download_dir();
         Self {
             settings_path,
+            settings_writes: Default::default(),
+            settings_load_error: None,
+            force_off: false,
             settings,
             default_device_name,
             default_download_dir,
@@ -108,6 +114,14 @@ impl ServiceSharedState {
         self.leases.values().any(|exp| *exp > now)
     }
 
+    pub(super) fn visibility(&self, now: u64) -> QsVisibility {
+        if self.force_off {
+            QsVisibility::Off
+        } else {
+            self.settings.effective_visibility(now)
+        }
+    }
+
     /// Expires `Visibility::Temporary` if its absolute deadline has passed.
     /// Does NOT touch in-flight transfers or already-open pending offers (`B9`).
     pub fn sweep_temporary_visibility(&mut self) -> bool {
@@ -115,7 +129,13 @@ impl ServiceSharedState {
         if let QsVisibility::Temporary { until_unix } = self.settings.visibility {
             if until_unix <= now {
                 self.settings.visibility = QsVisibility::Off;
-                let _ = self.settings.save_to(&self.settings_path);
+                // Never wait on an editor while holding the state mutex.
+                // The editor normalizes expired settings before writing.
+                if let Ok(_guard) = self.settings_writes.try_lock() {
+                    if let Err(error) = self.settings.save_to(&self.settings_path) {
+                        self.last_error = Some(error);
+                    }
+                }
                 return true;
             }
         }
@@ -249,12 +269,18 @@ impl ServiceSharedState {
             if state == QsTransferState::Completed {
                 rec.transferred_bytes = rec.total_bytes;
             }
-            rec.saved_paths = saved_paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
-            rec.received_texts = received_texts;
-            rec.received_wifi = received_wifi;
+            // Preserve item callbacks when the session returns no final list.
+            if !saved_paths.is_empty() {
+                rec.saved_paths = saved_paths.into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+            }
+            if !received_texts.is_empty() {
+                rec.received_texts = received_texts;
+            }
+            if !received_wifi.is_empty() {
+                rec.received_wifi = received_wifi;
+            }
             rec.error = error;
         });
     }
@@ -296,7 +322,7 @@ impl ServiceSharedState {
 
     pub fn snapshot(&self) -> QsSnapshot {
         let now = now_unix_secs();
-        let vis = self.settings.effective_visibility(now);
+        let vis = self.visibility(now);
         let discovering = self.has_active_leases();
         let running = self.bound_port.is_some() || discovering;
         let mut pending: Vec<QsOfferSummary> = self
@@ -320,7 +346,7 @@ impl ServiceSharedState {
             peers: self.peers.clone(),
             pending_offers: pending,
             transfers: self.transfers.clone(),
-            last_error: self.last_error.clone(),
+            last_error: self.settings_load_error.clone().or_else(|| self.last_error.clone()),
         }
     }
 }

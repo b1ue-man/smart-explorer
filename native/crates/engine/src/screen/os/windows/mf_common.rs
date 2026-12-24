@@ -28,7 +28,6 @@
 //! process (`codecs`), so their offers, read with an activation and up to
 //! 64 output types per transform, are read once and not with every build
 //! of the register.
-use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::sync::{Arc, OnceLock};
@@ -38,7 +37,7 @@ use windows::core::{GUID, HRESULT};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, MFSTARTUP_NOSOCKET, MFT_REGISTER_TYPE_INFO, MF_VERSION,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+pub(super) use super::com_apartment::ensure_com;
 
 use super::mf_decoder::MfDecoder;
 use super::mf_encoder::AsyncEncoder;
@@ -123,7 +122,6 @@ fn load() -> io::Result<MediaFoundation> {
         create_memory_buffer: symbol(&library, b"MFCreateMemoryBuffer\0")?,
         _library: library,
     };
-    ensure_com();
     // SAFETY: MFStartup with the version of the headers; Media Foundation
     // stays started for the life of the process.
     unsafe { startup(MF_VERSION, MFSTARTUP_NOSOCKET) }
@@ -134,26 +132,12 @@ fn load() -> io::Result<MediaFoundation> {
 
 /// Media Foundation of this process, or why it is missing.
 pub(super) fn platform() -> io::Result<&'static MediaFoundation> {
+    ensure_com()?;
     static PLATFORM: OnceLock<Result<MediaFoundation, String>> = OnceLock::new();
     PLATFORM
         .get_or_init(|| load().map_err(|error| error.to_string()))
         .as_ref()
         .map_err(|reason| io::Error::new(io::ErrorKind::Unsupported, reason.clone()))
-}
-
-/// Joins the multithreaded apartment once per thread; an apartment the
-/// thread had before stays (the Media Foundation objects are free-threaded).
-pub(super) fn ensure_com() {
-    thread_local! {
-        static READY: Cell<bool> = const { Cell::new(false) };
-    }
-    READY.with(|ready| {
-        if !ready.get() {
-            // SAFETY: no reserved pointer; the result only reports the mode.
-            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            ready.set(true);
-        }
-    });
 }
 
 /// Encoder and decoder factories of the transforms.
@@ -163,6 +147,10 @@ type MfFactories = (Vec<Arc<dyn EncoderFactory>>, Vec<Arc<dyn DecoderFactory>>);
 /// software encoder, then the decoders; HEVC and AV1 after H.264 (BK6).
 /// Made once per process (P3), with their cached offers.
 pub(super) fn codecs() -> MfFactories {
+    if let Err(error) = ensure_com() {
+        eprintln!("screen MF codecs: {error}");
+        return (Vec::new(), Vec::new());
+    }
     static CODECS: OnceLock<MfFactories> = OnceLock::new();
     let (encoders, decoders) = CODECS.get_or_init(build);
     (encoders.clone(), decoders.clone())
@@ -263,9 +251,12 @@ impl EncoderFactory for MfEncoderFactory {
         if self.kind != Kind::HardwareEncoder {
             return Vec::new();
         }
+        if let Err(error) = ensure_com() {
+            eprintln!("screen MF settings: {error}");
+            return Vec::new();
+        }
         self.refused
             .get_or_init(|| {
-                ensure_com();
                 activate_codec(self.kind, self.codec, self.index, &self.name)
                     .map(|transform| super::mf_encoder_sync::probe_refused(&transform))
                     .unwrap_or_default()
@@ -397,7 +388,7 @@ impl MfEncoderFactory {
                 "Media Foundation encodes even sizes only",
             ));
         }
-        ensure_com();
+        ensure_com()?;
         let transform = activate_codec(self.kind, self.codec, self.index, &self.name)?;
         let setup = EncoderSetup {
             name: self.name.clone(),

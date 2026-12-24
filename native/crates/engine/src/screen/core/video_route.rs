@@ -142,6 +142,15 @@ impl VideoRoute {
         }
     }
 
+    /// A delayed notification must not tear down a replacement link.
+    pub(crate) fn record_ended_if_current(&self, sender: &Arc<dyn RecordSender>, reason: &str) {
+        let mut state = self.lock();
+        if state.record.as_ref().is_some_and(|active| Arc::ptr_eq(active, sender)) {
+            state.record = None;
+            state.tcp_failure = Some(format!("TCP-Verbindung beendet: {reason}"));
+        }
+    }
+
     /// The carrier of the next picture under „UDP“: the direct pair, else
     /// QUIC datagrams the connection can carry; `None`: the streams.
     pub fn carrier(&self, connection: &Connection) -> Option<MessageCarrier> {

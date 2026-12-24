@@ -232,7 +232,7 @@ impl SyncEncoder {
             .clone()
             .ok_or_else(|| io::Error::other("MF encoder has no capture grant"))?;
         let maximum = mf_capture_output::capture_limit(&grant, image, request, self.setup.size)?;
-        ensure_com();
+        ensure_com()?;
         let api = self.api.as_ref();
         let target_bps = floored(api, request.target_bps, self.bitrate);
         if let Some(refused) = retune(api, &mut self.bitrate, target_bps, self.limit) {
@@ -349,7 +349,7 @@ impl ScreenEncoder for SyncEncoder {
                 "frame size differs from the Media Foundation encoder",
             ));
         }
-        ensure_com();
+        ensure_com()?;
         let api = self.api.as_ref();
         let target_bps = floored(api, target_bps, self.bitrate);
         if let Some(refused) = retune(api, &mut self.bitrate, target_bps, self.limit) {

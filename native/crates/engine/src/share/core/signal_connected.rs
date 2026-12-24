@@ -58,13 +58,14 @@ pub(super) fn run(
 ) -> bool {
     let capabilities = negotiated.capabilities;
     let connection = &mut negotiated.connection;
+    runtime.pending_refresh = false;
     let _ = runtime.events.send(ShareEvent::ServerConnected);
     let security = if connection.encrypted() {
         ServerSecurity::Encrypted
     } else {
         ServerSecurity::Plaintext
     };
-    let _ = runtime.events.send(ShareEvent::Status(format!(
+    let _ = runtime.events.try_send(ShareEvent::Status(format!(
         "Share-Server verbunden ({}, {}, Schluessel-Anmeldung={}, tracked_direct={}, discovery_exchange={})",
         security.label(),
         negotiated.transport,
@@ -340,7 +341,7 @@ impl Session {
         tuning: &mut KeepaliveTuning,
     ) -> Option<End> {
         if !self.link.supported() {
-            let _ = runtime.events.send(ShareEvent::Error(
+            let _ = runtime.events.try_send(ShareEvent::Error(
                 "Ruhemodus-Nachricht ohne ausgehandelte Faehigkeit verworfen".into(),
             ));
             return None;
@@ -356,7 +357,7 @@ impl Session {
                         status.idle_active = active.is_some();
                         status.keepalive_secs = active;
                     });
-                    let _ = runtime.events.send(ShareEvent::Status(match active {
+                    let _ = runtime.events.try_send(ShareEvent::Status(match active {
                         Some(secs) => format!("Share-Server-Ruhemodus aktiv (Keepalive {secs} s)"),
                         None => "Share-Server-Ruhemodus beendet".into(),
                     }));

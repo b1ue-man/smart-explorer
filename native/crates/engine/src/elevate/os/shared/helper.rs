@@ -5,7 +5,7 @@
 //!   (Windows: the pipes and their creator; both: the program's SHA-256),
 //!   sends the ready frame, starts the command directly and relays its
 //!   streams as frames until it ended. When the caller's frames end
-//!   without an end-of-input frame, the caller is gone and the command is
+//!   (distinct from an end-of-input frame), the caller is gone and the command is
 //!   cancelled.
 //! - `confirm` only exits 0 when it runs elevated.
 //! - `run` asks for the elevation on this device and passes its own standard
@@ -74,24 +74,40 @@ fn exec(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Passes the caller's frames to the command; a broken or ended channel
-/// without an end-of-input frame cancels it.
+/// Keep the control reader independent of a command blocked on stdin.
+/// Up to 64 x 64 KiB of input may wait. A permanently full backlog must
+/// not trap a cancel frame or transport EOF behind an unbounded write.
 fn feed(mut reader: Box<dyn Read + Send>, input: &super::ElevatedInput) {
+    let (queue, pending) = crossbeam_channel::bounded::<Option<Vec<u8>>>(64);
+    let writer = input.clone();
+    let started = std::thread::Builder::new()
+        .name("se-elevated-stdin-writer".into())
+        .spawn(move || {
+            for frame in pending {
+                // A command may deliberately close its stdin early.
+                match frame {
+                    Some(bytes) => { let _ = writer.stdin(&bytes); }
+                    None => { let _ = writer.eof(); }
+                }
+            }
+        });
+    if let Err(error) = started {
+        eprintln!("se elevated: input writer: {error}");
+        input.cancel();
+        return;
+    }
     loop {
-        match wire::read_to_helper(&mut *reader) {
-            Ok(Some(ToHelper::Stdin(bytes))) => {
-                // A command that closed its input ignores further input.
-                let _ = input.stdin(&bytes);
-            }
-            Ok(Some(ToHelper::Eof)) => {
-                let _ = input.eof();
-            }
-            Ok(Some(ToHelper::Cancel)) | Ok(None) | Err(_) => {
-                input.cancel();
-                return;
-            }
+        let frame = match wire::read_to_helper(&mut *reader) {
+            Ok(Some(ToHelper::Stdin(bytes))) => Some(bytes),
+            Ok(Some(ToHelper::Eof)) => None,
+            Ok(Some(ToHelper::Cancel)) | Ok(None) | Err(_) => break,
+        };
+        if queue.send_timeout(frame, std::time::Duration::from_secs(10)).is_err() {
+            eprintln!("se elevated: input queue stalled");
+            break;
         }
     }
+    input.cancel();
 }
 
 fn confirm(args: &[String]) -> Result<i32, String> {

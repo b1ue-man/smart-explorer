@@ -47,7 +47,7 @@ pub(super) fn settle_on_load(
     let mut need = RenewalNeed::Nothing;
     if let Ok(profiles) = &profiles {
         retired.extend(state.prune(|peer| profiles.holds_direct_code(peer)));
-        need = state.need(profiles.latest_direct_removal());
+        need = state.need_at_revision(profiles.latest_direct_removal(), profiles.removal_revision);
     }
     let mut saved = false;
     match (need, &profiles) {
@@ -184,6 +184,9 @@ fn renew(
         covered_removals_at,
         now_secs(),
     );
+    if let Some(prepared) = state.prepared.as_mut() {
+        prepared.covered_removal_revision = covered_removals_at.map(|_| profiles.removal_revision);
+    }
     if let Err(error) = save_state(state) {
         *state = before;
         let _ = ShareIdentity::delete_retiring_secret_with(storage, &candidate.direct_lookup_id);
@@ -285,7 +288,7 @@ fn install(
         }
     }
     let deferred = profiles.is_some_and(|profiles| {
-        state.need(profiles.latest_direct_removal()) == RenewalNeed::Deferred
+        state.need_at_revision(profiles.latest_direct_removal(), profiles.removal_revision) == RenewalNeed::Deferred
     });
     let withdrawn = profiles
         .map(ShareProfiles::withdrawn_direct_keys)

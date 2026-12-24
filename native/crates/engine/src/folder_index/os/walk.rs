@@ -27,13 +27,16 @@ pub(super) fn build_index_excluding(
     }
 
     let mut index = FolderIndex::new();
+    let vault = crate::vault::VaultPlaces::now();
     // A pending folder carries the device of the folder it was entered from; a
     // root has none and takes its own device when it is taken.
     let mut stack: Vec<(PathBuf, usize, Option<WalkDevice>)> = Vec::new();
     let mut media = Vec::new();
     let mut last_progress = Instant::now();
     for root in roots {
-        if excluded.iter().any(|excluded| root.starts_with(excluded)) {
+        if excluded.iter().any(|excluded| root.starts_with(excluded))
+            || vault.shows_vault_path(&root)
+        {
             continue;
         }
         check_canceled(cancel)?;
@@ -50,7 +53,9 @@ pub(super) fn build_index_excluding(
     }
 
     while let Some((dir, depth, parent)) = stack.pop() {
-        if excluded.iter().any(|excluded| dir.starts_with(excluded)) {
+        if excluded.iter().any(|excluded| dir.starts_with(excluded))
+            || vault.shows_vault_path(&dir)
+        {
             continue;
         }
         check_canceled(cancel)?;
@@ -107,13 +112,23 @@ pub(super) fn build_index_excluding(
         };
         for entry in entries {
             check_canceled(cancel)?;
-            let entry = entry.map_err(|error| {
-                if cancel.load(Ordering::Acquire) {
-                    return WalkStop::Canceled;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) if cancel.load(Ordering::Acquire) => return Err(WalkStop::Canceled),
+                Err(error) if depth > 0 && skip_unreadable_directory(&error) => continue,
+                Err(error) => {
+                    return Err(WalkStop::Failed(format!(
+                        "cannot enumerate {}: {error}",
+                        dir.display()
+                    )))
                 }
-                WalkStop::Failed(format!("cannot enumerate {}: {error}", dir.display()))
-            })?;
+            };
             let path = entry.path();
+            if excluded.iter().any(|excluded| path.starts_with(excluded))
+                || vault.shows_vault_path(&path)
+            {
+                continue;
+            }
             let _guard = device_guard(&device, &dir, cancel)?;
             let metadata = match std::fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
@@ -129,12 +144,9 @@ pub(super) fn build_index_excluding(
                 continue;
             }
             drop(_guard);
-            let name = entry.file_name().into_string().map_err(|_| {
-                WalkStop::Failed(format!(
-                    "directory name is not valid UTF-8 under {}",
-                    dir.display()
-                ))
-            })?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
             // The active app trash (Android) is a protected omission.
             if should_skip_meta(&name, &metadata) || crate::apptrash::excluded_name(&name) {
                 continue;
@@ -148,7 +160,9 @@ pub(super) fn build_index_excluding(
                     path.display()
                 )));
             }
-            let normalized = normalized_path(&path)?;
+            let Ok(normalized) = normalized_path(&path) else {
+                continue;
+            };
             if insert_path(&mut index, normalized)? {
                 stack.push((path, child_depth, Some(device.clone())));
             }

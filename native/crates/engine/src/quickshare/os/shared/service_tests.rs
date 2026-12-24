@@ -136,3 +136,36 @@ fn quickshare_service_zero_idle_listener_temporary_and_e2e_transfer() {
         svc.shutdown().await;
     });
 }
+
+#[test]
+fn quickshare_settings_preserve_corrupt_file_and_reject_unsaved_visibility() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quickshare.json");
+        std::fs::write(&path, b"{").unwrap();
+        let service = QuickShareService::start_with_settings_path(path.clone(), "host".into()).unwrap();
+        assert!(service.snapshot().last_error.is_some());
+        assert!(service.set_visibility(QsVisibility::Everyone).is_err());
+        assert!(service.update_settings(None, None, None, Some(false)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+        assert_eq!(service.snapshot().visibility, QsVisibility::Off);
+        let repaired = crate::quickshare::QuickShareSettings {
+            device_name: Some("saved".into()),
+            ble_enabled: false,
+            ..Default::default()
+        };
+        repaired.save_to(&path).unwrap();
+        service.set_visibility(QsVisibility::Off).unwrap();
+        assert_eq!(service.snapshot().device_name, "saved");
+        // A directory cannot be replaced by an atomic settings file save.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(service.set_visibility(QsVisibility::Everyone).is_err());
+        let snap = service.snapshot();
+        assert_eq!(snap.visibility, QsVisibility::Off);
+        assert!(snap.bound_port.is_none());
+        assert!(snap.last_error.is_some());
+        service.shutdown().await;
+    });
+}

@@ -142,6 +142,13 @@ fn cli_task_screen_host_spawn_permission_hint_names_followed_account() {
     );
     assert!(hinted.contains("0700"), "{hinted}");
 
+    // A failed command does not kill the shared spawner or lose the
+    // concrete OS error on its way back to the caller.
+    let temp = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let failure = super::spawn(Command::new(temp.path().join("nonexistent-worker"))).unwrap_err();
+        assert_eq!(failure.kind(), io::ErrorKind::NotFound);
+    }
     let missing = io::Error::new(io::ErrorKind::NotFound, "No such file");
     let plain_followed = super::format_spawn_failure(program, Some("desktop"), &missing);
     assert!(plain_followed.contains("desktop"), "{plain_followed}");

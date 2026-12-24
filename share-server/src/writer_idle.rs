@@ -64,10 +64,15 @@ impl Writer {
             return;
         };
         let now = link.clock.now();
-        link.lock()
+        let accepted = link.lock()
             .set_idle(idle, keepalive_secs, now, &mut |json| {
                 self.enqueue_json(json)
             });
+        if !accepted {
+            // A peer that keeps toggling without draining its bounded
+            // acknowledgements must reconnect rather than silently lose one.
+            self.close();
+        }
     }
 
     /// Runs a due keepalive tick and reports the idle schedule.

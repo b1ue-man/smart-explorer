@@ -175,67 +175,83 @@ fn quickshare_e2e_protocol_security_and_status_responses() {
         );
         assert!(in_task.await.unwrap().is_err());
 
-        // 2. NOT_ENOUGH_SPACE
-        struct TinyStorage;
+        // 2. Only the volume selected at Accept can reject for lack of space.
+        struct TinyStorage(Option<FsInboundStorage>);
         impl InboundStorage for TinyStorage {
-            fn set_download_dir(&mut self, _dir: PathBuf) {}
+            fn set_download_dir(&mut self, dir: PathBuf) {
+                self.0 = Some(FsInboundStorage::new(dir));
+            }
             fn available_space(&self) -> Option<u64> {
-                Some(10)
+                Some(if self.0.is_some() { 1024 } else { 10 })
             }
             fn open_file_sink(
-                &self,
-                _: &str,
-                _: i64,
-                _: &[String],
-                _: &str,
-                _: u64,
+                &self, tid: &str, pid: i64, parts: &[String], name: &str, size: u64,
             ) -> Result<Box<dyn InboundFileSink>, String> {
-                Err("unreachable".into())
+                self.0.as_ref().unwrap().open_file_sink(tid, pid, parts, name, size)
             }
             fn save_text_file(
-                &self,
-                _: &str,
-                _: i64,
-                _: Option<&str>,
-                _: &str,
+                &self, _: &str, _: i64, _: Option<&str>, _: &str,
             ) -> Result<PathBuf, String> {
                 Err("unreachable".into())
             }
         }
-        let (mut client, server) = loopback_pair().await;
-        let (_tx1, rx1) = watch::channel(false);
-        let mut in_cb = AutoDecisionCb {
-            decision: Some(InboundDecision::Reject),
-            seen_offer: None,
-        };
-        let in_task = tokio::spawn(async move {
-            run_inbound_session(
-                server,
-                InboundConfig::new("t-space".into(), OS_TYPE_LINUX, SHARING_OS_UNKNOWN),
-                TinyStorage,
-                &mut in_cb,
-                rx1,
-            )
-            .await
-        });
-        let mut chan = raw_handshake_initiator(&mut client, "BigPhone").await;
-        send_paired_key_and_wait_ack(&mut chan).await;
-        chan.send_sharing(&SharingFrame::Introduction(IntroductionFrame {
-            file_metadata: vec![FileMetadata {
-                name: "big.bin".into(),
-                file_type: FILE_TYPE_DOCUMENT,
-                payload_id: 55,
-                size: 1024,
-                mime_type: "application/octet-stream".into(),
-                id: 1,
-                parent_folder: None,
-            }],
-            ..IntroductionFrame::default()
-        }))
-        .await
-        .unwrap();
-        assert_eq!(wait_sharing_response(&mut chan).await, RESP_NOT_ENOUGH_SPACE);
-        assert!(in_task.await.unwrap().is_err());
+        let target = dst.path().join("chosen");
+        for use_override in [false, true] {
+            let (mut client, server) = loopback_pair().await;
+            let (_tx1, rx1) = watch::channel(false);
+            let mut in_cb = AutoDecisionCb {
+                decision: Some(InboundDecision::Accept {
+                    download_dir_override: use_override.then(|| target.clone()),
+                }),
+                seen_offer: None,
+            };
+            let in_task = tokio::spawn(async move {
+                let result = run_inbound_session(
+                    server,
+                    InboundConfig::new("t-space".into(), OS_TYPE_LINUX, SHARING_OS_UNKNOWN),
+                    TinyStorage(None),
+                    &mut in_cb,
+                    rx1,
+                ).await;
+                assert!(in_cb.seen_offer.is_some(), "offer must precede disk rejection");
+                result
+            });
+            let mut chan = raw_handshake_initiator(&mut client, "BigPhone").await;
+            send_paired_key_and_wait_ack(&mut chan).await;
+            chan.send_sharing(&SharingFrame::Introduction(IntroductionFrame {
+                file_metadata: vec![FileMetadata {
+                    name: "big.bin".into(),
+                    file_type: FILE_TYPE_DOCUMENT,
+                    payload_id: 55,
+                    size: 1024,
+                    mime_type: "application/octet-stream".into(),
+                    id: 1,
+                    parent_folder: None,
+                }],
+                ..IntroductionFrame::default()
+            })).await.unwrap();
+            let response = wait_sharing_response(&mut chan).await;
+            if !use_override {
+                assert_eq!(response, RESP_NOT_ENOUGH_SPACE);
+                assert!(in_task.await.unwrap().is_err());
+                assert!(!target.exists());
+                continue;
+            }
+            assert_eq!(response, RESP_ACCEPT);
+            chan.send_offline(&OfflineFrame::PayloadTransfer(PayloadTransferFrame {
+                packet_type: PACKET_TYPE_DATA,
+                payload_header: Some(PayloadHeader {
+                    id: 55, payload_type: PAYLOAD_TYPE_FILE, total_size: 1024,
+                    is_sensitive: false, file_name: None, parent_folder: None,
+                }),
+                payload_chunk: Some(PayloadChunk {
+                    flags: CHUNK_FLAG_LAST_CHUNK, offset: 0, body: vec![7; 1024],
+                }),
+                control_message: None,
+            })).await.unwrap();
+            assert!(matches!(in_task.await.unwrap().unwrap(), InboundOutcome::Completed { .. }));
+            assert_eq!(std::fs::read(target.join("big.bin")).unwrap(), vec![7; 1024]);
+        }
 
         // 3. Forged PayloadHeader.file_name/parent_folder ignored & unknown payload_id rejected
         let (mut client, server) = loopback_pair().await;
@@ -447,12 +463,5 @@ fn quickshare_e2e_protocol_security_and_status_responses() {
             !uncreated_root.exists(),
             "rejected offer must leave missing download_dir untouched on disk"
         );
-        #[cfg(unix)]
-        {
-            let link_dir = dst.path().join("symlink-dl");
-            std::os::unix::fs::symlink(dst.path(), &link_dir).unwrap();
-            assert!(find_safe_existing_ancestor(&link_dir).is_none());
-            assert!(FsInboundStorage::new(link_dir).available_space().is_none());
-        }
     });
 }

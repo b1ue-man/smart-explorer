@@ -27,6 +27,14 @@ pub mod core {
 }
 
 pub mod os {
+    #[path = "shared/source_handle.rs"]
+    pub(crate) mod source_handle;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[path = "unix_source.rs"]
+    pub(crate) mod source;
+    #[cfg(windows)]
+    #[path = "windows/source.rs"]
+    pub(crate) mod source;
     #[cfg(windows)]
     pub mod windows;
     #[cfg(target_os = "linux")]

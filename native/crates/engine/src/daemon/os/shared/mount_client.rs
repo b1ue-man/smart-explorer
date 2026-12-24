@@ -116,6 +116,23 @@ pub fn list_mounts() -> Result<Vec<MountSnapshot>, String> {
     }
 }
 
+/// Lists active mounts of a running worker without ever starting or restarting
+/// the background service (`Ok(None)` when stopped or unreachable).
+pub fn list_mounts_if_running() -> Result<Option<Vec<MountSnapshot>>, String> {
+    if !crate::daemon::is_running() {
+        return Ok(None);
+    }
+    match super::ipc_client::request_if_running(
+        |token| IpcRequest::ListMounts { token },
+        Duration::from_secs(8),
+    )? {
+        None => Ok(None),
+        Some(IpcResponse::Mounts { mounts }) => Ok(Some(mounts)),
+        Some(IpcResponse::Err { msg, .. }) => Err(msg),
+        Some(_) => Err("Unerwartete Laufwerk-IPC-Antwort".into()),
+    }
+}
+
 fn mount_request(request: impl FnOnce(String) -> IpcRequest) -> Result<MountSnapshot, String> {
     super::ipc_client::ensure_worker_ready()?;
     let (mut stream, token) = authenticated_stream(CONTROL_TIMEOUT)?;

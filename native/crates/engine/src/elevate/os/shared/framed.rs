@@ -1,8 +1,8 @@
 //! The caller's side of the elevated helper: after its ready frame, its
 //! frames become the child's events and the child's input becomes frames.
-//! A cancel sends the cancel frame and also ends the launcher while it still
+//! A cancel closes the input stream and ends the launcher while it still
 //! belongs to the caller (pkexec before it started the helper); the helper
-//! also cancels when its input ends without an end-of-input frame, i.e. when
+//! also cancels when its transport ends (distinct from a stdin EOF frame), i.e. when
 //! the caller is gone.
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +29,7 @@ pub(super) fn await_ready(reader: &mut dyn Read) -> bool {
 }
 
 struct FramedInput {
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     abort: Box<dyn Fn() + Send + Sync>,
     cancelled: Arc<AtomicBool>,
 }
@@ -40,7 +40,26 @@ impl FramedInput {
             .writer
             .lock()
             .map_err(|_| io::Error::other("helper input lock poisoned"))?;
-        wire::send_to_helper(&mut **writer, frame)
+        if self.cancelled.load(Ordering::SeqCst) {
+            writer.take();
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let sink = writer.as_deref_mut()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        let result = wire::send_to_helper(sink, frame);
+        drop(writer);
+        // Close after unlocking: if cancel lost its try_lock race, this
+        // writer is responsible for making the helper see transport EOF.
+        if self.cancelled.load(Ordering::SeqCst) {
+            self.close();
+        }
+        result
+    }
+
+    fn close(&self) {
+        if let Ok(mut slot) = self.writer.try_lock() {
+            slot.take();
+        }
     }
 }
 
@@ -54,9 +73,12 @@ impl InputPort for FramedInput {
     }
 
     fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        let _ = self.send(&ToHelper::Cancel);
-        (self.abort)();
+        if !self.cancelled.swap(true, Ordering::SeqCst) {
+            (self.abort)();
+        }
+        // EOF is the existing fail-closed cancel signal. Never synchronously
+        // write another frame to a potentially full pipe from Drop.
+        self.close();
     }
 }
 
@@ -69,7 +91,7 @@ pub(super) fn start(launched: Launched, via: Elevation) -> ElevatedChild {
     } = launched;
     let cancelled = Arc::new(AtomicBool::new(false));
     let input = Arc::new(FramedInput {
-        writer: Mutex::new(writer),
+        writer: Mutex::new(Some(writer)),
         abort,
         cancelled: cancelled.clone(),
     });
@@ -138,6 +160,27 @@ mod tests {
 
     #[test]
     fn shell_elevate_task_framed_child_relays_output_and_exit() {
+        let aborted = Arc::new(AtomicBool::new(false));
+        let flag = aborted.clone();
+        let held = Arc::new(FramedInput {
+            writer: Mutex::new(Some(Box::new(io::sink()))),
+            abort: Box::new(move || flag.store(true, Ordering::SeqCst)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        });
+        let busy = held.writer.lock().unwrap();
+        let input = held.clone();
+        let (done, completion) = mpsc::channel();
+        let worker = std::thread::Builder::new().spawn(move || {
+            input.cancel();
+            done.send(()).unwrap();
+        }).unwrap();
+        let prompt = completion.recv_timeout(std::time::Duration::from_secs(3)).is_ok();
+        drop(busy);
+        worker.join().unwrap();
+        assert!(prompt && aborted.load(Ordering::SeqCst));
+        assert!(held.stdin(b"too late").is_err());
+        assert!(held.writer.lock().unwrap().is_none());
+
         let mut stream = Vec::new();
         for frame in [
             FromHelper::Ready,

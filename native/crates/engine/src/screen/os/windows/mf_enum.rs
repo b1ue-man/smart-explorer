@@ -34,7 +34,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 
-use super::{ensure_com, platform};
+use super::platform;
 use crate::screen::core::negotiate::{CodecKind, CodecOffer, H264Profile};
 use crate::screen::core::pixel_convert::FrameSize;
 use crate::screen::os::dxgi_adapters;
@@ -101,7 +101,6 @@ fn enumerate(kind: Kind, codec: CodecKind) -> io::Result<Vec<IMFActivate>> {
         return Ok(Vec::new());
     };
     let platform = platform()?;
-    ensure_com();
     let (input, output) = (info(input), info(output));
     // SAFETY: both type infos outlive the call; `listed` frees the array.
     listed(|array, count| unsafe {
@@ -172,7 +171,6 @@ fn hardware(codec: CodecKind) -> io::Result<Vec<(IMFActivate, Option<u64>)>> {
         return Ok(Vec::new());
     };
     let platform = platform()?;
-    ensure_com();
     let (input, output) = (info(input), info(output));
     let adapters = dxgi_adapters::adapters();
     let mut found = Vec::new();

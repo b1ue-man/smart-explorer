@@ -329,20 +329,52 @@ impl VaultBackend {
     }
 
     /// A small new file of the vault structure (`dir.c9r`, `dirid.c9r`,
-    /// `name.c9s`), created exclusively and flushed.
+    /// `name.c9s`), created exclusively and flushed (`R2-2-005`). Never falls
+    /// back to overwriting `open_write`.
     pub(super) fn write_new_file(&self, rel: &str, bytes: &[u8]) -> io::Result<()> {
         let at = self.at(rel);
-        let mut writer = match self
-            .inner
-            .open_write_copy_stage_sized(&at, bytes.len() as u64)
-        {
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                self.inner.open_write(&at)?
+        if let Some(ext) = self.inner.extensions() {
+            match ext.open_write_absent(&at, bytes.len() as u64) {
+                Ok(Some(mut writer)) => {
+                    writer.write_all(bytes)?;
+                    return writer.flush();
+                }
+                Ok(None) => {}
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
+                Err(error) => return Err(error),
             }
-            other => other?,
-        };
-        writer.write_all(bytes)?;
-        writer.flush()
+        }
+        match self.inner.open_write_new(&at) {
+            Ok(mut writer) => {
+                writer.write_all(bytes)?;
+                return writer.flush();
+            }
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
+            Err(error) => return Err(error),
+        }
+        let stage = vfs::unique_staging_path(&*self.inner, &at, "vault-meta")?;
+        let written = (|| -> io::Result<()> {
+            let mut writer = match self
+                .inner
+                .open_write_copy_stage_sized(&stage, bytes.len() as u64)
+            {
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                    self.inner.open_write_copy_stage(&stage)?
+                }
+                other => other?,
+            };
+            writer.write_all(bytes)?;
+            writer.flush()
+        })();
+        if let Err(error) = written {
+            discard_storage_stage(&*self.inner, &stage);
+            return Err(error);
+        }
+        let promoted = self.inner.promote_staged_no_replace(&stage, &at);
+        if promoted.is_err() {
+            discard_storage_stage(&*self.inner, &stage);
+        }
+        promoted
     }
 
     /// `remove_file`: a stage of that name, else the entry (a file or a

@@ -2,7 +2,7 @@
 //! (one file, or a Sublime package folder searched recursively without
 //! following links), reading and validating them, and pack names.
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use syntect::parsing::SyntaxDefinition;
@@ -94,14 +94,21 @@ fn collect(dir: &Path, prefix: &str, depth: usize, found: &mut Vec<SyntaxFile>) 
 
 /// Reads a syntax file, refusing one over [`MAX_SYNTAX_BYTES`].
 pub(crate) fn read_capped(path: &Path) -> io::Result<Vec<u8>> {
-    let len = fs::metadata(path)?.len();
-    if len > MAX_SYNTAX_BYTES {
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SYNTAX_BYTES + 1).read_to_end(&mut bytes)?;
+    check_size(path, bytes.len())?;
+    Ok(bytes)
+}
+
+fn check_size(path: &Path, len: usize) -> io::Result<()> {
+    if len as u64 > MAX_SYNTAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{} ist größer als 16 MiB", path.display()),
         ));
     }
-    fs::read(path)
+    Ok(())
 }
 
 /// Parses one syntax file; the error is a German message naming the file.
@@ -129,6 +136,7 @@ pub(crate) fn gather(source: &PackSource) -> TextViewResult<Gathered> {
     match source {
         PackSource::Bytes { file_name, bytes } => {
             let stem = syntax_stem(file_name)?;
+            check_size(Path::new(file_name), bytes.len())?;
             let file = SyntaxFile {
                 rel: file_name.clone(),
                 bytes: bytes.clone(),

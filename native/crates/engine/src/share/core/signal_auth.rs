@@ -43,7 +43,7 @@ pub(super) fn handle_server_msg(
     let message: SrvMsg = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(error) => {
-            let _ = events.send(ShareEvent::Error(format!("Server-Nachricht: {error}")));
+            let _ = events.try_send(ShareEvent::Error(format!("Server-Nachricht: {error}")));
             return outcome;
         }
     };
@@ -88,7 +88,7 @@ pub(super) fn handle_server_msg(
             }
         }
         SrvMsg::DirectAccessAccepted { .. } if tracked_direct => {
-            let _ = events.send(ShareEvent::Status(
+            let _ = events.try_send(ShareEvent::Status(
                 "Legacy-Entscheidung verworfen: der Server spricht tracked_direct".into(),
             ));
         }
@@ -139,7 +139,7 @@ pub(super) fn handle_server_msg(
             let _ = events.send(ShareEvent::RoomLeft { room_id, device_id });
         }
         SrvMsg::Error { scope, msg } => {
-            let _ = events.send(ShareEvent::Error(format!("{scope}: {msg}")));
+            let _ = events.try_send(ShareEvent::Error(format!("{scope}: {msg}")));
         }
     }
     outcome

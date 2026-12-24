@@ -1,6 +1,14 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[path = "linux_desktop_entry.rs"]
+mod linux_desktop_entry;
+use linux_desktop_entry::{
+    refresh_enabled_entry, remove_entry, system_disabled, write_drive_entry, write_entry,
+};
+#[cfg(test)]
+use linux_desktop_entry::quote_exec_arg;
+
 const DESKTOP_FILE: &str = "smart-explorer-sync-daemon.desktop";
 /// Login entry of the drive restore (DRV-M3, strand S2 C2).
 const DRIVES_DESKTOP_FILE: &str = "smart-explorer-drives.desktop";
@@ -19,40 +27,6 @@ fn autostart_dir() -> PathBuf {
 
 fn desktop_file_path() -> PathBuf {
     autostart_dir().join(DESKTOP_FILE)
-}
-
-fn quote_exec_arg(arg: &str) -> String {
-    let mut quoted = String::with_capacity(arg.len() + 2);
-    quoted.push('"');
-    for character in arg.chars() {
-        match character {
-            '"' | '`' | '$' => {
-                quoted.push_str("\\\\");
-                quoted.push(character);
-            }
-            '\\' => quoted.push_str("\\\\\\\\"),
-            '%' => quoted.push_str("%%"),
-            _ => quoted.push(character),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
-fn quote_exec_path(exe: &Path) -> io::Result<String> {
-    let executable = exe.to_str().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "autostart executable path is not valid UTF-8",
-        )
-    })?;
-    if executable.chars().any(char::is_control) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "autostart executable path contains a control character",
-        ));
-    }
-    Ok(quote_exec_arg(executable))
 }
 
 fn daemon_exe_for(exe: PathBuf) -> PathBuf {
@@ -74,54 +48,10 @@ pub fn disabled_by_system() -> bool {
         .map(|body| system_disabled(&body))
         .unwrap_or(false)
 }
-fn system_disabled(body: &str) -> bool {
-    let mut desktop = true; // tolerate historical entries without a header
-    let mut hidden = false;
-    let mut gnome = false;
-    for line in body.lines().map(str::trim) {
-        if line.starts_with('[') {
-            desktop = line == "[Desktop Entry]";
-            continue;
-        }
-        if !desktop || line.starts_with('#') {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            match key.trim() {
-                "Hidden" => hidden = value.trim().eq_ignore_ascii_case("true"),
-                "X-GNOME-Autostart-enabled" => gnome = value.trim().eq_ignore_ascii_case("false"),
-                _ => {}
-            }
-        }
-    }
-    hidden || gnome
-}
 
 pub fn enable() -> io::Result<()> {
     let exe = daemon_exe()?;
     write_entry(&desktop_file_path(), &exe)
-}
-
-fn write_entry(path: &Path, exe: &Path) -> io::Result<()> {
-    let exec = format!("{} --sync-daemon", quote_exec_path(exe)?);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let contents = format!(
-        "[Desktop Entry]\nType=Application\nName=Smart Explorer Sync Daemon\nComment=Start Smart Explorer background sync at login\nExec={exec}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    );
-    std::fs::write(path, contents)
-}
-
-fn refresh_enabled_entry(path: &Path, exe: &Path) -> io::Result<()> {
-    if path.exists()
-        && !std::fs::read_to_string(path)
-            .map(|body| system_disabled(&body))
-            .unwrap_or(true)
-    {
-        write_entry(path, exe)?;
-    }
-    Ok(())
 }
 
 fn daemon_command(
@@ -168,21 +98,26 @@ fn spawn_daemon(
     handoff_generation: Option<&str>,
     retiring_generation: Option<&str>,
 ) -> io::Result<()> {
-    daemon_command(exe, handoff_generation, retiring_generation)
-        .spawn()
-        .map(|_| ())
+    spawn_daemon_reaped(exe, handoff_generation, retiring_generation).map(|_| ())
+}
+
+fn spawn_daemon_reaped(
+    exe: &Path,
+    handoff_generation: Option<&str>,
+    retiring_generation: Option<&str>,
+) -> io::Result<u32> {
+    let mut child = daemon_command(exe, handoff_generation, retiring_generation).spawn()?;
+    let pid = child.id();
+    let _ = std::thread::Builder::new()
+        .name("autostart-daemon-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(pid)
 }
 
 pub fn disable() -> io::Result<()> {
     remove_entry(&desktop_file_path())
-}
-
-fn remove_entry(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
 }
 
 /// The login entry of the drive restore exists (DRV-M3).
@@ -212,26 +147,6 @@ pub fn unregister_drive_restore() -> io::Result<()> {
 
 fn drives_file_path() -> PathBuf {
     autostart_dir().join(DRIVES_DESKTOP_FILE)
-}
-
-fn drive_entry_contents(exe: &Path) -> io::Result<String> {
-    let exec = format!("{} --sync-daemon --drive-restore", quote_exec_path(exe)?);
-    Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Smart Explorer Drives\nComment=Mount Smart Explorer drives again at login\nExec={exec}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
-    ))
-}
-
-fn write_drive_entry(path: &Path, exe: &Path) -> io::Result<()> {
-    let contents = drive_entry_contents(exe)?;
-    if let Ok(body) = std::fs::read_to_string(path) {
-        if body == contents || system_disabled(&body) {
-            return Ok(());
-        }
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, contents)
 }
 
 pub fn spawn_daemon_now() {
@@ -459,6 +374,61 @@ mod tests {
         super::remove_entry(&entry).unwrap();
         assert!(!entry.exists());
 
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn spawn_daemon_reaps_exited_child_and_writes_desktop_entries_atomically() {
+        let pid = super::spawn_daemon_reaped(std::path::Path::new("/bin/true"), None, None)
+            .expect("spawn /bin/true");
+        let stat_path = format!("/proc/{pid}/stat");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match std::fs::read_to_string(&stat_path) {
+                Err(_) => break,
+                Ok(stat) if !stat.contains(") Z ") => {
+                    if std::time::Instant::now() >= deadline {
+                        panic!("spawned child {pid} did not exit in time: {stat}");
+                    }
+                }
+                Ok(stat) => {
+                    if std::time::Instant::now() >= deadline {
+                        panic!("spawned child {pid} remained a <defunct> zombie: {stat}");
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "smart_explorer_autostart_atomic_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = std::sync::Arc::new(dir.join("daemon.desktop"));
+        let mut handles = Vec::new();
+        for idx in 0..4usize {
+            let entry = std::sync::Arc::clone(&entry);
+            handles.push(std::thread::spawn(move || {
+                let exe = std::path::PathBuf::from(format!("/opt/se-{idx}/se"));
+                super::write_entry(&entry, &exe).unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let body = std::fs::read_to_string(&*entry).unwrap();
+        assert!(body.starts_with("[Desktop Entry]\n"));
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|item| item.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "atomic desktop write left temp files behind");
         std::fs::remove_dir_all(dir).ok();
     }
 }

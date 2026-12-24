@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn s(s: &str) -> i32 {
-    fuzzy_score(s.to_lowercase().as_bytes(), s.as_bytes()).unwrap_or(0)
+    fuzzy_score(s, s).unwrap_or(0)
 }
 
 #[test]
@@ -15,11 +15,17 @@ fn basic() {
     // Identical match scores higher than substring
     assert!(s("Downloads") > 0);
     // "dnlds" matches "Downloads" but lower than "downloads"
-    let exact = fuzzy_score(b"downloads", b"C:/Users/Silas/Downloads".as_ref()).unwrap();
-    let fuzzy = fuzzy_score(b"dnlds", b"C:/Users/Silas/Downloads".as_ref()).unwrap();
+    let exact = fuzzy_score("downloads", "C:/Users/Silas/Downloads").unwrap();
+    let fuzzy = fuzzy_score("dnlds", "C:/Users/Silas/Downloads").unwrap();
     assert!(exact > fuzzy);
     // Case "no match": a pattern without a match scores nothing.
-    assert!(fuzzy_score(b"xyz", b"abc").is_none(), "no match");
+    assert!(fuzzy_score("xyz", "abc").is_none(), "no match");
+    // Unicode case-insensitive matching without UTF-8 lead-byte false positives.
+    let umlaut = fuzzy_score("büro", "/home/anna/Büro").unwrap();
+    let umlaut_upper = fuzzy_score("BÜRO", "/home/anna/büro").unwrap();
+    assert_eq!(umlaut, umlaut_upper);
+    assert!(fuzzy_score("ü", "/home/anna/Bär").is_none());
+    assert!(!super::filters::should_skip("Downloads"));
 }
 
 #[test]
@@ -154,6 +160,58 @@ fn excessive_depth_fails_without_persisting_partial_data() {
 
     assert!(matches!(terminal_message(&rx), IndexMsg::Failed(_)));
     assert!(!target.exists());
+}
+
+#[test]
+fn walk_skips_active_vault_mounts_unreadable_subdirs_and_indexes_downloads() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    let downloads = root.join("Downloads").join("Rechnungen");
+    let vault_mount = root.join("TresorMount");
+    let vault_inner = vault_mount.join("Geheimprojekt");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::create_dir_all(&vault_inner).unwrap();
+
+    #[cfg(unix)]
+    let denied = {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let d = root.join("Gesperrt");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::create_dir(d.join("Innen")).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let bad_utf8 = root.join(std::ffi::OsStr::from_bytes(b"unlesbar-\xff-dir"));
+        let _ = std::fs::DirBuilder::new().mode(0o755).create(&bad_utf8);
+        d
+    };
+
+    let site = "0123456789abcdef0123456789abcdef";
+    crate::vault::publish_vault_mount(site, &vault_mount);
+
+    let target = temp.path().join("folder_index.txt");
+    let (tx, rx) = crossbeam_channel::unbounded();
+    FolderIndex::build_async(
+        vec![root.clone()],
+        target.clone(),
+        tx,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+
+    let msg = terminal_message(&rx);
+    crate::vault::withdraw_vault_mount(site, &vault_mount);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let IndexMsg::Complete(index) = msg else {
+        panic!("expected complete index despite locked subdir and vault mount");
+    };
+    let downloads_norm = downloads.to_string_lossy().replace('\\', "/");
+    assert!(index.iter().any(|p| p == &downloads_norm));
+    assert!(!index.iter().any(|p| p.contains("TresorMount") || p.contains("Geheimprojekt")));
 }
 
 fn terminal_message(rx: &crossbeam_channel::Receiver<IndexMsg>) -> IndexMsg {

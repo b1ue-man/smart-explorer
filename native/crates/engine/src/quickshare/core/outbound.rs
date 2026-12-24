@@ -33,12 +33,39 @@ use super::ukey2::Ukey2Initiator;
 
 const POST_TRANSFER_WAIT: Duration = Duration::from_secs(10);
 
+use crate::quickshare::os::source_handle::Sources;
+
 pub async fn run_outbound_session<S, CB>(
+    stream: S,
+    cfg: OutboundConfig,
+    plan: OutboundPlan,
+    callbacks: &mut CB,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<OutboundOutcome, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    CB: OutboundCallbacks,
+{
+    // Direct protocol callers may construct a Path plan without the service.
+    // Establish the same identity boundary before sending its introduction.
+    let mut sources = Sources::default();
+    if let OutboundPlan::Files(items) = &plan {
+        for item in items {
+            if let OutboundSource::Path(path) = &item.source {
+                sources.remember(path)?;
+            }
+        }
+    }
+    run_with_sources(stream, cfg, plan, callbacks, cancel_rx, sources).await
+}
+
+pub(crate) async fn run_with_sources<S, CB>(
     mut stream: S,
     cfg: OutboundConfig,
     plan: OutboundPlan,
     callbacks: &mut CB,
     mut cancel_rx: watch::Receiver<bool>,
+    sources: Sources,
 ) -> Result<OutboundOutcome, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -229,6 +256,7 @@ where
                         reason: "Übertragung lokal abgebrochen".into(),
                     });
                 }
+                let before = transferred;
                 match stream_file_payload(
                     &mut chan,
                     payload_id,
@@ -237,11 +265,18 @@ where
                     total_bytes,
                     callbacks,
                     &cancel_rx,
+                    &sources,
                 )
-                .await?
+                .await
                 {
-                    StreamResult::Done => {}
-                    StreamResult::Cancelled => {
+                    Err(error) => {
+                        let offset = transferred.saturating_sub(before) as i64;
+                        let _ = chan.send_payload_canceled(payload_id, offset).await;
+                        let _ = chan.send_sharing(&SharingFrame::Cancel).await;
+                        return Err(error);
+                    }
+                    Ok(StreamResult::Done) => {}
+                    Ok(StreamResult::Cancelled) => {
                         return Ok(OutboundOutcome::Cancelled {
                             pin_code,
                             reason: "Übertragung lokal abgebrochen".into(),
@@ -259,6 +294,23 @@ where
     }
 
     // 9. Wait up to 10s for receiver DISCONNECTION or clean EOF
+    if receiver_cancelled(&mut chan, &mut bytes_reasm).await? {
+        return Ok(OutboundOutcome::Cancelled {
+            pin_code,
+            reason: "Empfänger brach beim Abschluss ab".into(),
+        });
+    }
+    chan.shutdown().await;
+    Ok(OutboundOutcome::Completed {
+        pin_code,
+        total_bytes,
+    })
+}
+
+async fn receiver_cancelled<S: AsyncRead + AsyncWrite + Unpin>(
+    chan: &mut EncryptedChannel<S>,
+    bytes_reasm: &mut BytesReassembler,
+) -> Result<bool, String> {
     let drain_deadline = Instant::now() + POST_TRANSFER_WAIT;
     while Instant::now() < drain_deadline {
         let rem = drain_deadline.saturating_duration_since(Instant::now());
@@ -279,20 +331,54 @@ where
                         ctrl.event,
                         CONTROL_EVENT_PAYLOAD_CANCELED | CONTROL_EVENT_PAYLOAD_ERROR
                     ) {
-                        return Ok(OutboundOutcome::Cancelled {
-                            pin_code,
-                            reason: "Empfänger brach beim Abschluss ab".into(),
-                        });
+                        return Ok(true);
                     }
+                }
+            }
+            Ok(Some(OfflineFrame::PayloadTransfer(pt)))
+                if pt.packet_type == super::proto_payload::PACKET_TYPE_DATA
+                    && pt.payload_header.as_ref().is_some_and(|header| {
+                        header.payload_type == super::proto_payload::PAYLOAD_TYPE_BYTES
+                    }) =>
+            {
+                let frame = OfflineFrame::PayloadTransfer(pt);
+                if let Some(SharingFrame::Cancel) =
+                    handle_control_or_sharing(chan, bytes_reasm, frame).await?
+                {
+                    return Ok(true);
                 }
             }
             Ok(Some(_)) => {}
             Err(_) => break,
         }
     }
-    chan.shutdown().await;
-    Ok(OutboundOutcome::Completed {
-        pin_code,
-        total_bytes,
-    })
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quickshare::core::d2d_crypto::D2DConnectionContextV1;
+
+    #[test]
+    fn quickshare_completion_honors_bytes_and_control_cancel_but_allows_old_disconnect() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            for mode in 0..4 {
+                let (a, b) = tokio::io::duplex(16 * 1024);
+                let context = |init| D2DConnectionContextV1::from_next_secret(&[9; 32], init).unwrap();
+                let mut tx = EncryptedChannel::new(a, context(true), Duration::from_secs(2));
+                let mut rx = EncryptedChannel::new(b, context(false), Duration::from_secs(2));
+                match mode {
+                    0 => tx.send_sharing(&SharingFrame::Cancel).await.unwrap(),
+                    1 => tx.send_payload_canceled(42, 0).await.unwrap(),
+                    2 => tx.send_disconnect(false, false).await.unwrap(),
+                    _ => {}
+                }
+                tx.shutdown().await;
+                let cancelled = receiver_cancelled(&mut rx, &mut BytesReassembler::new()).await.unwrap();
+                assert_eq!(cancelled, mode < 2);
+            }
+        });
+    }
 }

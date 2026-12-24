@@ -22,6 +22,8 @@ mod feed;
 mod feed_files;
 #[path = "os/shared/feed_trust.rs"]
 mod feed_trust;
+#[path = "os/shared/file_ops.rs"]
+mod file_ops;
 #[path = "os/shared/flow.rs"]
 mod flow;
 #[cfg(windows)]

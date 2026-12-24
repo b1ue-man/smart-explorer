@@ -67,6 +67,8 @@ pub(super) fn worker(
     let mut power = WorkerPower::subscribe(&iroh);
     let _reciprocal_guard = reciprocal;
     let mut runtime = WorkerRuntime {
+        pending_refresh: false,
+        pending_profiles: false,
         auth: &auth,
         iroh: &iroh,
         commands: &commands,
@@ -82,7 +84,7 @@ pub(super) fn worker(
     // peers are still reachable through local-network presence, and every
     // command is acknowledged by the offline runtime.
     if server.trim().is_empty() {
-        let _ = events.send(ShareEvent::Status(
+        let _ = events.try_send(ShareEvent::Status(
             "Kein Share-Server konfiguriert: Direktgeraete nur ueber das lokale Netz".into(),
         ));
         serverless(&mut runtime);
@@ -92,6 +94,8 @@ pub(super) fn worker(
 }
 
 pub(super) struct WorkerRuntime<'a> {
+    pub(super) pending_refresh: bool,
+    pub(super) pending_profiles: bool,
     pub(super) auth: &'a Arc<Mutex<ShareAuthState>>,
     pub(super) iroh: &'a ShareIrohNode,
     pub(super) commands: &'a Receiver<PendingShareCmd>,
@@ -110,9 +114,13 @@ impl WorkerRuntime<'_> {
     }
 }
 
-pub(super) fn drain_repair_completions(runtime: &WorkerRuntime<'_>) {
-    if runtime.repair_completions.drain() {
-        let _ = runtime.events.send(ShareEvent::RuntimeProfilesCommitted);
+pub(super) fn drain_repair_completions(runtime: &mut WorkerRuntime<'_>) {
+    runtime.pending_profiles |= runtime.repair_completions.drain();
+    if runtime.pending_profiles {
+        runtime.pending_profiles = matches!(
+            runtime.events.try_send(ShareEvent::RuntimeProfilesCommitted),
+            Err(crossbeam_channel::TrySendError::Full(_))
+        );
     }
 }
 

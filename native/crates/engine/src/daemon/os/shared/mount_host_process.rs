@@ -4,13 +4,9 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(windows)]
-use super::mount_job::{MountHostChild, MountHostJob};
+use super::mount_platform::PlatformMountChild;
 
-#[cfg(not(windows))]
-use std::process::Child as MountHostChild;
-
-#[cfg(any(windows, target_os = "linux", test, feature = "test-support"))]
+#[allow(dead_code)]
 pub(super) const MOUNT_HOST_STDERR_LIMIT: usize = 16 * 1024;
 const MOUNT_HOST_DETAIL_LIMIT: usize = 12 * 1024;
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(100);
@@ -21,16 +17,9 @@ const LAUNCHER_PREFIXES: [&str; 2] = [
 ];
 
 pub(super) struct MountHostProcess {
-    child: MountHostChild,
-    #[cfg(windows)]
-    _job: MountHostJob,
+    child: PlatformMountChild,
     stderr_capture: Arc<Mutex<CapturedStderr>>,
     stderr_done: Receiver<()>,
-    /// Linux (DRV-M4): the folder of the drive; a FUSE mount the ended host
-    /// left there is removed when its exit is observed (`MountManager::tick`
-    /// and every stop path observe it through `try_wait`/`wait`).
-    #[cfg(target_os = "linux")]
-    mount_point: Option<std::path::PathBuf>,
 }
 
 pub(super) struct MountHostExit {
@@ -39,13 +28,11 @@ pub(super) struct MountHostExit {
 }
 
 impl MountHostProcess {
-    #[cfg(windows)]
-    pub(super) fn capture_piped_stderr(
-        child: MountHostChild,
-        stderr: std::fs::File,
-        job: MountHostJob,
-    ) -> io::Result<Self> {
-        let mut child = child;
+    #[allow(dead_code)]
+    pub(in crate::daemon) fn capture<R>(mut child: PlatformMountChild, stderr: R) -> io::Result<Self>
+    where
+        R: std::io::Read + Send + 'static,
+    {
         let stderr_capture = Arc::new(Mutex::new(CapturedStderr::default()));
         let thread_capture = Arc::clone(&stderr_capture);
         let (done_send, stderr_done) = std::sync::mpsc::sync_channel(1);
@@ -56,46 +43,15 @@ impl MountHostProcess {
                 let _ = done_send.send(());
             });
         if let Err(error) = reader {
-            terminate_incomplete_child(&mut child);
-            return Err(error);
-        }
-        Ok(Self {
-            child,
-            _job: job,
-            stderr_capture,
-            stderr_done,
-        })
-    }
-
-    /// The Linux host (DRV-M4): stderr is captured like on Windows; there is
-    /// no job object, the host dies with the daemon (`PR_SET_PDEATHSIG`).
-    #[cfg(target_os = "linux")]
-    pub(super) fn capture_linux(
-        mut child: MountHostChild,
-        mount_point: std::path::PathBuf,
-    ) -> io::Result<Self> {
-        let Some(stderr) = child.stderr.take() else {
-            terminate_incomplete_child(&mut child);
-            return Err(io::Error::other("mount host stderr was not captured"));
-        };
-        let stderr_capture = Arc::new(Mutex::new(CapturedStderr::default()));
-        let thread_capture = Arc::clone(&stderr_capture);
-        let (done_send, stderr_done) = std::sync::mpsc::sync_channel(1);
-        let reader = std::thread::Builder::new()
-            .name("mount-host-stderr".into())
-            .spawn(move || {
-                drain_stderr(stderr, &thread_capture);
-                let _ = done_send.send(());
-            });
-        if let Err(error) = reader {
-            terminate_incomplete_child(&mut child);
+            let _ = child.kill();
+            let _ = child.wait();
+            child.on_exit();
             return Err(error);
         }
         Ok(Self {
             child,
             stderr_capture,
             stderr_done,
-            mount_point: Some(mount_point),
         })
     }
 
@@ -116,10 +72,7 @@ impl MountHostProcess {
     }
 
     fn complete_exit(&mut self, status: ExitStatus) -> MountHostExit {
-        #[cfg(target_os = "linux")]
-        if let Some(mount_point) = self.mount_point.take() {
-            super::mount_process::clean_after_host(&mount_point);
-        }
+        self.child.on_exit();
         // A descendant can accidentally inherit stderr. Never join its reader
         // while the manager lock is held; use the bytes available after a
         // short bounded drain grace and let the detached reader finish later.
@@ -143,7 +96,7 @@ struct CapturedStderr {
 }
 
 impl CapturedStderr {
-    #[cfg(any(windows, target_os = "linux", test, feature = "test-support"))]
+    #[allow(dead_code)]
     fn push_tail(&mut self, bytes: &[u8]) {
         if bytes.len() >= MOUNT_HOST_STDERR_LIMIT {
             self.bytes.clear();
@@ -165,7 +118,7 @@ impl CapturedStderr {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[allow(dead_code)]
 fn drain_stderr(mut stderr: impl std::io::Read, capture: &Arc<Mutex<CapturedStderr>>) {
     use std::io::Read;
 
@@ -235,12 +188,6 @@ fn retain_utf8_tail(value: &mut String, limit: usize) {
         boundary += 1;
     }
     value.drain(..boundary);
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-fn terminate_incomplete_child(child: &mut MountHostChild) {
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 #[cfg(test)]

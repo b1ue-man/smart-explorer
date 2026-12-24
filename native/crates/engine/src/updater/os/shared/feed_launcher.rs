@@ -40,7 +40,7 @@ impl Feed {
         manifest: Option<&ReleaseManifest>,
     ) -> Result<VerifiedPayload, String> {
         use crate::updater::{
-            core::{staged_payload_path, verify_sha256},
+            file_ops::{staged_payload_path, verify_sha256},
             staging::StagingGuard,
         };
         let spec = os::launcher_payload_spec();

@@ -87,3 +87,27 @@ fn speed_task_gdrive_range_ignored_by_the_server_is_no_ranges() {
         .unwrap();
     assert!(opened.is_none(), "a bounded read never skips to the offset");
 }
+
+#[test]
+fn gdrive_open_read_and_open_read_id_reject_non_200_responses() {
+    for status in [204u16, 206u16] {
+        let server = Server::start(move |_| {
+            let mut answer = Answer::status(status, json!(null));
+            if status == 206 {
+                answer.body = b"partial".to_vec();
+            }
+            answer
+        });
+        let backend = backend_of(&server);
+        let err_path = match backend.open_read("a.bin") {
+            Ok(_) => panic!("open_read must reject HTTP {status}"),
+            Err(error) => error,
+        };
+        assert_eq!(err_path.kind(), std::io::ErrorKind::InvalidData);
+        let err_id = match backend.open_read_id("a.bin", Some("a-id")) {
+            Ok(_) => panic!("open_read_id must reject HTTP {status}"),
+            Err(error) => error,
+        };
+        assert_eq!(err_id.kind(), std::io::ErrorKind::InvalidData);
+    }
+}

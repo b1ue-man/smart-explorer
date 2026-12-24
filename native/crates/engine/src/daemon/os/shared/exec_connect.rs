@@ -8,13 +8,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(windows)]
-#[path = "../windows/exec_connect.rs"]
-mod platform;
-#[cfg(not(windows))]
-#[path = "../linux_os/exec_connect.rs"]
-mod platform;
-
 pub struct SetupWatch {
     cancellation: Arc<RouteCancellation>,
     stopped: Arc<(Mutex<bool>, Condvar)>,
@@ -105,7 +98,7 @@ impl Drop for SetupWatch {
 }
 
 fn cancelled_input(stream: &TcpStream, buffer: &Mutex<Vec<u8>>) -> io::Result<bool> {
-    let (closed, readable) = platform::probe(stream)?;
+    let (closed, readable) = crate::daemon::exec_connect_platform::probe(stream)?;
     if closed {
         return Ok(true);
     }

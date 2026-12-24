@@ -224,6 +224,7 @@ impl TextDocument {
             self.source.as_ref(),
             Layout::of(encoding),
             start,
+            self.len,
             INDEX_CHUNK,
             &mut builder,
         )?;
@@ -278,6 +279,7 @@ impl TextDocument {
             self.source.as_ref(),
             Layout::of(encoding),
             start_offset,
+            self.len,
             WINDOW_CHUNK,
             &mut collector,
         )?;
@@ -285,7 +287,9 @@ impl TextDocument {
             let len = usize::try_from(span.end - span.start).unwrap_or(usize::MAX);
             let mut bytes = vec![0u8; len.min(MAX_LINE_BYTES)];
             let n = read_full_at(self.source.as_ref(), span.start, &mut bytes)?;
-            bytes.truncate(n);
+            if n != bytes.len() {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
             let (text, truncated) = decode_capped(encoding, &bytes, len);
             collector.lines[slot].text = text;
             collector.lines[slot].truncated = truncated;

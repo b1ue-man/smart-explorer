@@ -13,15 +13,13 @@ pub(super) fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std:
     std::fs::rename(from, to)
 }
 
-/// Android lists other apps' folders (`Android/data/*`, `obb/*`) but denies
-/// opening them even with all-files access, as "permission denied" or, on
-/// FUSE storage, "no such file"; the index leaves such folders out instead of
-/// failing. Linux keeps failing the build on any unreadable folder.
+/// Protected or transiently disappearing subdirectories (`PermissionDenied`,
+/// `NotFound`) are skipped during index traversal (`depth > 0`); an invalid
+/// explicit scan root still fails (`R2-2-009`).
 #[cfg(not(windows))]
 pub(super) fn skip_unreadable_directory(error: &std::io::Error) -> bool {
-    cfg!(target_os = "android")
-        && matches!(
-            error.kind(),
-            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
-        )
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+    )
 }

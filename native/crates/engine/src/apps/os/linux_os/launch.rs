@@ -91,6 +91,18 @@ impl HostPlatform for Platform {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null());
                 let witness = super::window_correlation::prepare(&mut command).ok();
+                // Reserve the reaper before creating a user application.
+                // A failed thread start must not leave a child behind.
+                let (send, receive) = std::sync::mpsc::sync_channel::<std::process::Child>(1);
+                std::thread::Builder::new()
+                    .name("app-launch-reaper".into())
+                    .spawn(move || {
+                        if let Ok(mut child) = receive.recv() {
+                            if let Err(error) = child.wait() {
+                                eprintln!("app launch wait: {error}");
+                            }
+                        }
+                    })?;
                 if !session::current().is_ok_and(|current| &current == expected) {
                     return Ok(outcome(
                         LaunchState::Denied,
@@ -115,11 +127,11 @@ impl HostPlatform for Platform {
                             expected,
                             dispatch_id,
                         );
-                        let _reaper = std::thread::Builder::new()
-                            .name("app-launch-reaper".into())
-                            .spawn(move || {
-                                let _ = child.wait();
-                            });
+                        if let Err(mut unsent) = send.send(child) {
+                            // The process has started: never duplicate or kill
+                            // the user's app due to a supervision failure.
+                            unsent.0.wait()?;
+                        }
                         Ok(outcome(
                             LaunchState::StartedWindowPending,
                             "started_window_not_yet_available",

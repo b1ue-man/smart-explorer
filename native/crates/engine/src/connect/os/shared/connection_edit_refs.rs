@@ -55,23 +55,22 @@ pub(super) fn references_left_behind(
         }
     }
     // Mounts live only in a running worker; asking a stopped one would start it.
-    if crate::daemon::is_running() {
-        match crate::daemon::list_mounts() {
-            Ok(mounts) => {
-                let labels = mounts
-                    .iter()
-                    .filter(|snapshot| old.matches_mount(&snapshot.config.source))
-                    .map(|snapshot| snapshot.config.label.clone())
-                    .collect::<Vec<_>>();
-                if !labels.is_empty() {
-                    warnings.push(format!(
-                        "Laufwerke der alten Verbindung finden sie nach einer Trennung nicht mehr (neu einrichten): {}",
-                        labels.join(", ")
-                    ));
-                }
+    match crate::daemon::list_mounts_if_running() {
+        Ok(Some(mounts)) => {
+            let labels = mounts
+                .iter()
+                .filter(|snapshot| old.matches_mount(&snapshot.config.source))
+                .map(|snapshot| snapshot.config.label.clone())
+                .collect::<Vec<_>>();
+            if !labels.is_empty() {
+                warnings.push(format!(
+                    "Laufwerke der alten Verbindung finden sie nach einer Trennung nicht mehr (neu einrichten): {}",
+                    labels.join(", ")
+                ));
             }
-            Err(error) => warnings.push(format!("Laufwerke nicht geprüft: {error}")),
         }
+        Ok(None) => {}
+        Err(error) => warnings.push(format!("Laufwerke nicht geprüft: {error}")),
     }
     warnings
 }
@@ -86,8 +85,7 @@ fn left_behind(
 ) -> bool {
     old.matches_key(endpoint)
         && !new.matches_key(endpoint)
-        && !(crate::connect::is_remote_url(endpoint)
-            && saved_location(connections, endpoint).is_some())
+        && saved_location(connections, endpoint).is_none()
 }
 
 /// Names of the jobs (`name`, `source`, `target`) with an endpoint on the old

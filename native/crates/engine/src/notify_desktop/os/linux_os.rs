@@ -1,6 +1,15 @@
 //! freedesktop Notifications on the user's session bus (no shell command).
 use crate::syncjobs::ProblemNotice;
-pub(super) fn notify(notice: &ProblemNotice) -> Result<(), String> {
+
+pub(super) fn run_worker(receiver: crossbeam_channel::Receiver<ProblemNotice>) {
+    for notice in receiver {
+        if let Err(error) = notify(&notice) {
+            crate::daemon::log_worker(&format!("system notification failed: {error}"));
+        }
+    }
+}
+
+fn notify(notice: &ProblemNotice) -> Result<(), String> {
     let connection = zbus::blocking::Connection::session().map_err(|error| error.to_string())?;
     let hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
         std::collections::HashMap::new();

@@ -3,6 +3,7 @@ use crate::vfs::BackendHandle;
 use std::sync::Arc;
 
 /// A live remote (SFTP/FTP) session held by the app while browsing it.
+#[derive(Clone)]
 pub struct RemoteState {
     pub backend: BackendHandle,
     pub label: String,

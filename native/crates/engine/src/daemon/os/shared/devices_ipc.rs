@@ -86,11 +86,7 @@ pub fn devices_hint_done() {
 
 /// The name rules of the host of this platform.
 pub(super) fn host_dialect() -> PathDialect {
-    if cfg!(windows) {
-        PathDialect::Windows
-    } else {
-        PathDialect::Posix
-    }
+    crate::daemon::mount_platform::HOST_PATH_DIALECT
 }
 
 /// `state` and `mounted` of a drive status.
@@ -123,7 +119,7 @@ pub(super) fn build_status(
         _ => (None, None),
     };
     let mount_point = entry
-        .filter(|_| cfg!(target_os = "linux"))
+        .filter(|_| crate::daemon::mount_platform::USES_MOUNT_POINT_DIRECTORY)
         .and_then(|entry| entry.config.location_directory())
         .map(|path| path.to_string_lossy().into_owned());
     let tree = layout(rows, dialect);

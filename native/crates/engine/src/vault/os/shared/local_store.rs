@@ -12,18 +12,23 @@
 //!   drives (`$XDG_RUNTIME_DIR/smart-explorer/Tresore`, S2 C2) as a whole.
 //! - K20: the site of an opened vault backend by its state identity.
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::vault::core::klartext_policy::{root_place, root_site, split_place, within};
+use crate::vault::core::klartext_policy::{root_place, root_site, split_place};
 use crate::vault::core::locator::{is_site_id, vault_location};
 use crate::vault::core::sealed::SealPurpose;
-use crate::vfs::{Backend, Scheme};
 
 use super::registry_store::{RegistryStore, VAULTS_DIR};
 use super::session::{hosts_register, register};
+
+#[path = "local_store_mounts.rs"]
+mod mounts;
+pub use mounts::{
+    note_vault_backend, publish_vault_mount, seal_log_fields, shows_vault, vault_mount_of,
+    vault_mount_roots, vault_site_of, withdraw_vault_mount, VaultPlaces,
+};
 
 /// Read limit of one `<site-id>.local`.
 const MAX_LOCAL_BYTES: u64 = 16 * 1024 * 1024;
@@ -369,125 +374,6 @@ pub fn expand_dir_sort(
         }
     }
     map
-}
-
-fn mounts() -> &'static Mutex<Vec<(String, PathBuf)>> {
-    static MOUNTS: OnceLock<Mutex<Vec<(String, PathBuf)>>> = OnceLock::new();
-    MOUNTS.get_or_init(Default::default)
-}
-
-/// A vault drive of `site` appeared at `path` (folder or drive root).
-pub fn publish_vault_mount(site: &str, path: &Path) {
-    let mut known = mounts().lock().unwrap_or_else(PoisonError::into_inner);
-    if !known
-        .iter()
-        .any(|(known_site, known_path)| known_site == site && known_path == path)
-    {
-        known.push((site.to_string(), path.to_path_buf()));
-    }
-}
-
-/// The vault drive of `site` at `path` ended.
-pub fn withdraw_vault_mount(site: &str, path: &Path) {
-    mounts()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|(known_site, known_path)| !(known_site == site && known_path == path));
-}
-
-/// Every place where vault cleartext appears as files: published vault
-/// drives with their site, and the Linux folder of all vault drives.
-pub fn vault_mount_roots() -> Vec<(Option<String>, PathBuf)> {
-    let mut roots: Vec<(Option<String>, PathBuf)> = mounts()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .map(|(site, path)| (Some(site.clone()), path.clone()))
-        .collect();
-    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
-        roots.push((
-            None,
-            PathBuf::from(runtime)
-                .join("smart-explorer")
-                .join("Tresore"),
-        ));
-    }
-    roots
-}
-
-/// `Some(site)` when `path` lies in a vault drive (`Some(None)`: a vault
-/// drive whose site is not known here).
-pub fn vault_mount_of(path: &Path) -> Option<Option<String>> {
-    vault_mount_roots()
-        .into_iter()
-        .filter(|(_, root)| within(path, root))
-        .max_by_key(|(site, _)| site.is_some())
-        .map(|(site, _)| site)
-}
-
-/// Whether a path or location shows vault cleartext: a `vault://` or
-/// `vault-store://` location, or a path in a vault drive (K11, K12).
-pub fn shows_vault(path: &str) -> bool {
-    VaultPlaces::now().shows_vault(path)
-}
-
-/// The vault drives of one moment, for checking many paths (a folder index
-/// of up to a million paths reads them once).
-pub struct VaultPlaces {
-    roots: Vec<PathBuf>,
-}
-
-impl VaultPlaces {
-    pub fn now() -> Self {
-        Self {
-            roots: vault_mount_roots()
-                .into_iter()
-                .map(|(_, root)| root)
-                .collect(),
-        }
-    }
-
-    /// `shows_vault` against this reading.
-    pub fn shows_vault(&self, path: &str) -> bool {
-        crate::vault::core::locator::is_vault_locator(path)
-            || self.roots.iter().any(|root| within(Path::new(path), root))
-    }
-}
-
-fn backends() -> &'static Mutex<HashMap<String, String>> {
-    static BACKENDS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    BACKENDS.get_or_init(Default::default)
-}
-
-/// Remembers the site of an opened vault backend (K20: transfer logs seal
-/// their fields with its key).
-pub fn note_vault_backend(backend: &dyn Backend, site: &str) {
-    if backend.scheme() == Scheme::Vault {
-        backends()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(backend.state_identity(), site.to_string());
-    }
-}
-
-/// `Some(site)` for a vault backend opened here, `Some(None)` for a vault
-/// backend of unknown site, `None` for every other backend.
-pub fn vault_site_of(backend: &dyn Backend) -> Option<Option<String>> {
-    if backend.scheme() != Scheme::Vault {
-        return None;
-    }
-    Some(
-        backends()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&backend.state_identity())
-            .cloned(),
-    )
-}
-
-/// Seals log fields of `site` (K20, K21) in this process or the worker.
-pub fn seal_log_fields(site: &str, items: &[&str]) -> Result<Vec<String>, String> {
-    ProcessSealing.seal(site, SealPurpose::LogFields, items)
 }
 
 #[cfg(test)]

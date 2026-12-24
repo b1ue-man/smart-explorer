@@ -20,8 +20,11 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{bookmarks_gtk, bookmarks_kde, mount_point};
+
+static NEXT_BOOKMARK_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// One drive in the places of the file managers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,18 +161,11 @@ pub(super) fn write_atomic(file: &Path, content: &[u8]) -> io::Result<()> {
     let mode = fs::metadata(&file)
         .map(|metadata| metadata.permissions().mode() & 0o7777)
         .unwrap_or(0o644);
-    let mut temporary = name.to_os_string();
-    temporary.push(format!(".se-{}.tmp", std::process::id()));
-    let temporary = dir.join(temporary);
-    let _ = fs::remove_file(&temporary);
+    let (temporary, mut out) = create_unique_temp(dir, name)?;
     let written = (|| {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
         out.write_all(content)?;
         out.sync_all()?;
+        drop(out);
         fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
         fs::rename(&temporary, &file)
     })();
@@ -177,6 +173,30 @@ pub(super) fn write_atomic(file: &Path, content: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+fn create_unique_temp(dir: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBuf, fs::File)> {
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let seq = NEXT_BOOKMARK_TEMP.fetch_add(1, Ordering::Relaxed);
+        let mut temporary = name.to_os_string();
+        temporary.push(format!(".se-{pid}-{seq}.tmp"));
+        let path = dir.join(temporary);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "konnte keine eindeutige temporaere Lesezeichen-Datei anlegen",
+    ))
 }
 
 fn combine(first: io::Result<()>, second: io::Result<()>) -> io::Result<()> {

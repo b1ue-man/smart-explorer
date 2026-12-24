@@ -35,7 +35,7 @@ impl AsyncEncoder {
                 "frame size differs from the Media Foundation encoder",
             ));
         }
-        ensure_com();
+        ensure_com()?;
         let (limit, fps) = (self.limit, self.setup.fps);
         // Plan 2026-11-17: a refused or differently read back rate is kept
         // for `ScreenEncoder::rate_state`.

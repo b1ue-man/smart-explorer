@@ -5,6 +5,7 @@
 //! group of an entry follows its main file, the strongest group wins.
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bisync::{Action, Conflict};
 use crate::cryptomator::{is_metadata_name, DATA_DIR, DIR_ID_BACKUP_FILE, INFLATED_NAME_FILE};
@@ -186,6 +187,17 @@ fn actions_for(
     }
 }
 
+fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Vergleich abgebrochen",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// The entries of the preview (groups other than `structure`).
 pub(super) fn file_items(
     job: &SyncJob,
@@ -193,7 +205,8 @@ pub(super) fn file_items(
     sides: &[SideIo],
     maps: &[DirMap],
     session: &VaultSession,
-) -> Vec<Held> {
+    cancel: &AtomicBool,
+) -> io::Result<Vec<Held>> {
     let mut acc: BTreeMap<String, Acc> = BTreeMap::new();
     let mut add =
         |rel: &str, group: CompareGroup, action: Option<Action>, conflict: Option<Conflict>| {
@@ -210,10 +223,12 @@ pub(super) fn file_items(
             });
         };
     for action in &preview.preview.actions {
+        check_cancel(cancel)?;
         let group = group_of(action, &preview.deferred, sides);
         add(action_rel(action), group, Some(action.clone()), None);
     }
     for conflict in &preview.preview.conflicts {
+        check_cancel(cancel)?;
         let conflict = filled(conflict, sides);
         add(
             &conflict.rel.clone(),
@@ -225,6 +240,7 @@ pub(super) fn file_items(
     let combo = session.config().combo;
     let mut helds = Vec::with_capacity(acc.len());
     for (_, mut entry) in acc {
+        check_cancel(cancel)?;
         entry.files.sort_by(|left, right| left.rel.cmp(&right.rel));
         let main_files: Vec<&FileEntry> = entry
             .files
@@ -253,7 +269,7 @@ pub(super) fn file_items(
         let can_merge = group == CompareGroup::Conflict
             && located.kind == ItemKind::File
             && conflicts.len() == 1
-            && mergeable(sides, session, conflicts[0]);
+            && mergeable(sides, session, conflicts[0], cancel)?;
         let finding = (group == CompareGroup::Conflict && located.kind == ItemKind::Key)
             .then(|| "KeyFileDiffers".to_string());
         let kind_key = located.kind.key();
@@ -295,5 +311,5 @@ pub(super) fn file_items(
             done: false,
         });
     }
-    helds
+    Ok(helds)
 }

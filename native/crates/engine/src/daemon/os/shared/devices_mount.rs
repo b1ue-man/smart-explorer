@@ -189,7 +189,10 @@ pub fn enable(
         devices_label(),
     )
     .map_err(|error| error.to_string())?;
-    if let Some(folder) = mount_point.as_deref().filter(|_| cfg!(not(windows))) {
+    if let Some(folder) = mount_point
+        .as_deref()
+        .filter(|_| !crate::daemon::mount_platform::USES_DRIVE_LETTERS)
+    {
         config = config
             .with_location_directory(Some(PathBuf::from(folder)))
             .map_err(|error| format!("Einhängeort: {error}"))?;
@@ -204,7 +207,7 @@ pub fn enable(
 /// other platform's option is absent.
 fn drive_of(letter: Option<&str>, has_mount_point: bool) -> Result<DriveSelection, String> {
     let letter = letter.map(str::trim).filter(|letter| !letter.is_empty());
-    if cfg!(windows) {
+    if crate::daemon::mount_platform::USES_DRIVE_LETTERS {
         if has_mount_point {
             return Err(
                 "Einhängeorte gibt es nur unter Linux; nutze den Laufwerksbuchstaben".into(),

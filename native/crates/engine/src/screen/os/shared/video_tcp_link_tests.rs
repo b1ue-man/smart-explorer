@@ -94,6 +94,8 @@ fn video_tcp_task_links_establish_by_simultaneous_open_over_loopback() {
         );
         assert_eq!(viewer.reader.bytes_received(), host_writer.bytes_sent());
 
+        // Future dropped before the first byte must leave the link usable.
+        drop(viewer.writer.send(&[b"not polled"]));
         viewer.writer.send(&[b"ba", b"ck"]).await.unwrap();
         assert_eq!(host.reader.recv().await.unwrap().unwrap(), b"back");
 
@@ -111,6 +113,11 @@ fn video_tcp_task_links_establish_by_simultaneous_open_over_loopback() {
         let parts: Vec<&[u8]> = (0..pieces).map(|_| chunk.as_slice()).collect();
         let error = viewer.writer.send(&parts).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let interrupted = viewer.writer.interruptions();
+        viewer.writer.cancel_after_header().await.unwrap();
+        interrupted.await.unwrap();
+        let error = viewer.writer.send(&[b"next"]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     });
 }
 

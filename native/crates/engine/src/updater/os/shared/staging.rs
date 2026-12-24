@@ -2,9 +2,10 @@ use std::io::Write;
 use std::path::Path;
 
 use super::config::{appdata_dir, staged_update_manifest_path};
-use super::core::{staged_sha256_from_path, verify_sha256};
+use super::core::{normalize_version, staged_sha256_from_path};
 use super::feed::Feed;
 use super::feed_trust::{admitted_trust, FeedTrust, UnsignedConsent};
+use super::file_ops::verify_sha256;
 use super::types::{StagedUpdate, VerifiedPayload};
 
 const STAGED_PREFIXES: [&str; 4] = [
@@ -12,6 +13,14 @@ const STAGED_PREFIXES: [&str; 4] = [
     "updater_download_",
     "cli_download_",
     "launcher_download_",
+];
+
+const CLEANUP_STAGED_PREFIXES: [&str; 5] = [
+    "update_download_",
+    "updater_download_",
+    "cli_download_",
+    "launcher_download_",
+    "rollback_download_",
 ];
 
 pub(super) struct StagingGuard {
@@ -57,9 +66,10 @@ pub(super) fn stage_from_feed(
     version: &str,
     consent: &UnsignedConsent,
 ) -> Result<StagedUpdate, String> {
-    let feed = &feed.pinned(version);
-    let trust = admitted_trust(feed, version, consent)?;
-    stage_with_trust(feed, version, &trust)
+    let version = normalize_version(version)?;
+    let feed = &feed.pinned(&version);
+    let trust = admitted_trust(feed, &version, consent)?;
+    stage_with_trust(feed, &version, &trust)
 }
 
 /// Stages `version` of `feed` whose signature state `trust` the caller has
@@ -216,7 +226,11 @@ pub(super) fn cleanup_abandoned_staging() {
         Ok(None) => Vec::new(),
         Err(_) => return,
     };
-    let Ok(entries) = std::fs::read_dir(appdata_dir()) else {
+    cleanup_abandoned_staging_in(&appdata_dir(), &retained);
+}
+
+pub(super) fn cleanup_abandoned_staging_in(appdata: &Path, retained: &[std::path::PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(appdata) else {
         return;
     };
     for entry in entries.flatten() {
@@ -227,12 +241,12 @@ pub(super) fn cleanup_abandoned_staging() {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if STAGED_PREFIXES
+        if CLEANUP_STAGED_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
             && staged_sha256_from_path(&path).is_some()
         {
-            remove_staged_path(&path);
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

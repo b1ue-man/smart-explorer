@@ -108,6 +108,20 @@ fn code_renewal_task_need_follows_the_latest_removal() {
     assert_eq!(state.need(Some(9)), RenewalNeed::Nothing);
     assert_eq!(state.need(None), RenewalNeed::Nothing);
     assert_eq!(state.need(Some(11)), RenewalNeed::Renew(11));
+    // A new event with the same or earlier wall time still rotates, and
+    // the cursor is committed only with the second half of the operation.
+    let mut revisioned = state.clone();
+    for (revision, time) in [(1, 10), (2, 5)] {
+        assert_eq!(revisioned.need_at_revision(Some(time), revision), RenewalNeed::Renew(time));
+        revisioned.prepare("old", "new", vec![], Some(time), 10);
+        revisioned.prepared.as_mut().unwrap().covered_removal_revision = Some(revision);
+        let encoded = serde_json::to_string(&revisioned).unwrap();
+        let mut rollback: CodeRenewalState = serde_json::from_str(&encoded).unwrap();
+        rollback.settle("old");
+        assert_eq!(rollback.need_at_revision(Some(time), revision), RenewalNeed::Renew(time));
+        revisioned.settle("new");
+        assert_eq!(revisioned.need_at_revision(Some(time), revision), RenewalNeed::Nothing);
+    }
     // A removal before the first run of this version renews nothing
     // retroactively; only a later one does.
     assert_eq!(state.covered_removals_at, Some(10));
@@ -121,6 +135,7 @@ fn code_renewal_task_need_follows_the_latest_removal() {
         });
     }
     assert_eq!(state.need(Some(11)), RenewalNeed::Deferred);
+    assert_eq!(state.need_at_revision(Some(9), 1), RenewalNeed::Deferred);
     assert_eq!(state.need(Some(10)), RenewalNeed::Nothing);
 }
 

@@ -74,3 +74,23 @@ fn masks_task_stream_of_an_empty_set_passes_bytes_through() {
     assert_eq!(stream.push(b"Mus"), b"Mus");
     assert!(stream.flush().is_empty());
 }
+
+#[test]
+fn masks_task_stream_forced_cut_preserves_mask_and_identifier_tail() {
+    let set = set_of(vec![NewEntry::literal("Mustermann").with_label("Name")]);
+    let mut stream = set.stream();
+    let mut word = b"Mustermann".to_vec();
+    word.resize(4 * 1024 * 1024 + set.hold() + 1, b'x');
+    let mut output = stream.push(&word);
+    assert!(!output.is_empty());
+    assert!(stream.pending_len() <= set.hold());
+    output.extend(stream.push(b"tail end"));
+    output.extend(stream.flush());
+    let shown = std::str::from_utf8(&output).unwrap();
+    assert!(!shown.contains("Mustermann"));
+    assert!(!shown.contains("xxx"));
+    assert!(!shown.contains("tail"));
+    assert!(shown.ends_with(" end"));
+    word.extend_from_slice(b"tail end");
+    assert!(set.unmask_bytes(&output).unwrap() == word);
+}

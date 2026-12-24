@@ -63,8 +63,13 @@ pub enum PackSource {
 struct AddedPack {
     name: String,
     path: PathBuf,
-    files: Vec<SyntaxFile>,
+    files: std::io::Result<Vec<SyntaxFile>>,
     licenses: Vec<String>,
+}
+
+enum PackPath {
+    Directory(PathBuf),
+    File(PathBuf),
 }
 
 /// The language folder and its cache folder.
@@ -105,10 +110,14 @@ impl LanguageStore {
         let mut out = Vec::new();
         let mut taken: Vec<(String, Vec<String>, String)> = Vec::new();
         for pack in self.added_packs() {
-            let (definitions, mut problems) = parse_all(&pack.files);
-            if pack.files.is_empty() {
-                problems.push("keine lesbare .sublime-syntax-Datei".to_string());
-            }
+            let (definitions, problems) = match &pack.files {
+                Ok(files) if files.is_empty() => (
+                    Vec::new(),
+                    vec!["keine lesbare .sublime-syntax-Datei".to_string()],
+                ),
+                Ok(files) => parse_all(files),
+                Err(e) => (Vec::new(), vec![format!("{}: {e}", pack.path.display())]),
+            };
             let languages: Vec<LanguageInfo> = definitions
                 .iter()
                 .filter(|d| !d.hidden)
@@ -188,14 +197,35 @@ impl LanguageStore {
         } = gather(&source)?;
         let name = name.map(str::trim).unwrap_or(&default_name).to_string();
         check_pack_name(&name)?;
-        if self.pack_path(&name).is_some() {
+        fs::create_dir_all(&self.folder)?;
+        let _lock = pack_cache::lock(&self.folder)?;
+        if self.pack_path(&name)?.is_some() {
             return Err(TextViewError::PackExists(name));
         }
-        let (definitions, problems) = parse_all(&files);
+        // Validate the *prospective* load order, including a renamed
+        // single file's final syntax fallback name. No rollback by name:
+        // it could remove a replacement belonging to a different writer.
+        let mut planned = self.added_packs();
+        let mut candidate = files.clone();
+        if !folder_pack {
+            if let Some(file) = candidate.first_mut() {
+                file.rel = format!("{name}.{SYNTAX_EXTENSION}");
+            }
+        }
+        let (installed, problems) = parse_all(&candidate);
         if let Some(problem) = problems.first() {
             return Err(TextViewError::InvalidPack(problem.clone()));
         }
-        fs::create_dir_all(&self.folder)?;
+        planned.push(AddedPack {
+            name: name.clone(),
+            path: self.folder.join(&name),
+            files: Ok(candidate),
+            licenses: Vec::new(),
+        });
+        planned.sort_by(|a, b| a.name.cmp(&b.name));
+        let loaded = Self::load(planned);
+        let set = build_set(loaded.definitions);
+        check_links(&set, &installed)?;
         if folder_pack {
             pack_cache::install_folder(&self.folder, &name, &files, &licenses)?;
         } else {
@@ -206,19 +236,16 @@ impl LanguageStore {
             let target = format!("{name}.{SYNTAX_EXTENSION}");
             pack_cache::install_file(&self.folder, &target, bytes)?;
         }
-        // Build the set the highlighter will use once, check it, keep it.
-        let loaded = self.loaded_definitions();
-        let files = loaded.files;
-        let set = build_set(loaded.definitions);
-        if let Err(error) = check_links(&set, &definitions) {
-            let _ = self.remove(&name);
-            return Err(error);
-        }
-        pack_cache::store(&self.cache, &pack_cache::cache_key(&files), &set);
-        self.list()
+        let added = self
+            .list()
             .into_iter()
             .find(|p| p.origin == PackOrigin::Added && p.name == name)
-            .ok_or(TextViewError::PackNotFound(name))
+            .ok_or(TextViewError::PackNotFound(name))?;
+        if let Some(problem) = added.problems.first() {
+            return Err(TextViewError::InvalidPack(problem.clone()));
+        }
+        pack_cache::store(&self.cache, &pack_cache::cache_key(&loaded.files), &set);
+        Ok(added)
     }
 
     /// Removes an added pack; a built-in language cannot be removed. The
@@ -226,9 +253,10 @@ impl LanguageStore {
     pub fn remove(&self, name: &str) -> TextViewResult<()> {
         let name = name.trim();
         check_pack_name(name)?;
-        match self.pack_path(name) {
-            Some(path) if path.is_dir() && !path.is_symlink() => fs::remove_dir_all(&path)?,
-            Some(path) => fs::remove_file(&path)?,
+        let _lock = self.folder.try_exists()?.then(|| pack_cache::lock(&self.folder)).transpose()?;
+        match self.pack_path(name)? {
+            Some(PackPath::Directory(path)) => fs::remove_dir_all(path)?,
+            Some(PackPath::File(path)) => fs::remove_file(path)?,
             None => {
                 let builtin = two_face::syntax::extra_newlines();
                 if builtin
@@ -272,15 +300,20 @@ impl LanguageStore {
     }
 
     /// Path of the added pack `name` (file or folder), if present.
-    fn pack_path(&self, name: &str) -> Option<PathBuf> {
+    fn pack_path(&self, name: &str) -> std::io::Result<Option<PackPath>> {
         let file = self.folder.join(format!("{name}.{SYNTAX_EXTENSION}"));
         let dir = self.folder.join(name);
-        if file.symlink_metadata().is_ok() {
-            Some(file)
-        } else if dir.symlink_metadata().is_ok() {
-            Some(dir)
+        let kind = |path: &Path| match path.symlink_metadata() {
+            Ok(meta) => Ok(Some(meta.file_type())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        };
+        if kind(&file)?.is_some_and(|ty| ty.is_file()) {
+            Ok(Some(PackPath::File(file)))
+        } else if kind(&dir)?.is_some_and(|ty| ty.is_dir()) {
+            Ok(Some(PackPath::Directory(dir)))
         } else {
-            None
+            Ok(None)
         }
     }
 
@@ -301,7 +334,7 @@ impl LanguageStore {
             };
             let path = entry.path();
             if kind.is_dir() {
-                let files = syntax_files_in(&path).unwrap_or_default();
+                let files = syntax_files_in(&path);
                 packs.push(AddedPack {
                     licenses: license_files(&path),
                     name: file_name,
@@ -316,8 +349,7 @@ impl LanguageStore {
                             rel: file_name.clone(),
                             bytes,
                         }]
-                    })
-                    .unwrap_or_default();
+                    });
                 packs.push(AddedPack {
                     name,
                     path,
@@ -333,17 +365,28 @@ impl LanguageStore {
     /// Valid definitions of all added packs in load order, the files they
     /// came from (for the cache key) and the messages about skipped files.
     fn loaded_definitions(&self) -> Loaded {
+        Self::load(self.added_packs())
+    }
+
+    fn load(packs: Vec<AddedPack>) -> Loaded {
         let mut definitions = Vec::new();
         let mut used = Vec::new();
         let mut problems = Vec::new();
-        for pack in self.added_packs() {
-            if pack.files.is_empty() {
+        for pack in packs {
+            let files = match pack.files {
+                Ok(files) => files,
+                Err(error) => {
+                    problems.push(format!("Sprachpaket „{}“: {error}", pack.name));
+                    continue;
+                }
+            };
+            if files.is_empty() {
                 problems.push(format!(
                     "Sprachpaket „{}“ übersprungen: keine lesbare .sublime-syntax-Datei",
                     pack.name
                 ));
             }
-            for file in pack.files {
+            for file in files {
                 match parse_syntax(&file) {
                     Ok(definition) => {
                         definitions.push(definition);

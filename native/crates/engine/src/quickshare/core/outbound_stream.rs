@@ -169,6 +169,7 @@ pub(super) fn build_introduction<S: AsyncRead + AsyncWrite + Unpin>(
     (intro, ids)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn stream_file_payload<S, CB>(
     chan: &mut EncryptedChannel<S>,
     payload_id: i64,
@@ -177,6 +178,7 @@ pub(super) async fn stream_file_payload<S, CB>(
     total_bytes: u64,
     callbacks: &mut CB,
     cancel_rx: &watch::Receiver<bool>,
+    sources: &crate::quickshare::os::source_handle::Sources,
 ) -> Result<StreamResult, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -190,27 +192,10 @@ where
         file_name: Some(item.name.clone()),
         parent_folder: item.parent_folder.clone(),
     };
-    if item.size == 0 {
-        chan.send_offline(&OfflineFrame::PayloadTransfer(PayloadTransferFrame {
-            packet_type: PACKET_TYPE_DATA,
-            payload_header: Some(header),
-            payload_chunk: Some(PayloadChunk {
-                flags: CHUNK_FLAG_LAST_CHUNK,
-                offset: 0,
-                body: Vec::new(),
-            }),
-            control_message: None,
-        }))
-        .await?;
-        return Ok(StreamResult::Done);
-    }
-
     let mut sent_for_file: u64 = 0;
     match &item.source {
         OutboundSource::Memory(bytes) => {
             if bytes.len() as u64 != item.size {
-                let _ = chan.send_payload_canceled(payload_id, 0).await;
-                let _ = chan.send_sharing(&SharingFrame::Cancel).await;
                 return Err(format!("Quelldatei `{}` veränderte ihre Größe", item.name));
             }
             for chunk in bytes.chunks(FILE_CHUNK_SIZE) {
@@ -226,9 +211,7 @@ where
             }
         }
         OutboundSource::Path(path) => {
-            let mut file = tokio::fs::File::open(path)
-                .await
-                .map_err(|e| format!("Quelldatei `{}` öffnen: {e}", path.display()))?;
+            let mut file = sources.open(path, item.size).await?;
             let mut buf = vec![0u8; FILE_CHUNK_SIZE];
             while sent_for_file < item.size {
                 if *cancel_rx.borrow() {
@@ -242,10 +225,6 @@ where
                     .await
                     .map_err(|e| format!("Quelldatei `{}` lesen: {e}", path.display()))?;
                 if n == 0 {
-                    let _ = chan
-                        .send_payload_canceled(payload_id, sent_for_file as i64)
-                        .await;
-                    let _ = chan.send_sharing(&SharingFrame::Cancel).await;
                     return Err(format!(
                         "Quelldatei `{}` ist während des Sendens geschrumpft ({sent_for_file} < {} Bytes)",
                         item.name, item.size
@@ -256,6 +235,11 @@ where
                 *transferred = transferred.saturating_add(n as u64);
                 callbacks.on_progress(*transferred, total_bytes);
             }
+            let mut extra = [0u8; 1];
+            if file.read(&mut extra).await.map_err(|e| format!("Dateiende prüfen: {e}"))? != 0 {
+                return Err(format!("Quelldatei `{}` ist beim Senden gewachsen", item.name));
+            }
+            sources.finish(path, item.size, file).await?;
         }
     }
 

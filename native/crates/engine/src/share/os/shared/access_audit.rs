@@ -105,7 +105,8 @@ pub struct AccessEntry<'a> {
 /// Appends `entry` to the audit log of this installation.
 pub fn record_access(entry: AccessEntry<'_>) {
     let directory = crate::support_dirs::app_data_dir();
-    let _ = exec_audit::append_access(&directory, &access_line(&entry), exec_audit::ROTATE_AT);
+    let result = exec_audit::append_access(&directory, &access_line(&entry), exec_audit::ROTATE_AT);
+    exec_audit::diagnose_access(result);
 }
 
 /// The audit line of `entry`.

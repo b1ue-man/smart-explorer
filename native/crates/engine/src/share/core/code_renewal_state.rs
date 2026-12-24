@@ -71,6 +71,8 @@ pub struct PreparedRenewal {
     pub new_lookup_id: String,
     #[serde(default)]
     pub covered_removals_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_removal_revision: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +85,8 @@ pub struct CodeRenewalState {
     /// run of this version (then history is not renewed retroactively).
     #[serde(default)]
     pub covered_removals_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_removal_revision: Option<u64>,
     #[serde(default)]
     pub retiring: Vec<RetiringCode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +128,7 @@ pub struct CodeRenewalStatus {
 }
 
 impl CodeRenewalState {
+    /// Legacy timestamp-only callers and profiles without an event cursor.
     pub fn need(&self, latest_removal: Option<i64>) -> RenewalNeed {
         let latest = latest_removal.unwrap_or(0);
         match self.covered_removals_at {
@@ -132,6 +137,19 @@ impl CodeRenewalState {
             Some(_) if self.retiring.len() >= MAX_RETIRING_CODES => RenewalNeed::Deferred,
             Some(_) => RenewalNeed::Renew(latest),
         }
+    }
+
+    pub fn need_at_revision(&self, latest_removal: Option<i64>, revision: u64) -> RenewalNeed {
+        // A non-zero cursor was written by a revision-aware removal, not
+        // historical data on first launch. A rollback to a different nonzero
+        // cursor must also be covered before we consider the code current.
+        if revision != 0 && self.covered_removal_revision != Some(revision) {
+            if self.retiring.len() >= MAX_RETIRING_CODES {
+                return RenewalNeed::Deferred;
+            }
+            return RenewalNeed::Renew(latest_removal.unwrap_or(0));
+        }
+        self.need(latest_removal)
     }
 
     pub fn initialize(&mut self, latest: i64) {
@@ -181,6 +199,7 @@ impl CodeRenewalState {
             old_lookup_id: old_lookup_id.to_string(),
             new_lookup_id: new_lookup_id.to_string(),
             covered_removals_at,
+            covered_removal_revision: None,
         });
     }
 
@@ -195,6 +214,7 @@ impl CodeRenewalState {
             if current_lookup_id == prepared.new_lookup_id {
                 if prepared.covered_removals_at.is_some() {
                     self.covered_removals_at = prepared.covered_removals_at;
+                    self.covered_removal_revision = prepared.covered_removal_revision;
                 }
             } else if current_lookup_id == prepared.old_lookup_id {
                 // The identity file was not replaced: the new secret is an

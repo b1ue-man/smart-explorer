@@ -122,7 +122,7 @@ impl MfDecoder {
         header: &GopHeader,
         preference: DecoderPreference,
     ) -> io::Result<Self> {
-        ensure_com();
+        ensure_com()?;
         let size = (header.size.width, header.size.height);
         let memory = known(header.codec);
         // A chosen „Dekodierer: Hardware“ is never left without its stage
@@ -420,7 +420,7 @@ impl ScreenDecoder for MfDecoder {
     }
 
     fn decode(&mut self, record: &FrameRecord) -> io::Result<bool> {
-        ensure_com();
+        ensure_com()?;
         self.decoded = None;
         if let Some(failure) = self.failed {
             return Err(io::Error::other(format!(

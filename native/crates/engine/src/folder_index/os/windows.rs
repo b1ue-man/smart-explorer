@@ -40,8 +40,13 @@ pub(super) fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std:
     }
 }
 
-/// Unreadable folders keep failing the index build on Windows.
+/// Protected or transiently disappearing subdirectories (`PermissionDenied`,
+/// `NotFound`) are skipped during index traversal (`depth > 0`); an invalid
+/// explicit scan root still fails (`R2-2-009`).
 #[cfg(windows)]
-pub(super) fn skip_unreadable_directory(_error: &std::io::Error) -> bool {
-    false
+pub(super) fn skip_unreadable_directory(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+    )
 }

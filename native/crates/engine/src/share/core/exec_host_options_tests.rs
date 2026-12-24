@@ -1,4 +1,8 @@
 use super::*;
+use std::collections::BTreeMap;
+use crate::share::exec_elevated::{wrap_elevated, Host};
+use crate::share::exec_supervisor_protocol::RunAsAccount;
+use crate::share::exec_types::ExecCommand;
 use crate::share::exec_types::ExecId;
 use crate::share::export_config::SharedRoot;
 
@@ -104,7 +108,7 @@ fn shell_elevate_task_host_wraps_an_elevated_start_into_se_elevated_run() {
     let mut request = shell("id -u");
     request.elevated = true;
     request.env.insert("MODE".into(), "x".into());
-    wrap_elevated(&mut request, &environment, None, "linux").unwrap();
+    wrap_elevated(&mut request, &environment, None, Host::Linux).unwrap();
     let ExecCommand::Argv { program, args } = &request.command else {
         panic!("argv");
     };
@@ -136,7 +140,7 @@ fn shell_elevate_task_host_wraps_an_elevated_start_into_se_elevated_run() {
     let mut windows = shell("dir");
     windows.elevated = true;
     windows.cwd = Some(r"C:\Work".into());
-    wrap_elevated(&mut windows, &BTreeMap::new(), None, "windows").unwrap();
+    wrap_elevated(&mut windows, &BTreeMap::new(), None, Host::Windows).unwrap();
     let ExecCommand::Argv { program, args } = &windows.command else {
         panic!("argv");
     };
@@ -147,7 +151,7 @@ fn shell_elevate_task_host_wraps_an_elevated_start_into_se_elevated_run() {
     );
 
     let mut untouched = shell("true");
-    wrap_elevated(&mut untouched, &environment, None, "linux").unwrap();
+    wrap_elevated(&mut untouched, &environment, None, Host::Linux).unwrap();
     assert_eq!(untouched, shell("true"));
     let mut other_account = shell("true");
     other_account.elevated = true;
@@ -159,5 +163,5 @@ fn shell_elevate_task_host_wraps_an_elevated_start_into_se_elevated_run() {
         home: "/home/builder".into(),
         shell: "/bin/sh".into(),
     };
-    assert!(wrap_elevated(&mut other_account, &environment, Some(&account), "linux").is_err());
+    assert!(wrap_elevated(&mut other_account, &environment, Some(&account), Host::Linux).is_err());
 }

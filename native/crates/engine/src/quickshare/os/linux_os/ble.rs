@@ -5,6 +5,8 @@
 //! unregisters cleanly via explicit async `stop().await` (`B5`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection, Proxy};
 
@@ -18,6 +20,7 @@ const LE_ADV_MGR_IFACE: &str = "org.bluez.LEAdvertisingManager1";
 struct FastInitAdvertisement {
     adv_type: String,
     service_data: Vec<u8>,
+    released: Arc<AtomicBool>,
 }
 
 #[interface(name = "org.bluez.LEAdvertisement1")]
@@ -41,13 +44,17 @@ impl FastInitAdvertisement {
         map
     }
 
-    fn release(&self) {}
+    fn release(&self) {
+        // BlueZ has already unregistered this specific advertisement.
+        self.released.store(true, Ordering::Release);
+    }
 }
 
 pub struct PlatformBleHandle {
     conn: Connection,
     adapter_path: OwnedObjectPath,
     adv_path: OwnedObjectPath,
+    released: Arc<AtomicBool>,
 }
 
 impl PlatformBleHandle {
@@ -60,16 +67,18 @@ impl PlatformBleHandle {
 
         // Try "broadcast" first, then fall back to "peripheral" (B5).
         match try_register(&conn, &adapter_path, "broadcast", &data).await {
-            Ok(adv_path) => Ok(Self {
+            Ok((adv_path, released)) => Ok(Self {
                 conn,
                 adapter_path,
                 adv_path,
+                released,
             }),
             Err(first_err) => match try_register(&conn, &adapter_path, "peripheral", &data).await {
-                Ok(adv_path) => Ok(Self {
+                Ok((adv_path, released)) => Ok(Self {
                     conn,
                     adapter_path,
                     adv_path,
+                    released,
                 }),
                 Err(second_err) => Err(format!(
                     "BlueZ LE-Werbung fehlgeschlagen (broadcast: {first_err}; peripheral: {second_err})"
@@ -78,24 +87,33 @@ impl PlatformBleHandle {
         }
     }
 
+    pub(crate) fn released(&self) -> bool {
+        self.released.load(Ordering::Acquire)
+    }
+
     pub async fn stop(self) {
-        if let Ok(proxy) = Proxy::new(
-            &self.conn,
-            BLUEZ_SERVICE,
-            self.adapter_path.as_str(),
-            LE_ADV_MGR_IFACE,
-        )
-        .await
-        {
-            let _: Result<(), _> = proxy
-                .call("UnregisterAdvertisement", &(&self.adv_path,))
-                .await;
+        if let Err(error) = self.stop_checked().await {
+            eprintln!("{error}");
         }
-        let _ = self
-            .conn
-            .object_server()
-            .remove::<FastInitAdvertisement, _>(self.adv_path.as_str())
-            .await;
+    }
+
+    pub(crate) async fn stop_checked(self) -> Result<(), String> {
+        let unregister = async {
+            if self.released() {
+                return Ok(());
+            }
+            let proxy = Proxy::new(
+                &self.conn, BLUEZ_SERVICE, self.adapter_path.as_str(), LE_ADV_MGR_IFACE,
+            ).await?;
+            proxy.call::<_, _, ()>("UnregisterAdvertisement", &(&self.adv_path,)).await
+        }.await;
+        let removed = self.conn.object_server()
+            .remove::<FastInitAdvertisement, _>(self.adv_path.as_str()).await;
+        if !self.released() {
+            unregister.map_err(|e| format!("BlueZ LE-Werbung abmelden: {e}"))?;
+        }
+        removed.map_err(|e| format!("BlueZ LE-Objekt entfernen: {e}"))?;
+        Ok(())
     }
 }
 
@@ -136,7 +154,7 @@ async fn try_register(
     adapter_path: &OwnedObjectPath,
     adv_type: &str,
     data: &[u8],
-) -> Result<OwnedObjectPath, String> {
+) -> Result<(OwnedObjectPath, Arc<AtomicBool>), String> {
     let mut nonce = [0u8; 4];
     let _ = getrandom::getrandom(&mut nonce);
     let path_str = format!(
@@ -147,7 +165,9 @@ async fn try_register(
     let adv_path = OwnedObjectPath::try_from(path_str.as_str())
         .map_err(|e| format!("D-Bus-Pfad ungültig: {e}"))?;
 
+    let released = Arc::new(AtomicBool::new(false));
     let adv = FastInitAdvertisement {
+        released: Arc::clone(&released),
         adv_type: adv_type.to_string(),
         service_data: data.to_vec(),
     };
@@ -171,5 +191,25 @@ async fn try_register(
             .await;
         return Err(err.to_string());
     }
-    Ok(adv_path)
+    Ok((adv_path, released))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quickshare_bluez_release_only_invalidates_its_registration() {
+        let advertisement = || FastInitAdvertisement {
+            adv_type: "broadcast".into(),
+            service_data: Vec::new(),
+            released: Arc::new(AtomicBool::new(false)),
+        };
+        let previous = advertisement();
+        let current = advertisement();
+        let handle_flag = Arc::clone(&previous.released);
+        previous.release();
+        assert!(handle_flag.load(Ordering::Acquire));
+        assert!(!current.released.load(Ordering::Acquire));
+    }
 }

@@ -329,14 +329,11 @@ pub(super) async fn admit_and_serve_start(
         }
     };
     let decided = approved.decided;
-    exec_audit::note_start(
-        &start.exec_id,
-        StartAccess {
-            capability: decided.capability,
-            account_profile: decided.grant.access_grant().account.key(),
-            approval: approved.approval.key(),
-        },
-    );
+    let access = StartAccess {
+        capability: decided.capability,
+        account_profile: decided.grant.access_grant().account.key(),
+        approval: approved.approval.key(),
+    };
     let grant_end = GrantEndWatch::new(
         ctx.node.auth.clone(),
         ProvenPrincipal::from(&authorized.principal),
@@ -349,9 +346,7 @@ pub(super) async fn admit_and_serve_start(
         &start,
         now_secs(),
     );
-    if !matches!(admission, Ok(ExecAdmission::Prepared(_))) {
-        exec_audit::forget_start(&start.exec_id);
-    }
+    exec_audit::note_prepared(&admission, access);
     let frame = match admission {
         Ok(ExecAdmission::Prepared(reservation)) => {
             return serve_job(

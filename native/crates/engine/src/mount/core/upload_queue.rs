@@ -135,14 +135,17 @@ impl QueueState {
     }
 
     fn promote_due(&mut self, now: Instant) {
+        let mut due = Vec::new();
         let mut index = 0;
         while index < self.delayed.len() {
             if self.delayed[index].0 <= now {
-                let (_, entry) = self.delayed.swap_remove(index);
-                self.pending.push_back(entry);
+                due.push(self.delayed.swap_remove(index).1);
             } else {
                 index += 1;
             }
+        }
+        for entry in due {
+            self.push(entry);
         }
     }
 

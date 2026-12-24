@@ -328,8 +328,13 @@ impl Assembler {
             .ok_or_else(|| invalid("picture not in assembly"))?;
         picture.last_us = now_us;
         let block = &mut picture.blocks[usize::from(head.block)];
+        // Completed blocks no longer hold parity slots (late parity
+        // packets are still valid, so check done before indexing).
+        if block.done {
+            return Ok(());
+        }
         let slot = &mut block.shards[usize::from(head.shard)];
-        if block.done || slot.is_some() {
+        if slot.is_some() {
             return Ok(());
         }
         *slot = Some(shard.to_vec());
@@ -337,6 +342,15 @@ impl Assembler {
         picture.bytes += shard.len();
         if block.received >= block.data {
             block.recovered = fec::reconstruct(block.data, &mut block.shards)?;
+            // Each reconstructed shard replaces one equal-size parity
+            // shard. Retain exactly data shards for Picture::message.
+            let parity_bytes: usize = block.shards[block.data..]
+                .iter()
+                .flatten()
+                .map(Vec::len)
+                .sum();
+            picture.bytes = picture.bytes - parity_bytes + block.recovered * shard.len();
+            block.shards.truncate(block.data);
             block.done = true;
         }
         Ok(())

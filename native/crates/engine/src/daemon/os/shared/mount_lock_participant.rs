@@ -245,12 +245,9 @@ impl MountManager {
 
     /// Cuts a drive that did not end in time; its journal stays sealed.
     fn abort_drive(&self, key: &str, folder: Option<&PathBuf>) {
-        #[cfg(target_os = "linux")]
-        if let Some(folder) = folder {
-            let _ = crate::mount::unmount_drive_folder(folder, true);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = folder;
+        crate::daemon::mount_platform::force_unmount_folder_before_abort(
+            folder.map(PathBuf::as_path),
+        );
         let _ = self.force_stop(key);
     }
 

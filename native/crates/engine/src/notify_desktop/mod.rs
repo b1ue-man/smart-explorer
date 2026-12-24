@@ -1,5 +1,7 @@
 //! Unattended desktop sync problems, delivered away from the scheduler, and
 //! the notice of an access confirmation (PRM-M3, C5) beside its window.
+#[path = "core/coalesce.rs"]
+mod coalesce;
 #[cfg(target_os = "linux")]
 #[path = "os/linux_os.rs"]
 mod platform;
@@ -40,13 +42,8 @@ fn deliver(notice: ProblemNotice, undelivered: &str) {
         let (sender, receiver) = crossbeam_channel::bounded::<ProblemNotice>(32);
         match std::thread::Builder::new()
             .name("sync-notifications".into())
-            .spawn(move || {
-                for notice in receiver {
-                    if let Err(error) = platform::notify(&notice) {
-                        crate::daemon::log_worker(&format!("system notification failed: {error}"));
-                    }
-                }
-            }) {
+            .spawn(move || platform::run_worker(receiver))
+        {
             Ok(_) => Some(sender),
             Err(_) => None,
         }

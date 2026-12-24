@@ -240,7 +240,7 @@ pub fn prepare_login_source(
     admission: Arc<SessionAdmission>,
 ) -> io::Result<Box<dyn PreparedSource>> {
     super::monitors::ensure_dpi_aware();
-    super::mf_common::ensure_com();
+    super::mf_common::ensure_com()?;
     let monitor = super::monitors::enumerate()
         .into_iter()
         .find(|monitor| monitor.info.primary)

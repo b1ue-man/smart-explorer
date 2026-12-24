@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::archive::{exe_stem, pin_path, versions_dir};
 use super::config::{last_applied_path, updater_error_path};
-use super::core::{sha256_file, verify_sha256};
+use super::file_ops::{sha256_file, verify_sha256};
 use super::os;
 use super::staging::{manifest_matches, manifest_path, verify_staged_update};
 use super::terminal::Installation;

@@ -27,6 +27,11 @@ pub(super) struct ChangeScope {
     ancestry: HashMap<String, bool>,
     /// Objects created or moved below the root while subscribed.
     arrived: HashSet<String>,
+    /// Known IDs below `root_key` cached from on-disk `path_cache.json` (`R2-2-016`).
+    disk_known: HashSet<String>,
+    disk_loaded: bool,
+    account_stamp: super::binding_store::CacheFileStamp,
+    legacy_stamp: super::binding_store::CacheFileStamp,
 }
 
 impl ChangeScope {
@@ -37,6 +42,10 @@ impl ChangeScope {
             root_id,
             ancestry: HashMap::new(),
             arrived: HashSet::new(),
+            disk_known: HashSet::new(),
+            disk_loaded: false,
+            account_stamp: None,
+            legacy_stamp: None,
         })
     }
 
@@ -48,22 +57,42 @@ impl ChangeScope {
             .is_ok_and(|corpus| corpus == "&corpora=user")
     }
 
-    fn known_below_root(&self, backend: &GDriveBackend) -> HashSet<String> {
+    pub(super) fn refresh_disk_known(
+        &mut self,
+        account_path: &std::path::Path,
+        legacy_path: &std::path::Path,
+    ) {
+        let current_account = super::binding_store::file_stamp(account_path);
+        let current_legacy = super::binding_store::file_stamp(legacy_path);
+        if self.disk_loaded
+            && current_account == self.account_stamp
+            && current_legacy == self.legacy_stamp
+        {
+            return;
+        }
+        let prefix = format!("{}/", self.root_key);
+        let below = |key: &str| key == self.root_key || key.starts_with(&prefix);
+        let caches = super::cache::load_account(account_path, legacy_path);
+        self.disk_known = caches
+            .hints
+            .ids
+            .iter()
+            .filter(|(key, _)| below(key))
+            .map(|(_, id)| id.clone())
+            .collect();
+        self.account_stamp = current_account;
+        self.legacy_stamp = current_legacy;
+        self.disk_loaded = true;
+    }
+
+    fn known_below_root(&mut self, backend: &GDriveBackend) -> HashSet<String> {
+        let account_path = super::binding_store::account_cache_path(&backend.drive_account_key);
+        let legacy_path = super::cache::cache_path();
+        self.refresh_disk_known(&account_path, &legacy_path);
         let prefix = format!("{}/", self.root_key);
         let below = |key: &str| key == self.root_key || key.starts_with(&prefix);
         let mut known: HashSet<String> = HashSet::from([self.root_id.clone()]);
-        let caches = super::cache::load_account(
-            &super::binding_store::account_cache_path(&backend.drive_account_key),
-            &super::cache::cache_path(),
-        );
-        known.extend(
-            caches
-                .hints
-                .ids
-                .iter()
-                .filter(|(key, _)| below(key))
-                .map(|(_, id)| id.clone()),
-        );
+        known.extend(self.disk_known.iter().cloned());
         if let Ok(ids) = backend.ids_guard() {
             known.extend(
                 ids.iter()
@@ -199,6 +228,10 @@ impl ChangeScope {
             root_id: root_id.to_string(),
             ancestry: HashMap::new(),
             arrived: HashSet::new(),
+            disk_known: HashSet::new(),
+            disk_loaded: false,
+            account_stamp: None,
+            legacy_stamp: None,
         }
     }
 }

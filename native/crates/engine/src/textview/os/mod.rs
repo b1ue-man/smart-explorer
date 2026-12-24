@@ -18,3 +18,4 @@ pub use file_source::FileSource;
 pub(crate) use locations::{languages_cache_folder, languages_folder};
 pub use locations::{open_backend, open_local};
 pub use vfs_source::VfsSource;
+pub(crate) use platform::rename_new;

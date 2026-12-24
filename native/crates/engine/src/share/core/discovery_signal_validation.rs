@@ -114,7 +114,7 @@ impl DiscoverySignalRuntime {
         match operation {
             DiscoveryOperation::PublishDiscovery => {
                 let Some(offer_id) = offer_id else {
-                    let _ = events.send(ShareEvent::Error(msg));
+                    let _ = events.try_send(ShareEvent::Error(msg));
                     return Ok(());
                 };
                 if self
@@ -133,14 +133,14 @@ impl DiscoverySignalRuntime {
                     self.state.list_request_outstanding = false;
                     self.state.next_list_request_at =
                         Instant::now() + DISCOVERY_LIST_REFRESH_INTERVAL;
-                    let _ = events.send(ShareEvent::Error(
+                    let _ = events.try_send(ShareEvent::Error(
                         "Discovery-Liste wurde vom Server abgelehnt".into(),
                     ));
                 }
             }
             DiscoveryOperation::StartPairing => {
                 let Some(exchange_id) = exchange_id else {
-                    let _ = events.send(ShareEvent::Error(msg));
+                    let _ = events.try_send(ShareEvent::Error(msg));
                     return Ok(());
                 };
                 if self.state.is_closed_exchange(&exchange_id) {
@@ -168,7 +168,7 @@ impl DiscoverySignalRuntime {
             }
             DiscoveryOperation::PairingPacket => {
                 let Some(exchange_id) = exchange_id else {
-                    let _ = events.send(ShareEvent::Error(msg));
+                    let _ = events.try_send(ShareEvent::Error(msg));
                     return Ok(());
                 };
                 if self.state.is_closed_exchange(&exchange_id) {

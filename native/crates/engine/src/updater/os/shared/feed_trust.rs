@@ -81,13 +81,19 @@ impl UnsignedConsent {
 
     /// Consent for `version` only; another version asks again.
     pub fn for_version(version: &str) -> Self {
+        let stored = super::core::normalize_version(version)
+            .unwrap_or_else(|_| version.to_string());
         Self {
-            version: Some(version.to_string()),
+            version: Some(stored),
         }
     }
 
     fn allows(&self, version: &str) -> bool {
-        self.version.as_deref() == Some(version)
+        match (self.version.as_deref(), super::core::normalize_version(version)) {
+            (Some(consented), Ok(normalized)) => consented == normalized,
+            (Some(consented), Err(_)) => consented == version,
+            (None, _) => false,
+        }
     }
 }
 
@@ -169,12 +175,24 @@ pub(super) fn consent_error(kind: UnsignedFeed, version: &str, feed: &Feed) -> S
 }
 
 /// Whether `feed` is a release of the project's own GitHub repository, the
-/// feed the installers configure.
+/// feed the installers configure (`releases/latest/download` or
+/// `releases/download/v<MAJOR.MINOR.PATCH>` without traversal or extra segments).
 pub(super) fn is_official_release_feed(feed: &Feed) -> bool {
     match feed {
-        Feed::Http(base) => base
-            .to_ascii_lowercase()
-            .starts_with("https://github.com/b1ue-man/smart-explorer/releases/"),
+        Feed::Http(base) => {
+            let trimmed = base.trim_end_matches('/');
+            let lower = trimmed.to_ascii_lowercase();
+            let Some(rest) =
+                lower.strip_prefix("https://github.com/b1ue-man/smart-explorer/releases/")
+            else {
+                return false;
+            };
+            if rest == "latest/download" {
+                return true;
+            }
+            rest.strip_prefix("download/v")
+                .is_some_and(|ver| !ver.starts_with('v') && super::core::normalize_version(ver).is_ok())
+        }
         Feed::Local(_) => false,
     }
 }

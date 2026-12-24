@@ -68,6 +68,8 @@ pub(super) fn serve_websocket(
 ) -> io::Result<()> {
     let mut session = SignalSession::new(timing.clock.now(), Some(ACTIVE_READ_WINDOW));
     loop {
+        // This thread is also the writer: make room before enqueuing a tick.
+        flush_websocket_out(websocket, outbound)?;
         let now = timing.clock.now();
         let Step::Wait(until) = session.poll(writer, now) else {
             return Ok(());

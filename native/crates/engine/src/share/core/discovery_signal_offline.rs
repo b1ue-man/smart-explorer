@@ -90,6 +90,9 @@ pub(super) fn wait_offline_backoff(
 /// Work of every offline wake; returns whether the worker stops.
 fn offline_turn(runtime: &mut WorkerRuntime<'_>) -> bool {
     drain_repair_completions(runtime);
+    if runtime.pending_refresh {
+        runtime.pending_refresh = super::signal_commands::refresh_pending(runtime.events);
+    }
     runtime.discovery.maintain_offline(runtime.events);
     runtime.power.absorb(runtime.iroh);
     runtime.stopped()
@@ -101,6 +104,9 @@ fn wait_event(
     limit: Duration,
 ) -> OfflineEvent {
     let mut timeout = limit.min(OFFLINE_WAIT_CAP);
+    if runtime.pending_refresh || runtime.pending_profiles {
+        timeout = timeout.min(Duration::from_millis(100));
+    }
     if let Some(due) = runtime.discovery.next_offline_due() {
         timeout = timeout.min(due.saturating_duration_since(Instant::now()));
     }
@@ -149,6 +155,7 @@ fn acknowledge_offline(pending: PendingShareCmd, runtime: &mut WorkerRuntime<'_>
         return false;
     }
     let mut command_runtime = OfflineCommandRuntime {
+        pending_refresh: &mut runtime.pending_refresh,
         auth: runtime.auth,
         iroh: runtime.iroh,
         direct_requests_sent: runtime.direct_requests_sent,

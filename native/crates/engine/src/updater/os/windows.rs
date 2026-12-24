@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use super::archive::{archive_binary, archived_sha256, pinned_version, restore_pin, set_pin};
-use super::core::{replace_file_with_staged, staged_sha256_from_path, verify_sha256};
+use super::core::{normalize_version, staged_sha256_from_path};
 use super::feed::PayloadSpec;
+use super::file_ops::{replace_file_with_staged, verify_sha256};
+
+pub(super) const AUTO_UPDATE_SUPPORTED: bool = true;
 
 const INSTALLED_UPDATER_EXE: &str = "Smart Explorer Updater.exe";
 const INSTALLED_CLI_EXE: &str = "se.exe";
@@ -136,6 +139,27 @@ pub(super) fn mark_staged_executable(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn prepare_replacement_executable(
+    _pending: &Path,
+    _target: &Path,
+    _label: &str,
+) -> Result<(), String> {
+    Ok(())
+}
+
+pub(super) fn verify_installed_executable(path: &Path, label: &str) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|error| format!("{label} pruefen ({}): {error}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{label} ist keine Datei ({})", path.display()));
+    }
+    Ok(())
+}
+
+pub(super) fn can_reap_update_orphan(pid: u32) -> bool {
+    pid != std::process::id()
+}
+
 /// Windows needs no display variable; the helper starts the app in the
 /// signed-in session.
 pub(super) fn desktop_session() -> Result<(), String> {
@@ -235,13 +259,14 @@ fn detach_standard_handles(command: &mut std::process::Command) {
 
 /// Revert to an archived binary.
 pub fn revert_to(archived: &Path, version: &str) -> Result<PathBuf, String> {
+    let version = normalize_version(version)?;
     if !archived.exists() {
         return Err("Archivierte Version nicht gefunden".into());
     }
     let archived_hash = rollback_sha256(archived)?;
     archive_binary(env!("CARGO_PKG_VERSION"))?;
     let previous_pin = pinned_version();
-    set_pin(version).map_err(|error| format!("Rollback-Pin speichern: {error}"))?;
+    set_pin(&version).map_err(|error| format!("Rollback-Pin speichern: {error}"))?;
     let cur_exe = match swap_in(archived, &archived_hash) {
         Ok(path) => path,
         Err(primary) => {

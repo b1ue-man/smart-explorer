@@ -7,6 +7,8 @@ use super::core_impl::WebdavBackend;
 use crate::vfs::{Backend, VfsResult};
 use std::io;
 
+const MAX_STAGE_TIMES: usize = 4096;
+
 /// The server took the `X-OC-Mtime` this request sent (ownCloud, Nextcloud).
 fn accepts_mtime(response: &ureq::Response) -> bool {
     response
@@ -37,10 +39,16 @@ impl WebdavBackend {
                 "WebDAV source time is out of range",
             )
         })?;
-        self.stage_times
+        let mut times = self
+            .stage_times
             .lock()
-            .map_err(|_| io::Error::other("WebDAV stage-time lock poisoned"))?
-            .insert(path.to_string(), (rounded, etag));
+            .map_err(|_| io::Error::other("WebDAV stage-time lock poisoned"))?;
+        if times.len() >= MAX_STAGE_TIMES && !times.contains_key(path) {
+            if let Some(evict) = times.keys().next().cloned() {
+                times.remove(&evict);
+            }
+        }
+        times.insert(path.to_string(), (rounded, etag));
         Ok(())
     }
 
@@ -63,6 +71,11 @@ impl WebdavBackend {
             }
         }
         let response = self.mutation(request, "MOVE")?;
+        // Once MOVE succeeded, `src` no longer exists at the stage path; always
+        // release its stage-time entry before post-move verification (`R2-2-016`).
+        if let Ok(mut times) = self.stage_times.lock() {
+            times.remove(src);
+        }
         if let Some((ms, _)) = expected {
             if !accepts_mtime(&response) {
                 let actual = self.stat(dst)?;
@@ -71,11 +84,6 @@ impl WebdavBackend {
                         "WebDAV MOVE published {dst} but did not retain the confirmed stage time; source was {src}")));
                 }
             }
-            let mut times = self
-                .stage_times
-                .lock()
-                .map_err(|_| io::Error::other("WebDAV stage-time lock poisoned"))?;
-            times.remove(src);
         }
         Ok(())
     }

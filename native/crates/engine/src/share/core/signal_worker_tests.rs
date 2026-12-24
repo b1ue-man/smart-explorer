@@ -99,6 +99,8 @@ impl Harness {
         let mut discovery = discovery_runtime(&self.auth);
         let mut power = WorkerPower::subscribe(&self.node);
         let mut runtime = WorkerRuntime {
+            pending_refresh: false,
+            pending_profiles: false,
             auth: &self.auth,
             iroh: &self.node,
             commands: &self.commands.1,
@@ -366,6 +368,12 @@ fn android_background_task_old_server_keeps_heartbeats_in_low_power() {
 
 #[test]
 fn android_background_task_offline_wait_reacts_to_events_at_once() {
+    let (events, receiver) = crossbeam_channel::bounded(1);
+    events.send(ShareEvent::RuntimeProfilesCommitted).unwrap();
+    assert!(crate::share::signal_commands::refresh_pending(&events));
+    assert!(matches!(receiver.try_recv(), Ok(ShareEvent::RuntimeProfilesCommitted)));
+    assert!(!crate::share::signal_commands::refresh_pending(&events));
+    assert!(matches!(receiver.try_recv(), Ok(ShareEvent::Status(_))));
     // Real clock: the wait itself would last up to 30 s per round.
     let harness = Harness::real();
     std::thread::scope(|scope| {

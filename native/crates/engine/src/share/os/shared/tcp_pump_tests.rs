@@ -111,6 +111,10 @@ fn verbindungen_task_tcp_budget_grants_growth_only_within_capacity() {
     assert!(budget.try_grow(50));
     assert!(!budget.try_grow(20));
     assert_eq!(budget.held(), 90);
+    budget.hold(40); // a newly admitted stream never waits on earlier growth
+    assert_eq!(budget.held(), 130);
+    assert!(!budget.try_grow(1));
+    budget.give_back(40);
     budget.give_back(90);
     assert_eq!(budget.held(), 0);
     budget.give_back(10);

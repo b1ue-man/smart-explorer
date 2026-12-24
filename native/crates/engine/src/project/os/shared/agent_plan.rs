@@ -174,6 +174,7 @@ impl View {
         let mut results = BTreeMap::new();
         let paths: BTreeSet<_> = base.files.keys().chain(mine.files.keys()).collect();
         let mut writes = Vec::new();
+        let mut confirmations = Vec::new();
         let mut report = Report {
             merged: false,
             conflicts: 0,
@@ -214,7 +215,15 @@ impl View {
             let mut token = None;
             let mut combined = None;
             let mut after = m.cloned();
-            let action = if apply::completed(self, path, m, l)? || m == l {
+            let applied = match apply::completed(self, path, m, l)? {
+                apply::Completion::Pending => m == l,
+                apply::Completion::Done => true,
+                apply::Completion::Visible(receipt) => {
+                    confirmations.push(receipt);
+                    true
+                }
+            };
+            let action = if applied {
                 "already_applied"
             } else if b == l {
                 if m.is_none() {
@@ -361,6 +370,14 @@ impl View {
             if self.is_ghost() {
                 ghost::preflight(&inputs.live, &w.path, w.before.is_some())?;
             }
+        }
+        for receipt in confirmations {
+            cancelled(cancel)?;
+            check_record(record)?;
+            self.verify_work()?;
+            checked(root, &self.index.original)?;
+            authorize(&root.join(receipt.path())).map_err(io::Error::other)?;
+            receipt.confirm(self, &inputs.mine, &inputs.live)?;
         }
         // A rename is create + delete. Never remove the old name before
         // all new contents have arrived.

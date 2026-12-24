@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use crate::quickshare::core::endpoint_info::generate_endpoint_id;
 use crate::quickshare::core::inbound::InboundDecision;
 use crate::quickshare::core::outbound::{
-    run_outbound_session, OutboundConfig, OutboundOutcome, OutboundPlan,
+    run_with_sources, OutboundConfig, OutboundOutcome, OutboundPlan,
 };
 use crate::quickshare::core::settings::QuickShareSettings;
 use crate::quickshare::core::types::{
@@ -21,7 +21,8 @@ use super::super::platform;
 use super::framing::connect_first_candidate;
 use super::service_actor::{run_actor, ActorMsg, ServiceOutboundCb};
 use super::service_state::ServiceSharedState;
-use super::staging::collect_send_files;
+use super::staging::collect_with_sources;
+use super::super::source_handle::Sources;
 
 pub struct QuickShareService {
     shared: Arc<Mutex<ServiceSharedState>>,
@@ -39,12 +40,13 @@ impl QuickShareService {
         settings_path: PathBuf,
         default_device_name: String,
     ) -> Result<Self, String> {
-        let settings = QuickShareSettings::load_from(&settings_path).unwrap_or_default();
-        let shared = Arc::new(Mutex::new(ServiceSharedState::new(
-            settings_path,
-            settings,
-            default_device_name,
-        )));
+        let (settings, error) = match QuickShareSettings::load_from(&settings_path) {
+            Ok(settings) => (settings, None),
+            Err(error) => (QuickShareSettings::default(), Some(error)),
+        };
+        let mut state = ServiceSharedState::new(settings_path, settings, default_device_name);
+        state.settings_load_error = error;
+        let shared = Arc::new(Mutex::new(state));
         let inbound_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_INCOMING));
         let (tx, rx) = mpsc::unbounded_channel();
         let actor_shared = Arc::clone(&shared);
@@ -72,9 +74,53 @@ impl QuickShareService {
     }
 
     pub fn set_visibility(&self, visibility: QsVisibility) -> Result<QsSnapshot, String> {
+        self.edit_settings(Some(visibility), |_| {})
+    }
+
+    fn edit_settings(
+        &self,
+        visibility: Option<QsVisibility>,
+        edit: impl FnOnce(&mut QuickShareSettings),
+    ) -> Result<QsSnapshot, String> {
+        let serial = {
+            let st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(&st.settings_writes)
+        };
+        let _write = serial.lock().unwrap_or_else(|e| e.into_inner());
+        let (path, mut next, reload, off) = {
+            let mut st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if visibility == Some(QsVisibility::Off) {
+                // Privacy takes effect even when the disk is unavailable.
+                // Keep persisted settings intact until the atomic write succeeds.
+                st.force_off = true;
+                let _ = self.tx.send(ActorMsg::Reconcile);
+            }
+            (st.settings_path.clone(), st.settings.clone(),
+                st.settings_load_error.is_some(), st.force_off)
+        };
+        if reload {
+            next = QuickShareSettings::load_from(&path).map_err(|error| {
+                self.shared.lock().unwrap_or_else(|e| e.into_inner())
+                    .settings_load_error = Some(error.clone());
+                error
+            })?;
+        }
+        edit(&mut next);
+        if let Some(value) = visibility {
+            next.visibility = value;
+        } else if off {
+            next.visibility = QsVisibility::Off;
+        }
+        next.visibility = next.effective_visibility(now_unix_secs());
+        next.validate()?;
+        if let Err(error) = next.save_to(&path) {
+            self.shared.lock().unwrap_or_else(|e| e.into_inner()).last_error = Some(error.clone());
+            return Err(error);
+        }
         let mut st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        st.settings.visibility = visibility;
-        st.settings.save_to(&st.settings_path)?;
+        st.settings = next;
+        st.force_off = false;
+        st.settings_load_error = None;
         st.last_error = None;
         let snap = st.snapshot();
         drop(st);
@@ -89,28 +135,20 @@ impl QuickShareService {
         listen_port: Option<Option<u16>>,
         ble_enabled: Option<bool>,
     ) -> Result<QsSnapshot, String> {
-        let mut st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = st.settings.clone();
-        if let Some(dn) = device_name {
-            next.device_name = dn;
-        }
-        if let Some(dd) = download_dir {
-            next.download_dir = dd;
-        }
-        if let Some(port) = listen_port {
-            next.listen_port = port;
-        }
-        if let Some(ble) = ble_enabled {
-            next.ble_enabled = ble;
-        }
-        next.validate()?;
-        next.save_to(&st.settings_path)?;
-        st.settings = next;
-        st.last_error = None;
-        let snap = st.snapshot();
-        drop(st);
-        let _ = self.tx.send(ActorMsg::Reconcile);
-        Ok(snap)
+        self.edit_settings(None, |next| {
+            if let Some(dn) = device_name {
+                next.device_name = dn;
+            }
+            if let Some(dd) = download_dir {
+                next.download_dir = dd;
+            }
+            if let Some(port) = listen_port {
+                next.listen_port = port;
+            }
+            if let Some(ble) = ble_enabled {
+                next.ble_enabled = ble;
+            }
+        })
     }
 
     pub fn renew_discovery_lease(&self, client_id: String, ttl_secs: u64) -> QsSnapshot {
@@ -197,10 +235,11 @@ impl QuickShareService {
         payload: QsSendPayload,
         timeout_secs: Option<u64>,
     ) -> Result<String, String> {
+        let mut sources = Sources::default();
         let (plan, file_count, total_bytes, skipped_links) = match payload {
             QsSendPayload::Files { paths } => {
                 let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-                let collected = collect_send_files(&pb)?;
+                let collected = collect_with_sources(&pb, &mut sources)?;
                 let count = collected.items.len();
                 (
                     OutboundPlan::Files(collected.items),
@@ -304,7 +343,7 @@ impl QuickShareService {
                 shared: Arc::clone(&shared),
                 transfer_id: tid_task.clone(),
             };
-            match run_outbound_session(stream, cfg, plan, &mut cb, cancel_rx).await {
+            match run_with_sources(stream, cfg, plan, &mut cb, cancel_rx, sources).await {
                 Ok(OutboundOutcome::Completed { pin_code, .. }) => {
                     shared.lock().unwrap_or_else(|e| e.into_inner()).finish_outbound(
                         &tid_task,

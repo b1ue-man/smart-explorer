@@ -104,16 +104,17 @@ pub fn replace_cli(
     version: &str,
     consent: &UnsignedConsent,
 ) -> Result<ReplacedCli, String> {
+    let version = super::core::normalize_version(version)?;
     os::cli_self_replacement()?;
     let lock = UpdateLock::acquire(cli)?;
     remove_orphans(cli);
     arm_interrupt_undo()?;
     let source = update_source_str().ok_or(NO_SOURCE)?;
-    let feed = classify_feed(&source).pinned(version);
-    let trust = admitted_trust(&feed, version, consent)?;
-    let payload = feed.fetch_cli_exe(version, trust.manifest())?;
-    let launcher = feed.fetch_launcher_exe(version, trust.manifest())?;
-    let mcp = McpTerminalUpdate::prepare(cli, version, &payload, launcher.as_ref())?;
+    let feed = classify_feed(&source).pinned(&version);
+    let trust = admitted_trust(&feed, &version, consent)?;
+    let payload = feed.fetch_cli_exe(&version, trust.manifest())?;
+    let launcher = feed.fetch_launcher_exe(&version, trust.manifest())?;
+    let mcp = McpTerminalUpdate::prepare(cli, &version, &payload, launcher.as_ref())?;
     let replaced =
         install_cli_in_place(payload.path(), payload.sha256(), cli, lock).map(|mut replaced| {
             replaced.mcp = Some(mcp);
@@ -147,7 +148,7 @@ impl McpTerminalUpdate {
             root: root.clone(),
             initial: None,
             transaction: None,
-            previous_cli: super::core::sha256_file(cli)?,
+            previous_cli: super::file_ops::sha256_file(cli)?,
             cli: cli.into(),
             finished: false,
         };
@@ -273,7 +274,7 @@ impl McpTerminalUpdate {
         Ok(())
     }
     pub(super) fn rollback(&mut self) -> Result<(), String> {
-        if super::core::sha256_file(&self.cli)? != self.previous_cli {
+        if super::file_ops::sha256_file(&self.cli)? != self.previous_cli {
             return Err("update_recovery_required: previous CLI not restored".into());
         }
         if let Some(transaction) = self.transaction.as_mut() {
@@ -286,7 +287,7 @@ impl McpTerminalUpdate {
 impl Drop for McpTerminalUpdate {
     fn drop(&mut self) {
         if !self.finished
-            && super::core::sha256_file(&self.cli).is_ok_and(|h| h == self.previous_cli)
+            && super::file_ops::sha256_file(&self.cli).is_ok_and(|h| h == self.previous_cli)
         {
             let _ = self.rollback();
         }

@@ -1,11 +1,11 @@
 //! Secure, delay-loaded Dokany with a byte-verified private batching capability.
 
 use std::{
+    collections::HashMap,
     ffi::c_void,
-    fmt,
     path::Path,
     ptr::{null_mut, NonNull},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use windows_sys::Win32::Foundation::{GetLastError, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -13,12 +13,16 @@ use windows_sys::Win32::Foundation::{GetLastError, WAIT_FAILED, WAIT_OBJECT_0, W
 use crate::mount::{validate_dokany_version_domains, DokanyVersionCompatibilityError};
 
 use super::dokany_abi::{
-    DokanFileInfo, DokanHandle, DokanOperations, DokanOptions, NtStatus, DOKANY_DLL_NAME,
-    DOKANY_DRIVER_PROTOCOL_VERSION, DOKANY_LIBRARY_API_VERSION, DRIVER_INSTALL_ERROR,
-    DRIVE_LETTER_ERROR, ERROR, MOUNT_ERROR, MOUNT_POINT_ERROR, START_ERROR, SUCCESS, VERSION_ERROR,
-    OPTION_ALLOW_IPC_BATCHING,
+    DokanFileInfo, DokanHandle, DokanOperations, DokanOptions, NtStatus,
+    DOKANY_DRIVER_PROTOCOL_VERSION, DOKANY_LIBRARY_API_VERSION, OPTION_ALLOW_IPC_BATCHING, SUCCESS,
 };
 use super::{private_payload::PrivatePayload, runtime_loader::LoadedModule};
+
+#[path = "runtime_errors.rs"]
+mod runtime_errors;
+pub use runtime_errors::{
+    DokanyCreateError, DokanyPreflightError, DokanyRuntimeInfo, DokanyWaitOutcome,
+};
 
 type InitFn = unsafe extern "system" fn();
 type ShutdownFn = unsafe extern "system" fn();
@@ -35,121 +39,25 @@ type BatchContinuationCountFn = unsafe extern "system" fn(DokanHandle) -> u64;
 type NotifyEntryFn = unsafe extern "system" fn(DokanHandle, *const u16, i32) -> i32;
 type NotifyUpdateFn = unsafe extern "system" fn(DokanHandle, *const u16) -> i32;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DokanyRuntimeInfo {
-    pub required_library_api: u32,
-    pub library_api: u32,
-    pub required_driver_protocol: u32,
-    pub driver_protocol: u32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DokanyPreflightError {
-    RuntimeNotInstalled,
-    RuntimeArchitectureMismatch,
-    RuntimeLoadFailed { win32_error: u32 },
-    RuntimeSymbolMissing { symbol: &'static str },
-    LibraryApiMismatch { expected: u32, found: u32 },
-    DriverUnavailable,
-    DriverProtocolMismatch { expected: u32, found: u32 },
-    PrivateRuntimeRejected { detail: String },
-}
-
-impl fmt::Display for DokanyPreflightError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RuntimeNotInstalled => write!(
-                formatter,
-                "Dokany 2.3.1 is not installed ({DOKANY_DLL_NAME} is absent from System32)"
-            ),
-            Self::RuntimeArchitectureMismatch => write!(
-                formatter,
-                "the installed {DOKANY_DLL_NAME} has the wrong processor architecture"
-            ),
-            Self::RuntimeLoadFailed { win32_error } => write!(
-                formatter,
-                "Windows could not load {DOKANY_DLL_NAME} from System32 (error {win32_error})"
-            ),
-            Self::RuntimeSymbolMissing { symbol } => write!(
-                formatter,
-                "the installed {DOKANY_DLL_NAME} is missing required API symbol {symbol}"
-            ),
-            Self::LibraryApiMismatch { expected, found } => write!(
-                formatter,
-                "Dokany library API mismatch: required {expected}, found {found}"
-            ),
-            Self::DriverUnavailable => write!(
-                formatter,
-                "the Dokany driver is not installed, not running, or not reachable"
-            ),
-            Self::DriverProtocolMismatch { expected, found } => write!(
-                formatter,
-                "Dokany driver protocol mismatch: required {expected}, found {found}"
-            ),
-            Self::PrivateRuntimeRejected { detail } => {
-                write!(formatter, "private Dokany runtime rejected: {detail}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for DokanyPreflightError {}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DokanyCreateError {
-    General,
-    InvalidDriveLetter,
-    DriverInstall,
-    DriverStart,
-    Mount,
-    InvalidMountPoint,
-    Version,
-    NullHandle,
-    CallbackLibraryLifetime(u32),
-    Unknown(i32),
-}
-
-impl fmt::Display for DokanyCreateError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = match self {
-            Self::General => "Dokany could not create the file system",
-            Self::InvalidDriveLetter => "the requested drive letter is invalid or unavailable",
-            Self::DriverInstall => "the Dokany driver could not be installed",
-            Self::DriverStart => "the Dokany driver could not start the file system",
-            Self::Mount => "Windows could not mount the Dokany file system",
-            Self::InvalidMountPoint => "the requested Dokany mount point is invalid",
-            Self::Version => "the Dokany runtime and driver versions are incompatible",
-            Self::NullHandle => "Dokany reported success without returning a file-system handle",
-            Self::CallbackLibraryLifetime(code) => {
-                return write!(formatter, "Dokany callback code could not be retained safely (Windows error {code})")
-            }
-            Self::Unknown(code) => {
-                return write!(formatter, "Dokany mount failed with code {code}")
-            }
-        };
-        formatter.write_str(message)
-    }
-}
-
-impl std::error::Error for DokanyCreateError {}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DokanyWaitOutcome {
-    Closed,
-    Timeout,
-    Failed { win32_error: u32 },
-    Unexpected(u32),
-}
-
 #[derive(Clone)]
 pub struct DokanyRuntime {
     inner: Arc<RuntimeInner>,
 }
 
 impl DokanyRuntime {
+    /// Inspects the System32 `dokan2.dll` symbols, library API 231 and driver
+    /// protocol `0x190` without calling `DokanInit` or `DokanShutdown`
+    /// (`R2-2-003`), so concurrent status or install checks never mutate
+    /// process-wide Dokany global state.
+    pub fn inspect_system32() -> Result<DokanyRuntimeInfo, DokanyPreflightError> {
+        let module = LoadedModule::system32()?;
+        let api = Api::resolve(&module)?;
+        Self::validate_info(&api)
+    }
+
     /// Loads only the System32 copy, validates library API 231 and driver
-    /// protocol `0x190`, then initializes Dokany. No DLL access occurs before
-    /// this explicit call.
+    /// protocol `0x190`, then initializes Dokany under a process-wide
+    /// reference-counted lock. No DLL access occurs before this explicit call.
     pub fn preflight() -> Result<Self, DokanyPreflightError> {
         Self::initialize(LoadedModule::system32()?, false)
     }
@@ -165,17 +73,7 @@ impl DokanyRuntime {
         Self::initialize(LoadedModule::private(payload)?, true)
     }
 
-    fn initialize(module: LoadedModule, private: bool) -> Result<Self, DokanyPreflightError> {
-        let api = Api::resolve(&module)?;
-        let batch_counter = if private {
-            let raw = module.symbol(b"SmartExplorerBatchContinuationCountV1\0",
-                "SmartExplorerBatchContinuationCountV1")?;
-            Some(unsafe { std::mem::transmute::<
-                unsafe extern "system" fn() -> isize, BatchContinuationCountFn
-            >(raw) })
-        } else {
-            None
-        };
+    fn validate_info(api: &Api) -> Result<DokanyRuntimeInfo, DokanyPreflightError> {
         let library_api = unsafe { (api.version)() };
         let driver_protocol = unsafe { (api.driver_protocol_version)() };
         validate_dokany_version_domains(library_api, driver_protocol).map_err(
@@ -191,19 +89,40 @@ impl DokanyRuntime {
                 }
             },
         )?;
+        Ok(DokanyRuntimeInfo {
+            required_library_api: DOKANY_LIBRARY_API_VERSION,
+            library_api,
+            required_driver_protocol: DOKANY_DRIVER_PROTOCOL_VERSION,
+            driver_protocol,
+        })
+    }
 
-        unsafe { (api.init)() };
+    fn initialize(module: LoadedModule, private: bool) -> Result<Self, DokanyPreflightError> {
+        let api = Api::resolve(&module)?;
+        let batch_counter = if private {
+            let raw = module.symbol(b"SmartExplorerBatchContinuationCountV1\0",
+                "SmartExplorerBatchContinuationCountV1")?;
+            Some(unsafe { std::mem::transmute::<
+                unsafe extern "system" fn() -> isize, BatchContinuationCountFn
+            >(raw) })
+        } else {
+            None
+        };
+        let info = Self::validate_info(&api)?;
+        {
+            let mut counts = dokan_init_counts()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if acquire_init_slot(&mut counts, module.base_key()) {
+                unsafe { (api.init)() };
+            }
+        }
         Ok(Self {
             inner: Arc::new(RuntimeInner {
                 _module: module,
                 api,
                 batch_counter,
-                info: DokanyRuntimeInfo {
-                    required_library_api: DOKANY_LIBRARY_API_VERSION,
-                    library_api,
-                    required_driver_protocol: DOKANY_DRIVER_PROTOCOL_VERSION,
-                    driver_protocol,
-                },
+                info,
             }),
         })
     }
@@ -353,21 +272,6 @@ impl Drop for DokanyFileSystem {
 unsafe impl Send for DokanyFileSystem {}
 unsafe impl Sync for DokanyFileSystem {}
 
-impl DokanyCreateError {
-    fn from_code(code: i32) -> Self {
-        match code {
-            ERROR => Self::General,
-            DRIVE_LETTER_ERROR => Self::InvalidDriveLetter,
-            DRIVER_INSTALL_ERROR => Self::DriverInstall,
-            START_ERROR => Self::DriverStart,
-            MOUNT_ERROR => Self::Mount,
-            MOUNT_POINT_ERROR => Self::InvalidMountPoint,
-            VERSION_ERROR => Self::Version,
-            other => Self::Unknown(other),
-        }
-    }
-}
-
 struct RuntimeInner {
     _module: LoadedModule,
     api: Api,
@@ -375,9 +279,39 @@ struct RuntimeInner {
     batch_counter: Option<BatchContinuationCountFn>,
 }
 
+fn dokan_init_counts() -> &'static Mutex<HashMap<usize, usize>> {
+    static COUNTS: OnceLock<Mutex<HashMap<usize, usize>>> = OnceLock::new();
+    COUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn acquire_init_slot(counts: &mut HashMap<usize, usize>, key: usize) -> bool {
+    let slot = counts.entry(key).or_insert(0);
+    let first = *slot == 0;
+    *slot = slot.saturating_add(1);
+    first
+}
+
+fn release_init_slot(counts: &mut HashMap<usize, usize>, key: usize) -> bool {
+    let Some(slot) = counts.get_mut(&key) else {
+        return false;
+    };
+    *slot = slot.saturating_sub(1);
+    if *slot == 0 {
+        counts.remove(&key);
+        true
+    } else {
+        false
+    }
+}
+
 impl Drop for RuntimeInner {
     fn drop(&mut self) {
-        unsafe { (self.api.shutdown)() };
+        let mut counts = dokan_init_counts()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if release_init_slot(&mut counts, self._module.base_key()) {
+            unsafe { (self.api.shutdown)() };
+        }
     }
 }
 
@@ -431,5 +365,24 @@ impl Api {
             notify_delete: symbol!("DokanNotifyDelete", NotifyEntryFn),
             notify_update: symbol!("DokanNotifyUpdate", NotifyUpdateFn),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{acquire_init_slot, release_init_slot};
+    use std::collections::HashMap;
+
+    #[test]
+    fn dokan_init_refcount_initializes_only_first_and_shuts_down_only_last() {
+        let mut counts = HashMap::new();
+        assert!(acquire_init_slot(&mut counts, 0x1000));
+        assert!(!acquire_init_slot(&mut counts, 0x1000));
+        assert!(acquire_init_slot(&mut counts, 0x2000));
+        assert!(!release_init_slot(&mut counts, 0x1000));
+        assert!(release_init_slot(&mut counts, 0x1000));
+        assert!(!release_init_slot(&mut counts, 0x1000));
+        assert!(release_init_slot(&mut counts, 0x2000));
+        assert!(counts.is_empty());
     }
 }

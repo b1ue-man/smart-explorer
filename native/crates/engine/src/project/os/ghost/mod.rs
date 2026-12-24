@@ -43,7 +43,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::time::SystemTime;
 
-#[cfg(windows)]
 pub(super) use rights::snapshot;
 pub(super) use rights::{check_target, make_dir, preflight, prepare};
 

@@ -429,9 +429,12 @@ fn bildschirm_sitzung_task_own_session_variables_keep_their_path() {
     ] {
         let env = env_of(pairs);
         assert!(has_own_session(&env));
+        assert!(!super::spawn::restrict_codecs(true, &env));
         assert_ne!(detect(&env), SessionKind::None);
     }
     let none = env_of(&[("PATH", "/usr/bin")]);
     assert!(!has_own_session(&none));
+    assert!(super::spawn::restrict_codecs(true, &none));
+    assert!(!super::spawn::restrict_codecs(false, &none));
     assert_eq!(detect(&none), SessionKind::None);
 }

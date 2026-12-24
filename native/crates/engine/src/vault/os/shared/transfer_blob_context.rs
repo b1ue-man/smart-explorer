@@ -179,7 +179,9 @@ fn local_site(path: &Path) -> io::Result<Option<String>> {
             .map_err(|_| invalid())?
             .is_some()
     {
-        let mounts = crate::daemon::list_mounts().map_err(|_| invalid())?;
+        let mounts = crate::daemon::list_mounts_if_running()
+            .map_err(|_| invalid())?
+            .unwrap_or_default();
         let mut candidates = Vec::new();
         for mount in mounts {
             let crate::mount::MountSource::Vault { site_id } = mount.config.source else {

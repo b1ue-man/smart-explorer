@@ -44,10 +44,57 @@ fn name_of(desktop: HDESK) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..end]))
 }
 
-/// Puts the calling thread on the input desktop when it is on another one;
-/// a refusal goes to the host log and the duplication reports its own result.
+struct Attached {
+    original: HDESK, // borrowed from GetThreadDesktop, never closed here
+    owned: HDESK,
+}
+
+fn close(desktop: HDESK) {
+    // SAFETY: an OpenInputDesktop handle no longer bound to this thread.
+    if let Err(error) = unsafe { CloseDesktop(desktop) } {
+        eprintln!("screen capture: CloseDesktop: {error}");
+    }
+}
+
+// Only the handle we opened belongs to us. A failed reset must never
+// be followed by closing a handle that might still be bound.
+fn detach<T: Copy + Eq, E>(
+    current: T,
+    original: T,
+    owned: T,
+    restore: impl FnOnce(T) -> Result<(), E>,
+    release: impl FnOnce(T),
+) -> Result<(), E> {
+    if current == owned {
+        restore(original)?;
+    }
+    release(owned);
+    Ok(())
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        // SAFETY: the guard lives only on the owning thread. The original
+        // is borrowed, the owned handle is released after a successful reset.
+        let result = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.and_then(|current| {
+            detach(current, self.original, self.owned, |handle| unsafe {
+                SetThreadDesktop(handle)
+            }, close)
+        });
+        if let Err(error) = result {
+            eprintln!("screen capture: restore desktop: {error}");
+        }
+    }
+}
+
+thread_local! {
+    static ATTACHED: std::cell::RefCell<Option<Attached>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts the calling thread on the input desktop when it is on another one.
 pub(super) fn attach() {
-    // SAFETY: no handle is inherited; the handle is closed below.
+    // SAFETY: no handle is inherited; ownership passes to ATTACHED only
+    // after a successful switch.
     let Ok(input) = (unsafe {
         OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
@@ -58,26 +105,52 @@ pub(super) fn attach() {
         // The secure desktop of a user process: capture pauses there.
         return;
     };
-    let wanted = name_of(input);
-    // SAFETY: the desktop of this thread; such a handle is not closed.
-    let current = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
-        .ok()
-        .and_then(name_of);
-    if wanted.is_some() && wanted != current {
-        // SAFETY: a live desktop handle of this window station.
-        match unsafe { SetThreadDesktop(input) } {
-            Ok(()) => eprintln!(
-                "screen capture: desktop_attach: thread moved from {} to {}",
-                current.as_deref().unwrap_or("?"),
-                wanted.as_deref().unwrap_or("?")
-            ),
-            Err(error) => eprintln!(
-                "screen capture: desktop_attach 0x{:08X} failed: {error}",
-                error.code().0 as u32
-            ),
-        }
+    // SAFETY: only borrow this thread's current desktop.
+    let Ok(current) = (unsafe { GetThreadDesktop(GetCurrentThreadId()) }) else {
+        close(input);
+        return;
+    };
+    let (Some(wanted), Some(previous)) = (name_of(input), name_of(current)) else {
+        close(input);
+        return;
+    };
+    if wanted == previous {
+        close(input);
+        return;
     }
-    // SAFETY: the handle opened above, closed once (a desktop the thread now
-    // uses stays open for it).
-    let _ = unsafe { CloseDesktop(input) };
+    ATTACHED.with(|attached| {
+        let mut slot = attached.borrow_mut();
+        let original = slot.as_ref().map_or(current, |binding| binding.original);
+        // SAFETY: input is live, of this window station and thread-local.
+        if let Err(error) = unsafe { SetThreadDesktop(input) } {
+            eprintln!("screen capture: desktop_attach failed: {error}");
+            close(input);
+            return;
+        }
+        // The previous owned desktop is no longer bound. Do not close
+        // the new one until the next successful switch or thread exit.
+        if let Some(binding) = slot.as_mut() {
+            close(std::mem::replace(&mut binding.owned, input));
+        } else {
+            *slot = Some(Attached { original, owned: input });
+        }
+        eprintln!("screen capture: desktop_attach: thread moved from {previous} to {wanted}");
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_task_desktop_restores_before_closing_only_owned_handle() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        detach(2, 1, 2, |h| {
+            steps.borrow_mut().push(h);
+            Ok::<_, ()>(())
+        }, |h| steps.borrow_mut().push(h)).unwrap();
+        assert_eq!(steps.into_inner(), [1, 2]);
+        assert!(detach(2, 1, 2, |_| Err(()), |_| unreachable!()).is_err());
+        detach(3, 1, 2, |_| -> Result<(), ()> { unreachable!() }, |h| assert_eq!(h, 2)).unwrap();
+    }
 }

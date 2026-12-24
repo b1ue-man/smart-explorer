@@ -27,6 +27,8 @@ mod transfer_ops;
 
 #[path = "connection.rs"]
 mod connection;
+#[path = "get_request.rs"]
+pub(in crate::webdav) mod get_request;
 #[path = "metadata_request.rs"]
 mod metadata_request;
 
@@ -184,41 +186,6 @@ impl WebdavBackend {
         Err(io::Error::other("WebDAV PROPFIND retry exhausted"))
     }
 
-    fn get(&self, path: &str) -> io::Result<ureq::Response> {
-        self.get_range(path, 0, None)
-    }
-
-    /// GET of `len` bytes from byte `offset` (a `Range` request unless it
-    /// is the whole file): `bytes=a-b` with the last byte included, `bytes=a-`
-    /// without a length.
-    pub(super) fn get_range(
-        &self,
-        path: &str,
-        offset: u64,
-        len: Option<u64>,
-    ) -> io::Result<ureq::Response> {
-        let range = match len {
-            Some(len) if len > 0 => {
-                Some(format!("bytes={offset}-{}", offset.saturating_add(len - 1)))
-            }
-            _ if offset > 0 => Some(format!("bytes={offset}-")),
-            _ => None,
-        };
-        for attempt in 0..2 {
-            let request = self.agent.get(&self.url_for(path));
-            let request = match &range {
-                Some(range) => request.set("Range", range),
-                None => request,
-            };
-            match self.auth_req(request).call() {
-                Ok(response) => return Ok(response),
-                Err(ureq::Error::Transport(_)) if attempt == 0 => continue,
-                Err(error) => return Err(request_err(error)),
-            }
-        }
-        Err(io::Error::other("WebDAV GET retry exhausted"))
-    }
-
     pub(super) fn mutation(
         &self,
         request: ureq::Request,
@@ -280,6 +247,12 @@ impl Backend for WebdavBackend {
         // failure while the returned reader is in use remains visible instead
         // of silently restarting a possibly changed object.
         let resp = self.get(path)?;
+        if resp.status() != 200 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("WebDAV GET returned unexpected HTTP status {}", resp.status()),
+            ));
+        }
         Ok(Box::new(resp.into_reader()))
     }
 

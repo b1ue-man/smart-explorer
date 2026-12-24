@@ -3,7 +3,7 @@
 //! P-28).
 use super::outbox::{enqueue, pending, pending_values, results, settle, MAX_PENDING, MAX_RESULTS};
 use super::places::{local_digest, normal_text_for_tests};
-use super::run_requests::{record_outcome, take_all, take_outcomes, write, RequestOutcome, RunAction, RunRequest};
+use super::run_requests::{ack_outcome, record_outcome, take_all, take_outcomes, write, RequestOutcome, RunAction, RunRequest};
 use super::store::{coordinator_key, Applied, Limits, PartnerStore, Refusal, Update, STALE_AFTER_MS};
 use crate::partner::core::pair::{holder, known_pair, place_digest, winner};
 use crate::partner::core::recent::{RecentIds, RECENT_IDS};
@@ -276,7 +276,15 @@ fn partner_task_outbox_cross_process_atomic() {
         result: PartnerResult { request_id: "00000000000000a1".into(), ok: false, message: "pausiert".into() },
     };
     record_outcome(&requests, &outcome).unwrap();
-    assert_eq!(take_outcomes(&requests), vec![outcome]);
+    assert_eq!(take_outcomes(&requests), vec![outcome.clone()]);
+    // A coordinator failing between read and route persistence must retry.
+    assert_eq!(take_outcomes(&requests), vec![outcome.clone()]);
+    let mut newer = outcome.clone();
+    newer.result.message.push('!');
+    record_outcome(&requests, &newer).unwrap();
+    ack_outcome(&requests, &outcome).unwrap();
+    assert_eq!(take_outcomes(&requests), vec![newer.clone()]);
+    ack_outcome(&requests, &newer).unwrap();
     assert!(take_outcomes(&requests).is_empty());
 }
 

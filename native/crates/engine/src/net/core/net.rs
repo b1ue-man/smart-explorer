@@ -159,6 +159,13 @@ impl Registry {
         let requested_user = normalized_user(user);
         let entry = {
             let mut entries = lock_unpoisoned(&self.entries);
+            // The map's reference is the last one only after every lease,
+            // waiter and platform call has left. Failed disconnects remain
+            // Connected (even with an expired weak lease) for a safe retry.
+            entries.retain(|_, entry| {
+                Arc::strong_count(entry) != 1
+                    || !matches!(lock_unpoisoned(&entry.state).lifecycle, Lifecycle::Disconnected)
+            });
             entries
                 .entry(key)
                 .or_insert_with(|| Arc::new(Entry::new(share.clone(), Arc::clone(&self.platform))))

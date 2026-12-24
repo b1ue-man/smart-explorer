@@ -3,7 +3,9 @@
 //! fingerprint, and the compiled syntax set kept as an uncompressed syntect
 //! dump keyed by the SHA-256 of the added files.
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+
+use crate::textview::os::rename_new;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -123,7 +125,10 @@ fn walk_fingerprint(dir: &Path, prefix: &str, depth: usize, rows: &mut Vec<Strin
 /// Writes one syntax file as `folder/target` (staged, then renamed).
 pub(crate) fn install_file(folder: &Path, target: &str, bytes: &[u8]) -> io::Result<()> {
     let stage = folder.join(format!(".{}.tmp", unique_suffix()));
-    let result = fs::write(&stage, bytes).and_then(|()| rename_new(&stage, &folder.join(target)));
+    let mut staged = fs::File::create_new(&stage)?;
+    let result = staged.write_all(bytes).and_then(|()| staged.sync_all());
+    drop(staged);
+    let result = result.and_then(|()| rename_new(&stage, &folder.join(target)));
     if result.is_err() {
         let _ = fs::remove_file(&stage);
     }
@@ -139,8 +144,8 @@ pub(crate) fn install_folder(
     licenses: &[PathBuf],
 ) -> io::Result<()> {
     let stage = folder.join(format!(".{}.tmp", unique_suffix()));
+    fs::create_dir(&stage)?;
     let result = (|| {
-        fs::create_dir(&stage)?;
         for file in files {
             let target = stage.join(Path::new(&file.rel));
             if let Some(parent) = target.parent() {
@@ -161,15 +166,11 @@ pub(crate) fn install_folder(
     result
 }
 
-/// Renames `stage` to `target` unless `target` exists already.
-fn rename_new(stage: &Path, target: &Path) -> io::Result<()> {
-    if target.symlink_metadata().is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} existiert bereits", target.display()),
-        ));
-    }
-    fs::rename(stage, target)
+/// Serialize the logical name across both installation forms and removal.
+pub(super) fn lock(folder: &Path) -> io::Result<fs::File> {
+    let lock = crate::support_dirs::open_private_lock(&folder.join(".packs.lock"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 fn unique_suffix() -> String {
@@ -182,4 +183,24 @@ fn unique_suffix() -> String {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textview_task_pack_publish_never_replaces_existing_destinations() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let file = folder.join("pack.sublime-syntax");
+        fs::write(&file, b"owner").unwrap();
+        assert!(install_file(folder, "pack.sublime-syntax", b"racer").is_err());
+        assert_eq!(fs::read(file).unwrap(), b"owner");
+        fs::create_dir(folder.join("folder")).unwrap();
+        let syntax = SyntaxFile { rel: "entry.sublime-syntax".into(), bytes: vec![1] };
+        assert!(install_folder(folder, "folder", &[syntax], &[]).is_err());
+        assert!(fs::read_dir(folder.join("folder")).unwrap().next().is_none());
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
 }

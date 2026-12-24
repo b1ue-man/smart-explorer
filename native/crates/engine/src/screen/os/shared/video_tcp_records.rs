@@ -126,7 +126,8 @@ pub(super) async fn handshake(
         },
         writer: TcpRecordWriter {
             shared,
-            write,
+            write: Some(write),
+            interrupted: None,
             sent: 0,
         },
     })
@@ -241,11 +242,42 @@ impl TcpRecordReader {
 /// The writing direction of a link.
 pub struct TcpRecordWriter {
     shared: Arc<Mutex<Connection>>,
-    write: OwnedWriteHalf,
+    write: Option<OwnedWriteHalf>,
+    interrupted: Option<tokio::sync::oneshot::Sender<()>>,
     sent: u64,
 }
 
+/// Once TLS accepted plaintext a dropped future cannot be retried on
+/// this byte stream. Drop the write half (TCP shutdown) and notify the
+/// route immediately, even when the interrupt superseded this work epoch.
+struct RecordGuard<'a> {
+    writer: &'a mut TcpRecordWriter,
+    start: u64,
+    complete: bool,
+}
+
+impl Drop for RecordGuard<'_> {
+    fn drop(&mut self) {
+        if !self.complete && self.writer.sent != self.start {
+            self.writer.write.take();
+            if let Some(notify) = self.writer.interrupted.take() {
+                let _ = notify.send(());
+            }
+        }
+    }
+}
+
 impl TcpRecordWriter {
+    pub(crate) fn interruptions(&mut self) -> tokio::sync::oneshot::Receiver<()> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        self.interrupted = Some(send);
+        receive
+    }
+
+    fn socket(&self) -> io::Result<&OwnedWriteHalf> {
+        self.write.as_ref().ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+    }
+
     /// Writes one record: the `u32` length of all `parts` together, then
     /// the parts as they are (a picture is not copied into one buffer
     /// first). Returns when the kernel took the last byte. A record longer
@@ -266,7 +298,22 @@ impl TcpRecordWriter {
         let mut chunks: Vec<&[u8]> = Vec::with_capacity(parts.len() + 1);
         chunks.push(&head);
         chunks.extend_from_slice(parts);
-        self.write_all(&chunks).await
+        self.socket()?;
+        let mut guard = RecordGuard {
+            start: self.sent,
+            writer: self,
+            complete: false,
+        };
+        guard.writer.write_all(&chunks).await?;
+        guard.complete = true;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn cancel_after_header(&mut self) -> io::Result<()> {
+        // Deterministic interruption point without relying on socket buffers.
+        let guard = RecordGuard { start: self.sent, writer: self, complete: false };
+        guard.writer.write_all(&[&42u32.to_be_bytes()]).await
     }
 
     /// Plaintext bytes written so far (records with their heads).
@@ -278,7 +325,7 @@ impl TcpRecordWriter {
     pub async fn finish(mut self) -> io::Result<()> {
         lock(&self.shared).send_close_notify();
         self.write_all(&[]).await?;
-        self.write.shutdown().await
+        self.write.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.shutdown().await
     }
 
     pub(super) async fn write_all(&mut self, chunks: &[&[u8]]) -> io::Result<()> {
@@ -289,7 +336,7 @@ impl TcpRecordWriter {
                 return Ok(());
             }
             if blocked {
-                self.write.writable().await?;
+                self.socket()?.writable().await?;
             }
         }
     }
@@ -316,7 +363,7 @@ impl TcpRecordWriter {
             *offset += taken;
             self.sent += taken as u64;
         }
-        let write = &self.write;
+        let write = self.socket()?;
         let mut blocked = false;
         while conn.wants_write() {
             match conn.write_tls(&mut WriteFn(|buf: &[u8]| write.try_write(buf))) {

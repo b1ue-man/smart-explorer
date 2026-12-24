@@ -130,6 +130,20 @@ fn udp_task_assembly_gives_up_after_silence() {
 
 #[test]
 fn udp_task_assembly_memory_is_bounded() {
+    // Drop one data shard of block zero. Keep block one incomplete,
+    // including while duplicate or late parity packets arrive.
+    let mut rebuilt = Assembler::new(1 << 20);
+    for packet in packets(1, 1, SHARD * 150) {
+        let (head, _) = PacketHead::decode(&packet).unwrap();
+        if head.block == 0 && head.shard != 0 {
+            assert!(rebuilt.push(&packet, 0).is_empty());
+        }
+    }
+    let block = &rebuilt.pictures[&1].blocks[0];
+    assert!(block.done);
+    assert_eq!(block.recovered, 1);
+    assert_eq!(block.shards.len(), block.data);
+    assert_eq!(rebuilt.held_bytes(), block.data * SHARD);
     let mut assembler = Assembler::new(SHARD * 20);
     let mut gave_up = Vec::new();
     for frame in 1..=20u64 {

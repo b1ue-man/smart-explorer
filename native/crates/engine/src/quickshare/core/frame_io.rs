@@ -58,37 +58,68 @@ enum RawFramePoll {
     IdleTimeout,
 }
 
-/// Reads one length-prefixed frame, distinguishing an idle timeout *before* the
-/// first header byte from partial-frame timeouts and hard socket I/O errors.
-async fn read_raw_frame_poll<S: AsyncRead + Unpin>(
-    stream: &mut S,
-    idle_timeout: Duration,
-    body_timeout: Duration,
-) -> Result<RawFramePoll, String> {
-    let mut len_buf = [0u8; 4];
-    match tokio::time::timeout(idle_timeout, stream.read(&mut len_buf[..1])).await {
-        Err(_) => return Ok(RawFramePoll::IdleTimeout),
-        Ok(Ok(0)) => return Ok(RawFramePoll::CleanEof),
-        Ok(Err(e)) => return Err(format!("TCP-Lesefehler: {e}")),
-        Ok(Ok(_)) => {}
-    }
-    let body_res = tokio::time::timeout(body_timeout, async {
-        stream.read_exact(&mut len_buf[1..4]).await?;
-        let len = u32::from_be_bytes(len_buf) as usize;
-        if len == 0 || len > MAX_FRAME_LEN {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Rahmenlänge {len} außerhalb 1..={MAX_FRAME_LEN}"),
-            ));
+/// Progress belongs to the channel, not the future that select! may
+/// discard when an offer is accepted. A resumed body keeps its deadline.
+#[derive(Default)]
+struct FrameReader {
+    prefix: [u8; 4],
+    prefix_used: usize,
+    body: Vec<u8>,
+    body_used: usize,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl FrameReader {
+    async fn poll<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+        idle_timeout: Duration,
+        body_timeout: Duration,
+    ) -> Result<RawFramePoll, String> {
+        let deadline = match self.deadline {
+            Some(deadline) => deadline,
+            None => {
+                match tokio::time::timeout(idle_timeout, stream.read(&mut self.prefix)).await {
+                    Err(_) => return Ok(RawFramePoll::IdleTimeout),
+                    Ok(Ok(0)) => return Ok(RawFramePoll::CleanEof),
+                    Ok(Err(e)) => return Err(format!("TCP-Lesefehler: {e}")),
+                    Ok(Ok(n)) => self.prefix_used = n,
+                }
+                let deadline = tokio::time::Instant::now() + body_timeout;
+                self.deadline = Some(deadline);
+                deadline
+            }
+        };
+        fill(stream, &mut self.prefix, &mut self.prefix_used, deadline).await?;
+        if self.body.is_empty() {
+            let len = u32::from_be_bytes(self.prefix) as usize;
+            if len == 0 || len > MAX_FRAME_LEN {
+                return Err(format!("Rahmenlänge {len} außerhalb 1..={MAX_FRAME_LEN}"));
+            }
+            self.body.resize(len, 0);
         }
-        let mut buf = vec![0u8; len];
-        stream.read_exact(&mut buf).await?;
-        Ok(buf)
-    })
-    .await
-    .map_err(|_| "Zeitüberschreitung beim Lesen eines angefangenen TCP-Rahmens".to_string())?;
-    let buf = body_res.map_err(|e| format!("TCP-Lesefehler: {e}"))?;
-    Ok(RawFramePoll::Frame(buf))
+        fill(stream, &mut self.body, &mut self.body_used, deadline).await?;
+        Ok(RawFramePoll::Frame(std::mem::take(self).body))
+    }
+}
+
+async fn fill<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    bytes: &mut [u8],
+    used: &mut usize,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    while *used < bytes.len() {
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut bytes[*used..]))
+            .await
+            .map_err(|_| "Zeitüberschreitung beim Lesen eines angefangenen TCP-Rahmens".to_string())?
+            .map_err(|e| format!("TCP-Lesefehler: {e}"))?;
+        if n == 0 {
+            return Err("TCP-Lesefehler: unvollständiger Rahmen".into());
+        }
+        *used += n;
+    }
+    Ok(())
 }
 
 /// Reads one length-prefixed frame. Returns `Ok(None)` on clean EOF before the header.
@@ -96,7 +127,7 @@ pub async fn read_raw_frame<S: AsyncRead + Unpin>(
     stream: &mut S,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, String> {
-    match read_raw_frame_poll(stream, timeout, timeout).await? {
+    match FrameReader::default().poll(stream, timeout, timeout).await? {
         RawFramePoll::Frame(buf) => Ok(Some(buf)),
         RawFramePoll::CleanEof => Ok(None),
         RawFramePoll::IdleTimeout => Err("Zeitüberschreitung beim Lesen eines TCP-Rahmens".into()),
@@ -105,6 +136,7 @@ pub async fn read_raw_frame<S: AsyncRead + Unpin>(
 
 pub struct EncryptedChannel<S> {
     stream: S,
+    reader: FrameReader,
     ctx: D2DConnectionContextV1,
     next_payload_id: i64,
     io_timeout: Duration,
@@ -117,6 +149,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
         let initial = (i64::from_be_bytes(seed) & 0x3FFF_FFFF_FFFF_FFFF).max(1);
         Self {
             stream,
+            reader: FrameReader::default(),
             ctx,
             next_payload_id: initial,
             io_timeout,
@@ -136,26 +169,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
     }
 
     pub async fn recv_offline(&mut self, timeout: Duration) -> Result<Option<OfflineFrame>, String> {
-        let Some(raw) = read_raw_frame(&mut self.stream, timeout).await? else {
-            return Ok(None);
-        };
-        let plain = self.ctx.decode_message_from_peer(&raw)?;
-        let frame = OfflineFrame::decode(&plain)
-            .map_err(|e| format!("OfflineFrame ungültig: {e}"))?;
-        Ok(Some(frame))
+        match self.reader.poll(&mut self.stream, timeout, timeout).await? {
+            RawFramePoll::Frame(raw) => self.decode(&raw).map(Some),
+            RawFramePoll::CleanEof => Ok(None),
+            RawFramePoll::IdleTimeout => Err("Zeitüberschreitung beim Lesen eines TCP-Rahmens".into()),
+        }
+    }
+
+    fn decode(&mut self, raw: &[u8]) -> Result<OfflineFrame, String> {
+        let plain = self.ctx.decode_message_from_peer(raw)?;
+        OfflineFrame::decode(&plain).map_err(|e| format!("OfflineFrame ungültig: {e}"))
     }
 
     pub async fn recv_offline_poll(&mut self, idle_timeout: Duration) -> Result<RecvPoll, String> {
-        let raw = match read_raw_frame_poll(&mut self.stream, idle_timeout, self.io_timeout).await?
+        let raw = match self.reader.poll(&mut self.stream, idle_timeout, self.io_timeout).await?
         {
             RawFramePoll::IdleTimeout => return Ok(RecvPoll::IdleTimeout),
             RawFramePoll::CleanEof => return Ok(RecvPoll::CleanEof),
             RawFramePoll::Frame(raw) => raw,
         };
-        let plain = self.ctx.decode_message_from_peer(&raw)?;
-        let frame = OfflineFrame::decode(&plain)
-            .map_err(|e| format!("OfflineFrame ungültig: {e}"))?;
-        Ok(RecvPoll::Frame(frame))
+        self.decode(&raw).map(RecvPoll::Frame)
     }
 
     /// Sends a `PayloadType::BYTES` payload using Google's two-frame `LAST_CHUNK` contract.
@@ -216,5 +249,43 @@ impl<S: AsyncRead + AsyncWrite + Unpin> EncryptedChannel<S> {
 
     pub async fn shutdown(&mut self) {
         let _ = self.stream.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quickshare_fragmented_encrypted_read_survives_offer_accept() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            for split in [1, 3, 4, 9] {
+                let (mut tx, rx) = tokio::io::duplex(16 * 1024);
+                let mut sender = D2DConnectionContextV1::from_next_secret(&[8; 32], true).unwrap();
+                let receiver = D2DConnectionContextV1::from_next_secret(&[8; 32], false).unwrap();
+                let timeout = Duration::from_secs(2);
+                let mut chan = EncryptedChannel::new(rx, receiver, timeout);
+                let mut wire = Vec::new();
+                for seq_num in [7, 8] {
+                    let msg = OfflineFrame::KeepAlive(KeepAliveFrame { ack: false, seq_num });
+                    let bytes = sender.encode_message_to_peer(&msg.encode()).unwrap();
+                    wire.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                    wire.extend_from_slice(&bytes);
+                }
+                tx.write_all(&wire[..split]).await.unwrap();
+                tokio::select! {
+                    biased;
+                    res = chan.recv_offline_poll(timeout) => panic!("incomplete: {res:?}"),
+                    _ = std::future::ready(()) => {}
+                }
+                assert!(chan.reader.deadline.is_some());
+                tx.write_all(&wire[split..]).await.unwrap();
+                for expected in [7, 8] {
+                    assert!(matches!(chan.recv_offline(timeout).await.unwrap(),
+                        Some(OfflineFrame::KeepAlive(ka)) if ka.seq_num == expected));
+                }
+            }
+        });
     }
 }

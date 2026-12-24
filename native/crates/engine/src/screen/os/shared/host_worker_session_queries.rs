@@ -22,13 +22,12 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(target_os = "linux"))]
-use super::session_target::ActiveSession;
+use super::ActiveSession;
 use super::{session_mark, session_target, PARENT_ENV, SCREEN_HOST_WORKER_SWITCH};
 use crate::screen::core::app_icon::{AuthorizedIconEntry, IconRef, IconReply};
 use crate::screen::core::host_backend::ScreenHostBackend;
@@ -37,8 +36,6 @@ use crate::screen::core::pixel_convert::FrameSize;
 use crate::screen::core::virtual_display_host::DisplayFacts;
 use crate::screen::core::window_list::{AppEntry, WindowEntry, WindowList};
 use crate::screen::core::wire::{from_json, to_json, MAX_WINDOWS_BYTES};
-#[cfg(target_os = "linux")]
-use crate::screen::os::session_detect::active_session::ActiveSession;
 
 /// Mark of a host process that answers one session query.
 pub const QUERY_ENV: &str = "SE_SCREEN_SESSION_QUERY";
@@ -284,37 +281,21 @@ pub fn icon_query(entry: AuthorizedIconEntry<'_>) -> (SessionQuery, Option<IconR
     }
 }
 
-/// Encoder offer, followed session generation and when it was asked.
-type CachedOffers = (String, Instant, Vec<CodecOffer>);
-static OFFERS: Mutex<Option<CachedOffers>> = Mutex::new(None);
+#[path = "host_worker_offers.rs"]
+mod cache;
+static OFFERS: cache::Offers = cache::Offers::new();
 
 /// The encoder offer of the account of the followed session for host
-/// processes of `program`; `None` for a worker that follows no session.
+/// processes of program; None for a worker that follows no session.
 pub fn followed_offers(program: &Path) -> Option<Vec<CodecOffer>> {
     let Some(session) = session_target::for_worker() else {
-        #[cfg(target_os = "linux")]
-        {
-            let root = unsafe { libc::geteuid() } == 0;
-            let own = crate::screen::os::session_detect::active_session::spawn::has_own_session(
-                &|name| std::env::var(name).ok(),
-            );
-            if root && !own {
-                return Some(vec![CodecOffer::tiles()]);
-            }
-        }
-        return None;
+        return session_target::tiles_only_without_session().then(|| vec![CodecOffer::tiles()]);
     };
-    let generation = session.generation().to_string();
-    let mut slot = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, _, offers)) = slot
-        .as_ref()
-        .filter(|(known, at, _)| *known == generation && at.elapsed() < OFFERS_FRESH)
-    {
-        return Some(offers.clone());
-    }
-    let offers = offers_of(ask_in(program, &session, &SessionQuery::Encoders));
-    *slot = Some((generation, Instant::now(), offers.clone()));
-    Some(offers)
+    Some(OFFERS.get(
+        session.generation(),
+        || offers_of(ask_in(program, &session, &SessionQuery::Encoders)),
+        session_target::still_current,
+    ))
 }
 
 /// D6 (P3) of a worker that follows a session: the account's process
@@ -357,9 +338,9 @@ pub fn warm_up(program: Option<&Path>) {
             match (session, answer) {
                 (Some(session), Ok(answer @ SessionAnswer::Encoders(_))) => {
                     let offers = offers_of(Ok(answer));
-                    let generation = session.generation().to_string();
-                    let mut slot = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);
-                    *slot = Some((generation, Instant::now(), offers));
+                    if session_target::still_current(session.generation()) {
+                        OFFERS.replace(session.generation(), offers);
+                    }
                 }
                 (_, Err(error)) => eprintln!("screen codec warm-up: {error}"),
                 _ => {}

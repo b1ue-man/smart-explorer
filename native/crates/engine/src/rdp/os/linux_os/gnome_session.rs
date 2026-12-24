@@ -10,7 +10,7 @@ use crate::rdp::{core::SetupState, os::shared::process::capture};
 use std::{
     path::Path,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex, MutexGuard, TryLockError,
     },
     time::{Duration, Instant},
@@ -111,7 +111,11 @@ fn write_session_marker() -> Result<(), String> {
 }
 
 fn remove_session_marker() {
-    let _ = std::fs::remove_file(session_marker());
+    if let Err(error) = std::fs::remove_file(session_marker()) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("GNOME-RDP-Sitzungsmarke nicht entfernt: {error}");
+        }
+    }
 }
 
 /// Waits until the daemon of the sharing listens on the configured RDP port or on
@@ -158,16 +162,88 @@ pub(super) fn release_orphan(grdctl: &Path) {
     if session.is_some() {
         return;
     }
-    let enabled = capture(grdctl, &["status"]).is_ok_and(|status| rdp_enabled(&status));
-    let record = std::fs::read_to_string(session_marker()).ok();
-    if record.as_deref().is_some_and(owner_alive) {
+    if let Err(error) = cleanup_orphan(grdctl) {
+        eprintln!("GNOME-RDP-Abschaltung: {error}");
+        retry_cleanup(grdctl);
+    }
+}
+
+// SESSION is locked and empty. Our own live PID can still be in the
+// marker after rollback failed. Never confuse it with another live owner.
+fn cleanup_orphan(grdctl: &Path) -> Result<(), String> {
+    let status = capture(grdctl, &["status"])?;
+    let record = marker()?;
+    if let Some(owner) = &record {
+        if owner_alive(owner) && owner.trim() != own_record()? {
+            return Ok(());
+        }
+    }
+    if rdp_enabled(&status) {
+        disable(grdctl)?;
+    } else if record.is_some() && rdp_setting(&status, "Status") != Some("disabled") {
+        return Err("GNOME-RDP-Status nicht eindeutig".into());
+    }
+    if record.is_some() && marker()? == record {
+        remove_session_marker();
+    }
+    Ok(())
+}
+
+fn marker() -> Result<Option<String>, String> {
+    match std::fs::read_to_string(session_marker()) {
+        Ok(record) => Ok(Some(record)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("GNOME-RDP-Sitzungsmarke: {error}")),
+    }
+}
+
+fn disable(grdctl: &Path) -> Result<(), String> {
+    grdctl_run(grdctl, &["rdp", "disable"], None)
+        .map(|_| ())
+        .map_err(|state| state.text())
+}
+
+fn retry_cleanup(grdctl: &Path) {
+    static RETRY: AtomicBool = AtomicBool::new(false);
+    if RETRY.swap(true, Ordering::AcqRel) {
         return;
     }
-    if enabled {
-        let _ = grdctl_run(grdctl, &["rdp", "disable"], None);
+    let path = grdctl.to_owned();
+    let result = std::thread::Builder::new()
+        .name("gnome-session-retry".into())
+        .spawn(move || loop {
+            std::thread::sleep(WATCH_TICK);
+            let session = session_lock();
+            if session.is_some() || !credentials_managed() || cleanup_orphan(&path).is_ok() {
+                RETRY.store(false, Ordering::Release);
+                return;
+            }
+        });
+    if let Err(error) = result {
+        RETRY.store(false, Ordering::Release);
+        eprintln!("GNOME-RDP-Abschaltung erst bei nächster Prüfung möglich: {error}");
     }
-    if std::fs::read_to_string(session_marker()).ok() == record {
-        remove_session_marker();
+}
+
+fn rollback(grdctl: &Path, reason: String) -> String {
+    finish_rollback(reason, disable(grdctl), remove_session_marker, || retry_cleanup(grdctl))
+}
+
+fn finish_rollback(
+    reason: String,
+    disabled: Result<(), String>,
+    clear: impl FnOnce(),
+    retry: impl FnOnce(),
+) -> String {
+    match disabled {
+        Ok(()) => {
+            clear();
+            reason
+        }
+        Err(error) => {
+            retry();
+            format!("{reason}; GNOME-RDP-Abschaltung fehlgeschlagen: {error}")
+        }
     }
 }
 
@@ -192,11 +268,7 @@ pub(super) fn switch_on() -> Result<(), String> {
     let daemon_pid = match listening {
         Ok(pid) => pid,
         Err(error) => {
-            if fresh {
-                let _ = grdctl_run(&grdctl, &["rdp", "disable"], None);
-                remove_session_marker();
-            }
-            return Err(error);
+            return Err(if fresh { rollback(&grdctl, error) } else { error });
         }
     };
     let now = Instant::now();
@@ -213,9 +285,7 @@ pub(super) fn switch_on() -> Result<(), String> {
     });
     if let Err(error) = spawn_watcher(generation) {
         *session = None;
-        let _ = grdctl_run(&grdctl, &["rdp", "disable"], None);
-        remove_session_marker();
-        return Err(error);
+        return Err(rollback(&grdctl, error));
     }
     Ok(())
 }
@@ -273,4 +343,24 @@ pub(super) fn withdraw(grdctl: &Path) -> Result<(), SetupState> {
     *session = None;
     remove_session_marker();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rdp_task_failed_disable_keeps_session_marker_and_schedules_retry() {
+        let mut retry = false;
+        let message = finish_rollback(
+            "listener".into(),
+            Err("disable".into()),
+            || unreachable!(),
+            || retry = true,
+        );
+        assert!(retry && message.contains("listener") && message.contains("disable"));
+        let mut removed = false;
+        finish_rollback("listener".into(), Ok(()), || removed = true, || unreachable!());
+        assert!(removed);
+    }
 }

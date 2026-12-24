@@ -33,11 +33,22 @@ pub(super) struct ConnectedCommandRuntime<'a> {
 }
 
 pub(super) struct OfflineCommandRuntime<'a> {
+    pub(super) pending_refresh: &'a mut bool,
     pub(super) auth: &'a Arc<Mutex<ShareAuthState>>,
     pub(super) iroh: &'a ShareIrohNode,
     pub(super) direct_requests_sent: &'a mut HashSet<String>,
     pub(super) events: &'a crossbeam_channel::Sender<ShareEvent>,
     pub(super) discovery: &'a mut DiscoverySignalRuntime,
+}
+
+/// One coalesced status, never a reason to block a command or a revocation.
+pub(super) fn refresh_pending(events: &crossbeam_channel::Sender<ShareEvent>) -> bool {
+    matches!(
+        events.try_send(ShareEvent::Status(
+            "Share-Aktualisierung lokal vorgemerkt; Signaling nicht verbunden".into(),
+        )),
+        Err(crossbeam_channel::TrySendError::Full(_))
+    )
 }
 
 pub(super) struct CommandOutcome {
@@ -341,9 +352,7 @@ pub(super) fn run_offline_command(
             direct_request_tombstones,
         )),
         ShareCmd::Refresh => {
-            let _ = runtime.events.send(ShareEvent::Status(
-                "Share-Aktualisierung lokal vorgemerkt; Signaling nicht verbunden".into(),
-            ));
+            *runtime.pending_refresh = refresh_pending(runtime.events);
             CommandOutcome::local(Ok(()))
         }
         ShareCmd::SetDirectOnline { online } => {

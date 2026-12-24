@@ -14,27 +14,63 @@ pub fn discard(record: &ProjectRecord, id: &str, cancel: &AtomicBool) -> io::Res
     }
     let (data, work) = homes()?;
     let home = data.join(id);
-    let path = home.join("ghost.json");
-    if !path.try_exists()? {
-        return View::resume(record, id)?.discard();
-    }
     separate(record, &work)?;
     let _lock = run_lock::lock_wait(&record.id, PROJECT_WAIT, cancel)?;
     let _lease = lease(&home)?;
-    let index: Index = serde_json::from_str(&private::read_private_text(&path, INDEX_LIMIT)?)?;
-    if index.generation.is_none()
-        || index.project.id != record.id
-        || index.project.root != record.root
-    {
+    let (index, pending) = disposal_index(&home, record)?;
+    let carrier = work.join(id);
+    let sparse = index.generation.is_some();
+    if !pending || exists(&carrier)? {
+        checked(&carrier, &index.working)?;
+        if sparse {
+            ghost::recover(&home.join("mount.json"), &carrier)?;
+        }
+    }
+    dispose(&home, &carrier, &index, pending)?;
+    if sparse {
+        collect_bases(&data, record)?;
+    }
+    finish(&home)
+}
+
+fn exists(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+// A tombstone is only a cleanup request. Never make it resumable as a
+// working view, and refuse ambiguous concurrent indexes.
+fn disposal_index(home: &Path, record: &ProjectRecord) -> io::Result<(Index, bool)> {
+    let pending = exists(&home.join("discarded.json"))?;
+    let ghost = exists(&home.join("ghost.json"))?;
+    let copy = exists(&home.join("index.json"))?;
+    let name = match (pending, ghost, copy) {
+        (true, false, false) => "discarded.json",
+        (false, true, false) => "ghost.json",
+        (false, false, true) => "index.json",
+        _ => return Err(io::Error::other("Sichtindex fehlt oder ist mehrdeutig")),
+    };
+    let raw = private::read_private_text(&home.join(name), INDEX_LIMIT)?;
+    let index: Index = serde_json::from_str(&raw)?;
+    if index.project.id != record.id || index.project.root != record.root {
         return Err(io::Error::other("Sicht gehört zu einem anderen Projekt"));
     }
-    let carrier = work.join(id);
-    checked(&carrier, &index.working)?;
-    ghost::recover(&home.join("mount.json"), &carrier)?;
-    dispose(&home, &carrier, &index, true)?;
+    if (!pending && ghost != index.generation.is_some())
+        || index.generation.as_deref() == Some("")
+        || (index.generation.is_none() && exists(&home.join("delta"))?)
+    {
+        return Err(io::Error::other("Ungültige Sichtgeneration"));
+    }
+    Ok((index, pending))
+}
+
+fn collect_bases(data: &Path, record: &ProjectRecord) -> io::Result<()> {
     // No other view can be created for this project under the same lock.
     // Unknown or unreadable generations must never result in collection.
-    for row in std::fs::read_dir(&data)? {
+    for row in std::fs::read_dir(data)? {
         let row = row?;
         if !is_project_id(&row.file_name().to_string_lossy()) {
             continue;
@@ -89,30 +125,49 @@ impl View {
         if let Some(mut g) = self.ghost.take() {
             g.stop()?;
         }
-        dispose(&self.home, &self.work, &self.index, sparse)
+        let cancel = AtomicBool::new(false);
+        let _lock = run_lock::lock_wait(&self.index.project.id, PROJECT_WAIT, &cancel)?;
+        dispose(&self.home, &self.work, &self.index, false)?;
+        if sparse {
+            collect_bases(&super::views_meta_root(), &self.index.project)?;
+        }
+        finish(&self.home)
     }
 }
 
-fn dispose(home: &Path, work: &Path, record: &Index, sparse: bool) -> io::Result<()> {
-    let index = home.join(if sparse { "ghost.json" } else { "index.json" });
-    std::fs::rename(index, home.join("discarded.json"))?;
-    private::sync_private_dir(home)?;
-    if sparse {
-        checked(work, &record.working)?;
-        clear(
-            &Dir::open_root(home)?.child(std::ffi::OsStr::new("delta"))?,
-            0,
-        )?;
-        std::fs::remove_dir(home.join("delta"))?;
-    } else {
-        clear(&checked(work, &record.working)?, 0)?;
+fn dispose(home: &Path, work: &Path, record: &Index, pending: bool) -> io::Result<()> {
+    let sparse = record.generation.is_some();
+    if !pending {
+        let index = home.join(if sparse { "ghost.json" } else { "index.json" });
+        std::fs::rename(index, home.join("discarded.json"))?;
     }
-    std::fs::remove_dir(work)?;
-    let base = home.join("base");
-    clear(
-        &Dir::open_root(home)?.child(std::ffi::OsStr::new("base"))?,
-        0,
-    )?;
-    std::fs::remove_dir(base)?;
-    std::fs::remove_file(home.join("discarded.json"))
+    private::sync_private_dir(home)?;
+    if exists(work)? {
+        let dir = checked(work, &record.working)?;
+        if !sparse {
+            clear(&dir, 0)?;
+        }
+        drop(dir);
+        std::fs::remove_dir(work)?;
+    }
+    if sparse {
+        remove_tree(home, "delta")?;
+    }
+    remove_tree(home, "base")
+}
+
+fn remove_tree(home: &Path, name: &str) -> io::Result<()> {
+    if exists(&home.join(name))? {
+        let parent = Dir::open_root(home)?;
+        let name = std::ffi::OsStr::new(name);
+        clear(&parent.child(name)?, 0)?;
+        parent.remove(name, true)?;
+    }
+    Ok(())
+}
+
+fn finish(home: &Path) -> io::Result<()> {
+    private::sync_private_dir(home)?;
+    std::fs::remove_file(home.join("discarded.json"))?;
+    private::sync_private_dir(home)
 }

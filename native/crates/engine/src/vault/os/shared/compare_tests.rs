@@ -345,3 +345,46 @@ fn vault_task_compare_merge_limit_refused() {
     assert_eq!((a.as_str(), b.as_str()), ("von A", "von B"));
     assert_eq!(super::compare_merge::MERGE_MAX_BYTES, 512 * 1024);
 }
+
+#[test]
+fn compare_job_and_file_items_honor_cancellation_with_interrupted() {
+    let fx = changed();
+    let cancel = AtomicBool::new(false);
+    let preview = preview_vault_job_in(&fx.store, &local_resolve, &fx.job, &cancel);
+    let side = |root: &str, site: &str, label: &str| SideIo {
+        backend: Arc::new(LocalBackend::new("/")),
+        root: root.to_string(),
+        site: site.to_string(),
+        label: label.to_string(),
+    };
+    let ios = vec![
+        side(&fx.root_a, &fx.site_a.id, "A"),
+        side(&fx.root_b, &fx.site_b.id, "B"),
+    ];
+    let maps = vec![
+        super::dir_map::DirMap::build(ios[0].backend.as_ref(), &ios[0].root, &fx.session, &cancel)
+            .unwrap(),
+        super::dir_map::DirMap::build(ios[1].backend.as_ref(), &ios[1].root, &fx.session, &cancel)
+            .unwrap(),
+    ];
+
+    let canceled = AtomicBool::new(true);
+    let item_err = match super::compare_items::file_items(
+        &fx.job,
+        &preview,
+        &ios,
+        &maps,
+        &fx.session,
+        &canceled,
+    ) {
+        Ok(_) => panic!("file_items must stop when canceled"),
+        Err(error) => error,
+    };
+    assert_eq!(item_err.kind(), std::io::ErrorKind::Interrupted);
+
+    let job_err = match compare_job_in(&fx.store, &local_resolve, &fx.job, &[], &canceled) {
+        Ok(_) => panic!("compare_job_in must stop when canceled"),
+        Err(error) => error,
+    };
+    assert_eq!(job_err.kind(), std::io::ErrorKind::Interrupted);
+}

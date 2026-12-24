@@ -67,7 +67,7 @@ mod devices_drive_task;
 mod vault_drive_task;
 
 pub fn preflight_runtime() -> Result<DokanyRuntimeInfo, DokanyPreflightError> {
-    DokanyRuntime::preflight().map(|runtime| runtime.info())
+    DokanyRuntime::inspect_system32()
 }
 
 pub fn run_mount_host(id: MountId) -> Result<HostExit, String> {

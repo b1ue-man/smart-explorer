@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::core::{parse_sha256_file, parse_ver, staged_payload_path, verify_sha256};
+use super::core::{MAX_METADATA_BYTES, normalize_version, parse_sha256_file, parse_ver};
+use super::file_ops::{read_bounded_utf8, staged_payload_path, verify_sha256};
 use super::os;
 use super::release_signature::ReleaseManifest;
 use super::types::VerifiedPayload;
@@ -46,14 +47,23 @@ impl Feed {
         }
     }
 
-    /// First non-empty line of the feed's `version.txt`.
+    /// First non-empty line of the feed's `version.txt`, bounded to 64 KiB and
+    /// validated as `MAJOR.MINOR.PATCH` (`R2-2-006`).
     pub(super) fn read_version(&self) -> Result<String, String> {
         let raw = match self {
-            Feed::Local(dir) => std::fs::read_to_string(dir.join("version.txt"))
-                .map_err(|e| format!("Update-Feed nicht lesbar ({}): {}", dir.display(), e))?,
+            Feed::Local(dir) => read_bounded_utf8(
+                &dir.join("version.txt"),
+                MAX_METADATA_BYTES,
+                "Update-Feed nicht lesbar",
+            )?,
             Feed::Http(base) => http_get_string(&format!("{base}/version.txt"))?,
         };
-        Ok(raw.lines().next().unwrap_or("").trim().to_string())
+        let line = raw.lines().next().unwrap_or("").trim();
+        if line.is_empty() {
+            return Err(format!("version.txt im Feed {} ist leer", self.display()));
+        }
+        normalize_version(line)
+            .map_err(|_| format!("Update-Feed liefert keine gültige Version: „{line}“"))
     }
 
     /// Stage the new app binary as a local file. Local feeds are copied too, so
@@ -164,13 +174,15 @@ impl Feed {
         let raw = match self {
             Feed::Local(dir) => {
                 let p = dir.join(hash_name);
-                match std::fs::read_to_string(&p) {
-                    Ok(s) => Some(s),
+                match std::fs::symlink_metadata(&p) {
+                    Ok(_) => Some(read_bounded_utf8(&p, MAX_METADATA_BYTES, "Hash-Datei")?),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                     Err(e) => return Err(format!("Hash-Datei {}: {}", p.display(), e)),
                 }
             }
-            Feed::Http(base) => http_get_string_optional_404(&format!("{base}/{hash_name}"))?,
+            Feed::Http(base) => {
+                http_get_string_optional_404(&format!("{base}/{hash_name}"), MAX_METADATA_BYTES)?
+            }
         };
         raw.map(|s| parse_sha256_file(&s, hash_name)).transpose()
     }
@@ -253,20 +265,15 @@ pub(super) fn normalize_http_feed(url: &str) -> String {
 /// requests, so every file of one update comes from the tagged release whose
 /// `version.txt` was read.
 pub(super) fn pin_release_feed(base: &str, version: &str) -> String {
-    match base.strip_suffix(LATEST_RELEASE) {
-        Some(repo) => format!("{repo}/releases/download/v{version}"),
-        None => base.to_string(),
+    match (base.strip_suffix(LATEST_RELEASE), normalize_version(version)) {
+        (Some(repo), Ok(ver)) => format!("{repo}/releases/download/v{ver}"),
+        _ => base.to_string(),
     }
 }
 
 fn http_get_string(url: &str) -> Result<String, String> {
-    let resp = ureq::get(url)
-        .set("User-Agent", UPDATE_USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .call()
-        .map_err(|e| format_http_error(url, e))?;
-    resp.into_string()
-        .map_err(|e| format!("HTTP-Antwort {}: {}", url, e))
+    http_get_string_optional_404(url, MAX_METADATA_BYTES)?
+        .ok_or_else(|| format!("HTTP {}: 404 Not Found", url))
 }
 
 /// The body of `url` up to `limit` bytes; `None` for 404.
@@ -292,19 +299,18 @@ pub(super) fn http_get_bytes_optional_404(
     Ok(Some(bytes))
 }
 
-fn http_get_string_optional_404(url: &str) -> Result<Option<String>, String> {
-    let resp = match ureq::get(url)
-        .set("User-Agent", UPDATE_USER_AGENT)
-        .timeout(HTTP_TIMEOUT)
-        .call()
-    {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(404, _)) => return Ok(None),
-        Err(e) => return Err(format_http_error(url, e)),
+fn http_get_string_optional_404(url: &str, limit: u64) -> Result<Option<String>, String> {
+    let Some(bytes) = http_get_bytes_optional_404(url, limit.saturating_add(1))? else {
+        return Ok(None);
     };
-    resp.into_string()
+    if bytes.len() as u64 > limit {
+        return Err(format!(
+            "HTTP-Antwort {url}: ueberschreitet das Groessenlimit von {limit} Bytes"
+        ));
+    }
+    String::from_utf8(bytes)
         .map(Some)
-        .map_err(|e| format!("HTTP-Antwort {}: {}", url, e))
+        .map_err(|e| format!("HTTP-Antwort {url}: {e}"))
 }
 
 /// Downloads `url` to `dest`; `signed_size` (from the release manifest) is
@@ -395,18 +401,13 @@ pub(super) fn github_repo(feed_raw: &str) -> Option<(String, String)> {
     }
 }
 
-/// `release/v*` branch name -> version (e.g. "release/v0.5.63" -> "0.5.63").
+/// Release tag name -> strict normalized version (e.g. `"v0.5.63"` -> `"0.5.63"`).
 pub(super) fn tag_to_version(name: &str) -> Option<String> {
     let v = name.strip_prefix('v')?;
-    if v.chars()
-        .next()
-        .map(|c| c.is_ascii_digit())
-        .unwrap_or(false)
-    {
-        Some(v.to_string())
-    } else {
-        None
+    if v.starts_with('v') {
+        return None;
     }
+    normalize_version(v).ok()
 }
 
 /// The asset name a release lists for an HTTP path segment.

@@ -21,10 +21,10 @@ use std::time::{Duration, Instant};
 
 use super::encodings::Encodings;
 use super::fold::is_ident_char;
-use super::layout::{bom_at_start, Endian, Layout};
+use super::layout::{bom_at_start, decode_exact, Endian, Layout};
 use super::mask_set::MaskSet;
-use super::matcher::char_before;
-use super::scan::Mode;
+use super::matcher::{char_at, char_before};
+use super::scan::{Form, Hit, Mode, Scan};
 
 /// Silence after which held output is released.
 pub const STREAM_IDLE_RELEASE: Duration = Duration::from_millis(400);
@@ -38,6 +38,8 @@ const MIN_BATCH: usize = 4096;
 pub struct StreamMasker {
     set: Arc<MaskSet>,
     pending: Vec<u8>,
+    /// Already matched suffix of a hit split at the hard pending limit.
+    carried: Option<Hit>,
     last_push: Option<Instant>,
     /// Whether the stream start was checked for a byte order mark.
     started: bool,
@@ -52,6 +54,7 @@ impl StreamMasker {
         Self {
             set,
             pending: Vec::new(),
+            carried: None,
             last_push: None,
             started: false,
             whole: None,
@@ -77,6 +80,32 @@ impl StreamMasker {
         }
     }
 
+    fn scan_pending(&mut self, mode: Mode) -> Scan {
+        let mut scan = self.set.scan_bytes(&self.pending, mode);
+        self.remember(&scan.layout);
+        if let Some(mut hit) = self.carried.take() {
+            // The matching literal may be gone. Keep its known suffix
+            // and any continuation of the identifier in the next chunk.
+            let cuts = Cuts {
+                bytes: &self.pending,
+                layout: &scan.layout,
+                encodings: self.set.encodings(),
+            };
+            hit.end = cuts.continuation(hit.end);
+            let mut covered = 0;
+            for next in &scan.hits {
+                if next.start >= hit.end {
+                    break;
+                }
+                hit.end = hit.end.max(next.end);
+                covered += 1;
+            }
+            refresh_form(&mut hit, &self.pending);
+            scan.hits.splice(..covered, [hit]);
+        }
+        scan
+    }
+
     /// Takes more output; returns what can be shown now.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.last_push = Some(Instant::now());
@@ -91,8 +120,8 @@ impl StreamMasker {
             return Vec::new();
         }
         let mode = self.mode();
-        let scan = self.set.scan_bytes(&self.pending, mode);
-        self.remember(&scan.layout);
+        let carrying = self.carried.is_some();
+        let scan = self.scan_pending(mode);
         let cuts = Cuts {
             bytes: &self.pending,
             layout: &scan.layout,
@@ -112,16 +141,33 @@ impl StreamMasker {
         }
         if cut == 0 {
             if self.pending.len() <= hold + MAX_EXTRA_PENDING {
+                // No output: keep a prior continuation alive across rescans.
+                if let Some(hit) = scan.hits.first().filter(|_| carrying) {
+                    self.carried = Some(hit.clone());
+                }
                 return Vec::new();
             }
             cut = cuts.char(self.pending.len() - hold);
         }
-        let before: Vec<_> = scan
-            .hits
-            .iter()
-            .filter(|hit| hit.end <= cut)
-            .cloned()
-            .collect();
+        let mut before = Vec::new();
+        for mut hit in scan.hits {
+            if hit.start >= cut {
+                break;
+            }
+            if hit.end > cut {
+                let mut tail = Hit {
+                    start: 0,
+                    end: hit.end - cut,
+                    owner: hit.owner,
+                    form: hit.form.clone(),
+                };
+                refresh_form(&mut tail, &self.pending[cut..]);
+                self.carried = Some(tail);
+                hit.end = cut;
+                refresh_form(&mut hit, &self.pending);
+            }
+            before.push(hit);
+        }
         let out = self
             .set
             .render_bytes(&self.pending[..cut], &before, &scan.layout);
@@ -136,9 +182,8 @@ impl StreamMasker {
         }
         let mode = self.mode();
         self.started = true;
+        let scan = self.scan_pending(mode);
         let pending = std::mem::take(&mut self.pending);
-        let scan = self.set.scan_bytes(&pending, mode);
-        self.remember(&scan.layout);
         self.set.render_bytes(&pending, &scan.hits, &scan.layout)
     }
 
@@ -172,6 +217,16 @@ impl StreamMasker {
     }
 }
 
+/// A UTF-16 hit owns its decoded value; it must match the new byte range.
+fn refresh_form(hit: &mut Hit, bytes: &[u8]) {
+    if let Form::Utf16 { endian, .. } = &hit.form {
+        let endian = *endian;
+        hit.form = decode_exact(&bytes[hit.start..hit.end], endian)
+            .map(|text| Form::Utf16 { endian, text })
+            .unwrap_or(Form::Plain);
+    }
+}
+
 /// Where a piece of the pending bytes may end.
 struct Cuts<'a> {
     bytes: &'a [u8],
@@ -180,6 +235,22 @@ struct Cuts<'a> {
 }
 
 impl Cuts<'_> {
+    fn continuation(&self, mut pos: usize) -> usize {
+        while let Some(&byte) = self.bytes.get(pos) {
+            let step = if let Some(region) = self.layout.region_at(pos) {
+                region.endian.char_at(self.bytes, pos)
+                    .and_then(|(c, n)| is_ident_char(c).then_some(n))
+            } else if let Some(c) = char_at(self.bytes, pos) {
+                is_ident_char(c).then_some(c.len_utf8())
+            } else {
+                self.encodings.is_word_byte(byte).then_some(1)
+            };
+            let Some(n) = step else { break };
+            pos += n;
+        }
+        pos
+    }
+
     /// The last position at or before `pos` that starts a new word: in a
     /// UTF-16 region a code unit boundary after a character that does not
     /// join (`joins`),
@@ -224,11 +295,14 @@ impl Cuts<'_> {
         if self.layout.region_at(pos).is_some() {
             return self.layout.align_down(pos);
         }
-        let mut pos = pos;
-        while pos > 0 && pos < bytes.len() && is_continuation(bytes[pos]) {
-            pos -= 1;
+        // A valid UTF-8 scalar has at most three continuation bytes.
+        // An invalid run must not force this hard cut back to zero.
+        let earliest = pos.saturating_sub(3);
+        let mut at = pos;
+        while at > earliest && at < bytes.len() && is_continuation(bytes[at]) {
+            at -= 1;
         }
-        pos
+        at
     }
 }
 

@@ -249,3 +249,94 @@ fn sync_reliability_task_provider_dav_collection_redirect_accepts_the_servers_ow
     assert_eq!(requests[0].path, "/tresor/AB%3D%3D.c9r");
     assert_eq!(requests[1].path, "/tresor/AB==.c9r/");
 }
+
+#[test]
+fn webdav_open_read_requires_200_strips_cross_origin_auth_and_blocks_downgrade_or_ssrf() {
+    use super::core_impl::get_request::validate_get_redirect_urls;
+
+    let cdn = Http::start(|request| match request.method.as_str() {
+        "GET" if request.path == "/blob" => (200, None, "cdn-payload".into()),
+        _ => (404, None, String::new()),
+    });
+    let cdn_port = cdn.port;
+
+    let primary = Http::start(move |request| match (request.method.as_str(), request.path.as_str()) {
+        ("PROPFIND", _) => (207, None, collection(&request.path)),
+        ("GET", "/no-content") => (204, None, String::new()),
+        ("GET", "/partial") => (206, None, "part".into()),
+        ("GET", "/to-cdn") => (
+            302,
+            Some(format!("http://127.0.0.1:{cdn_port}/blob")),
+            String::new(),
+        ),
+        ("GET", "/cred-redirect") => (
+            302,
+            Some(format!("http://user:pass@127.0.0.1:{cdn_port}/blob")),
+            String::new(),
+        ),
+        _ => (404, None, String::new()),
+    });
+    let backend = primary.connect("/").unwrap();
+
+    // Non-200 2xx responses (204, 206) must fail open_read instead of masquerading as whole files.
+    for bad_path in ["/no-content", "/partial"] {
+        let err = match backend.open_read(bad_path) {
+            Ok(_) => panic!("{bad_path} must reject non-200 status"),
+            Err(error) => error,
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    // Cross-origin redirect succeeds without leaking Basic Authorization to the second origin.
+    let mut out = String::new();
+    backend
+        .open_read("/to-cdn")
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, "cdn-payload");
+    let cdn_reqs = cdn.requests();
+    assert_eq!(cdn_reqs.len(), 1);
+    assert!(
+        !cdn_reqs[0].headers.contains_key("authorization"),
+        "Authorization must never be forwarded across origins"
+    );
+
+    // Embedded credentials in Location are rejected.
+    assert!(backend.open_read("/cred-redirect").is_err());
+
+    // Pure URL validator checks: HTTPS->HTTP downgrade and remote->loopback/link-local SSRF.
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    assert!(validate_get_redirect_urls(
+        &agent,
+        "https://dav.example.com/file.bin",
+        "https://dav.example.com/file.bin",
+        "https://cdn.example.com/obj/1",
+    )
+    .is_ok());
+    assert!(validate_get_redirect_urls(
+        &agent,
+        "https://dav.example.com/file.bin",
+        "https://dav.example.com/file.bin",
+        "http://cdn.example.com/obj/1",
+    )
+    .is_err());
+    for ssrf in [
+        "https://127.0.0.1/internal",
+        "https://localhost/internal",
+        "https://[::1]/internal",
+        "https://169.254.169.254/latest/meta-data",
+        "file:///etc/passwd",
+    ] {
+        assert!(
+            validate_get_redirect_urls(
+                &agent,
+                "https://dav.example.com/file.bin",
+                "https://dav.example.com/file.bin",
+                ssrf,
+            )
+            .is_err(),
+            "must reject redirect target {ssrf}"
+        );
+    }
+}

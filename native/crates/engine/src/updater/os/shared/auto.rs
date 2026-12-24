@@ -52,7 +52,7 @@ pub fn background_args(trigger: AutoTrigger) -> &'static [&'static str] {
 /// Starts `se update --background` when an automatic run is due. Off while
 /// „Automatisch aktualisieren“ is off or a rollback paused updates.
 pub fn spawn_if_due(trigger: AutoTrigger) {
-    if cfg!(target_os = "android") {
+    if !os::AUTO_UPDATE_SUPPORTED {
         return;
     }
     // Cheap first: a daemon tick reads one small file and returns.
@@ -84,7 +84,7 @@ pub fn spawn_if_due(trigger: AutoTrigger) {
 /// Whether [`spawn_if_due`] could start anything now (one small file read);
 /// a caller with costly inputs asks first.
 pub fn may_run_now() -> bool {
-    !cfg!(target_os = "android") && due(now_secs(), read_stamp(), RETRY_STAGED)
+    os::AUTO_UPDATE_SUPPORTED && due(now_secs(), read_stamp(), RETRY_STAGED)
 }
 
 /// Automatic checks follow the existing switch and the rollback pause.
@@ -160,7 +160,10 @@ fn read_stamp() -> Option<u64> {
 }
 
 fn write_stamp(now: u64) {
-    let _ = std::fs::write(appdata_dir().join(STAMP), now.to_string());
+    let _ = crate::support_dirs::write_private_atomic(
+        &appdata_dir().join(STAMP),
+        now.to_string().as_bytes(),
+    );
 }
 
 fn now_secs() -> u64 {
