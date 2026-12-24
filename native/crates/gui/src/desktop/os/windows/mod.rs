@@ -89,6 +89,90 @@ pub fn session_facts() -> SessionFacts {
     }
 }
 
+/// Windows uses Explorer/shell execution directly rather than the Linux desktop portal.
+pub fn open_desktop_path(_path: &Path, _choose: bool) -> bool {
+    false
+}
+
+/// Windows delivers wallpaper changes via native window signals rather than polling.
+pub fn wallpaper_changed(_monitor: &str) -> bool {
+    false
+}
+
+/// System wallpaper path and optional non-image hint for appearance settings.
+pub fn system_wallpaper_for_hint(
+    monitor: &str,
+) -> Result<(Option<std::path::PathBuf>, Option<String>), String> {
+    system_wallpaper(monitor).map(|background| (background.wallpaper.path, None))
+}
+
+/// Linux-only disabled-desktop-folder notice.
+pub fn desktop_folder_notice() -> Option<&'static str> {
+    None
+}
+
+/// GNOME Shell extension state (`None` on Windows).
+pub fn extension_state(_facts: &SessionFacts) -> Option<&'static str> {
+    None
+}
+
+/// Stand-in GNOME Shell extension steward on Windows.
+pub struct GnomeShellBridge;
+
+impl GnomeShellBridge {
+    pub fn new(_dir: super::store::DesktopDir, _gui: std::path::PathBuf) -> GnomeShellBridge {
+        GnomeShellBridge
+    }
+
+    pub fn sync(
+        &mut self,
+        _mechanism: &crate::desktop::core::mechanism::Mechanism,
+        _surface_on: bool,
+        _monitors: &[super::Monitor],
+        _icons: crate::desktop::core::config::ForeignDesktopIcons,
+    ) -> (bool, bool) {
+        (false, false)
+    }
+
+    pub fn arrivals(
+        &mut self,
+    ) -> Vec<Result<(String, super::surface_link::RemoteEnd), String>> {
+        Vec::new()
+    }
+
+    pub fn finish(&mut self) {}
+}
+
+pub fn gnome_surface_link(
+    _index: u32,
+    _wake: impl Fn() + Send + 'static,
+) -> Result<
+    (
+        super::surface_link::FrameSender<crate::desktop::core::protocol::SurfaceMessage>,
+        std::sync::mpsc::Receiver<crate::desktop::core::protocol::ShellMessage>,
+        String,
+        String,
+    ),
+    String,
+> {
+    Err("die GNOME-Erweiterung gibt es nur unter Linux".into())
+}
+
+pub fn gnome_surface_session_facts() -> Option<SessionFacts> {
+    None
+}
+
+pub fn start_layer_surface(
+    _sender: super::surface_link::FrameSender<crate::desktop::core::protocol::SurfaceMessage>,
+    _inbox: std::sync::mpsc::Receiver<crate::desktop::core::protocol::ShellMessage>,
+    _send_alive: bool,
+    _wake: crate::app::desktop_surface_app::LayerWake,
+    _watch: crate::daemon::UpdateStopWatch,
+) -> i32 {
+    eprintln!("se Desktop: Layer-Backend: gibt es nur unter Linux (Wayland)");
+    1
+}
+
 /// COM on the calling thread for one call: a single-threaded apartment
 /// when the thread has none; an apartment the thread already has (winit's
 /// OLE on a surface's UI thread) stays as it is.

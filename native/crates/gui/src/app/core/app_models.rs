@@ -4,7 +4,7 @@ pub(in crate::app) const APP_ERROR_LOG_LIMIT: usize = 200;
 pub(in crate::app) use crate::transfer::{TransferProgress, TEMP_SESSION_PID_FILE};
 
 // ─── Own context-menu command IDs (>= shell_menu::OWN_ID_BASE) ─────────────
-#[cfg(windows)]
+#[allow(dead_code)]
 pub(in crate::app) mod menu_ids {
     pub const COPY: u32 = 0x8000;
     pub const CUT: u32 = 0x8001;
@@ -24,10 +24,25 @@ pub(in crate::app) mod menu_ids {
     pub const FIND_IN_FILES: u32 = 0x8014;
 }
 
+pub(in crate::app) fn next_tab_id() -> u64 {
+    static NEXT_TAB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_TAB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// One typed entry in a tab's back/forward navigation stack, retaining both the
+/// target path spelling and its remote backend identity (`None` = local).
+#[derive(Clone)]
+pub(in crate::app) struct NavEntry {
+    pub(in crate::app) path: String,
+    pub(in crate::app) remote: Option<crate::connect::RemoteState>,
+}
+
 /// Everything that belongs to one tab. The ACTIVE tab's state lives directly
 /// in the `App` fields (so the rest of the code stays unchanged); inactive
 /// tabs park their state here. Switching tabs swaps the field sets.
 pub(in crate::app) struct TabState {
+    pub(in crate::app) tab_id: u64,
+    pub(in crate::app) error_msg: Option<String>,
     pub(in crate::app) drive_binding: Option<super::drive_snapshot::DriveBinding>,
     pub(in crate::app) root_path: String,
     pub(in crate::app) recursive: bool,
@@ -45,8 +60,8 @@ pub(in crate::app) struct TabState {
     pub(in crate::app) scan_was_canceled: bool,
     pub(in crate::app) scan_retention: Option<FilterDef>,
     pub(in crate::app) scan_truncated: bool,
-    pub(in crate::app) history: Vec<String>,
-    pub(in crate::app) forward: Vec<String>,
+    pub(in crate::app) history: Vec<NavEntry>,
+    pub(in crate::app) forward: Vec<NavEntry>,
     pub(in crate::app) failed_paths: Vec<(String, String)>,
     pub(in crate::app) view_dirty: bool,
     /// Per-tab remote session (SFTP/FTP/WebDAV). Lives here so opening/closing
@@ -85,6 +100,8 @@ pub(in crate::app) fn empty_progress() -> ScanProgress {
 impl Default for TabState {
     fn default() -> Self {
         Self {
+            tab_id: next_tab_id(),
+            error_msg: None,
             drive_binding: None,
             root_path: String::new(),
             recursive: false,
@@ -371,5 +388,19 @@ mod storage_scan_tests {
             StorageRunState::from(crate::analytics::ScanStatus::Partial),
             StorageRunState::Partial
         );
+    }
+
+    #[test]
+    fn tab_ids_are_monotonic_and_nav_entries_preserve_backend_presence() {
+        let first = next_tab_id();
+        let second = next_tab_id();
+        assert!(second > first);
+
+        let local = NavEntry {
+            path: "/home/user".into(),
+            remote: None,
+        };
+        assert_eq!(local.path, "/home/user");
+        assert!(local.remote.is_none());
     }
 }

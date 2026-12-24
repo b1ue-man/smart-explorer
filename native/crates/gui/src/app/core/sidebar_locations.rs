@@ -34,15 +34,17 @@ impl App {
             ("Bilder", "Pictures"), ("Musik", "Music"), ("Videos", "Videos"),
         ] {
             let path = if sub.is_empty() { home.clone() } else { home.join(sub) };
-            if location_row(ui, label, self.root_path == path.to_string_lossy().replace('\\', "/"))
-                .on_hover_text(path.to_string_lossy()).clicked() { self.start_scan(path); }
+            let is_selected = self.remote.is_none() && self.root_path == local_path_text(&path);
+            if location_row(ui, label, is_selected)
+                .on_hover_text(path.to_string_lossy()).clicked() { self.navigate_local(path); }
         }
 
         if !self.drive_info.is_empty() {
             theme::section(ui, "LAUFWERKE");
             for (drive, free, total) in self.drive_info.clone() {
-                let response = location_row(ui, &drive, self.root_path == drive.replace('\\', "/"));
-                if response.clicked() { self.start_scan(PathBuf::from(&drive)); }
+                let is_selected = self.remote.is_none() && self.root_path == drive.replace('\\', "/");
+                let response = location_row(ui, &drive, is_selected);
+                if response.clicked() { self.navigate_local(PathBuf::from(&drive)); }
                 if total > 0 {
                     response.on_hover_text(format!("{} frei von {}", format_bytes(free), format_bytes(total)));
                     ui.add(egui::ProgressBar::new(total.saturating_sub(free) as f32 / total as f32)
@@ -57,8 +59,9 @@ impl App {
                 .id_salt("sidebar_recent_desktop").show(ui, |ui| {
                     for path in self.recent.clone().into_iter().take(5) {
                         let label = path.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&path);
-                        if location_row(ui, label, self.root_path == path).on_hover_text(&path).clicked() {
-                            self.start_scan(PathBuf::from(path.replace('/', std::path::MAIN_SEPARATOR_STR)));
+                        let is_selected = self.remote.is_none() && self.root_path == path;
+                        if location_row(ui, label, is_selected).on_hover_text(&path).clicked() {
+                            self.navigate_local(PathBuf::from(path.replace('/', std::path::MAIN_SEPARATOR_STR)));
                         }
                     }
                 });

@@ -49,7 +49,11 @@ pub fn run_gui() -> eframe::Result<()> {
         return Ok(());
     }
     if let Some(result) = share::run_exec_supervisor_if_requested(&raw_args) {
-        result.unwrap_or_else(|error| panic!("remote-exec supervisor failed: {error}"));
+        if let Err(error) = result {
+            daemon::log_worker(&format!("remote-exec supervisor failed: {error}"));
+            eprintln!("remote-exec supervisor failed: {error}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
 
@@ -83,8 +87,17 @@ pub fn run_gui() -> eframe::Result<()> {
     }
 
     let just_updated = args.iter().any(|a| a == "--updated");
-    let startup_ack_pending =
-        updater::capture_update_startup_ack(just_updated).unwrap_or_else(|error| panic!("{error}"));
+    let startup_ack_pending = match updater::capture_update_startup_ack(just_updated) {
+        Ok(pending) => pending,
+        Err(error) => {
+            daemon::log_worker(&format!("update: capture_update_startup_ack failed: {error}"));
+            eprintln!("Smart Explorer Update-Startprüfung: {error}");
+            if just_updated {
+                std::process::exit(1);
+            }
+            false
+        }
+    };
     if !startup_ack_pending {
         updater::cleanup_old_binaries();
         updater::archive_current_version();
@@ -145,17 +158,10 @@ pub fn run_gui() -> eframe::Result<()> {
     };
     desktop::resume_on_gui_start();
 
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([900.0, 600.0])
-            .with_icon(window_icon())
-            .with_title("Smart Explorer"),
-        ..Default::default()
-    };
+    let (options, bind_window) = app::App::explorer_window();
 
     #[cfg(windows)]
-    shell_menu::init_com();
+    let _ole_scope = shell_menu::OleScope::enter();
     // While this window is open an automatic update waits and installs when
     // the window closes (plan 2026-12-03, E3).
     let _window_presence = updater::auto::hold_main_window();
@@ -163,7 +169,8 @@ pub fn run_gui() -> eframe::Result<()> {
     app::screen_render_app::run_native(
         "Smart Explorer",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
+            bind_window(cc);
             cc.egui_ctx.data_mut(|data| {
                 data.insert_temp(
                     eframe::egui::Id::new("screen_renderer_wgpu"),

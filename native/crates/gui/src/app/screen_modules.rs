@@ -13,6 +13,14 @@ pub mod share_screen_codec_ui;
 #[path = "core/share_screen_portal_ui.rs"]
 pub mod share_screen_portal_ui;
 
+#[cfg(target_os = "linux")]
+pub(in crate::app) fn ui_screen_portal_section(ui: &mut eframe::egui::Ui) {
+    share_screen_portal_ui::ui(ui);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(in crate::app) fn ui_screen_portal_section(_ui: &mut eframe::egui::Ui) {}
+
 // SCR-M7: the desktop viewer and the group view (`--screen-view`,
 // `--screen-grid`, V5); the pages of „Geräte & Freigaben“ start it through
 // `screen_launch`.
@@ -90,7 +98,83 @@ mod screen_viewport;
 #[path = "core/screen_visibility.rs"]
 mod screen_visibility;
 #[path = "os/shared/screen_visibility.rs"]
+mod screen_visibility_shared;
+#[cfg(windows)]
+#[path = "os/windows/screen_visibility.rs"]
 mod screen_visibility_os;
+#[cfg(target_os = "linux")]
+#[path = "os/linux_os/screen_visibility.rs"]
+mod screen_visibility_os;
+
+/// Platform facts for the portable viewer `core/` modules (kept out of `core/`, AGENTS.md).
+pub(in crate::app) const DIRECT_D3D11_SUPPORTED: bool = cfg!(windows);
+pub(in crate::app) const SCREEN_OUTPUT_CHOICE_SUPPORTED: bool = cfg!(windows);
+pub(in crate::app) const INSERT_DELETE_CLIPBOARD_KEYS: bool = cfg!(windows);
+
+#[cfg(windows)]
+#[path = "os/windows/screen_d3d11_present.rs"]
+mod screen_direct_os;
+#[cfg(not(windows))]
+mod screen_direct_os {
+    pub struct Surface;
+    impl Surface {
+        pub fn new() -> std::io::Result<Self> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Direct3D 11 exists on Windows only",
+            ))
+        }
+        pub fn presenter(&self) -> std::sync::Arc<dyn super::screen_direct::DirectPresenter> {
+            unreachable!("no surface is ever made here")
+        }
+        pub fn update(
+            &mut self,
+            _parent: usize,
+            _placement: Option<(&super::screen_direct_layout::DirectGeometry, bool)>,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+#[path = "os/windows/screen_keyboard.rs"]
+mod screen_keyboard_os;
+#[cfg(target_os = "linux")]
+#[path = "os/linux_os/screen_keyboard.rs"]
+mod screen_keyboard_os;
+#[cfg(not(any(windows, target_os = "linux")))]
+mod screen_keyboard_os {
+    pub fn held(_key: eframe::egui::Key) -> bool {
+        false
+    }
+    pub fn paste_keys_held(_ctrl: bool, _shift: bool) -> bool {
+        false
+    }
+    pub fn ctrl_alt_text(_physical: eframe::egui::Key, _shift: bool) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(windows)]
+#[path = "os/windows/screen_refresh.rs"]
+mod screen_refresh_os;
+#[cfg(target_os = "linux")]
+#[path = "os/linux_os/screen_refresh.rs"]
+mod screen_refresh_os;
+#[cfg(not(any(windows, target_os = "linux")))]
+mod screen_refresh_os {
+    pub fn refresh_millihertz() -> Option<u32> {
+        None
+    }
+}
+
+#[cfg(windows)]
+#[path = "os/windows/screen_glow_loader.rs"]
+mod screen_glow_os;
+#[cfg(target_os = "linux")]
+#[path = "os/linux_os/screen_glow_loader.rs"]
+mod screen_glow_os;
 #[path = "core/screen_wgpu_yuv.rs"]
 mod screen_wgpu_yuv;
 

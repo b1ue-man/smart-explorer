@@ -2,6 +2,11 @@ use crate::app::theme;
 use super::prelude::*;
 use super::*;
 
+use crate::app::frame_layout::workspace_budget::{Layout, Plan};
+
+#[path = "tab_strip.rs"]
+pub(in crate::app) mod tab_strip;
+
 impl App {
     /// Render the central area: a single table, or two side-by-side panes in
     /// split mode. Each pane renders via `ui_table`; the non-focused pane's
@@ -11,7 +16,6 @@ impl App {
             .frame(egui::Frame::central_panel(&ctx.style()).fill(theme::Palette::new(ctx.style().visuals.dark_mode).surface))
             .show(ctx, |ui| {
             if !self.split || self.tabs.len() < 2 {
-                self.split = self.split && self.tabs.len() >= 2;
                 self.pane_rects.clear();
                 self.current_render_tab = self.active_tab;
                 self.ui_current_content(ui);
@@ -43,58 +47,63 @@ impl App {
             let mut sync_panes_req = false;
             let mut save_setup_req = false;
 
-            // Manual two-pane split with hard clipping per pane — egui's
-            // `columns` doesn't clip, so the wide table bled into the other
-            // pane. Each pane gets its own rect, a clip rect, and there's a
-            // visible vertical divider between them.
-            let full = ui.available_rect_before_wrap();
-            let gap = 9.0;
-            let half = ((full.width() - gap) / 2.0).max(80.0);
-            let rects = [
-                egui::Rect::from_min_size(full.min, egui::vec2(half, full.height())),
-                egui::Rect::from_min_size(
-                    egui::pos2(full.min.x + half + gap, full.min.y),
-                    egui::vec2(half, full.height()),
-                ),
-            ];
-            let sep_x = full.min.x + half + gap / 2.0;
-            ui.painter().vline(
-                sep_x,
-                full.min.y..=full.max.y,
-                egui::Stroke::new(1.0_f32, theme::palette(ui).border),
-            );
-            // Remember each pane's rect (+ its tab) so a drag can drop onto the
-            // other pane, not just the tab header.
-            self.pane_rects = vec![(panes[0], rects[0]), (panes[1], rects[1])];
+            let full = ui.available_rect_before_wrap()
+                .intersect(ui.clip_rect()).intersect(ctx.screen_rect());
+            let plan = Plan::measure(ctx, full.size(), true, self.appearance.row_height());
+            let rects = plan.panes(full, self.focused_pane);
+            let line = egui::Stroke::new(1.0, theme::palette(ui).border);
+            match plan.layout {
+                Layout::Columns => { ui.painter().vline(full.center().x, full.y_range(), line); }
+                Layout::Stacked => { ui.painter().hline(full.x_range(), full.center().y, line); }
+                _ => {}
+            }
+            self.pane_rects.clear();
 
             for (slot, &rect) in rects.iter().enumerate() {
+                if !rect.is_positive() { continue; }
                 let tab_idx = panes[slot];
+                self.pane_rects.push((tab_idx, rect));
                 let focused = tab_idx == self.active_tab;
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    ui.set_clip_rect(rect); // <- prevents the table from overflowing the pane
+                    ui.set_clip_rect(ui.clip_rect().intersect(rect));
                     ui.push_id(("pane", tab_idx), |ui| {
-                        let title = self.tab_title(tab_idx);
                         ui.horizontal(|ui| {
-                            let resp = if focused {
-                                ui.label(RichText::new(format!("● {}", title)).strong())
-                            } else {
-                                ui.label(
-                                    RichText::new(format!("○ {}", title))
-                                        .color(theme::muted(ui)),
-                                )
-                            };
-                            // Right-click either pane header → sync the two open
-                            // folders (the split-view sync the user asked for).
-                            resp.context_menu(|ui| {
-                                if ui.button("⇄ Diese beiden Ordner synchronisieren").clicked() {
-                                    sync_panes_req = true;
-                                    ui.close_menu();
+                            let switching = plan.layout == Layout::Switch;
+                            let width = if switching {
+                                (ui.available_width() - ui.spacing().item_spacing.x) * 0.5
+                            } else { ui.available_width() };
+                            for (position, &index) in panes.iter().enumerate() {
+                                if !switching && slot != position { continue; }
+                                let marker = if index == self.active_tab { "●" } else { "○" };
+                                let title = self.tab_title(index);
+                                let resp = ui.add_sized([width.max(0.0), 22.0],
+                                    egui::Button::new(format!("{marker} {title}"))
+                                        .frame(false).truncate());
+                                if resp.clicked() || (switching && position != slot &&
+                                    self.drag_active && resp.contains_pointer()) {
+                                    focus_to = Some(position);
+                                    ctx.request_repaint();
                                 }
-                                if ui.button("+ Als Sync-Setup speichern…").clicked() {
-                                    save_setup_req = true;
-                                    ui.close_menu();
+                                // Both headers remain in their model slots while a drag
+                                // hovers. Otherwise the newly inactive target oscillates.
+                                if switching {
+                                    if let Some((_, hit)) = self.pane_rects.last_mut() {
+                                        hit.min.y = hit.min.y.max(resp.rect.bottom());
+                                    }
                                 }
-                            });
+                                // Right-click either pane header → sync the two open
+                                // folders (the split-view sync the user asked for).
+                                resp.context_menu(|ui| {
+                                    if ui.button("⇄ Diese beiden Ordner synchronisieren").clicked() {
+                                        sync_panes_req = true;
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("+ Als Sync-Setup speichern…").clicked() {
+                                        save_setup_req = true;
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
                         });
                         ui.separator();
                         if focused {
@@ -122,7 +131,7 @@ impl App {
                         let pressed = ui.input(|i| i.pointer.any_pressed());
                         if pressed {
                             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                                if rect.contains(pos) {
+                                if focus_to.is_none() && rect.contains(pos) && ui.rect_contains_pointer(rect) {
                                     focus_to = Some(slot);
                                 }
                             }
@@ -130,13 +139,17 @@ impl App {
                     });
                 });
             }
+            self.current_render_tab = self.active_tab;
             if let Some(slot) = focus_to {
                 self.focused_pane = slot;
                 self.switch_tab(panes[slot]);
+                if plan.layout == Layout::Switch && !rects[slot].is_positive() {
+                    self.pane_rects.clear();
+                }
             }
             // Outline the focused pane so it's obvious which one a top-bar tab
             // selection (and keyboard actions) will apply to.
-            let fr = rects[self.focused_pane.min(1)];
+            let fr = if plan.layout == Layout::Switch { full } else { rects[self.focused_pane.min(1)] };
             ui.painter().rect_stroke(
                 fr.shrink(1.0),
                 4.0,
@@ -166,7 +179,7 @@ impl App {
         } else {
             PathBuf::from(cur.replace('/', std::path::MAIN_SEPARATOR_STR))
         };
-        self.start_scan_navigated(target, false);
+        self.navigate_local_navigated(target, false);
     }
 
     pub(in crate::app) fn close_tab(&mut self, i: usize) {
@@ -182,6 +195,8 @@ impl App {
             self.switch_tab(to);
         }
         let t = self.tabs.remove(i);
+        // Closing the final partner ends a split; viewport projection never does.
+        if self.tabs.len() < 2 { self.split = false; }
         if let Some(h) = t.scan_handle {
             h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -277,73 +292,4 @@ impl App {
             title
         }
     }
-
-    pub(in crate::app) fn ui_tabbar(&mut self, ui: &mut egui::Ui) {
-        enum TabAction {
-            Switch(usize),
-            Close(usize),
-            New,
-        }
-        let mut action: Option<TabAction> = None;
-        let dragging = self.drag_active;
-        let mut header_rects: Vec<(usize, egui::Rect)> = Vec::new();
-        egui::ScrollArea::horizontal().id_salt("tabbar_scroll")
-            .auto_shrink([false, true]).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            for i in 0..self.tabs.len() {
-                let selected = i == self.active_tab;
-                let title = self.tab_title(i);
-                // Prefix the first nine tabs with their Alt+N accelerator.
-                let label = if i < 9 {
-                    format!("{}·{}", i + 1, title)
-                } else {
-                    title
-                };
-                let mut resp = ui.selectable_label(selected, label);
-                if i < 9 {
-                    resp = resp.on_hover_text(format!("Alt+{} — zu diesem Tab", i + 1));
-                }
-                header_rects.push((i, resp.rect));
-                // Highlight a tab as a drop target while files are being dragged
-                // from another tab.
-                if dragging && i != self.drag_source_tab && resp.hovered() {
-                    ui.painter().rect_stroke(
-                        resp.rect.expand(1.0),
-                        3.0,
-                        egui::Stroke::new(2.0_f32, theme::accent(ui)),
-                    );
-                }
-                if resp.clicked() && !selected {
-                    action = Some(TabAction::Switch(i));
-                }
-                if resp.middle_clicked() {
-                    action = Some(TabAction::Close(i));
-                }
-                if selected
-                    && self.tabs.len() > 1
-                    && ui
-                        .small_button("×")
-                        .on_hover_text("Tab schließen (Ctrl+W)")
-                        .clicked()
-                {
-                    action = Some(TabAction::Close(i));
-                }
-            }
-            let r = ui.button("+").on_hover_text("Neuer Tab (Ctrl+T)");
-            self.accel_push('T', r.rect, AccelAct::NewTab);
-            if r.clicked() {
-                action = Some(TabAction::New);
-            }
-        });
-            });
-        self.tab_header_rects = header_rects;
-        match action {
-            Some(TabAction::Switch(i)) => self.switch_tab(i),
-            Some(TabAction::Close(i)) => self.close_tab(i),
-            Some(TabAction::New) => self.new_tab(),
-            None => {}
-        }
-    }
-
-    // ─── Scanning / navigation ──────────────────────────────────────────
 }

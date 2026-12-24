@@ -10,7 +10,7 @@ impl App {
         path: Option<String>,
     ) {
         let path = path
-            .map(|path| path.trim().replace('\\', "/"))
+            .map(|path| path.trim().to_string())
             .filter(|path| !path.is_empty())
             .map(|path| {
                 if path.starts_with('/') {
@@ -21,7 +21,7 @@ impl App {
             });
         if self.share_target_is_open(&target) {
             if let Some(path) = path {
-                self.start_scan(PathBuf::from(path));
+                self.navigate_remote(path);
             } else {
                 self.notice = Some((
                     "Share-Verbindung ist bereits offen".to_string(),

@@ -10,6 +10,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +21,8 @@ use crate::desktop::os::surface_link::{surface_streams, FrameSender};
 
 /// How long a connection has for its greeting.
 pub const HELLO_WAIT: Duration = Duration::from_secs(5);
+/// Upper bound on concurrent in-flight greeting handshakes on `desktop.sock`.
+pub const MAX_CONCURRENT_HELLOS: usize = 16;
 
 /// A surface that passed the greeting.
 #[derive(Debug)]
@@ -70,6 +73,36 @@ pub fn peer_credentials(stream: &UnixStream) -> io::Result<(u32, u32)> {
 pub struct GnomeListener {
     events: Receiver<ListenerEvent>,
     socket: PathBuf,
+    alive: Arc<AtomicBool>,
+}
+
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct HelloSlotGuard(Arc<AtomicUsize>);
+
+impl Drop for HelloSlotGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_hello_slot(active: &Arc<AtomicUsize>, limit: usize) -> Option<HelloSlotGuard> {
+    let mut cur = active.load(Ordering::Acquire);
+    loop {
+        if cur >= limit {
+            return None;
+        }
+        match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(HelloSlotGuard(active.clone())),
+            Err(actual) => cur = actual,
+        }
+    }
 }
 
 impl GnomeListener {
@@ -85,7 +118,27 @@ impl GnomeListener {
         peer: Arc<PeerFn>,
         hello_wait: Duration,
     ) -> io::Result<GnomeListener> {
+        GnomeListener::bind_with_limit(files, peer, hello_wait, MAX_CONCURRENT_HELLOS)
+    }
+
+    pub fn bind_with_limit(
+        files: &RuntimeFiles,
+        peer: Arc<PeerFn>,
+        hello_wait: Duration,
+        max_hellos: usize,
+    ) -> io::Result<GnomeListener> {
         let socket = files.socket_path();
+        if let Some(parent) = socket.parent() {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            if !parent.exists() {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            } else {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
         // A socket of an earlier shell is no longer served.
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket)?;
@@ -94,21 +147,73 @@ impl GnomeListener {
             std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
         }
         let (sender, events) = mpsc::channel();
+        let alive = Arc::new(AtomicBool::new(true));
+        let worker_alive = alive.clone();
+        let active_hellos = Arc::new(AtomicUsize::new(0));
+        let limit = max_hellos.max(1);
         let files = files.clone();
         std::thread::Builder::new()
             .name("gnome-accept".into())
             .spawn(move || {
-                for stream in listener.incoming().flatten() {
-                    let (files, peer, sender) = (files.clone(), peer.clone(), sender.clone());
+                let _alive_guard = AliveGuard(worker_alive);
+                for incoming in listener.incoming() {
+                    let stream = match incoming {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            if sender
+                                .send(ListenerEvent::Rejected(format!(
+                                    "desktop.sock accept: {error}"
+                                )))
+                                .is_err()
+                            {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
+                    };
+                    let Some(slot) = try_acquire_hello_slot(&active_hellos, limit) else {
+                        drop(stream);
+                        if sender
+                            .send(ListenerEvent::Rejected(
+                                "zu viele gleichzeitige Begrüßungen".into(),
+                            ))
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    };
+                    let (files, peer, worker_sender) =
+                        (files.clone(), peer.clone(), sender.clone());
                     let spawned = std::thread::Builder::new()
                         .name("gnome-hello".into())
-                        .spawn(move || greet(stream, &files, &*peer, hello_wait, &sender));
-                    if spawned.is_err() {
-                        return;
+                        .spawn(move || {
+                            let _slot = slot;
+                            greet(stream, &files, &*peer, hello_wait, &worker_sender);
+                        });
+                    if let Err(error) = spawned {
+                        if sender
+                            .send(ListenerEvent::Rejected(format!(
+                                "gnome-hello Start fehlgeschlagen: {error}"
+                            )))
+                            .is_err()
+                        {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                 }
             })?;
-        Ok(GnomeListener { events, socket })
+        Ok(GnomeListener {
+            events,
+            socket,
+            alive,
+        })
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
     }
 
     pub fn socket(&self) -> &Path {

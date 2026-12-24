@@ -85,7 +85,7 @@ fn latency_state(on: bool) -> u8 {
 /// „Niedrigste Latenz“ as the user set it last (`viewer.json` until the
 /// switch changes it in this process).
 /// Read by the Direct3D 11 presenter, which exists on Windows only.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub fn low_latency() -> bool {
     if LOW_LATENCY.load(Ordering::Acquire) == LATENCY_UNREAD {
         let path = super::screen_prefs::prefs_path();
@@ -108,7 +108,7 @@ pub fn set_low_latency(on: bool) {
 /// Whether the Direct3D 11 presenter presents with
 /// `DXGI_PRESENT_ALLOW_TEARING` (sync interval 0 either way): only with
 /// „Niedrigste Latenz“ and where DXGI reports tearing support.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub fn direct_allows_tearing(low_latency: bool, tearing_supported: bool) -> bool {
     low_latency && tearing_supported
 }
@@ -162,7 +162,9 @@ pub fn window_renderer_label() -> &'static str {
 pub(super) fn window_barred(shared: &super::screen_session::Shared) -> bool {
     use super::screen_prefs::{display_choice, DisplayChoice};
     match display_choice() {
-        DisplayChoice::Direct3d11 => cfg!(windows) && shared.full_view() && !shared.direct.wanted(),
+        DisplayChoice::Direct3d11 => {
+            super::DIRECT_D3D11_SUPPORTED && shared.full_view() && !shared.direct.wanted()
+        }
         DisplayChoice::Wgpu if WINDOW_GLOW.load(Ordering::Acquire) == WINDOW_IS_GLOW => {
             let text = "Anzeige „wgpu“: dieses Fenster zeichnet mit OpenGL (glow), wgpu \
                         bekam beim Öffnen keine Fensteroberfläche; es wird kein Bild gezeigt. \

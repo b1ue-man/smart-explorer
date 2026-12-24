@@ -2,6 +2,9 @@
 //! on exactly one page (Allgemein, Zeitplan, Vergleich & Versionen, Filter,
 //! Übertragung & Befehle), so a setup does not show all its details at once.
 //! The window, validation and saving stay in `job_editor_ui.rs`.
+#[path = "job_editor_fields.rs"]
+mod job_editor_fields;
+pub(super) use job_editor_fields::{edit, form};
 use super::prelude::*;
 use super::sync_partner_editor::{gated, locked_field, select, EditPolicy};
 use super::*;
@@ -34,33 +37,7 @@ impl JobEditorPage {
     }
     /// The page that holds the field a `JobEditor` message is about.
     pub(super) fn for_error(message: &str) -> Self {
-        const RULES: [(&str, JobEditorPage); 21] = [
-            ("aktiven Zeit", JobEditorPage::Schedule),
-            ("Intervall", JobEditorPage::Schedule),
-            ("Uhrzeit", JobEditorPage::Schedule),
-            ("Tag im Monat", JobEditorPage::Schedule),
-            ("Verzögerung", JobEditorPage::Schedule),
-            ("Höchstwartezeit", JobEditorPage::Schedule),
-            ("Abfrageintervall", JobEditorPage::Schedule),
-            ("Kontroll-Lauf", JobEditorPage::Schedule),
-            ("Vollprüfung", JobEditorPage::Schedule),
-            ("Zeit-Toleranz", JobEditorPage::Versions),
-            ("Aufbewahrung", JobEditorPage::Versions),
-            ("Versionen behalten", JobEditorPage::Versions),
-            ("Lösch-Schutz", JobEditorPage::Versions),
-            ("Mindestzahl an Löschungen", JobEditorPage::Versions),
-            ("Ignoriermuster", JobEditorPage::Filter),
-            ("größe", JobEditorPage::Filter),
-            ("Mindestalter", JobEditorPage::Filter),
-            ("Maximales Alter", JobEditorPage::Filter),
-            ("Bandbreite", JobEditorPage::Transfer),
-            ("Parallele Übertragungen", JobEditorPage::Transfer),
-            ("Wiederholung", JobEditorPage::Transfer),
-        ];
-        RULES
-            .iter()
-            .find(|(needle, _)| message.contains(needle))
-            .map_or(Self::General, |(_, page)| *page)
+        job_editor_fields::target(message).0
     }
 }
 /// Renders one page of the editor into `ui`. A "…" click is reported through
@@ -92,26 +69,23 @@ fn render_page(
     // „Zeitplan“; its other values are fixed (C5.6) and only named.
     let vault =
         policy.is_none() && crate::app::vault_modules::vault_sync_editor_ui::is_vault_draft(ed);
-    egui::Grid::new(("job_editor_grid", page as u8))
-        .num_columns(2)
-        .spacing([10.0, 8.0])
-        .show(ui, |ui| match page {
-            JobEditorPage::General if vault => {
-                crate::app::vault_modules::vault_sync_editor_ui::tresor_page(ui, ed)
-            }
-            JobEditorPage::Versions | JobEditorPage::Filter | JobEditorPage::Transfer if vault => {
-                crate::app::vault_modules::vault_sync_editor_ui::fixed_page(ui)
-            }
-            JobEditorPage::General => general(ui, ed, pick, policy),
-            JobEditorPage::Schedule => schedule(ui, ed, policy),
-            JobEditorPage::Versions => versions(ui, ed, policy),
-            JobEditorPage::Filter => super::job_editor::filter_page(ui, ed, policy),
-            JobEditorPage::Transfer => transfer(ui, ed, policy),
-        });
+    job_editor_fields::page(ui, page, |ui| match page {
+        JobEditorPage::General if vault => {
+            crate::app::vault_modules::vault_sync_editor_ui::tresor_page(ui, ed)
+        }
+        JobEditorPage::Versions | JobEditorPage::Filter | JobEditorPage::Transfer if vault => {
+            crate::app::vault_modules::vault_sync_editor_ui::fixed_page(ui)
+        }
+        JobEditorPage::General => general(ui, ed, pick, policy),
+        JobEditorPage::Schedule => schedule(ui, ed, policy),
+        JobEditorPage::Versions => versions(ui, ed, policy),
+        JobEditorPage::Filter => super::job_editor::filter_page(ui, ed, policy),
+        JobEditorPage::Transfer => transfer(ui, ed, policy),
+    });
 }
 fn number(ui: &mut egui::Ui, label: &str, hover: &str, value: &mut String) {
     ui.label(label).on_hover_text(hover);
-    ui.add(egui::TextEdit::singleline(value).desired_width(80.0));
+    edit(ui, label, egui::TextEdit::singleline(value).desired_width(80.0));
     ui.end_row();
 }
 fn general(
@@ -121,8 +95,7 @@ fn general(
     policy: Option<&EditPolicy<'_>>,
 ) {
     ui.label("Name");
-    ui.add(
-        egui::TextEdit::singleline(&mut ed.name)
+    edit(ui, "name", egui::TextEdit::singleline(&mut ed.name)
             .hint_text("z. B. Dokumente sichern")
             .desired_width(360.0),
     );
@@ -147,11 +120,12 @@ fn general(
             continue;
         }
         ui.label(label);
-        ui.horizontal(|ui| {
-            ui.add(
+        ui.horizontal_wrapped(|ui| {
+            let width = (ui.available_width() - ui.spacing().interact_size.x - ui.spacing().item_spacing.x).clamp(1.0, 280.0);
+            edit(ui, if source_side { "source" } else { "target" },
                 egui::TextEdit::singleline(value)
                     .hint_text("lokaler Ordner / Netzlaufwerk / Verbindung")
-                    .desired_width(280.0),
+                    .desired_width(width),
             );
             if ui
                 .button("…")
@@ -258,11 +232,11 @@ fn schedule(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_
         }
         crate::syncjobs::Trigger::Calendar => {
             ui.label("Uhrzeit").on_hover_text("Startzeit HH:MM");
-            ui.add(egui::TextEdit::singleline(&mut ed.cal_time).desired_width(80.0));
+            edit(ui, "cal_time", egui::TextEdit::singleline(&mut ed.cal_time).desired_width(80.0));
             ui.end_row();
             ui.label("Wochentage")
                 .on_hover_text("Keiner markiert = täglich");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 const DAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
                 for (i, d) in DAYS.iter().enumerate() {
                     let on = (ed.cal_weekdays >> i) & 1 == 1;
@@ -296,8 +270,7 @@ fn schedule(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_
         }
         crate::syncjobs::Trigger::OnConnect => {
             ui.label("Gerät/USB").on_hover_text("Laufwerksbezeichnung, Seriennummer oder Buchstabe; Platzhalter * ? erlaubt; leer = jedes Wechselmedium");
-            ui.add(
-                egui::TextEdit::singleline(&mut ed.connect_match)
+            edit(ui, "connect_match", egui::TextEdit::singleline(&mut ed.connect_match)
                     .hint_text("z. B. BACKUP* oder E:")
                     .desired_width(220.0),
             );
@@ -309,10 +282,10 @@ fn schedule(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_
     number(ui, "Vollprüfung des Ziels (s)", "Abstand der vollständigen Prüfung einer reinen Zielseite; dazwischen prüft der Spiegel nur geänderte Pfade (0 = keine)", &mut ed.verify_target);
     ui.label("Aktive Zeiten")
         .on_hover_text("Nur in diesem Zeitfenster ausführen (von = bis ⇒ immer)");
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut ed.active_from).desired_width(64.0));
+    ui.horizontal_wrapped(|ui| {
+        edit(ui, "active_from", egui::TextEdit::singleline(&mut ed.active_from).desired_width(64.0));
         ui.label("–");
-        ui.add(egui::TextEdit::singleline(&mut ed.active_to).desired_width(64.0));
+        edit(ui, "active_to", egui::TextEdit::singleline(&mut ed.active_to).desired_width(64.0));
     });
     ui.end_row();
 }
@@ -410,12 +383,12 @@ fn versions(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_
     });
     ui.end_row();
     ui.label("Lösch-Schutz").on_hover_text("Abbrechen, wenn ein Lauf mehr als so viele Dateien bzw. Prozent einer Seite löschen würde (0 = aus); der Prozentwert greift ab der genannten Zahl an Löschungen. Schützt vor versehentlichem Massenlöschen, z. B. wenn ein Laufwerk nicht verbunden ist.");
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut ed.max_delete).desired_width(70.0));
+    ui.horizontal_wrapped(|ui| {
+        edit(ui, "max_delete", egui::TextEdit::singleline(&mut ed.max_delete).desired_width(70.0));
         ui.label("Dateien /");
-        ui.add(egui::TextEdit::singleline(&mut ed.max_delete_pct).desired_width(50.0));
+        edit(ui, "max_delete_pct", egui::TextEdit::singleline(&mut ed.max_delete_pct).desired_width(50.0));
         ui.label("% ab");
-        ui.add(egui::TextEdit::singleline(&mut ed.max_delete_min).desired_width(50.0));
+        edit(ui, "max_delete_min", egui::TextEdit::singleline(&mut ed.max_delete_min).desired_width(50.0));
         ui.label("gelöschten Dateien");
     });
     ui.end_row();
@@ -423,16 +396,16 @@ fn versions(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_
 fn transfer(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_>>) {
     ui.label("Bandbreite")
         .on_hover_text("Übertragungsrate begrenzen (KB/s, 0 = unbegrenzt)");
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut ed.bwlimit_kbps).desired_width(80.0));
+    ui.horizontal_wrapped(|ui| {
+        edit(ui, "bwlimit_kbps", egui::TextEdit::singleline(&mut ed.bwlimit_kbps).desired_width(80.0));
         ui.label("KB/s · max");
-        ui.add(egui::TextEdit::singleline(&mut ed.max_transfers).desired_width(50.0));
+        edit(ui, "max_transfers", egui::TextEdit::singleline(&mut ed.max_transfers).desired_width(50.0));
         ui.label("parallel");
     });
     ui.end_row();
     ui.label("Zuverlässigkeit")
         .on_hover_text("Sichere Kopien (temporär + umbenennen), Größe nach dem Kopieren prüfen");
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let denial =
             policy.and_then(|p| p.option(ed.direction, !ed.atomic_copy, |j, v| j.atomic_copy = v));
         gated(ui, denial, |ui| {
@@ -446,10 +419,10 @@ fn transfer(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_
     ui.end_row();
     ui.label("Wiederholungen")
         .on_hover_text("Fehlgeschlagene Übertragungen N-mal wiederholen, mit Pause dazwischen");
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut ed.retries).desired_width(50.0));
+    ui.horizontal_wrapped(|ui| {
+        edit(ui, "retries", egui::TextEdit::singleline(&mut ed.retries).desired_width(50.0));
         ui.label("× / Pause");
-        ui.add(egui::TextEdit::singleline(&mut ed.retry_delay_secs).desired_width(50.0));
+        edit(ui, "retry_delay_secs", egui::TextEdit::singleline(&mut ed.retry_delay_secs).desired_width(50.0));
         ui.label("s");
     });
     ui.end_row();
@@ -472,7 +445,7 @@ fn transfer(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<&EditPolicy<'_
         ("Befehl bei Abbruch", "Nach einem abgebrochenen oder fehlgeschlagenen Lauf ausführen (Aufräumen), wie „Befehl danach“.", &mut ed.run_cleanup),
     ] {
         ui.label(label).on_hover_text(hover);
-        ui.add(egui::TextEdit::singleline(value).hint_text("optional").desired_width(360.0));
+        edit(ui, label, egui::TextEdit::singleline(value).hint_text("optional").desired_width(360.0));
         ui.end_row();
     }
 }

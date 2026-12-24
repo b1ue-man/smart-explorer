@@ -1,4 +1,4 @@
-use super::job_editor_pages::{render_job_editor_page, JobEditorPage};
+use super::job_editor_pages::{form, render_job_editor_page, JobEditorPage};
 use super::prelude::*;
 use super::*;
 use crate::app::theme;
@@ -43,50 +43,17 @@ impl App {
             .default_size([600.0, 520.0])
             .max_size(theme::window_content_limit(ctx))
             .constrain_to(ctx.screen_rect().shrink(16.0))
+            .vscroll(false)
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for candidate in JobEditorPage::ALL {
-                        ui.selectable_value(&mut page, candidate, candidate.label());
-                    }
-                });
-                ui.separator();
-                egui::ScrollArea::vertical().min_scrolled_height(0.0)
-                    .id_salt(("job_editor_scroll", page as u8))
-                    .max_height((ctx.screen_rect().height() - 200.0).max(180.0))
-                    .show(ui, |ui| render_job_editor_page(ui, page, &mut ed, &mut pick));
-                ui.separator();
-                let validation = ed.build_sync_job(existing_job.as_ref());
-                if let Err(error) = &validation {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(theme::danger(ui), error);
-                        // Every page is validated; this jumps to the field.
-                        let target = JobEditorPage::for_error(error);
-                        if target != page
-                            && ui
-                                .small_button(format!("→ {}", target.label()))
-                                .clicked()
-                        {
-                            page = target;
-                        }
-                    });
-                }
-                if busy {
-                    ui.colored_label(
-                        theme::warning(ui),
-                        "Dieses Setup ist noch in einem Lauf oder einer Konfliktauflösung geöffnet. Vor dem Speichern bitte abschließen.",
-                    );
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(validation.is_ok() && !busy, egui::Button::new("✔ Speichern"))
-                        .clicked()
-                    {
-                        job_to_save = validation.ok();
-                    }
-                    if ui.button("Abbrechen").clicked() {
-                        cancel = true;
-                    }
-                });
+                let reason = "Dieses Setup ist noch in einem Lauf oder einer Konfliktauflösung geöffnet. Vor dem Speichern bitte abschließen.";
+                let notice = busy.then(|| (reason, theme::warning(ui)));
+                (job_to_save, cancel) = form(
+                    ui, &mut page, "✔ Speichern", notice, !busy,
+                    |ui, active| {
+                        render_job_editor_page(ui, active, &mut ed, &mut pick);
+                        ed.build_sync_job(existing_job.as_ref())
+                    },
+                );
             });
         ctx.data_mut(|data| data.insert_temp(page_id, page));
         if cancel || !open {

@@ -29,14 +29,9 @@ impl App {
             self.connect_edit = None;
             self.show_connect = true;
         }
-        if ui
-            .small_button("Share-Server verbinden")
-            .on_hover_text(
-                "Direkt oder per Raum ein anderes Smart-Explorer-Geraet als Remote oeffnen",
-            )
-            .clicked()
-        {
+        if self.share_button(ui).clicked() {
             self.show_share = true;
+            ui.close_menu();
         }
         // Established connections live on the sidebar (most recent first). Only
         // the overflow — older ones beyond the sidebar cap — appears here, so

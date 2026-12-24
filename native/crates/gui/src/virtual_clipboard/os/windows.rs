@@ -15,6 +15,7 @@
 #![cfg(windows)]
 
 use std::mem::ManuallyDrop;
+use std::sync::Arc;
 
 #[path = "local_worker.rs"]
 mod local_worker;
@@ -23,7 +24,7 @@ mod read_stream;
 
 use windows::core::{implement, Result, PCWSTR};
 use windows::Win32::Foundation::{
-    BOOL, DATA_S_SAMEFORMATETC, DV_E_FORMATETC, DV_E_LINDEX, E_NOTIMPL, FILETIME,
+    GlobalFree, BOOL, DATA_S_SAMEFORMATETC, DV_E_FORMATETC, DV_E_LINDEX, E_NOTIMPL, FILETIME,
     OLE_E_ADVISENOTSUPPORTED, S_OK,
 };
 use windows::Win32::System::Com::{
@@ -72,8 +73,9 @@ struct VirtualFilesDataObject {
     cf_descriptor: u16,
     cf_contents: u16,
     cf_dropeffect: u16,
-    /// Ends the owning worker thread once OLE and every paste released us.
-    _life: local_worker::LifeGuard,
+    /// Ends the owning worker thread once OLE, every `ReadStream`, and every
+    /// cloned stream have been released.
+    _life: Arc<local_worker::LifeGuard>,
 }
 
 impl VirtualFilesDataObject {
@@ -85,7 +87,9 @@ impl VirtualFilesDataObject {
             let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total)?;
             let ptr = GlobalLock(h) as *mut FILEGROUPDESCRIPTORW;
             if ptr.is_null() {
-                return Err(windows::core::Error::from_win32());
+                let err = windows::core::Error::from_win32();
+                let _ = GlobalFree(h);
+                return Err(err);
             }
             (*ptr).cItems = n as u32;
             let fds = std::ptr::addr_of_mut!((*ptr).fgd) as *mut FILEDESCRIPTORW;
@@ -136,7 +140,7 @@ impl IDataObject_Impl for VirtualFilesDataObject_Impl {
                     return Err(DV_E_LINDEX.into());
                 }
                 let f = &self.files[i as usize];
-                let stream = read_stream::open(&f.abs)?;
+                let stream = read_stream::open_with_life(&f.abs, Some(self._life.clone()))?;
                 return Ok(STGMEDIUM {
                     tymed: TYMED_ISTREAM.0 as u32,
                     u: STGMEDIUM_0 {
@@ -147,12 +151,15 @@ impl IDataObject_Impl for VirtualFilesDataObject_Impl {
             }
 
             if cf == self.cf_dropeffect && (fe.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
-                let h = GlobalAlloc(GMEM_MOVEABLE, 4)?;
+                let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4)?;
                 let p = GlobalLock(h) as *mut u32;
-                if !p.is_null() {
-                    *p = 1; // DROPEFFECT_COPY
-                    let _ = GlobalUnlock(h);
+                if p.is_null() {
+                    let err = windows::core::Error::from_win32();
+                    let _ = GlobalFree(h);
+                    return Err(err);
                 }
+                *p = 1; // DROPEFFECT_COPY
+                let _ = GlobalUnlock(h);
                 return Ok(STGMEDIUM {
                     tymed: TYMED_HGLOBAL.0 as u32,
                     u: STGMEDIUM_0 { hGlobal: h },
@@ -287,7 +294,7 @@ fn place_files(files: Vec<VirtualFile>) -> Result<local_worker::Placed> {
                 cf_descriptor: register("FileGroupDescriptorW"),
                 cf_contents: register("FileContents"),
                 cf_dropeffect: register("Preferred DropEffect"),
-                _life: life,
+                _life: Arc::new(life),
             }
             .into()
         },

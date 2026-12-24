@@ -21,8 +21,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
 };
 
-use super::super::layout::{DirectGeometry, PixelRect};
-use super::super::DirectPresenter;
+use super::super::screen_direct::DirectPresenter;
+use super::super::screen_direct_layout::{DirectGeometry, PixelRect};
 use super::Presenter;
 
 /// `ERROR_CLASS_ALREADY_EXISTS`: another viewer window of this process

@@ -294,6 +294,109 @@ pub fn extension_state(facts: &SessionFacts) -> Option<&'static str> {
     gnome_extension::current_state(facts)
 }
 
+/// Linux GNOME Shell extension steward bridge (`gnome_steward`).
+pub struct GnomeShellBridge {
+    steward: gnome_steward::GnomeSteward,
+}
+
+impl GnomeShellBridge {
+    pub fn new(dir: super::store::DesktopDir, gui: std::path::PathBuf) -> GnomeShellBridge {
+        GnomeShellBridge {
+            steward: gnome_steward::GnomeSteward::new(dir, gui),
+        }
+    }
+
+    pub fn sync(
+        &mut self,
+        mechanism: &crate::desktop::core::mechanism::Mechanism,
+        surface_on: bool,
+        monitors: &[super::Monitor],
+        icons: crate::desktop::core::config::ForeignDesktopIcons,
+    ) -> (bool, bool) {
+        let round = self.steward.sync(&gnome_steward::Wanted {
+            mechanism,
+            surface_on,
+            monitors,
+            icons,
+        });
+        (round.active, round.session_changed)
+    }
+
+    pub fn arrivals(
+        &mut self,
+    ) -> Vec<Result<(String, super::surface_link::RemoteEnd), String>> {
+        self.steward
+            .arrivals()
+            .into_iter()
+            .map(|arrival| match arrival {
+                gnome_steward::Arrival::Surface { key, end } => Ok((key, end)),
+                gnome_steward::Arrival::Rejected(why) => Err(why),
+            })
+            .collect()
+    }
+
+    pub fn finish(&mut self) {
+        self.steward.finish();
+    }
+}
+
+pub fn gnome_surface_link(
+    index: u32,
+    wake: impl Fn() + Send + 'static,
+) -> Result<
+    (
+        super::surface_link::FrameSender<crate::desktop::core::protocol::SurfaceMessage>,
+        std::sync::mpsc::Receiver<crate::desktop::core::protocol::ShellMessage>,
+        String,
+        String,
+    ),
+    String,
+> {
+    let files = gnome_control::RuntimeFiles::from_env().ok_or("XDG_RUNTIME_DIR fehlt")?;
+    let (socket, token) = files.surface_side()?;
+    let key = files
+        .read_control()
+        .and_then(|control| {
+            control
+                .monitors
+                .into_iter()
+                .find(|monitor| monitor.index == index)
+        })
+        .map(|monitor| monitor.key)
+        .ok_or_else(|| format!("Monitor {index} steht nicht in desktop-gnome.json"))?;
+    let (sender, inbox) = gnome_channel::surface_socket(&socket, &token, wake)
+        .map_err(|error| format!("Wächter: {error}"))?;
+    Ok((sender, inbox, token, key))
+}
+
+pub fn gnome_surface_session_facts() -> Option<SessionFacts> {
+    Some(gnome_control::surface_session_facts())
+}
+
+pub fn start_layer_surface(
+    sender: super::surface_link::FrameSender<crate::desktop::core::protocol::SurfaceMessage>,
+    inbox: std::sync::mpsc::Receiver<crate::desktop::core::protocol::ShellMessage>,
+    send_alive: bool,
+    wake: crate::app::desktop_surface_app::LayerWake,
+    watch: crate::daemon::UpdateStopWatch,
+) -> i32 {
+    let stored = super::store::DesktopDir::production()
+        .read_config()
+        .ok()
+        .flatten();
+    let config = stored
+        .unwrap_or_else(|| crate::desktop::core::config::DesktopConfig::initial(initial_system_items()));
+    layer_shell::run_layer(layer_shell::LayerArgs {
+        sender,
+        inbox,
+        send_alive,
+        config,
+        folders: super::feed_sources::desktop_folders(),
+        wake,
+        watch,
+    })
+}
+
 /// Linux has no navigation pane and no jump list.
 pub struct ShellParts;
 

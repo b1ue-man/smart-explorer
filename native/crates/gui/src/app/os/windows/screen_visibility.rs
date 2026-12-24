@@ -1,7 +1,7 @@
 //! Native Z order and positively established opaque rectangles. DWM glass,
 //! per-pixel alpha, color keys and absent/failed shape/opacity proofs remain
 //! conservatively visible. Ordinary DWM clients have no public opacity proof.
-use super::super::screen_visibility::WindowVisibility;
+use super::screen_visibility::WindowVisibility;
 use eframe::egui::{self, Pos2, Rect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -232,7 +232,7 @@ pub fn sample(frame: &eframe::Frame, ctx: &egui::Context) -> WindowVisibility {
     let mut covers = Vec::new();
     for &cover in &windows[..index] {
         if let Some(rect) = opaque_rect(cover) {
-            super::subtract(&mut visible, rect);
+            super::screen_visibility_shared::subtract(&mut visible, rect);
             covers.push((cover, rect));
         }
     }

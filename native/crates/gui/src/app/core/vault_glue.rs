@@ -4,8 +4,7 @@
 //!
 //! The state of the windows lives in the modules of the windows themselves
 //! (a `static` each, like `share_screen_tab_ui`), because `App` is not part
-//! of this package; the main window calls `ui_sidebar_vaults` once per frame
-//! and that call drives everything else.
+//! of this package. The frame, not the sidebar, drives the feed and windows.
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -52,12 +51,15 @@ fn picking() -> &'static Mutex<Option<Picking>> {
     PICKING.get_or_init(Mutex::default)
 }
 
+type Snapshot = (Vec<VaultRow>, Option<String>);
+
+fn vault_snapshot_id() -> egui::Id {
+    egui::Id::new("workspace.vault.rows")
+}
+
 impl App {
-    /// Draws the section „Tresore“ and drives the vault windows (once per
-    /// frame, called by `ui_sidebar`).
-    pub(in crate::app) fn ui_sidebar_vaults(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        vault_feed::start(&ctx);
+    pub(in crate::app) fn prepare_vaults(&mut self, ctx: &egui::Context) {
+        vault_feed::start(ctx);
         let snapshot = vault_feed::snapshot();
         for site in &snapshot.locked {
             let label = snapshot
@@ -67,12 +69,21 @@ impl App {
                 .map_or_else(|| site.clone(), |row| row.label.clone());
             self.on_vault_locked(site, &label);
         }
-        self.vault_windows(&ctx);
-        let info = self.vault_section_info(&snapshot.rows, snapshot.error);
-        let actions = section_ui(ui, &snapshot.rows, &info);
+        ctx.data_mut(|d| d.insert_temp(vault_snapshot_id(), (snapshot.rows, snapshot.error)));
+    }
+
+    pub(in crate::app) fn vault_rows(ctx: &egui::Context) -> Vec<VaultRow> {
+        ctx.data(|d| d.get_temp::<Snapshot>(vault_snapshot_id())).unwrap_or_default().0
+    }
+
+    pub(in crate::app) fn ui_sidebar_vaults(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let (rows, error) = ctx.data(|d| d.get_temp::<Snapshot>(vault_snapshot_id())).unwrap_or_default();
+        let info = self.vault_section_info(&rows, error);
+        let actions = section_ui(ui, &rows, &info);
         let mut effects = Vec::new();
         for action in actions {
-            effects.extend(self.vault_action(&ctx, action, &snapshot.rows));
+            effects.extend(self.vault_action(&ctx, action, &rows));
         }
         self.apply_vault_effects(&ctx, effects);
     }
@@ -125,7 +136,7 @@ impl App {
         holds
     }
 
-    fn vault_windows(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn vault_windows(&mut self, ctx: &egui::Context) {
         let mut effects = vault_unlock_ui::show(ctx);
         effects.extend(vault_actions_ui::show(ctx));
         effects.extend(vault_create_ui::show(ctx, &self.saved_connections));
@@ -134,6 +145,7 @@ impl App {
         effects.extend(vault_sync_editor_ui::show(ctx));
         self.finish_vault_pick();
         self.drain_vault_mount();
+        self.ui_vault_open_prompts(ctx);
         self.apply_vault_effects(ctx, effects);
     }
 
@@ -210,7 +222,7 @@ impl App {
                 }
                 Effect::ReloadJobs => self.reload_sync_jobs("Sync-Setups neu laden"),
                 Effect::AskUnlock { site, then_open } => {
-                    let rows = vault_feed::rows();
+                    let rows = Self::vault_rows(ctx);
                     let row = rows.iter().find(|row| row.site == site);
                     let label = row.map_or_else(|| site.clone(), |row| row.label.clone());
                     let remembered = row.is_some_and(|row| row.record.remember_password);
@@ -286,8 +298,25 @@ impl App {
                 }
             }
         }
+        let vault_prefix = crate::vault::vault_location(site, "")
+            .trim_end_matches('/')
+            .to_string();
+        let retain_non_vault = |entry: &crate::app::app_models::NavEntry| {
+            !entry
+                .remote
+                .as_ref()
+                .and_then(|r| r.endpoint_prefix.as_deref())
+                .is_some_and(|p| p == vault_prefix || p.starts_with(&format!("{vault_prefix}/")))
+        };
+        self.history.retain(retain_non_vault);
+        self.forward.retain(retain_non_vault);
+        for tab in &mut self.tabs {
+            tab.history.retain(retain_non_vault);
+            tab.forward.retain(retain_non_vault);
+        }
         vault_compare_ui::on_locked(site);
         vault_check_ui::on_locked(site);
+        crate::app::vault_open::drop_pending_for_site(site);
     }
 
     fn vault_tab_prefix(&self, index: usize) -> Option<String> {
@@ -305,7 +334,16 @@ impl App {
             self.history.clear();
             self.forward.clear();
         } else if let Some(tab) = self.tabs.get_mut(index) {
-            *tab = crate::app::app_models::TabState::default();
+            if let Some(handle) = tab.scan_handle.take() {
+                handle
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            let preserved_id = tab.tab_id;
+            *tab = crate::app::app_models::TabState {
+                tab_id: preserved_id,
+                ..crate::app::app_models::TabState::default()
+            };
         }
     }
 }

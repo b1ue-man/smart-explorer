@@ -1495,6 +1495,9 @@ IGNORED_GROUPS = [
             "gui_design_task_find_in_files_results_and_text_view",
             # Plan 2026-11-28: replace in files (preview, confirmation, run, undo, dismiss).
             "replace_ui_task_dialog_preview_confirm_run_undo_and_dismiss",
+            # Plan 2026-12-24: G-DESK-2 isolated GUI keyboard, escape, omni alias and split dispatch.
+            "g_desk_2_d03_d10_sender_drain_and_settings_escape",
+            "g_desk_2_d14_l29_omni_alias_and_split_dispatch_without_dial",
         ],
     },
     {   # Real ACL, impersonation token and junction fixtures, and the authenticated read helper as a
@@ -1894,6 +1897,8 @@ def part_servers():
               "--no-fail-fast", "--", "--test-threads=1", "remote_drive_task_agent_"], cwd=ROOT,
              expect=["remote_drive_task_agent_root_is_kernel_confined_and_write_new_is_exclusive",
                      "remote_drive_task_agent_rejects_a_symlinked_root_before_serving"]) and ok
+    ok = run("MCP HTTP bridge: Node tests",
+             ["node", "--test", "native/mcp-http-bridge/http-bridge.test.mjs"], cwd=ROOT) and ok
     return ok
 
 

@@ -45,12 +45,21 @@ fn command_with(exe: &str, arg: &str) -> String {
 }
 
 fn backup_path() -> std::path::PathBuf {
-    let dir = std::env::var_os("APPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("smart_explorer");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("default_manager_backup.txt")
+    crate::support_dirs::app_data_file("default_manager_backup.txt")
+}
+
+fn legacy_backup_paths() -> Vec<std::path::PathBuf> {
+    let primary = backup_path();
+    let mut out = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+        for folder in ["smart_explorer", "SmartExplorer"] {
+            let candidate = appdata.join(folder).join("default_manager_backup.txt");
+            if candidate != primary && !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
 }
 
 fn is_not_found(e: &io::Error) -> bool {
@@ -120,7 +129,7 @@ const CLASSES: [&str; 2] = ["Directory", "Drive"];
 /// Snapshot whether each `...\shell\open` key already existed in HKCU and, if
 /// so, its command's prior (Default) — persisted before we write anything so
 /// "disable" (and uninstall) can restore precisely even after a restart.
-fn capture_backup() {
+fn capture_backup() -> io::Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let mut lines: Vec<String> = Vec::new();
     for cls in CLASSES {
@@ -133,19 +142,23 @@ fn capture_backup() {
             .unwrap_or_default();
         let key = cls.to_lowercase();
         lines.push(format!("{}_existed={}", key, if existed { 1 } else { 0 }));
-        // Single line, no embedded newlines expected in a command string.
         lines.push(format!("{}_command={}", key, prior_cmd));
     }
-    let _ = std::fs::write(backup_path(), lines.join("\n"));
+    crate::support_dirs::write_private_atomic(&backup_path(), lines.join("\n").as_bytes())
 }
 
 fn read_backup() -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
-    if let Ok(txt) = std::fs::read_to_string(backup_path()) {
-        for line in txt.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                map.insert(k.to_string(), v.to_string());
+    let mut candidates = vec![backup_path()];
+    candidates.extend(legacy_backup_paths());
+    for candidate in candidates {
+        if let Ok(txt) = std::fs::read_to_string(candidate) {
+            for line in txt.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    map.insert(k.to_string(), v.to_string());
+                }
             }
+            break;
         }
     }
     map
@@ -155,7 +168,7 @@ fn read_backup() -> std::collections::HashMap<String, String> {
 // reversibility test and the cleanup path).
 #[cfg_attr(not(test), allow(dead_code))]
 fn enable_default_manager() -> io::Result<()> {
-    capture_backup(); // MUST happen before the first write
+    capture_backup()?; // MUST succeed before the first registry write
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let command = command_for("%1");
     for cls in CLASSES {
@@ -177,9 +190,16 @@ fn enable_default_manager() -> io::Result<()> {
     Ok(())
 }
 
-fn disable_default_manager() -> io::Result<()> {
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let bk = read_backup();
+fn restore_default_manager_classes<FRestore, FDelete>(
+    bk: &std::collections::HashMap<String, String>,
+    mut restore_cmd: FRestore,
+    mut delete_open: FDelete,
+) -> io::Result<()>
+where
+    FRestore: FnMut(&str, &str) -> io::Result<()>,
+    FDelete: FnMut(&str) -> io::Result<()>,
+{
+    let mut first_error: Option<io::Error> = None;
     for cls in CLASSES {
         let key = cls.to_lowercase();
         let existed = bk
@@ -190,25 +210,54 @@ fn disable_default_manager() -> io::Result<()> {
             .get(&format!("{}_command", key))
             .cloned()
             .unwrap_or_default();
-        if existed && !prior_cmd.is_empty() {
-            // CASE 2 (rare): another handler owned this verb — restore it verbatim.
-            if let Ok((cmd, _)) =
-                hkcu.create_subkey(format!(r"Software\Classes\{}\shell\open\command", cls))
-            {
-                let _ = cmd.set_value("", &prior_cmd);
-            }
+        let outcome = if existed && !prior_cmd.is_empty() {
+            restore_cmd(cls, &prior_cmd)
         } else {
-            // CASE 1 (clean machine): delete exactly the subtree we created;
-            // the inherited Folder/Explorer default then resurfaces.
-            match hkcu.delete_subkey_all(format!(r"Software\Classes\{}\shell\open", cls)) {
-                Ok(()) => {}
-                Err(e) if is_not_found(&e) => {}
-                Err(_) => {}
+            match delete_open(cls) {
+                Ok(()) => Ok(()),
+                Err(e) if is_not_found(&e) => Ok(()),
+                Err(e) => Err(e),
+            }
+        };
+        if let Err(err) = outcome {
+            if first_error.is_none() {
+                first_error = Some(err);
             }
         }
     }
-    let _ = std::fs::remove_file(backup_path());
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn remove_backup_files_on_complete_restore(backup_files: &[std::path::PathBuf]) {
+    for path in backup_files {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if is_not_found(&e) => {}
+            Err(_) => {}
+        }
+    }
+}
+
+fn disable_default_manager() -> io::Result<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let bk = read_backup();
+    let result = restore_default_manager_classes(
+        &bk,
+        |cls, prior_cmd| {
+            let (cmd, _) =
+                hkcu.create_subkey(format!(r"Software\Classes\{}\shell\open\command", cls))?;
+            cmd.set_value("", &prior_cmd)
+        },
+        |cls| hkcu.delete_subkey_all(format!(r"Software\Classes\{}\shell\open", cls)),
+    );
     notify_assoc_changed();
+    result?;
+    let mut files = vec![backup_path()];
+    files.extend(legacy_backup_paths());
+    remove_backup_files_on_complete_restore(&files);
     Ok(())
 }
 
@@ -242,7 +291,10 @@ pub fn unregister_all() {
 /// On startup we remove any override keys / backup it left behind, so no user
 /// is stuck with a dangling, useless folder handler.
 pub fn cleanup_stale_default_manager() {
-    if default_manager_enabled() || backup_path().exists() {
+    if default_manager_enabled()
+        || backup_path().exists()
+        || legacy_backup_paths().iter().any(|p| p.exists())
+    {
         let _ = disable_default_manager();
     }
 }
@@ -325,5 +377,38 @@ mod tests {
         assert!(hkcu
             .open_subkey(r"Software\Classes\Drive\shell\OpenInSmartExplorer")
             .is_err());
+    }
+
+    #[test]
+    fn partial_registry_restore_failure_preserves_backup_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backup = tmp.path().join("default_manager_backup.txt");
+        std::fs::write(
+            &backup,
+            "directory_existed=1\ndirectory_command=\"C:\\Other\\fm.exe\" \"%1\"\ndrive_existed=0\ndrive_command=\n",
+        )
+        .unwrap();
+        let mut bk = std::collections::HashMap::new();
+        bk.insert("directory_existed".into(), "1".into());
+        bk.insert("directory_command".into(), "\"C:\\Other\\fm.exe\" \"%1\"".into());
+        bk.insert("drive_existed".into(), "0".into());
+        bk.insert("drive_command".into(), String::new());
+
+        let failed = restore_default_manager_classes(
+            &bk,
+            |_cls, _cmd| Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
+            |_cls| Ok(()),
+        );
+        assert!(failed.is_err());
+        assert!(backup.exists(), "backup file must survive failed restore");
+
+        let ok = restore_default_manager_classes(
+            &bk,
+            |_cls, _cmd| Ok(()),
+            |_cls| Err(io::Error::new(io::ErrorKind::NotFound, "absent")),
+        );
+        assert!(ok.is_ok());
+        remove_backup_files_on_complete_restore(&[backup.clone()]);
+        assert!(!backup.exists(), "backup file removed after complete restore");
     }
 }

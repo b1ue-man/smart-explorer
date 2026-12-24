@@ -467,6 +467,8 @@ pub use vault_modules::*;
 mod view_refresh;
 #[path = "core/view_selection.rs"]
 mod view_selection;
+#[path = "core/viewport_policy.rs"]
+pub(in crate::app) mod viewport_policy;
 #[path = "os/shared/watchers.rs"]
 mod watchers;
 

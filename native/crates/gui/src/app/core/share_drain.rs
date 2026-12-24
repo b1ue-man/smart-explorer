@@ -22,19 +22,48 @@ impl App {
         if let Some(result) = open_result {
             let opening = self.share_opening.clone();
             let opening_origin = self.share_opening_origin.clone();
-            let current_open_origin = self.share_open_context_key();
-            let still_current_open = share_open_result_is_current(
-                opening.as_ref(),
-                self.share_opening.as_ref(),
-                opening_origin.as_deref(),
-                &current_open_origin,
-            );
+            let origin_tab_id = opening_origin.as_ref().map(|(id, _)| *id);
+            let origin_key = opening_origin.as_ref().map(|(_, key)| key.as_str());
+            let target_inactive_idx = origin_tab_id.and_then(|id| {
+                if self.tab_id == id {
+                    None
+                } else {
+                    (0..self.tabs.len()).find(|&i| i != self.active_tab && self.tabs[i].tab_id == id)
+                }
+            });
+            let tab_still_exists =
+                origin_tab_id.is_some_and(|id| self.tab_id == id || target_inactive_idx.is_some());
+            let current_open_origin = if let Some(idx) = target_inactive_idx {
+                Self::share_open_context_key_for(
+                    self.tabs[idx].remote.as_ref(),
+                    &self.tabs[idx].root_path,
+                )
+            } else {
+                self.share_open_context_key()
+            };
+            let still_current_open = tab_still_exists
+                && share_open_result_is_current(
+                    opening.as_ref(),
+                    self.share_opening.as_ref(),
+                    origin_key,
+                    &current_open_origin,
+                );
             match result {
                 Ok((label, backend, status)) => {
                     let endpoint_prefix = opening.as_ref().map(|target| target.endpoint_prefix());
                     let already_open = opening
                         .as_ref()
-                        .map(|target| self.share_target_is_open(target))
+                        .map(|target| {
+                            if let Some(idx) = target_inactive_idx {
+                                self.tabs[idx]
+                                    .remote
+                                    .as_ref()
+                                    .and_then(|r| r.endpoint_prefix.as_deref())
+                                    .is_some_and(|p| p == target.endpoint_prefix())
+                            } else {
+                                self.share_target_is_open(target)
+                            }
+                        })
                         .unwrap_or(false);
                     if !still_current_open {
                         self.notice = Some((
@@ -42,7 +71,7 @@ impl App {
                             std::time::Instant::now(),
                         ));
                     } else if !already_open {
-                        self.remote = Some(crate::connect::RemoteState {
+                        let rs = crate::connect::RemoteState {
                             backend: cache_remote(backend),
                             label: label.clone(),
                             agent_version: None,
@@ -50,8 +79,7 @@ impl App {
                             sftp: None,
                             account: None,
                             endpoint_prefix,
-                        });
-                        self.net_conn = None;
+                        };
                         self.notice =
                             Some((format!("Verbunden: {}", label), std::time::Instant::now()));
                         let start = self
@@ -59,7 +87,15 @@ impl App {
                             .take()
                             .filter(|path| !path.trim().is_empty())
                             .unwrap_or_else(|| "/".to_string());
-                        self.start_scan(PathBuf::from(start));
+                        if let Some(idx) = target_inactive_idx {
+                            self.swap_with_tab(idx);
+                            self.net_conn = None;
+                            self.enter_connected_remote(rs, start, true);
+                            self.swap_with_tab(idx);
+                        } else {
+                            self.net_conn = None;
+                            self.enter_connected_remote(rs, start, true);
+                        }
                     } else {
                         self.notice = Some((
                             format!("Bereits verbunden: {}", label),
@@ -71,7 +107,13 @@ impl App {
                 Err(e) => {
                     self.mark_opening_status(crate::share::ShareStatus::Failed(e.clone()));
                     if still_current_open {
-                        self.error_msg = Some(format!("Share-Server: {}", e));
+                        let detail = format!("Share-Server: {e}");
+                        if let Some(idx) = target_inactive_idx {
+                            self.tabs[idx].error_msg = Some(detail.clone());
+                            self.push_app_error("Share-Server", detail);
+                        } else {
+                            self.error_msg = Some(detail);
+                        }
                     } else {
                         self.append_share_diag(format!("Verspaeteter Share-Open Fehler: {e}"));
                     }

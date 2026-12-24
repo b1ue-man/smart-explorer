@@ -37,8 +37,9 @@ impl TextViewWindow {
         let mut actions = Vec::new();
         let mut open = self.open;
         let limit = super::theme::window_content_limit(ctx);
-        egui::Window::new(format!("{} – Ansicht", self.name))
-            .id(self.window_id())
+        let id = self.window_id();
+        let title = super::dialogs::file_title(ctx, id, "Ansicht", &self.name, 820.0);
+        super::dialog_geometry::transient(ctx, id, title)
             .open(&mut open)
             .default_size(egui::vec2(820.0, 600.0).min(limit))
             .max_size(limit)
@@ -54,11 +55,7 @@ impl TextViewWindow {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, actions: &mut Vec<ViewAction>) {
-        ui.label(
-            RichText::new(format!("{} · {}", self.path, self.place.label))
-                .small()
-                .color(super::theme::muted(ui)),
-        );
+        super::dialogs::original(ui, &format!("{} · {}", self.path, self.place.label));
         match &self.state {
             ViewState::Loading => {
                 ui.horizontal(|ui| {

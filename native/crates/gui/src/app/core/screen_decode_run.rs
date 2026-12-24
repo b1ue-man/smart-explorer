@@ -52,7 +52,20 @@ pub(super) fn run(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = memory.clone();
     }
-    spawn_sender(inbox, send, close, shared.clone());
+    if let Err(error) = spawn_sender(inbox, send, close.clone(), shared.clone()) {
+        let _ = close();
+        shared.retirement.close();
+        *shared
+            .memory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        shared.end(EndInfo {
+            text: format!("Sende-Thread konnte nicht starten: {error}"),
+            code: None,
+        });
+        wake();
+        return;
+    }
     // Route decode-thread control frames through the non-blocking sender channel
     // so `next()` never stalls on a busy/backpressured IPC write socket.
     let queued = outbox.clone();
@@ -138,13 +151,16 @@ fn spawn_sender(
     send: SendFrame,
     close: Arc<dyn Fn() -> io::Result<()> + Send + Sync>,
     shared: Arc<Shared>,
-) {
-    let _ = std::thread::Builder::new()
+) -> io::Result<()> {
+    std::thread::Builder::new()
         .name("screen-viewer-send".into())
         .spawn(move || {
             while let Ok(item) = inbox.recv() {
                 match item {
                     Outgoing::Frame(mut frame) => {
+                        if matches!(frame, ViewerFrame::Input(_)) {
+                            shared.note_input_dequeued();
+                        }
                         shared.decoder_mode(&mut frame);
                         if send(&frame).is_err() {
                             break;
@@ -158,6 +174,8 @@ fn spawn_sender(
                     Outgoing::Close => break,
                 }
             }
+            shared.clear_queued_inputs();
             let _ = close();
-        });
+        })
+        .map(|_| ())
 }

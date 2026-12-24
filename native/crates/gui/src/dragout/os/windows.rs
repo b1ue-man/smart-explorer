@@ -11,14 +11,16 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use windows::core::{implement, Error, Result, HRESULT};
 use windows::Win32::Foundation::{
-    BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
-    E_INVALIDARG, OLE_E_ADVISENOTSUPPORTED, POINT, S_OK,
+    GlobalFree, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
+    DV_E_FORMATETC, E_INVALIDARG, OLE_E_ADVISENOTSUPPORTED, POINT, S_OK,
 };
 use windows::Win32::System::Com::{
     IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET,
     FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+};
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
     DROPEFFECT_MOVE,
@@ -34,24 +36,45 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// Build a global memory block holding a DROPFILES + double-null-terminated,
-/// wide file list — the payload Explorer expects for CF_HDROP.
-unsafe fn build_hdrop(files: &[String]) -> Result<windows::Win32::Foundation::HGLOBAL> {
+fn encode_hdrop_wide_list(files: &[String]) -> Result<Vec<u16>> {
+    if files.is_empty() {
+        return Err(Error::from_hresult(E_INVALIDARG));
+    }
     // wide list: path1\0 path2\0 … \0
     let mut list: Vec<u16> = Vec::new();
     for f in files {
+        if f.is_empty() || f.contains('\0') {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
         // Explorer wants backslash paths.
-        list.extend(to_wide(&f.replace('/', "\\")));
+        let normalized = f.replace('/', "\\");
+        let wide = to_wide(&normalized);
+        if wide.is_empty() || wide.contains(&0) {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        list.extend(wide);
         list.push(0);
     }
     list.push(0);
+    Ok(list)
+}
 
+/// Build a global memory block holding a DROPFILES + double-null-terminated,
+/// wide file list — the payload Explorer expects for CF_HDROP.
+unsafe fn build_hdrop(files: &[String]) -> Result<windows::Win32::Foundation::HGLOBAL> {
+    let list = encode_hdrop_wide_list(files)?;
     let header = std::mem::size_of::<DROPFILES>();
-    let bytes = header + list.len() * 2;
-    let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes)?;
+    let bytes = list
+        .len()
+        .checked_mul(std::mem::size_of::<u16>())
+        .and_then(|list_bytes| header.checked_add(list_bytes))
+        .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
+    let hglobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes)?;
     let base = GlobalLock(hglobal) as *mut u8;
     if base.is_null() {
-        return Err(windows::core::Error::from_win32());
+        let err = windows::core::Error::from_win32();
+        let _ = GlobalFree(hglobal);
+        return Err(err);
     }
     // DROPFILES header
     let df = base as *mut DROPFILES;
@@ -86,6 +109,9 @@ struct FileData {
 
 impl IDataObject_Impl for FileData_Impl {
     fn GetData(&self, pformatetcin: *const FORMATETC) -> Result<STGMEDIUM> {
+        if pformatetcin.is_null() {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
         unsafe {
             let req = &*pformatetcin;
             if req.cfFormat != CF_HDROP.0 || (req.tymed & TYMED_HGLOBAL.0 as u32) == 0 {
@@ -105,6 +131,9 @@ impl IDataObject_Impl for FileData_Impl {
     }
 
     fn QueryGetData(&self, pformatetc: *const FORMATETC) -> HRESULT {
+        if pformatetc.is_null() {
+            return E_INVALIDARG;
+        }
         unsafe {
             let req = &*pformatetc;
             if req.cfFormat == CF_HDROP.0 && (req.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
@@ -220,6 +249,7 @@ pub fn drag_out(files: &[String]) -> Result<DragOutOutcome> {
     if files.is_empty() {
         return Err(Error::from_hresult(E_INVALIDARG));
     }
+    encode_hdrop_wide_list(&files)?;
     let data: IDataObject = FileData {
         files,
         fmt: RefCell::new(vec![hdrop_format()]),
@@ -277,5 +307,39 @@ mod tests {
     fn rejects_an_empty_file_list_before_entering_ole() {
         let error = drag_out(&[]).unwrap_err();
         assert_eq!(error.code(), E_INVALIDARG);
+    }
+
+    #[test]
+    fn rejects_null_formatetc_and_embedded_nul_paths() {
+        let nul_err = drag_out(&["C:\\ordner\\a\0b.txt".to_string()]).unwrap_err();
+        assert_eq!(nul_err.code(), E_INVALIDARG);
+        assert_eq!(
+            encode_hdrop_wide_list(&["C:/a\0/b.txt".to_string()])
+                .unwrap_err()
+                .code(),
+            E_INVALIDARG
+        );
+
+        let encoded =
+            encode_hdrop_wide_list(&["C:/eins/datei.txt".to_string(), "D:\\zwei.txt".to_string()])
+                .unwrap();
+        assert!(encoded.ends_with(&[0, 0]));
+        assert_eq!(encoded.iter().filter(|&&u| u == 0).count(), 3);
+
+        let data: IDataObject = FileData {
+            files: vec!["C:\\eins\\datei.txt".to_string()],
+            fmt: RefCell::new(vec![hdrop_format()]),
+        }
+        .into();
+        unsafe {
+            assert_eq!(data.QueryGetData(std::ptr::null()), E_INVALIDARG);
+            assert_eq!(
+                data.GetData(std::ptr::null())
+                    .err()
+                    .expect("null format should fail")
+                    .code(),
+                E_INVALIDARG
+            );
+        }
     }
 }

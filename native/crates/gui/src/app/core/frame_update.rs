@@ -30,19 +30,52 @@ impl eframe::App for App {
         self.flush_clip_marker(ctx);
         self.update_repaint(ctx);
         if self.post_update_startup_pending {
-            if let Err(error) = crate::updater::acknowledge_update_startup() {
-                panic!("{error}");
-            }
-            self.post_update_startup_pending = false;
-            // Do not run abandoned-staging cleanup in the replacement process:
-            // v0.5.119 can have another hash-verified worker queued behind the
-            // updater lock. The next ordinary launch performs cleanup after
-            // those compatibility workers have had a chance to finish.
-            crate::updater::archive_current_version();
-            if crate::autostart::is_enabled() {
-                self.post_update_daemon_at =
-                    Some(Instant::now() + std::time::Duration::from_secs(5));
-                ctx.request_repaint_after(std::time::Duration::from_secs(5));
+            let now = Instant::now();
+            let due = self
+                .post_update_ack_retry
+                .is_none_or(|(_, retry_at)| now >= retry_at);
+            if due {
+                match crate::updater::acknowledge_update_startup() {
+                    Ok(()) => {
+                        self.post_update_startup_pending = false;
+                        self.post_update_ack_retry = None;
+                        // Do not run abandoned-staging cleanup in the replacement process:
+                        // v0.5.119 can have another hash-verified worker queued behind the
+                        // updater lock. The next ordinary launch performs cleanup after
+                        // those compatibility workers have had a chance to finish.
+                        crate::updater::archive_current_version();
+                        if crate::autostart::is_enabled() {
+                            self.post_update_daemon_at =
+                                Some(now + std::time::Duration::from_secs(5));
+                            ctx.request_repaint_after(std::time::Duration::from_secs(5));
+                        }
+                    }
+                    Err(error) => {
+                        let first_at = self
+                            .post_update_ack_retry
+                            .map_or(now, |(started, _)| started);
+                        crate::daemon::log_worker(&format!(
+                            "update: acknowledge_update_startup failed: {error}"
+                        ));
+                        if now.saturating_duration_since(first_at)
+                            < std::time::Duration::from_secs(5)
+                        {
+                            let retry_step = std::time::Duration::from_millis(250);
+                            self.post_update_ack_retry = Some((first_at, now + retry_step));
+                            ctx.request_repaint_after(retry_step);
+                        } else {
+                            self.post_update_startup_pending = false;
+                            self.post_update_ack_retry = None;
+                            let detail = format!(
+                                "Update-Startbestätigung konnte nicht gespeichert werden: {error}"
+                            );
+                            self.push_app_error("Update-Startbestätigung", detail.clone());
+                            self.error_msg = Some(detail);
+                        }
+                    }
+                }
+            } else if let Some((_, retry_at)) = self.post_update_ack_retry {
+                ctx.request_repaint_after(retry_at.saturating_duration_since(now));
             }
         }
         if self
@@ -69,12 +102,11 @@ impl App {
         // Pump background channels
         self.drain_scan();
 
-        // Maximize once, after the first frame is laid out, so the app opens as
-        // a proper maximized window without the builder-`maximized` flashbang
-        // (see main.rs).
+        // The first paint is hidden by eframe. Give the WM a visible frame to
+        // assign a tile before deciding whether this is still a free launch.
+        viewport_policy::apply_viewport_policy(ctx, viewport_policy::WindowProfile::Explorer);
         if !self.shown {
             self.shown = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             ctx.request_repaint();
         }
 
@@ -104,6 +136,7 @@ impl App {
         self.poll_remote_edits();
         self.drain_edit_saves();
         self.drain_transfers();
+        self.drain_copy_dest_connect();
         self.drain_remote_op();
         self.drain_agent_activate();
         // Fetch the released-versions list once, early, so a newer release is
@@ -136,7 +169,7 @@ impl App {
             };
             if let Some(t) = target {
                 if t.exists() {
-                    self.start_scan(t);
+                    self.navigate_local(t);
                 }
             }
         }
@@ -240,11 +273,10 @@ impl App {
             || self.clip_prepare_rx.is_some()
             || self.share_open_rx.is_some()
             || !self.edit_save_rx.is_empty()
-            || self
-                .picker
-                .as_ref()
-                .is_some_and(|picker| picker.connecting || picker.listing)
+            || self.picker.as_ref().is_some_and(|picker| picker.connecting || picker.listing)
             || self.cloud_authing
+            || self.copy_dest_rx.is_some()
+            || self.text_tools.running()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         } else if self.share_worker_running

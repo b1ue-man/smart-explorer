@@ -400,7 +400,7 @@ fn source_row(ui: &mut egui::Ui, input: &ToolbarInput, out: &mut Vec<ToolbarActi
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))] // library and display: Windows
+#[allow(dead_code)] // library and display: Windows
 #[path = "screen_toolbar_state.rs"]
 mod applied;
 #[path = "screen_toolbar_codec.rs"]

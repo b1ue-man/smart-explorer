@@ -38,6 +38,10 @@ impl SyncExitGate {
     pub(in crate::app) fn finish_rdp(&mut self) {
         self.rdp.finish();
     }
+
+    pub(in crate::app) fn rdp_force_bypassed(&self) -> bool {
+        self.rdp.is_force_bypassed()
+    }
 }
 
 impl App {
@@ -89,8 +93,12 @@ impl App {
                 self.sync_exit_gate.update_verified = true;
             }
             if !self.sync_exit_gate.rdp.poll(ctx) {
-                self.ui_rdp_exit_wait(ctx);
-                return true;
+                if self.sync_exit_gate.rdp.timed_out() && intent == ExitIntent::Stop {
+                    self.sync_exit_gate.rdp.force_bypass();
+                } else {
+                    self.ui_rdp_exit_wait(ctx);
+                    return true;
+                }
             }
             let result = match intent {
                 ExitIntent::Close => self.close_window(ctx),
@@ -164,20 +172,49 @@ impl App {
         true
     }
 
-    fn ui_rdp_exit_wait(&self, ctx: &egui::Context) {
+    fn ui_rdp_exit_wait(&mut self, ctx: &egui::Context) {
+        let timed_out = self.sync_exit_gate.rdp.timed_out();
+        let error = self.sync_exit_gate.rdp.error();
+        let mut wait_again = false;
+        let mut keep_open = false;
+        let mut close_anyway = false;
         crate::app::dialog_geometry::window(ctx, "sync_exit_gate.rdp", "RDP-Sitzungen schließen")
             .collapsible(false)
             .resizable(true)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("Smart Explorer wartet, bis laufende RDP-Starts, Clientprozesse, TCP-Leases und Sitzungsmonitore beendet sind.");
-                ui.label("Der Schließ- oder Neustartwunsch bleibt gespeichert. Der Abschluss wird automatisch erneut geprüft.");
-                ui.spinner();
-                if let Some(error) = self.sync_exit_gate.rdp.error() {
-                    ui.label(error);
+                if timed_out {
+                    ui.label("Der Abschluss der RDP-Sitzungen hat das Zeitlimit überschritten.");
+                    if let Some(error) = error {
+                        ui.label(error);
+                    }
+                    ui.horizontal(|ui| {
+                        wait_again = ui.button("Weiter warten").clicked();
+                        keep_open = ui.button("Fenster offen lassen").clicked();
+                        close_anyway = ui.button("Trotzdem schließen").clicked();
+                    });
+                } else {
+                    ui.label("Smart Explorer wartet, bis laufende RDP-Starts, Clientprozesse, TCP-Leases und Sitzungsmonitore beendet sind.");
+                    ui.label("Der Schließ- oder Neustartwunsch bleibt gespeichert. Der Abschluss wird automatisch erneut geprüft.");
+                    ui.spinner();
+                    if let Some(error) = error {
+                        ui.label(error);
+                    }
+                    keep_open = ui.button("Fenster offen lassen").clicked();
                 }
             });
-        ctx.request_repaint_after(Duration::from_millis(100));
+        if keep_open {
+            self.sync_exit_gate.rdp.abort_wait();
+            self.sync_exit_gate.clear_request();
+        } else if wait_again {
+            self.sync_exit_gate.rdp.wait_again();
+            ctx.request_repaint();
+        } else if close_anyway {
+            self.sync_exit_gate.rdp.force_bypass();
+            ctx.request_repaint();
+        } else if !timed_out {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 
     /// Idle restart requests use exactly the same retained intent as requests

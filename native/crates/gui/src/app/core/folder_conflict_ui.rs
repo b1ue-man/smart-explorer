@@ -1,4 +1,5 @@
 //! Folder admission shared by Explorer and the se Desktop surface.
+use crate::app::dialog_geometry::{self, decision_body};
 use crate::transfer::{FolderConflict, JobItems, Layout, TransferJob};
 use eframe::egui;
 use std::collections::VecDeque;
@@ -66,57 +67,71 @@ impl Admission {
         drop(state);
         let mut approved = false;
         let mut canceled = false;
-        egui::Window::new("Zielordner entscheiden")
-            .id(egui::Id::new("folder_conflict_admission"))
-            .collapsible(false).resizable(true).default_width(520.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                if let Some(folder) = &folder {
+        dialog_geometry::transient(
+            ctx, egui::Id::new("folder_conflict_admission"), "Zielordner entscheiden",
+        )
+        .collapsible(false)
+        .resizable(true)
+        .default_width(520.0)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            let Some(folder) = &folder else {
+                decision_body::show(ui, "folder_check", &["Abbrechen"], 0.0, |ui| {
+                    ui.spinner();
+                    ui.label("Oberste Quellordner und Zielnamen werden geprüft…");
+                }, |ui, ()| canceled = ui.button("Abbrechen").clicked());
+                return;
+            };
+            let modes = ["Beide behalten", "Zusammenführen", "Überspringen"];
+            let apply_all = "Für alle verbleibenden Ordner übernehmen";
+            let extra = options_height(ui, &modes) + options_height(ui, &[apply_all]);
+            let invalid_all = self.all && self.choice == FolderConflict::KeepBoth
+                && !remaining_support_keep_both;
+            decision_body::show(
+                ui, ("folder_preview", self.index), &["Übernehmen", "Abbrechen"], extra,
+                |ui| {
                     ui.label(format!("Ordner {} von {count}: {}", self.index + 1, folder.relative));
-                    if let Some(job) = &self.job { ui.label(format!("Quelle: {} · {}", job.source_label, folder.source)); }
-                    if let Some(job) = &self.job { ui.label(format!("Ziel: {}", job.target_label)); }
+                    if let Some(job) = &self.job {
+                        ui.label(format!("Quelle: {} · {}", job.source_label, folder.source));
+                        ui.label(format!("Ziel: {}", job.target_label));
+                    }
                     ui.separator();
-                    ui.add_enabled_ui(folder.keep_both_supported, |ui| { ui.radio_value(&mut self.choice, FolderConflict::KeepBoth, "Beide behalten"); });
                     if folder.keep_both_supported {
-                        ui.label(format!("Vorgeschlagener Zielname: {} (wird beim Start exklusiv geprüft)", folder.keep_both));
+                        ui.label(format!(
+                            "Vorgeschlagener Zielname: {} (wird beim Start exklusiv geprüft)",
+                            folder.keep_both
+                        ));
                     } else {
                         ui.label("Diese Verbindung kann einen freien Ordnernamen bei gleichzeitigen Kopien nicht zusichern. Zusammenführen oder Überspringen ausdrücklich wählen.");
                     }
-                    ui.radio_value(&mut self.choice, FolderConflict::Merge, "Zusammenführen");
-                    if let Some(job) = &self.job {
-                        ui.label(format!(
-                            "Gleichnamige Dateien beim Zusammenführen: {}",
-                            merge_rule(job)
-                        ));
-                    }
-                    ui.radio_value(&mut self.choice, FolderConflict::Skip, "Überspringen");
-                    ui.checkbox(&mut self.all, "Für alle verbleibenden Ordner übernehmen");
-                    if self.all && self.choice == FolderConflict::KeepBoth && !remaining_support_keep_both {
+                    if invalid_all {
                         ui.label("Mindestens ein verbleibender Ordner verlangt ausdrücklich Zusammenführen oder Überspringen.");
                     }
-                    ui.separator();
                     if let Some(job) = &self.job {
+                        ui.label(format!("Gleichnamige Dateien beim Zusammenführen: {}", merge_rule(job)));
                         ui.label(count_text(job, folder));
                     }
-                    for sample in &folder.samples { ui.label(sample); }
-                    if !folder.complete {
-                        ui.label(format!("{}; {} geschützte oder nicht lesbare Bereiche", if folder.counted { "Zählung unvollständig" } else { "Zählung läuft" }, folder.omitted));
-                    }
-                    if !folder.omitted_paths.is_empty() {
-                        ui.label(format!("Angezeigte Auslassungen: {} von {}", folder.omitted_paths.len(), folder.omitted));
-                        for path in &folder.omitted_paths { ui.label(path); }
-                    }
-                    if let Some(note) = &folder.note { ui.label(note); }
-                    ui.horizontal(|ui| {
-                        let allowed = self.choice != FolderConflict::KeepBoth || folder.keep_both_supported && (!self.all || remaining_support_keep_both);
+                    decision_body::folder_counts(ui, folder);
+                },
+                |ui, ()| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled_ui(folder.keep_both_supported, |ui| {
+                            ui.radio_value(&mut self.choice, FolderConflict::KeepBoth, modes[0]);
+                        });
+                        ui.radio_value(&mut self.choice, FolderConflict::Merge, modes[1]);
+                        ui.radio_value(&mut self.choice, FolderConflict::Skip, modes[2]);
+                    });
+                    ui.checkbox(&mut self.all, apply_all);
+                    ui.horizontal_wrapped(|ui| {
+                        let allowed = choice_allowed(
+                            self.choice, folder.keep_both_supported, self.all, remaining_support_keep_both,
+                        );
                         approved = ui.add_enabled(allowed, egui::Button::new("Übernehmen")).clicked();
                         canceled = ui.button("Abbrechen").clicked();
                     });
-                } else {
-                    ui.spinner(); ui.label("Oberste Quellordner und Zielnamen werden geprüft…");
-                    canceled = ui.button("Abbrechen").clicked();
-                }
-            });
+                },
+            );
+        });
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         if canceled {
             self.preview.cancel();
@@ -153,6 +168,39 @@ impl Admission {
         }
         None
     }
+}
+
+pub(in crate::app) fn choice_allowed(
+    choice: FolderConflict,
+    supported: bool,
+    all: bool,
+    remaining_supported: bool,
+) -> bool {
+    choice != FolderConflict::KeepBoth || supported && (!all || remaining_supported)
+}
+
+fn options_height(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let spacing = ui.spacing();
+    let icon = spacing.icon_width + spacing.icon_spacing;
+    let mut height = 0.0;
+    let mut x = 0.0;
+    let mut line = 0.0_f32;
+    for label in labels {
+        let galley = egui::WidgetText::from(*label).into_galley(
+            ui, Some(egui::TextWrapMode::Wrap),
+            (ui.available_width() - icon - spacing.button_padding.x * 2.0).max(1.0),
+            egui::TextStyle::Button,
+        );
+        let size = galley.size() + 2.0 * spacing.button_padding;
+        if x > 0.0 && x + icon + size.x > ui.available_width() {
+            x = 0.0;
+            height += line + spacing.item_spacing.y;
+            line = 0.0;
+        }
+        line = line.max(size.y).max(spacing.interact_size.y);
+        x += icon + size.x + spacing.item_spacing.x;
+    }
+    height + line + spacing.item_spacing.y
 }
 
 /// What happens to a same-named file of a merged folder, as the dialog says it.

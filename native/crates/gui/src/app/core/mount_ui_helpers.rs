@@ -128,7 +128,9 @@ pub(super) fn status_label(status: &crate::mount::MountStatus) -> String {
         }
         crate::mount::MountStatus::Unmounting => "Wird ausgeworfen ...".into(),
         // The runtime of a Linux drive is FUSE (`mount_runtime_ui.rs`).
-        crate::mount::MountStatus::RuntimeUnavailable { detail } if cfg!(target_os = "linux") => {
+        crate::mount::MountStatus::RuntimeUnavailable { detail }
+            if !crate::app::DRIVES_USE_LETTERS =>
+        {
             format!("FUSE nicht bereit: {detail}")
         }
         // The detail is the install's reason (install-on-use) or the

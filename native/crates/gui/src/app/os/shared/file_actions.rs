@@ -1,6 +1,9 @@
 use super::prelude::*;
 use super::*;
 
+#[path = "file_actions_dialogs.rs"]
+mod file_actions_dialogs;
+
 impl App {
     /// The path the keyboard actions should act on: cursor first, else the
     /// first selected entry.
@@ -13,12 +16,43 @@ impl App {
         })
     }
 
-    pub(in crate::app) fn show_properties(&mut self) {
-        let p = match self.focus_path() {
-            Some(p) => p,
-            None => return,
-        };
-        show_properties_for_path(&p);
+    /// A cursor is only a path. Resolve it *within* the selection, whose
+    /// keys also distinguish same-name objects on ID-based backends.
+    pub(in crate::app) fn selected_action_entry(&self) -> Option<&FileEntry> {
+        if self.selection.is_empty() {
+            return None;
+        }
+        if self.selection.len() == 1 {
+            let key = self.selection.iter().next()?;
+            let path = sel_key_path(key);
+            return self
+                .entries
+                .iter()
+                .find(|entry| entry.path.as_ref() == path && &entry.key() == key);
+        }
+        let mut first = None;
+        let mut focused = None;
+        for entry in &self.entries {
+            let at_cursor = self.cursor.as_ref() == Some(&entry.path);
+            if first.is_some() && !at_cursor {
+                continue;
+            }
+            let key = entry.key();
+            if !self.selection.contains(&key) {
+                continue;
+            }
+            if self.cursor.is_none() {
+                return Some(entry);
+            }
+            first.get_or_insert(entry);
+            if at_cursor {
+                if self.last_anchor.as_ref() == Some(&key) {
+                    return Some(entry);
+                }
+                focused.get_or_insert(entry);
+            }
+        }
+        focused.or(first)
     }
 
     /// Invert the selection within the current view.
@@ -318,120 +352,4 @@ impl App {
             self.move_cursor_to(pos, false);
         }
     }
-
-    pub(in crate::app) fn confirm_rename(&mut self) {
-        let (path, draft) = match self.rename_open.take() {
-            Some(v) => v,
-            None => return,
-        };
-        let draft = draft.trim().to_string();
-        if draft.is_empty() {
-            return;
-        }
-        // Remote view → rename via the backend (off the UI thread).
-        if let Some(rs) = &self.remote {
-            if draft.contains('/') || draft.contains('\\') {
-                self.error_msg = Some("Name darf keine Schrägstriche enthalten.".to_string());
-                return;
-            }
-            let old_fwd = path.clone();
-            let parent = old_fwd.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-            let new_fwd = if parent.is_empty() {
-                draft.clone()
-            } else {
-                format!("{}/{}", parent, draft)
-            };
-            if new_fwd == old_fwd || self.remote_op_rx.is_some() {
-                return;
-            }
-            let backend = rs.backend.clone();
-            let (tx, rx) = unbounded();
-            let spawn = std::thread::Builder::new()
-                .name("remote-rename".into())
-                .spawn(move || {
-                    let result = backend
-                        .rename_no_replace(&old_fwd, &new_fwd)
-                        .map(|_| format!("✓ Umbenannt: {}", draft))
-                        .map_err(|error| format!("Ziel sicher umbenennen: {error}"));
-                    let _ = tx.send(result);
-                });
-            match spawn {
-                Ok(_) => self.remote_op_rx = Some(rx),
-                Err(error) => {
-                    self.remote_op_rx = None;
-                    self.error_msg = Some(format!(
-                        "Remote-Umbenennen konnte nicht gestartet werden: {error}"
-                    ));
-                }
-            }
-            return;
-        }
-        if local_names_follow_win32_rules() {
-            if let Some(issue) = win32_name_issue(&draft) {
-                self.error_msg = Some(format!(
-                    "Name „{draft}“ ist unter Windows nicht zulässig ({}).",
-                    issue.label_de()
-                ));
-                return;
-            }
-        }
-        let old = PathBuf::from(path.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let new = match old.parent() {
-            Some(p) => p.join(&draft),
-            None => return,
-        };
-        if new == old {
-            return;
-        }
-        let old_fwd = old.to_string_lossy().replace('\\', "/");
-        let new_fwd = new.to_string_lossy().replace('\\', "/");
-        let backend = crate::vfs::LocalBackend::new("/");
-        match crate::vfs::Backend::rename_no_replace(&backend, &old_fwd, &new_fwd) {
-            Ok(_) => {
-                self.selection.clear();
-                self.rescan();
-            }
-            Err(e) => self.error_msg = Some(format!("Umbenennen: {}", e)),
-        }
-    }
-
-    /// "Kopieren/Verschieben nach…": starts the transfer and closes the
-    /// dialog; progress is in the transfer list, several may run at once.
-    pub(in crate::app) fn confirm_copy(&mut self) {
-        let dest = self
-            .copy_dest
-            .trim()
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        if dest.is_empty() {
-            return;
-        }
-        let selection = match self.dialog_selection() {
-            Ok(selection) => selection,
-            Err(super::transfer_selection::SelectionIssue::Empty(hint)) => {
-                self.notice = Some((hint, std::time::Instant::now()));
-                return;
-            }
-            Err(super::transfer_selection::SelectionIssue::Invalid(error)) => {
-                self.error_msg = Some(error);
-                return;
-            }
-        };
-        let preserve = self.copy_preserve || (self.recursive && self.filter_is_active());
-        match super::transfer_route::dialog_job(
-            &selection,
-            &ensure_dir_root(&dest),
-            preserve,
-            self.copy_conflict,
-            self.copy_mode_pending,
-        ) {
-            Ok(job) => {
-                if self.submit_job(job) {
-                    self.copy_open = false;
-                }
-            }
-            Err(error) => self.error_msg = Some(error),
-        }
-    }
-
-    // ─── Clipboard ──────────────────────────────────────────────────────
 }

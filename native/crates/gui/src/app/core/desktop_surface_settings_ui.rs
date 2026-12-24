@@ -57,7 +57,6 @@ fn hint_monitor() -> Option<String> {
 
 /// The image file of the system background, or why it cannot be read. No
 /// monitor, no system image to check: only the path of a configured image.
-#[cfg(target_os = "linux")]
 fn system_image() -> Result<Option<PathBuf>, String> {
     let Some(key) = hint_monitor() else {
         return Ok(None);
@@ -67,14 +66,6 @@ fn system_image() -> Result<Option<PathBuf>, String> {
         Some(note) => Err(note),
         None => Ok(path),
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn system_image() -> Result<Option<PathBuf>, String> {
-    let Some(key) = hint_monitor() else {
-        return Ok(None);
-    };
-    platform::system_wallpaper(&key).map(|background| background.wallpaper.path)
 }
 
 /// Why the image at `path` cannot be shown: it is missing, unreadable or
@@ -119,14 +110,7 @@ fn wallpaper_reason(config: &DesktopConfig) -> Option<String> {
 
 /// The note for the group "Desktop-Dateien" on Linux.
 fn folder_note() -> Option<&'static str> {
-    #[cfg(target_os = "linux")]
-    {
-        platform::desktop_folder_notice()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    platform::desktop_folder_notice()
 }
 
 #[derive(Default)]

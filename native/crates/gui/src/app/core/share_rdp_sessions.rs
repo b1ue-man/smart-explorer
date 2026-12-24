@@ -2,6 +2,7 @@
 //! has no fixed end: it lives as long as its RDP program and the connection
 //! (design 2.6, user rule r7 „keinen random ass default timeouts“); its
 //! effect on the host's session is shown as a notice (design 2.7 point 5).
+use crate::app::theme;
 use eframe::egui;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -31,7 +32,7 @@ pub(super) fn show(ui: &mut egui::Ui, nodes: &[&str]) {
                 ui.label(message);
             }
             Err(message) => {
-                ui.colored_label(egui::Color32::RED, message);
+                ui.colored_label(theme::danger(ui), message);
             }
         }
     }
@@ -70,7 +71,7 @@ pub(super) fn show(ui: &mut egui::Ui, nodes: &[&str]) {
                 ui.label("RDP-Programm und Verbindung werden geschlossen …");
             }
             if let Some(error) = &session.tunnel.last_error {
-                ui.colored_label(egui::Color32::RED, error);
+                ui.colored_label(theme::danger(ui), error);
             }
             if ui
                 .add_enabled(

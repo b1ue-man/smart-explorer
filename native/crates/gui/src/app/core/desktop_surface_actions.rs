@@ -146,7 +146,6 @@ fn open_path(path: &Path, choose: bool) {
     // Linux (U34-6, U34-7): "Öffnen mit …" and a starter go through the
     // OpenURI portal or `gio launch` by the rule of the desktop; everything
     // else stays with `xdg-open`.
-    #[cfg(target_os = "linux")]
     if crate::desktop::os::platform::open_desktop_path(path, choose) {
         return;
     }

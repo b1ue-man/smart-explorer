@@ -9,6 +9,7 @@
 //! the names.
 use crate::app::content_search_results::group_thousands;
 use crate::app::prelude::*;
+use crate::app::dialog_geometry::{self, decision_body};
 
 use super::content_replace_results::{renames_word, JobSelection, RenamedEntry, ReplaceJob};
 
@@ -189,8 +190,8 @@ impl ReplaceConfirm {
     pub(in crate::app) fn show(&mut self, ctx: &egui::Context) -> ConfirmAction {
         let mut action = ConfirmAction::None;
         let mut open = true;
-        egui::Window::new("Wirklich ersetzen?")
-            .id(Self::window_id())
+        dialog_geometry::transient(ctx, Self::window_id(), "Wirklich ersetzen?")
+            .default_size([560.0, 420.0])
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -204,90 +205,107 @@ impl ReplaceConfirm {
 
     fn ui(&mut self, ui: &mut egui::Ui) -> ConfirmAction {
         let mut action = ConfirmAction::None;
-        match &mut self.state {
-            PreviewState::Asking(text) => {
-                let chosen = self.job.chosen_count().unwrap_or(0);
-                ui.label(format!(
-                    "{} ausgewählte {} in {} ersetzen.",
-                    group_thousands(chosen),
-                    places_word(chosen),
-                    self.job.root
-                ));
-                ui.horizontal(|ui| {
+        const HISTORY: &str = "Ersetzen-Verlauf …";
+        const CANCEL: &str = "Abbrechen";
+        const CLOSE: &str = "Schließen";
+        const APPLY: &str = "Ersetzen";
+        const NEXT: &str = "Weiter …";
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum Phase { Ask, Running, Ready, Close }
+        let (phase, buttons): (Phase, &[&str]) = match &self.state {
+            PreviewState::Asking(_) => (Phase::Ask, &[NEXT, CANCEL]),
+            PreviewState::Running { .. } => (Phase::Running, &[CANCEL]),
+            PreviewState::Ready(t) if !t.nothing() => (Phase::Ready, &[APPLY, CANCEL, HISTORY]),
+            _ => (Phase::Close, &[CLOSE, HISTORY]),
+        };
+        let initial = phase == Phase::Ready && !self.focused;
+        let mut proceed = false;
+        let mut cancel = false;
+        decision_body::show(ui, (CONFIRM_KEY, phase), buttons, 0.0, |ui| {
+            match &mut self.state {
+                PreviewState::Asking(text) => {
+                    let chosen = self.job.chosen_count().unwrap_or(0);
+                    ui.label(format!(
+                        "{} ausgewählte {} in {} ersetzen.",
+                        group_thousands(chosen), places_word(chosen), self.job.root
+                    ));
                     ui.label("Ersetzen durch:");
-                    let edit = ui
-                        .add(egui::TextEdit::singleline(text).desired_width(280.0))
+                    let edit = ui.add(egui::TextEdit::singleline(text).desired_width(280.0))
                         .on_hover_text(crate::app::content_search_dialog::REPLACE_TIP);
                     if !std::mem::replace(&mut self.focused, true) {
                         edit.request_focus();
+                        edit.scroll_to_me(None);
                     }
-                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        action = ConfirmAction::Preview(text.clone());
-                    }
-                });
-                ui_selection_parts(ui);
-                ui.horizontal(|ui| {
-                    if ui.button("Weiter …").clicked() {
-                        action = ConfirmAction::Preview(text.clone());
-                    }
-                    if ui.button("Abbrechen").clicked() {
-                        action = ConfirmAction::Cancel;
-                    }
-                });
-            }
-            PreviewState::Running {
-                files,
-                replacements,
-                names,
-            } => {
-                let names = if self.job.effective_parts().names() {
-                    format!(", {} {}", group_thousands(*names), renames_word(*names))
-                } else {
-                    String::new()
-                };
-                ui.horizontal(|ui| {
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui_selection_parts(ui);
+                    return enter;
+                }
+                PreviewState::Running { files, replacements, names } => {
+                    let names = if self.job.effective_parts().names() {
+                        format!(", {} {}", group_thousands(*names), renames_word(*names))
+                    } else {
+                        String::new()
+                    };
                     ui.spinner();
                     ui.label(format!(
                         "Vorschau läuft: {} {} in {} {}{names} …",
-                        group_thousands(*replacements),
-                        places_word(*replacements),
-                        group_thousands(*files),
-                        crate::app::content_search_results::files_word(*files)
+                        group_thousands(*replacements), places_word(*replacements),
+                        group_thousands(*files), crate::app::content_search_results::files_word(*files)
                     ));
-                });
-                if ui.button("Abbrechen").clicked() {
-                    action = ConfirmAction::Cancel;
                 }
+                PreviewState::Failed(error) => {
+                    ui.colored_label(crate::app::theme::danger(ui), error.as_str());
+                }
+                PreviewState::Ready(totals) => Self::ui_ready(ui, &self.job, totals),
             }
-            PreviewState::Failed(error) => {
-                ui.colored_label(crate::app::theme::danger(ui), error.as_str());
-                ui.horizontal(|ui| {
-                    if ui.button("Schließen").clicked() {
-                        action = ConfirmAction::Cancel;
+            false
+        }, |ui, enter| {
+            // A press on "Abbrechen" while counting cannot be released
+            // on the "Ersetzen" button occupying its position after Ready.
+            ui.push_id((CONFIRM_KEY, phase), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if phase == Phase::Ask {
+                        proceed = ui.button(NEXT).clicked() || enter;
                     }
-                    if ui.button("Ersetzen-Verlauf …").clicked() {
+                    if phase == Phase::Ready && ui.button(APPLY).clicked() {
+                        action = ConfirmAction::Apply;
+                    }
+                    let button = ui.button(if phase == Phase::Close { CLOSE } else { CANCEL });
+                    if initial {
+                        button.request_focus();
+                    }
+                    cancel = button.clicked();
+                    if matches!(phase, Phase::Ready | Phase::Close) && ui.button(HISTORY)
+                        .on_hover_text("Frühere Läufe mit ihrer Größe: Rückgängig oder Verwerfen.")
+                        .clicked()
+                    {
                         action = ConfirmAction::History;
                     }
                 });
-            }
-            PreviewState::Ready(totals) => {
-                let totals = totals.clone();
-                action = self.ui_ready(ui, &totals);
-            }
+            });
+        });
+        if initial {
+            self.focused = true;
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+        }
+        if cancel {
+            return ConfirmAction::Cancel;
+        }
+        if let (true, PreviewState::Asking(text)) = (proceed, &self.state) {
+            return ConfirmAction::Preview(text.clone());
         }
         action
     }
 
-    fn ui_ready(&mut self, ui: &mut egui::Ui, totals: &PreviewTotals) -> ConfirmAction {
-        let mut action = ConfirmAction::None;
+    fn ui_ready(ui: &mut egui::Ui, job: &ReplaceJob, totals: &PreviewTotals) {
         if totals.nothing() {
-            ui.label(if self.job.effective_parts().names() {
+            ui.label(if job.effective_parts().names() {
                 "Keine Stelle und kein Name zu ersetzen."
             } else {
                 "Keine Stelle zu ersetzen."
             });
         } else {
-            for (index, line) in confirm_lines(&self.job, totals).iter().enumerate() {
+            for (index, line) in confirm_lines(job, totals).iter().enumerate() {
                 if index == 1 {
                     ui.strong(line);
                 } else {
@@ -303,71 +321,11 @@ impl ReplaceConfirm {
             ))
             .color(crate::app::theme::muted(ui)),
         );
-        if !totals.renames.is_empty() {
-            egui::CollapsingHeader::new(format!(
-                "Umbenennungen ({})",
-                group_thousands(totals.renames.len() as u64)
-            ))
-            .id_salt("replace_confirm_renames")
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("replace_confirm_renames_list")
-                    .max_height(160.0)
-                    .show(ui, |ui| {
-                        for entry in &totals.renames {
-                            ui.label(entry.label(&self.job.root));
-                        }
-                    });
-            });
-        }
-        if !totals.skipped.is_empty() {
-            egui::CollapsingHeader::new(format!(
-                "Übersprungen ({})",
-                group_thousands(totals.skipped.len() as u64)
-            ))
-            .id_salt("replace_confirm_skipped")
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(160.0)
-                    .show(ui, |ui| {
-                        for (rel, reason) in &totals.skipped {
-                            ui.label(format!("{rel} – {reason}"));
-                        }
-                    });
-            });
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            if totals.nothing() {
-                if ui.button("Schließen").clicked() {
-                    action = ConfirmAction::Cancel;
-                }
-                if ui.button("Ersetzen-Verlauf …").clicked() {
-                    action = ConfirmAction::History;
-                }
-                return;
-            }
-            if ui.button("Ersetzen").clicked() {
-                action = ConfirmAction::Apply;
-            }
-            let cancel = ui.button("Abbrechen");
-            // Abbrechen is preselected (Notepad++ MB_DEFBUTTON2): Enter on
-            // the focused button cancels.
-            if !std::mem::replace(&mut self.focused, true) {
-                cancel.request_focus();
-            }
-            if cancel.clicked() {
-                action = ConfirmAction::Cancel;
-            }
-            if ui
-                .button("Ersetzen-Verlauf …")
-                .on_hover_text("Frühere Läufe mit ihrer Größe: Rückgängig oder Verwerfen.")
-                .clicked()
-            {
-                action = ConfirmAction::History;
-            }
-        });
-        action
+        decision_body::replacement_lists(
+            ui,
+            totals.renames.iter().map(|entry| entry.label(&job.root)),
+            &totals.skipped,
+        );
     }
 }
 

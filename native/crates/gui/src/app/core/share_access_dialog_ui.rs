@@ -8,11 +8,13 @@
 //! draft and controls. The draft lives in egui memory, one dialog at a time.
 use std::collections::BTreeMap;
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
-use super::programs_ui::{controls, notes};
+#[path = "access_dialog_body.rs"]
+pub(super) mod access_dialog_body;
+use access_dialog_body::Choice;
 use super::ExecDeviceView;
-use crate::app::theme;
+use crate::app::dialog_geometry::dialog_titles;
 use crate::share::access_catalog::HelperState;
 use crate::share::access_grant::{
     AccessGrant, AccessGrantChange, AccessPreset, AccountProfile, Capability, CapabilityDecision,
@@ -385,17 +387,17 @@ pub(super) fn show(
     crate::app::dialog_geometry::window(
         ctx,
         "share_access_dialog_ui.0",
-        format!("Zugriff für {}", draft.title),
+        dialog_titles::fit(ctx, "Zugriff für", &draft.title, 480.0),
     )
     .id(dialog_id())
     .collapsible(false)
     .resizable(true)
     .default_width(480.0)
+    .vscroll(false)
     .open(&mut visible)
     .show(ctx, |ui| {
         if view.policy_revision != draft.revision {
-            ui.colored_label(theme::warning(ui), "Das Recht wurde inzwischen geändert.");
-            if ui.button("Neu laden").clicked() {
+            if access_dialog_body::reload(ui, true) {
                 let accounts = (draft.accounts.clone(), draft.helper);
                 draft = AccessDraft::of(
                     &view.target_key,
@@ -407,32 +409,17 @@ pub(super) fn show(
             }
             return;
         }
-        let other_accounts = crate::share::exec_run_as_supported();
-        controls(ui, &mut draft, &provider.user_label, other_accounts);
-        ui.separator();
-        for note in notes(&draft, &draft.title, provider, now) {
-            ui.colored_label(theme::danger(ui), note);
-        }
-        let blocker = draft.blocker(provider, view.base_authorized, now);
-        if let Some(reason) = &blocker {
-            ui.label(RichText::new(reason).color(theme::muted(ui)));
-        }
-        crate::app::settings_form::status(ui, false, None, draft.save_error.as_deref());
-        ui.horizontal_wrapped(|ui| {
-            let label = RichText::new(draft.confirm_label(&provider.user_label)).strong();
-            if ui
-                .add_enabled(blocker.is_none(), egui::Button::new(label))
-                .clicked()
-            {
-                let (key, revision) = (draft.key.clone(), draft.revision);
+        match access_dialog_body::show(ui, &mut draft, provider, view.base_authorized, None, now) {
+            Choice::Apply => {
                 action = Some(DialogAction::Apply {
-                    key,
+                    key: draft.key.clone(),
                     change: draft.change(now),
-                    revision,
+                    revision: draft.revision,
                 });
             }
-            done |= ui.button("Abbrechen").clicked();
-        });
+            Choice::Cancel => done = true,
+            Choice::None => {}
+        }
     });
     if done || !visible {
         close(ctx);

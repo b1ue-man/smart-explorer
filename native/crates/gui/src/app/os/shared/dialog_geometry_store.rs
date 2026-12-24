@@ -1,4 +1,5 @@
 //! Private, bounded geometry metadata, separate from all egui widget memory.
+use crate::app::dialog_geometry::KEYS;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -21,14 +22,27 @@ fn valid(size: [f32; 2]) -> bool {
         .all(|value| value.is_finite() && value > 0.0 && value < 100_000.0)
 }
 
+fn decode(text: &str) -> std::io::Result<GeometryFile> {
+    let mut file = serde_json::from_str::<GeometryFile>(text).map_err(std::io::Error::other)?;
+    if file.version != 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unknown dialog geometry version",
+        ));
+    }
+    file.sizes
+        .retain(|key, size| KEYS.contains(&key.as_str()) && valid(*size));
+    Ok(file)
+}
+
 fn store() -> &'static Mutex<Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
     STORE.get_or_init(|| {
         let path = crate::support_dirs::app_data_file("dialog_geometry.json");
         let loaded = crate::support_dirs::read_private_text(&path, 64 * 1024);
-        let (mut file, writable) = match loaded {
-            Ok(text) => match serde_json::from_str::<GeometryFile>(&text) {
-                Ok(file) if file.version == 1 => (file, true),
+        let (file, writable) = match loaded {
+            Ok(text) => match decode(&text) {
+                Ok(file) => (file, true),
                 // Preserve unrecognized/corrupt contents, including user files.
                 _ => (GeometryFile::default(), false),
             },
@@ -41,8 +55,6 @@ fn store() -> &'static Mutex<Store> {
             ),
             Err(_) => (GeometryFile::default(), false),
         };
-        file.sizes
-            .retain(|key, size| KEYS.contains(&key.as_str()) && valid(*size));
         Mutex::new(Store {
             file,
             attempted: BTreeMap::new(),
@@ -97,78 +109,39 @@ fn merge_save(key: &str, size: [f32; 2]) -> std::io::Result<GeometryFile> {
     ))?;
     lock.lock()?;
     let mut file = match crate::support_dirs::read_private_text(&path, 64 * 1024) {
-        Ok(text) => serde_json::from_str::<GeometryFile>(&text).map_err(std::io::Error::other)?,
+        Ok(text) => decode(&text)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => GeometryFile {
             version: 1,
             ..GeometryFile::default()
         },
         Err(error) => return Err(error),
     };
-    if file.version != 1 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "unknown dialog geometry version",
-        ));
-    }
-    file.sizes
-        .retain(|key, size| KEYS.contains(&key.as_str()) && valid(*size));
     file.sizes.insert(key.to_owned(), size);
     let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
     crate::support_dirs::write_private_atomic(&path, &bytes)?;
     Ok(file)
 }
 
-// Closed set of dialog kinds. Never extend this with a path or a dynamic title.
-const KEYS: &[&str] = &[
-    "analytics_ui.0",
-    "bisync_conflict_ui.0",
-    "bisync_ui.0",
-    "connect_dialog_ui.0",
-    "copy_dialog.0",
-    "dialogs.0",
-    "dialogs.1",
-    "dialogs.2",
-    "dialogs.3",
-    "error_log_ui.0",
-    "host_key_ui.0",
-    "job_editor_ui.0",
-    "licenses_ui.0",
-    "menus_sync_jobs.0",
-    "menus_sync_jobs.1",
-    "merge_ui.0",
-    "mount_ui.0",
-    "mount_ui_draft.0",
-    "picker.analytics",
-    "picker.bisync",
-    "picker.copy",
-    "picker.mirror",
-    "picker.open",
-    "picker.reclaim",
-    "picker.save",
-    "picker.source",
-    "picker.target",
-    "projects_ui.0",
-    "reclaim_ui.0",
-    "settings_ui.0",
-    "share_access_dialog_ui.0",
-    "share_access_room_ui.0",
-    "share_rights_ui.0",
-    "share_screen_codec_ui.0",
-    "share_screen_codec_ui.1",
-    "share_window_ui.0",
-    "sync_exit_gate.0",
-    "sync_job_log_ui.0",
-    "sync_job_state_ui.0",
-    "sync_versions_ui.0",
-    "transfer_window.0",
-    "vault_actions_ui.0",
-    "vault_add_ui.0",
-    "vault_check_ui.0",
-    "vault_compare_ui.0",
-    "vault_compare_ui.1",
-    "vault_create_ui.0",
-    "vault_settings_ui.0",
-    "vault_sync_editor_ui.0",
-    "vault_unlock_ui.0",
-    "vault_unlock_ui.1",
-];
+#[cfg(test)]
+#[test]
+fn g_desk_1_d08_geometry_v1_keys_and_version_guard() {
+    let keys = [
+        "share_window_ui.0", "content_search.dialog", "picker.mask_scope",
+        "mount_recovery", "mount_discard", "sync_partner_editor",
+        "sync_partner_review", "sync_exit_gate.rdp",
+    ];
+    let mut old = GeometryFile {
+        version: 1,
+        sizes: keys.iter().map(|k| (k.to_string(), [760.0, 520.0])).collect(),
+    };
+    old.sizes.insert("picker.open".into(), [0.0, 320.0]);
+    old.sizes.insert("/private/file".into(), [480.0, 320.0]);
+    let read = decode(&serde_json::to_string(&old).unwrap()).unwrap();
+    assert_eq!(read.sizes.len(), keys.len());
+    for key in keys {
+        assert_eq!(read.sizes[key], [760.0, 520.0]);
+    }
+    assert!(!valid([f32::INFINITY, 8.0]));
+    old.version = 2;
+    assert!(decode(&serde_json::to_string(&old).unwrap()).is_err());
+}

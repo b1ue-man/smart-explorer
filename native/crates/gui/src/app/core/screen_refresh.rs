@@ -5,18 +5,7 @@
 //! the platform adapter asks the system: Windows `EnumDisplaySettingsW` for
 //! the monitor of the viewer's window, X11 the RandR mode of the CRTC under
 //! the active window, Wayland the current `wl_output` mode.
-#[cfg(windows)]
-#[path = "../os/windows/screen_refresh.rs"]
-mod platform;
-#[cfg(target_os = "linux")]
-#[path = "../os/linux_os/screen_refresh.rs"]
-mod platform;
-#[cfg(not(any(windows, target_os = "linux")))]
-mod platform {
-    pub fn refresh_millihertz() -> Option<u32> {
-        None
-    }
-}
+use super::screen_refresh_os as platform;
 
 /// The rate a v0.5.196 viewer always asked for; used only when the system
 /// reports no refresh rate, so such a viewer behaves as before.

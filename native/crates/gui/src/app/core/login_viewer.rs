@@ -1,6 +1,7 @@
 //! Machine-login pane. A paired device's target (E22) opens without a file
 //! and without a pin acknowledgement; the administrative target file stays.
 //! Normal device grants never edit the gateway's authority.
+use crate::app::theme;
 use crate::login::{GatewayTarget, ViewerSession};
 use crate::share::login_transport::{LoginSwitch, PairedLoginTarget, SwitchAction, ViewerSurface};
 use eframe::egui;
@@ -228,7 +229,9 @@ impl LoginViewerPane {
             self.stop();
         }
         if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::RED, error);
+            egui::Frame::none().fill(theme::palette(ui).surface).show(ui, |ui| {
+                ui.colored_label(theme::danger(ui), error);
+            });
         }
         let Some(session) = &self.session else {
             return;

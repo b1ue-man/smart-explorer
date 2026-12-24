@@ -1,12 +1,4 @@
-//! Native viewer observations; no OS discovery in the portable visibility model.
-#[cfg(windows)]
-#[path = "../windows/screen_visibility.rs"]
-mod platform;
-#[cfg(target_os = "linux")]
-#[path = "../linux_os/screen_visibility.rs"]
-mod platform;
-pub use platform::sample;
-
+//! Portable rectangle subtraction for native viewer visibility observations.
 use eframe::egui::Rect;
 /// Subtract only established opaque rectangles; uncertain overlays never
 /// remove pixels. Bound complexity by falling back to the previous superset.

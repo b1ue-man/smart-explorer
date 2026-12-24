@@ -5,7 +5,7 @@
 //! threads, dials the daemon, or activates mDNS/BLE.
 
 use std::collections::HashSet;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::daemon::{
@@ -148,55 +148,76 @@ impl QuickShareUiState {
             return;
         }
         if let Some(rx) = &self.cmd_rx {
-            if let Ok(result) = rx.try_recv() {
-                self.cmd_rx = None;
-                match result {
-                    QuickShareCmdResult::Snapshot(Ok(snap)) => {
-                        self.last_error = snap.last_error.clone();
-                        self.snapshot = snap;
-                        self.sync_drafts_from_snapshot();
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.cmd_rx = None;
+                    match result {
+                        QuickShareCmdResult::Snapshot(Ok(snap)) => {
+                            self.last_error = snap.last_error.clone();
+                            self.snapshot = snap;
+                            self.sync_drafts_from_snapshot();
+                        }
+                        QuickShareCmdResult::Snapshot(Err(err)) => {
+                            self.last_error = Some(err);
+                        }
+                        QuickShareCmdResult::SendStarted(Ok((tid, snap))) => {
+                            self.last_error = snap.last_error.clone();
+                            self.snapshot = snap;
+                            self.send_dialog.active_transfer_id = Some(tid);
+                            self.send_dialog.validation_error = None;
+                        }
+                        QuickShareCmdResult::SendStarted(Err(err)) => {
+                            self.send_dialog.validation_error = Some(err.clone());
+                            self.last_error = Some(err);
+                        }
                     }
-                    QuickShareCmdResult::Snapshot(Err(err)) => {
-                        self.last_error = Some(err);
-                    }
-                    QuickShareCmdResult::SendStarted(Ok((tid, snap))) => {
-                        self.last_error = snap.last_error.clone();
-                        self.snapshot = snap;
-                        self.send_dialog.active_transfer_id = Some(tid);
-                        self.send_dialog.validation_error = None;
-                    }
-                    QuickShareCmdResult::SendStarted(Err(err)) => {
-                        self.send_dialog.validation_error = Some(err.clone());
-                        self.last_error = Some(err);
-                    }
+                    self.next_poll_at = Instant::now() + ACTIVE_POLL_INTERVAL;
                 }
-                self.next_poll_at = Instant::now() + ACTIVE_POLL_INTERVAL;
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.cmd_rx = None;
+                    let err = "Quick-Share-Aktion wurde unerwartet beendet.".to_string();
+                    if self.send_dialog.open {
+                        self.send_dialog.validation_error = Some(err.clone());
+                    }
+                    self.last_error = Some(err);
+                    self.next_poll_at = Instant::now() + IDLE_POLL_INTERVAL;
+                }
             }
         }
         if let Some(rx) = &self.poll_rx {
-            if let Ok(result) = rx.try_recv() {
-                self.poll_rx = None;
-                match result {
-                    Ok(Some(snap)) => {
-                        self.last_error = snap.last_error.clone();
-                        self.snapshot = snap;
-                        self.sync_drafts_from_snapshot();
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.poll_rx = None;
+                    match result {
+                        Ok(Some(snap)) => {
+                            self.last_error = snap.last_error.clone();
+                            self.snapshot = snap;
+                            self.sync_drafts_from_snapshot();
+                        }
+                        Ok(None) => {
+                            let offline = quickshare_offline_snapshot();
+                            self.snapshot = offline;
+                            self.sync_drafts_from_snapshot();
+                        }
+                        Err(err) => {
+                            self.last_error = Some(err);
+                        }
                     }
-                    Ok(None) => {
-                        let offline = quickshare_offline_snapshot();
-                        self.snapshot = offline;
-                        self.sync_drafts_from_snapshot();
-                    }
-                    Err(err) => {
-                        self.last_error = Some(err);
-                    }
+                    let cadence = if self.is_active() {
+                        ACTIVE_POLL_INTERVAL
+                    } else {
+                        IDLE_POLL_INTERVAL
+                    };
+                    self.next_poll_at = Instant::now() + cadence;
                 }
-                let cadence = if self.is_active() {
-                    ACTIVE_POLL_INTERVAL
-                } else {
-                    IDLE_POLL_INTERVAL
-                };
-                self.next_poll_at = Instant::now() + cadence;
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.poll_rx = None;
+                    self.last_error =
+                        Some("Quick-Share-Statusabfrage wurde unerwartet beendet.".to_string());
+                    self.next_poll_at = Instant::now() + IDLE_POLL_INTERVAL;
+                }
             }
         }
 
@@ -227,19 +248,37 @@ impl QuickShareUiState {
 
         if self.poll_rx.is_none() && self.cmd_rx.is_none() && now >= self.next_poll_at {
             let (tx, rx) = mpsc::channel();
-            self.poll_rx = Some(rx);
-            let _ = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("qs-poll".into())
                 .spawn(move || {
                     let _ = tx.send(quickshare_status_peek());
-                });
+                }) {
+                Ok(_) => self.poll_rx = Some(rx),
+                Err(error) => {
+                    self.last_error = Some(format!(
+                        "Quick-Share-Statusabfrage konnte nicht starten: {error}"
+                    ));
+                    self.next_poll_at = Instant::now() + IDLE_POLL_INTERVAL;
+                }
+            }
         }
     }
 
     pub(in crate::app) fn release_lease_on_exit(&mut self) {
         if self.background && self.discovery_lease_held {
             self.discovery_lease_held = false;
-            let _ = quickshare_release_discovery_lease(self.client_id.clone());
+            let client_id = self.client_id.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            if std::thread::Builder::new()
+                .name("qs-lease-exit".into())
+                .spawn(move || {
+                    let _ = quickshare_release_discovery_lease(client_id);
+                    let _ = tx.send(());
+                })
+                .is_ok()
+            {
+                let _ = rx.recv_timeout(Duration::from_millis(250));
+            }
         }
     }
 
@@ -248,12 +287,20 @@ impl QuickShareUiState {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.cmd_rx = Some(rx);
-        let _ = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("qs-cmd".into())
             .spawn(move || {
                 let _ = tx.send(f());
-            });
+            }) {
+            Ok(_) => self.cmd_rx = Some(rx),
+            Err(error) => {
+                let msg = format!("Quick-Share-Aktion konnte nicht starten: {error}");
+                if self.send_dialog.open {
+                    self.send_dialog.validation_error = Some(msg.clone());
+                }
+                self.last_error = Some(msg);
+            }
+        }
     }
 
     pub(in crate::app) fn set_visibility(&mut self, visibility: QsVisibility) {
@@ -322,5 +369,42 @@ impl QuickShareUiState {
         self.spawn_cmd(move || {
             QuickShareCmdResult::SendStarted(quickshare_send(target, payload, Some(60)))
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disconnected_poll_and_cmd_channels_clear_receivers_and_stop_active_repaint() {
+        let mut state = QuickShareUiState::new(false);
+        state.background = true;
+        state.next_poll_at = Instant::now() + Duration::from_secs(60);
+
+        let (poll_tx, poll_rx) = mpsc::channel();
+        drop(poll_tx);
+        state.poll_rx = Some(poll_rx);
+        assert!(state.is_active());
+
+        state.drain(false);
+        assert!(state.poll_rx.is_none());
+        assert!(!state.is_active());
+        assert!(state
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("unerwartet beendet")));
+
+        state.last_error = None;
+        state.send_dialog.open = true;
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        drop(cmd_tx);
+        state.cmd_rx = Some(cmd_rx);
+        state.next_poll_at = Instant::now() + Duration::from_secs(60);
+        state.drain(false);
+        assert!(state.cmd_rx.is_none());
+        assert!(state.send_dialog.validation_error.is_some());
+        state.send_dialog.open = false;
+        assert!(!state.is_active());
     }
 }

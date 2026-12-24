@@ -11,7 +11,6 @@
 //! notices arrives as [`SurfaceSignals`]; a native Ctrl+V without text on
 //! the clipboard (a file copy in Explorer) becomes egui's paste event at the
 //! start of the next pass, so the view's paste handling takes it.
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,6 +22,10 @@ use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 use super::desktop_surface_clipboard::FileClipboard;
 use crate::desktop::os::wallpaper_image::SystemWallpaper;
 use crate::desktop::os::{platform, Monitor};
+
+#[path = "desktop_surface_metrics.rs"]
+pub(in crate::app) mod desktop_surface_metrics;
+pub use desktop_surface_metrics::SurfaceSpace;
 
 /// The suite's window test mode (DSK-M15): an ordinary window, untouched.
 const TEST_WINDOWED: &str = "SE_DESKTOP_TEST_WINDOWED";
@@ -122,7 +125,7 @@ pub enum ShellAction<'a> {
 
 /// How an Explorer action ended (Windows). Staged on Linux, which has no
 /// Explorer actions and never builds a value (`platform::shell_action`).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellOutcome {
     /// A command ran or the files were dropped.
@@ -134,10 +137,13 @@ pub enum ShellOutcome {
 pub trait SurfaceHost {
     /// Key of this surface's monitor (`layout/<key>.json`).
     fn monitor_key(&self) -> &str;
-    /// Every monitor of the session (`rect` in physical pixels; in a layer
-    /// session, DSK-M7, in the compositor's logical coordinates).
+    /// Common unit of all output rectangles and global pointer offsets.
+    fn surface_space(&self) -> SurfaceSpace {
+        SurfaceSpace::PhysicalPx
+    }
+    /// Every monitor of the session, in the host's output space.
     fn monitors(&self) -> &[Monitor];
-    /// The monitor without task bars and panels, physical pixels.
+    /// Separate desktop insets, in the host space. None if the client is the work area.
     fn work_area(&self) -> Option<[i32; 4]>;
     /// The surface's native window.
     fn native_window(&self) -> Option<NativeWindow>;
@@ -170,8 +176,8 @@ pub trait SurfaceHost {
         false
     }
     /// The point of the virtual desktop, in the coordinates of
-    /// [`Monitor::rect`], under `pointer` (points of this surface, also
-    /// outside it while a button is held). `None` lets the view work it out
+    /// [`Monitor::rect`], under a client-relative offset in those same
+    /// units, also during drags outside the surface. `None` lets the view work it out
     /// from the window's `inner_rect` (Windows, X11); the layer backend has
     /// no such rectangle and answers itself (DSK-M7).
     fn global_point(&self, _pointer: [f32; 2]) -> Option<[i32; 2]> {
@@ -191,18 +197,10 @@ pub trait SurfaceHost {
 /// The poll of the Linux wallpaper source (`platform::wallpaper_changed`);
 /// Windows tells by signal.
 fn polled_wallpaper_change(monitor: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        platform::wallpaper_changed(monitor)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = monitor;
-        false
-    }
+    platform::wallpaper_changed(monitor)
 }
 
-/// This surface's monitor `[left, top, right, bottom]` in physical pixels.
+/// This surface's monitor `[left, top, right, bottom]` in the host space.
 pub fn monitor_rect(host: &dyn SurfaceHost) -> Option<[i32; 4]> {
     host.monitors()
         .iter()
@@ -252,7 +250,7 @@ pub fn other_monitors(host: &dyn SurfaceHost) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The monitor under a point of the virtual desktop (physical pixels).
+/// The monitor under a point of the virtual desktop (host space).
 pub fn monitor_at(host: &dyn SurfaceHost, point: [i32; 2]) -> Option<String> {
     host.monitors()
         .iter()
@@ -264,7 +262,7 @@ pub fn monitor_at(host: &dyn SurfaceHost, point: [i32; 2]) -> Option<String> {
         .map(|monitor| monitor.key.clone())
 }
 
-/// Every monitor together, physical pixels (wallpaper "Spannen").
+/// Every monitor together, in host space (wallpaper "Spannen").
 pub fn virtual_desktop(host: &dyn SurfaceHost) -> Option<[i32; 4]> {
     host.monitors()
         .iter()
@@ -279,16 +277,15 @@ pub fn virtual_desktop(host: &dyn SurfaceHost) -> Option<[i32; 4]> {
         })
 }
 
-/// The host of an eframe window on one monitor. Its monitors are read once
-/// after the window exists (physical pixels); a changed monitor list makes
-/// the shell start every surface anew. The work area follows the platform's
-/// change notices.
+/// The host of an eframe window on one monitor. Refresh output bounds
+/// alongside the work area, including before a shell monitor restart.
 pub struct EframeHost {
     ctx: egui::Context,
     monitor: String,
     monitors: Vec<Monitor>,
     names: Vec<(String, String)>,
-    work: Cell<Option<[i32; 4]>>,
+    work: Option<[i32; 4]>,
+    windowed: bool,
     window: Option<NativeWindow>,
     signals: Arc<SurfaceSignals>,
 }
@@ -321,9 +318,18 @@ impl EframeHost {
             monitor: monitor.to_string(),
             monitors: platform::monitors(),
             names: platform::monitor_names(),
-            work: Cell::new(platform::work_area(monitor)),
+            work: platform::work_area(monitor),
+            windowed,
             window,
             signals,
+        }
+    }
+
+    pub(super) fn refresh_display(&mut self) {
+        if self.signals.take(SurfaceSignal::Display) {
+            self.monitors = platform::monitors();
+            self.names = platform::monitor_names();
+            self.work = platform::work_area(&self.monitor);
         }
     }
 }
@@ -353,13 +359,21 @@ impl SurfaceHost for EframeHost {
         &self.monitors
     }
 
-    /// The platform's work area (Windows `rcWork`), read again after a
-    /// change notice; the whole monitor while the platform names none.
-    fn work_area(&self) -> Option<[i32; 4]> {
-        if self.signals.take(SurfaceSignal::Display) {
-            self.work.set(platform::work_area(&self.monitor));
+    fn surface_space(&self) -> SurfaceSpace {
+        match self.window {
+            Some(NativeWindow::Wayland) => SurfaceSpace::LogicalOutput,
+            _ => SurfaceSpace::PhysicalPx,
         }
-        self.work.get().or_else(|| monitor_rect(self))
+    }
+
+    fn work_area(&self) -> Option<[i32; 4]> {
+        // Win32's surface procedure already fits rcWork. No panel inset
+        // belongs to the ordinary harness window or a full GNOME viewport.
+        if self.windowed || matches!(self.window, Some(NativeWindow::Win32 { .. })) {
+            None
+        } else {
+            self.work
+        }
     }
 
     fn native_window(&self) -> Option<NativeWindow> {

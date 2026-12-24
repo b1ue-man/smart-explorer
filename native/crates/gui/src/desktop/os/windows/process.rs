@@ -9,10 +9,11 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-    STILL_ACTIVE,
+    CloseHandle, GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, STILL_ACTIVE,
 };
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
@@ -22,12 +23,17 @@ use windows_sys::Win32::System::Threading::{
 /// Exit code given to a process ended by force.
 const KILLED: u32 = 1;
 
+static STD_HANDLE_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
 /// Starts `exe args` detached from the caller: no console, its own process
-/// group, null standard streams. The caller's standard handles are made
-/// non-inheritable first, so an automation host that pipes `se` never waits
-/// for the shell (same reason as the daemon start in `autostart`).
+/// group, null standard streams. Any inheritable standard handles are made
+/// non-inheritable only for the duration of `spawn()` under a lock and then
+/// restored via RAII so process-wide handle flags are never permanently mutated.
 pub fn spawn_detached(exe: &Path, args: &[&str]) -> io::Result<Child> {
-    clear_standard_handle_inheritance()?;
+    let _serial = STD_HANDLE_SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let _restore = StdHandleInheritanceGuard::suppress_temporarily()?;
     Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
@@ -133,18 +139,75 @@ pub fn terminate_checked(pid: u32, expected: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn clear_standard_handle_inheritance() -> io::Result<()> {
-    for handle in [
-        io::stdin().as_raw_handle(),
-        io::stdout().as_raw_handle(),
-        io::stderr().as_raw_handle(),
-    ] {
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
+struct StdHandleInheritanceGuard {
+    restore: Vec<HANDLE>,
+}
+
+impl StdHandleInheritanceGuard {
+    fn suppress_temporarily() -> io::Result<Self> {
+        let mut guard = Self {
+            restore: Vec::with_capacity(3),
+        };
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE || guard.restore.contains(&handle)
+            {
+                continue;
+            }
+            let mut flags: u32 = 0;
+            if unsafe { GetHandleInformation(handle, &mut flags) } == 0 {
+                // Console pseudo-handles or unbound GUI handles cannot report
+                // kernel handle flags and are not inherited across CreateProcessW.
+                continue;
+            }
+            if (flags & HANDLE_FLAG_INHERIT) != 0 {
+                if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                guard.restore.push(handle);
+            }
         }
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(io::Error::last_os_error());
+        Ok(guard)
+    }
+}
+
+impl Drop for StdHandleInheritanceGuard {
+    fn drop(&mut self) {
+        for &handle in &self.restore {
+            unsafe {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            }
         }
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_std_handle_suppression_restores_original_inheritance_flags() {
+        let handle = io::stderr().as_raw_handle();
+        let mut before: u32 = 0;
+        let queryable = !handle.is_null()
+            && handle != INVALID_HANDLE_VALUE
+            && unsafe { GetHandleInformation(handle, &mut before) } != 0;
+        {
+            let _guard = StdHandleInheritanceGuard::suppress_temporarily()
+                .expect("suppress standard handle inheritance");
+            if queryable {
+                let mut during: u32 = 0;
+                assert_ne!(unsafe { GetHandleInformation(handle, &mut during) }, 0);
+                assert_eq!(during & HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+        if queryable {
+            let mut after: u32 = 0;
+            assert_ne!(unsafe { GetHandleInformation(handle, &mut after) }, 0);
+            assert_eq!(after & HANDLE_FLAG_INHERIT, before & HANDLE_FLAG_INHERIT);
+        }
+    }
 }

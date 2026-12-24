@@ -1,11 +1,15 @@
 use super::*;
 
+const FINISH_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl App {
     /// eframe's final callback cannot veto shutdown. The regular frame gate
     /// keeps the window responsive; this fallback still retains every owner if
-    /// a platform close bypasses that gate. Never discard a pending drain.
+    /// a platform close bypasses that gate. Bounded so process exit and
+    /// auto-update shutdown always terminate within the 30-second budget.
     pub(in crate::app) fn finish_exit(&mut self) {
         self.sync_exit_gate.finish_rdp();
+        let deadline = std::time::Instant::now() + FINISH_EXIT_TIMEOUT;
         let mut last_error = None;
         loop {
             match self.prepare_for_exit(false) {
@@ -13,7 +17,17 @@ impl App {
                 Err(error) => {
                     if last_error.as_ref() != Some(&error) {
                         eprintln!("Smart Explorer: Beenden wartet auf laufende Arbeit: {error}");
-                        last_error = Some(error);
+                        last_error = Some(error.clone());
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        crate::daemon::log_worker(&format!(
+                            "shutdown: finish_exit deadline reached; preserving session recovery ({error})"
+                        ));
+                        eprintln!(
+                            "Smart Explorer: Beenden nach Zeitüberschreitung abgeschlossen ({error})"
+                        );
+                        self.prepare_for_exit_after_timeout();
+                        return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -42,8 +56,34 @@ impl App {
         }
 
         let transfer_worker_active = self.transfer_center.lane.workers_unfinished();
-        crate::rdp::shutdown_owned_sessions()?;
-        let must_keep_session_temp = transfer_worker_active
+        if let Err(error) = crate::rdp::shutdown_owned_sessions() {
+            if !self.sync_exit_gate.rdp_force_bypassed() {
+                return Err(error);
+            }
+            crate::daemon::log_worker(&format!(
+                "shutdown: continuing after RDP timeout override ({error})"
+            ));
+        }
+        self.finalize_exit_resources(require_recovery, transfer_worker_active, false)
+    }
+
+    fn prepare_for_exit_after_timeout(&mut self) {
+        if self.shutdown_prepared {
+            return;
+        }
+        self.cancel_desktop_sync();
+        let transfer_worker_active = self.transfer_center.lane.workers_unfinished();
+        let _ = self.finalize_exit_resources(false, transfer_worker_active, true);
+    }
+
+    fn finalize_exit_resources(
+        &mut self,
+        require_recovery: bool,
+        transfer_worker_active: bool,
+        keep_temp_for_unfinished_sync: bool,
+    ) -> Result<(), String> {
+        let must_keep_session_temp = keep_temp_for_unfinished_sync
+            || transfer_worker_active
             || !self.transfer_center.is_idle()
             || !self.file_open_rx.is_empty()
             || !self.edit_save_rx.is_empty()
@@ -69,6 +109,7 @@ impl App {
             }
         }
         self.transfer_center.shutdown();
+        self.cancel_clipboard_preparation();
 
         let index_worker_active = self.index_building;
         if let Some(cancel) = self.index_cancel.take() {

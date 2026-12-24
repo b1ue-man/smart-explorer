@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
 
-use super::desktop_surface_host::{self as host_ui, SurfaceHost};
+use super::desktop_surface_host::{desktop_surface_metrics::Metrics, SurfaceHost};
 use crate::desktop::core::config::{BackgroundKind, DesktopConfig};
 use crate::desktop::os::wallpaper_image::{
     self, Area, FitMode, Loaded, SystemWallpaper, WallpaperSpec,
@@ -48,19 +48,6 @@ fn area_of(rect: Rect) -> Area {
 
 fn rect_of(area: Area) -> Rect {
     Rect::from_min_size(Pos2::new(area.x, area.y), egui::vec2(area.w, area.h))
-}
-
-/// Every monitor together in points of this surface ("Spannen").
-fn span_area(ctx: &egui::Context, screen: Rect, host: &dyn SurfaceHost) -> Option<Area> {
-    let monitor = host_ui::monitor_rect(host)?;
-    let all = host_ui::virtual_desktop(host)?;
-    let ppp = ctx.pixels_per_point();
-    Some(Area::new(
-        screen.left() + (all[0] - monitor[0]) as f32 / ppp,
-        screen.top() + (all[1] - monitor[1]) as f32 / ppp,
-        (all[2] - all[0]) as f32 / ppp,
-        (all[3] - all[1]) as f32 / ppp,
-    ))
 }
 
 impl Wallpaper {
@@ -109,9 +96,10 @@ impl Wallpaper {
         ui: &egui::Ui,
         config: &DesktopConfig,
         transparent: bool,
-        screen: Rect,
+        metrics: &Metrics,
         host: &dyn SurfaceHost,
     ) {
+        let screen = metrics.screen;
         let allowed: Result<(), String> = if transparent {
             Ok(())
         } else {
@@ -138,8 +126,8 @@ impl Wallpaper {
                 let Some((texture, size)) = &self.texture else {
                     return;
                 };
-                let span = span_area(ui.ctx(), screen, host);
-                let ppp = ui.ctx().pixels_per_point();
+                let span = Some(area_of(metrics.span_area()));
+                let ppp = metrics.ppp;
                 if let Some(placement) =
                     wallpaper_image::place(*mode, *size, area_of(screen), ppp, span)
                 {

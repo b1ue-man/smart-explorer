@@ -36,6 +36,7 @@ use super::desktop_surface_grid_ui::{show_surface, SurfaceState};
 use super::desktop_surface_host::{EframeHost, SurfaceHost};
 use super::desktop_surface_view_model::{ViewModel, ALIVE_EVERY};
 use crate::app::start_request::SurfaceTarget;
+use crate::app::viewport_policy::{apply_viewport_policy, initial_viewport_builder, WindowProfile};
 use crate::daemon::{spawn_update_stop_watch, UpdateStopWatch, EXIT_UPDATE_STOP, UPDATE_STOP_POLL};
 use crate::desktop::core::config::DesktopConfig;
 use crate::desktop::core::mechanism::Mechanism;
@@ -52,8 +53,6 @@ pub type LayerWake = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 const TEST_EXIT_DELAY: Duration = Duration::from_millis(200);
 /// App ID and X11 class of the surfaces (DSK-M6).
 const APP_ID: &str = "app.smartexplorer.desktop";
-/// Size of the window of the GUI harness.
-const WINDOWED_SIZE: [f32; 2] = [1024.0, 768.0];
 
 fn switch(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| value == "1")
@@ -79,35 +78,14 @@ struct Link {
 
 /// The surface of the GNOME extension: the socket and the token of the
 /// shell, the monitor key of its index.
-#[cfg(target_os = "linux")]
 fn gnome_link(index: u32, wake: impl Fn() + Send + 'static) -> Result<Link, String> {
-    use crate::desktop::os::platform::gnome_channel::surface_socket;
-    use crate::desktop::os::platform::gnome_control::RuntimeFiles;
-    let files = RuntimeFiles::from_env().ok_or("XDG_RUNTIME_DIR fehlt")?;
-    let (socket, token) = files.surface_side()?;
-    let key = files
-        .read_control()
-        .and_then(|control| {
-            control
-                .monitors
-                .into_iter()
-                .find(|monitor| monitor.index == index)
-        })
-        .map(|monitor| monitor.key)
-        .ok_or_else(|| format!("Monitor {index} steht nicht in desktop-gnome.json"))?;
-    let (sender, inbox) =
-        surface_socket(&socket, &token, wake).map_err(|error| format!("Wächter: {error}"))?;
+    let (sender, inbox, token, key) = platform::gnome_surface_link(index, wake)?;
     Ok(Link {
         sender,
         inbox,
         token: Some(token),
         key,
     })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn gnome_link(_index: u32, _wake: impl Fn() + Send + 'static) -> Result<Link, String> {
-    Err("die GNOME-Erweiterung gibt es nur unter Linux".into())
 }
 
 fn stdio_link(target: &SurfaceTarget, wake: impl Fn() + Send + 'static) -> Result<Link, String> {
@@ -126,17 +104,11 @@ fn stdio_link(target: &SurfaceTarget, wake: impl Fn() + Send + 'static) -> Resul
 /// connect to the compositor before the window system does (otherwise the
 /// window comes over a client the extension does not own and is never placed).
 fn probe_session(target: &SurfaceTarget, stored: Option<&DesktopConfig>) -> Session {
-    #[cfg(target_os = "linux")]
-    {
-        if matches!(target, SurfaceTarget::GnomeMonitor { .. }) {
-            return Session::from_facts(
-                platform::PLATFORM,
-                crate::desktop::os::platform::gnome_control::surface_session_facts(),
-                stored,
-            );
+    if matches!(target, SurfaceTarget::GnomeMonitor { .. }) {
+        if let Some(facts) = platform::gnome_surface_session_facts() {
+            return Session::from_facts(platform::PLATFORM, facts, stored);
         }
     }
-    let _ = target;
     Session::probe(stored)
 }
 
@@ -237,6 +209,9 @@ pub fn run(target: &SurfaceTarget) -> i32 {
         "se Desktop",
         options,
         Box::new(move |cc| {
+            if windowed {
+                crate::app::viewport_metrics::bind(cc);
+            }
             if let Ok(mut slot) = waker.lock() {
                 *slot = Some(cc.egui_ctx.clone());
             }
@@ -247,6 +222,7 @@ pub fn run(target: &SurfaceTarget) -> i32 {
                 state: SurfaceState::new(transparent),
                 actions: SystemActions::new(cc.egui_ctx.clone()),
                 transparent,
+                windowed,
                 _watch: watch,
             }))
         }),
@@ -262,7 +238,6 @@ pub fn run(target: &SurfaceTarget) -> i32 {
 
 /// The layer backend: the stored configuration until the shell sends its
 /// own, then the loop of `layer_shell` for every output; its exit code.
-#[cfg(target_os = "linux")]
 fn start_layer_backend(
     sender: FrameSender<SurfaceMessage>,
     inbox: Receiver<ShellMessage>,
@@ -270,30 +245,7 @@ fn start_layer_backend(
     wake: LayerWake,
     watch: UpdateStopWatch,
 ) -> i32 {
-    use crate::desktop::os::platform::layer_shell::{run_layer, LayerArgs};
-    let stored = DesktopDir::production().read_config().ok().flatten();
-    let config = stored.unwrap_or_else(|| DesktopConfig::initial(platform::initial_system_items()));
-    run_layer(LayerArgs {
-        sender,
-        inbox,
-        send_alive,
-        config,
-        folders: feed_sources::desktop_folders(),
-        wake,
-        watch,
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn start_layer_backend(
-    _sender: FrameSender<SurfaceMessage>,
-    _inbox: Receiver<ShellMessage>,
-    _send_alive: bool,
-    _wake: LayerWake,
-    _watch: UpdateStopWatch,
-) -> i32 {
-    eprintln!("se Desktop: Layer-Backend: gibt es nur unter Linux (Wayland)");
-    1
+    platform::start_layer_surface(sender, inbox, send_alive, wake, watch)
 }
 
 /// The suite's surface without a window: the reader thread ends the process
@@ -313,10 +265,9 @@ fn run_headless(
     }
 }
 
-/// C1.2 window shape. The position is the monitor's rectangle as the
-/// platform reports it; DSK-M5 sets the exact physical rectangle after
-/// creation. `desktop_type`: X11 with the window type DESKTOP (L1). The GUI
-/// harness shows an ordinary window instead.
+/// Only the harness owns a point-sized window. Native surfaces are placed
+/// by their host (Win32, X11) or by the GNOME extension; never submit a
+/// physical monitor rectangle as an egui position or inner size.
 fn viewport_for(
     target: &SurfaceTarget,
     windowed: bool,
@@ -324,10 +275,10 @@ fn viewport_for(
     desktop_type: bool,
 ) -> egui::ViewportBuilder {
     if windowed {
-        return egui::ViewportBuilder::default()
+        let builder = egui::ViewportBuilder::default()
             .with_title(format!("se Desktop ({})", monitor_name(target)))
-            .with_app_id(APP_ID)
-            .with_inner_size(WINDOWED_SIZE);
+            .with_app_id(APP_ID);
+        return initial_viewport_builder(builder, WindowProfile::DesktopSurfaceWindow);
     }
     let mut builder = egui::ViewportBuilder::default()
         .with_title("se Desktop")
@@ -341,17 +292,6 @@ fn viewport_for(
     if desktop_type {
         builder = builder.with_window_type(egui::X11WindowType::Desktop);
     }
-    if let SurfaceTarget::Monitor { key } = target {
-        let rect = platform::monitors()
-            .into_iter()
-            .find(|monitor| &monitor.key == key)
-            .and_then(|monitor| monitor.rect);
-        if let Some([left, top, right, bottom]) = rect {
-            builder = builder
-                .with_position([left as f32, top as f32])
-                .with_inner_size([(right - left) as f32, (bottom - top) as f32]);
-        }
-    }
     builder
 }
 
@@ -362,6 +302,7 @@ struct SurfaceApp {
     state: SurfaceState,
     actions: SystemActions,
     transparent: bool,
+    windowed: bool,
     _watch: UpdateStopWatch,
 }
 
@@ -376,6 +317,10 @@ impl eframe::App for SurfaceApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.windowed {
+            apply_viewport_policy(ctx, WindowProfile::DesktopSurfaceWindow);
+        }
+        self.host.refresh_display();
         if self.view.drain(&self.inbox) {
             self.host.request_repaint();
         }

@@ -25,7 +25,7 @@ pub(super) fn render_cache_settings(
     ui.label("Bei knappem Speicher wird entbehrlicher Cache automatisch freigegeben.");
     // The private and the system Dokany DLL exist only under Windows; a
     // Linux drive runs on FUSE, so the choice stays at its default there.
-    if !cfg!(target_os = "linux") {
+    if crate::app::DRIVES_USE_LETTERS {
         ui.checkbox(system_runtime, "Kompatibilitaetsmodus: offizielle System-Dokany-DLL")
             .on_hover_text("Umgeht die optimierte private Laufzeit. Der offizielle Treiber und die Systeminstallation bleiben unveraendert.");
     }

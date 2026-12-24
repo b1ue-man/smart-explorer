@@ -30,6 +30,7 @@ impl App {
         self.remote = None;
         self.net_conn = None;
         self.path_edit_mode = false;
+        self.path_edit_draft.clear();
         self.text_draft.clear();
         self.ext_draft.clear();
         self.size_min_draft.clear();
@@ -52,13 +53,7 @@ impl App {
         if self.root_path.is_empty() && self.remote.is_none() && self.net_conn.is_none() {
             return;
         }
-        if !self.root_path.is_empty() {
-            self.history.push(self.root_path.clone());
-            self.forward.clear();
-            if self.history.len() > 100 {
-                self.history.remove(0);
-            }
-        }
+        self.push_current_history();
         self.show_landing_page();
     }
 
@@ -154,8 +149,8 @@ impl App {
                 LandingAction::ShowSyncJobs,
             ),
             LandingTile::action(
-                "Share-Server",
-                "Geräte und Freigaben verwalten",
+                super::shell_commands::command_labels::SHARE,
+                self.share_target_label(),
                 "",
                 LandingAction::ShowShare,
             ),

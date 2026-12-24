@@ -24,17 +24,27 @@ use windows::Win32::{
 struct ReadStream {
     file: Arc<Mutex<File>>,
     position: Mutex<u64>,
+    _life: Option<Arc<super::local_worker::LifeGuard>>,
 }
 
 #[cfg(test)]
 #[path = "read_stream_tests.rs"]
 mod tests;
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn open(path: &str) -> Result<IStream> {
+    open_with_life(path, None)
+}
+
+pub(super) fn open_with_life(
+    path: &str,
+    life: Option<Arc<super::local_worker::LifeGuard>>,
+) -> Result<IStream> {
     let file = crate::local_access::open_read(Path::new(path)).map_err(com_error)?;
     Ok(ReadStream {
         file: Arc::new(Mutex::new(file)),
         position: Mutex::new(0),
+        _life: life,
     }
     .into())
 }
@@ -244,6 +254,7 @@ impl IStream_Impl for ReadStream_Impl {
         Ok(ReadStream {
             file: self.file.clone(),
             position: Mutex::new(position),
+            _life: self._life.clone(),
         }
         .into())
     }

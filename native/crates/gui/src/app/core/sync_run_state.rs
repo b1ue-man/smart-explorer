@@ -40,6 +40,7 @@ impl App {
         self.sync_workers
             .iter()
             .any(|task| !task.worker.is_finished())
+            || self.text_tools.has_untracked_write_workers()
             || self
                 .conflict_resolution
                 .as_ref()
@@ -63,6 +64,10 @@ impl App {
                 .is_some_and(|view| view.protects_job(id))
     }
     pub(in crate::app) fn cancel_desktop_sync(&mut self) {
+        for (worker, cancel) in self.text_tools.take_write_workers() {
+            self.track_desktop_sync_worker(worker, cancel);
+        }
+        self.text_tools.replace.cancel_runs();
         for task in &self.sync_workers {
             task.cancel.store(true, Ordering::Release);
         }
@@ -77,6 +82,10 @@ impl App {
     }
     /// Join only finished workers. Close/update gates keep the window alive meanwhile.
     pub(in crate::app) fn drain_desktop_sync_workers(&mut self) -> usize {
+        for (worker, cancel) in self.text_tools.take_write_workers() {
+            self.track_desktop_sync_worker(worker, cancel);
+        }
+        self.text_tools.pump_replace();
         // A holding gate skips the window „Projekte“, which takes the
         // results of its actions over otherwise.
         self.take_project_runs(std::time::Instant::now());

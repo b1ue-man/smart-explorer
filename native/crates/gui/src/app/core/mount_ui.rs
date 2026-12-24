@@ -438,7 +438,7 @@ impl App {
 /// The folder a Linux drive is mounted at (DRV-M4); Windows ejects by letter.
 fn mounted_folder(status: &crate::mount::MountStatus) -> Option<std::path::PathBuf> {
     match status {
-        crate::mount::MountStatus::MountedAt { path } if cfg!(target_os = "linux") => {
+        crate::mount::MountStatus::MountedAt { path } if !crate::app::DRIVES_USE_LETTERS => {
             Some(path.clone())
         }
         _ => None,
@@ -458,24 +458,11 @@ fn eject(
         crate::daemon::devices_disable()?;
         return crate::daemon::list_mounts().map(MountUiResult::List);
     }
-    #[cfg(target_os = "linux")]
-    if let Some(folder) = folder {
-        crate::mount::unmount_drive_folder(&folder, false).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::ResourceBusy {
-                format!(
-                    "Laufwerk wird noch benutzt: {} (offene Dateien oder Arbeitsverzeichnisse). Schließe sie und wirf erneut aus; im Terminal erzwingt `se drive unmount --force {id}` das Auswerfen.",
-                    folder.display()
-                )
-            } else {
-                format!("Laufwerk aushängen: {error}")
-            }
-        })?;
+    if crate::app::platform_helpers::unmount_mounted_drive_folder(&id, folder.as_deref())? {
         return match crate::daemon::stop_mount(id) {
             Ok(snapshot) => Ok(MountUiResult::Snapshot(snapshot)),
             Err(_) => crate::daemon::list_mounts().map(MountUiResult::List),
         };
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = folder;
     crate::daemon::stop_mount(id).map(MountUiResult::Snapshot)
 }

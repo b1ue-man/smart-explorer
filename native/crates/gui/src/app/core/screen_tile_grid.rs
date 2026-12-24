@@ -343,7 +343,7 @@ impl ScreenTileGrid {
             self.step(tile, &ctx, edge);
         }
         self.controls(ui, &mut tiles);
-        let width = self.width;
+        let width = self.width.min(ui.available_width().max(1.0));
         let mut clicked = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])

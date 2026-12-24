@@ -3,6 +3,7 @@ use super::screen_prefs::ViewerPrefs;
 use super::screen_session::{Backend, ViewerSession};
 use super::screen_target::ScreenTarget;
 use super::screen_view_widget::{ViewParams, ViewWidget};
+use crate::app::viewport_policy::{self, WindowProfile};
 use crate::remote_window::{FamilySnapshot, WindowOperation};
 use crate::screen::core::pixel_convert::FrameSize;
 use crate::screen::core::session_state::SessionState;
@@ -17,13 +18,14 @@ pub fn run(target: ScreenTarget) -> i32 {
     let prefs = ViewerPrefs::load();
     let fullscreen = target.fullscreen;
     let viewport = || {
-        egui::ViewportBuilder::default()
-            .with_title("Fernfenster")
-            .with_app_id("app.smartexplorer.family")
-            .with_inner_size([960.0, 640.0])
-            .with_min_inner_size([320.0, 200.0])
-            .with_fullscreen(fullscreen)
-            .with_icon(crate::window_icon())
+        viewport_policy::initial_viewport_builder(
+            egui::ViewportBuilder::default()
+                .with_title("Fernfenster")
+                .with_app_id("app.smartexplorer.family")
+                .with_fullscreen(fullscreen)
+                .with_icon(crate::window_icon()),
+            WindowProfile::FamilyViewer,
+        )
     };
     let first = target.clone();
     let first_prefs = prefs.clone();
@@ -96,6 +98,7 @@ struct FamilyViewerApp {
 }
 impl FamilyViewerApp {
     fn new(cc: &eframe::CreationContext<'_>, target: ScreenTarget, prefs: ViewerPrefs) -> Self {
+        crate::app::viewport_metrics::bind(cc);
         let fullscreen = target.fullscreen;
         let ctx = &cc.egui_ctx;
         ctx.data_mut(|d| {
@@ -199,6 +202,7 @@ impl FamilyViewerApp {
 }
 impl eframe::App for FamilyViewerApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        viewport_policy::apply_viewport_policy(ctx, WindowProfile::FamilyViewer);
         let visibility = super::screen_visibility_os::sample(frame, ctx);
         if visibility.exit_chord && self.fullscreen {
             self.fullscreen = false;

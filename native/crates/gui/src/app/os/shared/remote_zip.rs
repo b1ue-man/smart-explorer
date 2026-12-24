@@ -9,16 +9,16 @@ impl App {
         match crate::zipfs::ZipBackend::open(zip_path) {
             Ok(be) => {
                 let name = zip_path.rsplit('/').next().unwrap_or("Archiv").to_string();
-                self.remote = Some(crate::connect::RemoteState {
+                let rs = crate::connect::RemoteState {
                     backend: Arc::new(be),
-                    label: name.to_string(),
+                    label: name,
                     agent_version: None,
                     zip_return: parent,
                     sftp: None,
                     account: None,
                     endpoint_prefix: None,
-                });
-                self.start_scan(PathBuf::from("/")); // root inside the archive
+                };
+                self.enter_connected_remote(rs, "/".to_string(), true);
             }
             Err(e) => self.error_msg = Some(format!("ZIP konnte nicht geöffnet werden: {e}")),
         }
@@ -26,7 +26,7 @@ impl App {
 
     /// Extract a local `.zip` into a sibling folder named after the archive,
     /// off-thread; the result + a refresh land via `drain_remote_op`.
-    #[cfg(windows)]
+    #[allow(dead_code)]
     pub(in crate::app) fn start_zip_extract(&mut self, zip_path: String) {
         if self.remote_op_rx.is_some() {
             self.notice = Some((

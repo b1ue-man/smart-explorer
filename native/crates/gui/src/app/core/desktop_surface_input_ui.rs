@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use super::desktop_surface_actions::DesktopOp;
-use super::desktop_surface_grid_ui::select;
+use super::desktop_surface_grid_ui::{desktop_grid_projection::Projection, select};
+use crate::app::share_apps_ui::surface_catalog_frame::surface_input;
 use super::desktop_surface_menu_ui::{self as menu, Cx};
 use crate::desktop::core::layout::{Cell, ItemId};
 
@@ -52,70 +53,92 @@ fn step_target(items: &[(ItemId, Cell)], from: Cell, step: Step) -> Option<&Item
         .map(|(item, _)| item)
 }
 
-/// The keys of one frame; `items` are the shown tiles in reading order.
-pub fn keyboard(ctx: &egui::Context, items: &[(ItemId, Cell)], cx: &mut Cx<'_>) {
-    if cx.state.rename.is_some() {
-        return;
-    }
-    let events = ctx.input(|input| input.events.clone());
-    for event in &events {
+/// Process the remaining events in order. A command can itself open a
+/// room, editor, catalog or popup; the rest of that frame is not replayed.
+pub(super) fn keyboard(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    grid: &Projection,
+    cx: &mut Cx<'_>,
+) {
+    use egui::{Event, Key};
+    for event in events {
+        if cx.state.rename.is_some()
+            || cx.state.open_room.is_some()
+            || ctx.wants_keyboard_input()
+            || ctx.is_context_menu_open()
+            || ctx.memory(|m| m.any_popup_open())
+            || surface_input(ctx).owns_input
+        {
+            break;
+        }
+        let current = cx.state.focus.clone().or_else(|| {
+            grid.pages[cx.state.page]
+                .iter()
+                .find(|(id, _)| cx.state.selected.contains(id))
+                .map(|(id, _)| id.clone())
+        });
         match event {
-            egui::Event::Copy => menu::clipboard_selected(ctx, false, cx),
-            egui::Event::Cut => menu::clipboard_selected(ctx, true, cx),
-            egui::Event::Paste(text) => menu::paste(Some(text.as_str()), cx),
-            _ => {}
+            Event::Copy => menu::clipboard_selected(ctx, false, cx),
+            Event::Cut => menu::clipboard_selected(ctx, true, cx),
+            Event::Paste(text) => menu::paste(Some(&text), cx),
+            Event::Key { key, pressed: true, modifiers, repeat, .. } => match key {
+                Key::A if modifiers.command || ctx.input(|i| i.modifiers.command) => {
+                    cx.state.selected = grid.pages.iter().flatten()
+                        .map(|(item, _)| item.clone()).collect();
+                }
+                Key::Escape => cx.state.selected.clear(),
+                Key::F5 if !repeat => cx.state.refresh(cx.view),
+                Key::Delete if !repeat => menu::recycle_selected(cx),
+                Key::F2 | Key::Enter if !repeat => {
+                    if let Some(item) = &current {
+                        if key == Key::F2 {
+                            menu::start_rename(item, cx);
+                        } else {
+                            menu::activate(item, cx);
+                        }
+                    }
+                    ctx.request_repaint();
+                    break;
+                }
+                _ => navigate(key, current.as_ref(), grid, cx),
+            },
+            _ => continue,
         }
+        ctx.request_repaint();
     }
-    let pressed = |key: egui::Key| ctx.input(|input| input.key_pressed(key));
-    if ctx.input(|input| input.modifiers.command) && pressed(egui::Key::A) {
-        cx.state.selected = items.iter().map(|(item, _)| item.clone()).collect();
-    }
-    if pressed(egui::Key::Escape) {
-        cx.state.selected.clear();
-        cx.state.open_room = None;
-    }
-    if pressed(egui::Key::F5) {
-        cx.state.refresh(cx.view);
-    }
-    if pressed(egui::Key::Delete) {
-        menu::recycle_selected(cx);
-    }
-    let current = cx
-        .state
-        .focus
-        .clone()
-        .or_else(|| cx.state.selected.iter().next().cloned());
-    if pressed(egui::Key::F2) {
-        if let Some(item) = &current {
-            menu::start_rename(item, cx);
+}
+
+fn navigate(key: egui::Key, current: Option<&ItemId>, grid: &Projection, cx: &mut Cx<'_>) {
+    use egui::Key;
+    let page = cx.state.page;
+    let items = &grid.pages[page];
+    let backward = matches!(key, Key::ArrowLeft | Key::ArrowUp | Key::PageUp);
+    let adjacent = || {
+        if backward {
+            grid.pages.get(page.checked_sub(1)?)?.last()
+        } else {
+            grid.pages.get(page + 1)?.first()
         }
-    }
-    if pressed(egui::Key::Enter) {
-        if let Some(item) = &current {
-            menu::activate(item, cx);
-        }
-    }
-    let steps = [
-        (egui::Key::ArrowLeft, Step::Left),
-        (egui::Key::ArrowRight, Step::Right),
-        (egui::Key::ArrowUp, Step::Up),
-        (egui::Key::ArrowDown, Step::Down),
-    ];
-    for (key, step) in steps {
-        if !pressed(key) {
-            continue;
-        }
-        let from = current
-            .as_ref()
-            .and_then(|focus| items.iter().find(|(item, _)| item == focus))
-            .map(|(_, cell)| *cell);
-        let target = match from {
-            Some(from) => step_target(items, from, step),
-            None => items.first().map(|(item, _)| item),
-        };
-        if let Some(target) = target.cloned() {
-            select(cx.state, &target, false);
-        }
+        .map(|(item, _)| item)
+    };
+    let step = match key {
+        Key::ArrowLeft => Some(Step::Left),
+        Key::ArrowRight => Some(Step::Right),
+        Key::ArrowUp => Some(Step::Up),
+        Key::ArrowDown => Some(Step::Down),
+        Key::PageUp | Key::PageDown => None,
+        _ => return,
+    };
+    let from = items.iter().find(|(id, _)| Some(id) == current);
+    let target = match (step, from) {
+        (None, _) => adjacent(),
+        (Some(step), Some((_, cell))) => step_target(items, *cell, step).or_else(adjacent),
+        (Some(_), None) => items.first().map(|(id, _)| id),
+    };
+    if let Some(item) = target {
+        select(cx.state, item, false);
+        cx.state.page = grid.page_of(item).unwrap_or(page);
     }
 }
 

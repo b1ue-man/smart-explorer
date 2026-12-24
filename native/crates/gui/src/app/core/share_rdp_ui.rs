@@ -5,6 +5,7 @@
 //! certificate trust and the session's life (`rdp::open_device`); there is
 //! no form, no acknowledgement and no lifetime field. Host facts come only
 //! from the authenticated feed and probe; UI state never becomes evidence.
+use crate::app::theme;
 use crate::desktop::core::tiles::{self, RdpEntry};
 use crate::rdp::core::ClientCapability;
 use crate::share::peer_select::present_relation;
@@ -145,7 +146,7 @@ pub(super) fn device(ui: &mut egui::Ui, profiles: &ShareProfiles, device: &str, 
             ui.label(OFFLINE);
         }
         if let Some(gap) = &gap {
-            ui.colored_label(egui::Color32::RED, gap);
+            ui.colored_label(theme::danger(ui), gap);
         }
         let ready = state.clients.is_some() && state.ask.is_none() && state.login.entry.is_none();
         let enabled = present && !state.busy && gap.is_none() && ready;
@@ -172,7 +173,7 @@ pub(super) fn device(ui: &mut egui::Ui, profiles: &ShareProfiles, device: &str, 
         }
         if let Some(error) = &state.error {
             let text = super::device_page_layout::explain_remote_error(error);
-            ui.colored_label(egui::Color32::RED, text);
+            ui.colored_label(theme::danger(ui), text);
         }
     }
     let start = |remote_app| Start {

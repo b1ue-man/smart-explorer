@@ -33,31 +33,20 @@ impl App {
 
     fn new_inner(just_updated: bool, initial_path: Option<PathBuf>, background: bool) -> Self {
         // Clean up dead-session temp copies and mark this live session.
-        let recoverable_temp_sessions = init_temp_session();
+        let (recoverable_temp_sessions, temp_marker_error) = init_temp_session_checked();
         let mut startup_daemon_error = None;
         let post_update_startup_pending =
             just_updated && crate::updater::update_startup_ack_pending();
-        // Background sync is opt-in. Share may start a session worker later,
-        // without registering that worker for logon or enabling scheduled jobs.
+        // Background sync is opt-in.
         if background && crate::autostart::is_enabled() && !post_update_startup_pending {
-            if just_updated {
-                // Hand off to a fresh daemon running the new executable.
-                match crate::daemon::request_daemon_replacement() {
-                    Ok(()) => {}
-                    Err(error) => {
-                        startup_daemon_error = Some(format!(
-                            "Hintergrunddienst konnte beim Update nicht sicher neu gestartet werden: {error}"
-                        ));
-                    }
-                }
-            } else if !crate::daemon::is_running() {
-                match crate::daemon::request_daemon_replacement() {
-                    Ok(()) => {}
-                    Err(error) => {
-                        startup_daemon_error = Some(format!(
-                            "Hintergrunddienst konnte nicht sicher gestartet werden: {error}"
-                        ));
-                    }
+            if just_updated || !crate::daemon::is_running() {
+                if let Err(error) = crate::daemon::request_daemon_replacement() {
+                    let prefix = if just_updated {
+                        "Hintergrunddienst konnte beim Update nicht sicher neu gestartet werden"
+                    } else {
+                        "Hintergrunddienst konnte nicht sicher gestartet werden"
+                    };
+                    startup_daemon_error = Some(format!("{prefix}: {error}"));
                 }
             }
         }
@@ -149,7 +138,11 @@ impl App {
                 )),
             ),
         };
-        for detail in startup_daemon_error.into_iter().chain(sync_jobs_error) {
+        for detail in startup_daemon_error
+            .into_iter()
+            .chain(sync_jobs_error)
+            .chain(temp_marker_error)
+        {
             startup_update_error = Some(match startup_update_error.take() {
                 Some(existing) => format!("{existing}\n{detail}"),
                 None => detail,
@@ -182,6 +175,8 @@ impl App {
         };
         let show_update_dialog = staged_update.is_some();
         let update_ready = staged_update.map(ReadyUpdate::Staged);
+        let initial_tab = TabState::default();
+        let initial_tab_id = initial_tab.tab_id;
 
         Self {
             root_path: String::new(),
@@ -240,18 +235,18 @@ impl App {
             history: Vec::new(),
             forward: Vec::new(),
 
-            tabs: vec![TabState::default()],
+            tab_id: initial_tab_id,
+            tabs: vec![initial_tab],
             active_tab: 0,
             split: false,
             panes: [0, 1],
             focused_pane: 0,
-
             copy_open: false,
             copy_mode_pending: CopyMode::Copy,
             copy_dest: String::new(),
             copy_preserve: true,
             copy_conflict: Conflict::Rename,
-
+            copy_dest_rx: None,
             error_msg: startup_update_error,
             notice: recovery_notice
                 .or_else(|| {
@@ -267,18 +262,15 @@ impl App {
             app_errors: Vec::new(),
             last_logged_error: None,
             show_errors_dialog: false,
-
             text_draft: String::new(),
             ext_draft: String::new(),
             size_min_draft: String::new(),
             size_max_draft: String::new(),
             filter_pending_at: None,
-
             mtime_min_date: None,
             mtime_max_date: None,
             btime_min_date: None,
             btime_max_date: None,
-
             drive_binding: None,
             drive_state: super::drive_snapshot::DriveState::new(background),
             drives,
@@ -291,7 +283,6 @@ impl App {
             show_disclaimer: !appdata_file("disclaimer_ack.txt").exists(),
             last_view_recompute: Instant::now(),
             view_dirty: false,
-
             band_press: None,
             band_active: false,
             last_scroll_at: None,
@@ -306,19 +297,18 @@ impl App {
             current_render_tab: 0,
             shown: false,
             post_update_startup_pending,
+            post_update_ack_retry: None,
             post_update_daemon_at: None,
             band_base: HashSet::new(),
             band_suppressed: false,
             pending_scroll_row: None,
-
             type_jump: String::new(),
             type_jump_at: Instant::now(),
-
             rename_open: None,
             rename_focus: false,
-
             path_edit_mode: false,
             path_edit_focus: false,
+            path_edit_draft: String::new(),
             folder_search_focus: false,
             name_filter_focus: false,
             search_nav_from_filter: false,
@@ -329,10 +319,8 @@ impl App {
             alt_prev: false,
             alt_dirty: false,
             accel_targets: Vec::new(),
-
             summary_cache: None,
             sel_size_cache: (usize::MAX, usize::MAX, 0),
-
             folder_index: load_folder_index_or_empty(),
             index_building: false,
             index_progress: 0,
@@ -344,13 +332,11 @@ impl App {
             folder_search_pending_at: None,
             folder_search_rx: None,
             folder_search_seq: 0,
-
             trash_rx: None,
             trash_worker: None,
             trash_cancel: None,
             trash_progress: None,
             trash_origin: None,
-
             update_rx,
             update_ready,
             show_update_dialog,
@@ -365,21 +351,17 @@ impl App {
             update_failure,
             pending_initial_path: initial_path,
             integration_ctx_menu: Self::initial_context_menu_enabled(),
-
             clip: None,
             clipboard_preparation: Default::default(),
             clip_prepare_rx: None,
-
             watcher: None,
             watcher_rx: None,
             index_dirty: false,
             index_last_saved: std::time::Instant::now(),
             index_save_rx: None,
             index_save_worker: None,
-
             clip_key_rx: None,
             clip_key_cancel: None,
-
             remote: None,
             net_conn: None,
             show_connect: false,

@@ -50,7 +50,7 @@ impl App {
             });
         match spawn {
             Ok(_) => {
-                self.connect_rx = Some(rx);
+                self.connect_rx = Some((self.tab_id, rx));
                 self.connecting = true;
                 self.notice = Some((
                     "Verbinde mit Google Drive…".to_string(),

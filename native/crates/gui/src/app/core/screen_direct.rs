@@ -36,32 +36,7 @@ pub(super) use slot::{deliver, not_direct, DeliverOutcome};
 pub use slot::{last_error, DirectSlot};
 use slot::{owner, report, LAST_ERROR};
 
-#[cfg(windows)]
-#[path = "../os/windows/screen_d3d11_present.rs"]
-mod platform;
-#[cfg(not(windows))]
-mod platform {
-    /// No Direct3D 11 outside Windows.
-    pub struct Surface;
-    impl Surface {
-        pub fn new() -> std::io::Result<Self> {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "Direct3D 11 exists on Windows only",
-            ))
-        }
-        pub fn presenter(&self) -> std::sync::Arc<dyn super::DirectPresenter> {
-            unreachable!("no surface is ever made here")
-        }
-        pub fn update(
-            &mut self,
-            _parent: usize,
-            _placement: Option<(&super::layout::DirectGeometry, bool)>,
-        ) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-}
+use super::screen_direct_os as platform;
 
 /// Outcome of attempting to show a held GPU picture on the GUI thread.
 #[allow(dead_code)]
@@ -214,7 +189,7 @@ impl DirectView {
         if !enabled || parent == 0 {
             // No window handle under a chosen „Direct3D 11“: named once (B2).
             let fixed = choice == super::screen_prefs::DisplayChoice::Direct3d11;
-            if enabled && fixed && cfg!(windows) && lock(&LAST_ERROR).is_none() {
+            if enabled && fixed && super::DIRECT_D3D11_SUPPORTED && lock(&LAST_ERROR).is_none() {
                 report(&session.shared, "das Fenster gibt kein Handle für das Bild");
             }
             self.detach(session);
@@ -264,7 +239,7 @@ impl DirectView {
         // The pointer: in the picture while this view shows with the
         // presenter and only watches; the presenter wanted, not attached
         // (Gemini 8/1: the start sent the overlay on and off again).
-        let wanted = cfg!(windows) && choice.direct() && !self.unavailable;
+        let wanted = super::DIRECT_D3D11_SUPPORTED && choice.direct() && !self.unavailable;
         let in_picture = wanted && !steering;
         let direct = &session.shared.direct;
         direct

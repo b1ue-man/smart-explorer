@@ -10,14 +10,55 @@ pub(in crate::app) use crate::transfer::{
     cleanup_session_temp, cleanup_temp_copy, open_temp_path, session_tag, session_temp_dir,
     temp_root,
 };
-use crate::transfer::{session_marker_path, write_session_marker};
+use crate::transfer::session_marker_path;
 
 pub(super) const PRESERVE_MARKER: &str = "preserved-recovery.txt";
 
-pub(in crate::app) fn init_temp_session() -> usize {
+fn now_epoch_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+pub(in crate::app) fn write_session_marker_atomic_at(
+    dir: &Path,
+    pid: u32,
+    started_ms: u128,
+) -> std::io::Result<()> {
+    crate::support_dirs::ensure_private_dir(dir)?;
+    let body = format!("pid={pid}\nstarted_ms={started_ms}\n");
+    crate::support_dirs::write_private_atomic(&session_marker_path(dir), body.as_bytes())
+}
+
+pub(in crate::app) fn ensure_current_session_marker() -> std::io::Result<()> {
+    let dir = session_temp_dir();
+    if read_session_pid(&dir) == Some(std::process::id()) {
+        return Ok(());
+    }
+    write_session_marker_atomic_at(&dir, std::process::id(), now_epoch_ms())
+}
+
+pub(in crate::app) fn init_temp_session_checked() -> (usize, Option<String>) {
     let recoverable_sessions = sweep_stale_temp();
-    let _ = write_session_marker();
-    recoverable_sessions
+    let marker_error = write_session_marker_atomic_at(
+        &session_temp_dir(),
+        std::process::id(),
+        now_epoch_ms(),
+    )
+    .err()
+    .map(|error| {
+        crate::daemon::log_worker(&format!(
+            "temp-session: write_session_marker failed: {error}"
+        ));
+        format!("Temp-Sitzungsmarkierung konnte nicht geschrieben werden: {error}")
+    });
+    (recoverable_sessions, marker_error)
+}
+
+#[allow(dead_code)]
+pub(in crate::app) fn init_temp_session() -> usize {
+    init_temp_session_checked().0
 }
 
 pub(in crate::app) fn read_session_pid(dir: &Path) -> Option<u32> {
@@ -100,4 +141,22 @@ pub(in crate::app) enum SaveResult {
     Conflict(i64),
     /// Upload failed.
     Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_session_marker_writes_parseable_pid_without_leaving_temp_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session-a");
+        write_session_marker_atomic_at(&dir, 4242, 1_700_000_000_123).unwrap();
+        assert_eq!(read_session_pid(&dir), Some(4242));
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![".se-session.txt".to_string()]);
+    }
 }

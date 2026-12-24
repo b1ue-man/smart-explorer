@@ -178,6 +178,7 @@ pub(in crate::app) enum OmniCmd {
     Terminal,
     CopyPath,
     StarToggle,
+    OpenShareSettings,
     Refresh,
     Analytics,
 }

@@ -13,10 +13,10 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::ptr;
 
-use windows::core::{Interface, Result, PCSTR, PCWSTR, PSTR};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::core::{Interface, Result, HRESULT, PCSTR, PCWSTR, PSTR};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, POINT};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     IContextMenu, IShellFolder, SHBindToParent, SHGetDesktopFolder, SHParseDisplayName,
@@ -57,11 +57,39 @@ pub enum MenuResult {
     None,
 }
 
+/// Balanced RAII guard for `OleInitialize` / `OleUninitialize`.
+pub struct OleScope {
+    active: bool,
+}
+
+impl OleScope {
+    pub fn enter() -> Self {
+        let active = unsafe { OleInitialize(None) }.is_ok();
+        Self { active }
+    }
+}
+
+impl Drop for OleScope {
+    fn drop(&mut self) {
+        if self.active {
+            unsafe { OleUninitialize() };
+        }
+    }
+}
+
+/// RAII guard for Win32 `HMENU`.
+struct MenuGuard(windows::Win32::UI::WindowsAndMessaging::HMENU);
+
+impl Drop for MenuGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyMenu(self.0);
+        }
+    }
+}
+
 pub fn init_com() {
     unsafe {
-        // OleInitialize (not just CoInitializeEx) because OleSetClipboard —
-        // used by the filter-aware clipboard — requires full OLE init on the
-        // calling thread. It performs CoInitializeEx(STA) internally.
         let _ = OleInitialize(None);
     }
 }
@@ -157,6 +185,25 @@ unsafe fn insert_own_items(
     }
 }
 
+fn build_invoke_command_info(
+    hwnd: HWND,
+    verb_id: u32,
+    x: i32,
+    y: i32,
+) -> CMINVOKECOMMANDINFOEX {
+    let verb_offset = (verb_id & 0xFFFF) as usize;
+    CMINVOKECOMMANDINFOEX {
+        cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+        fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
+        hwnd,
+        lpVerb: PCSTR(verb_offset as *const u8),
+        lpVerbW: PCWSTR(verb_offset as *const u16),
+        nShow: SW_SHOWNORMAL.0,
+        ptInvoke: POINT { x, y },
+        ..Default::default()
+    }
+}
+
 /// Shared menu flow: query the shell menu, doctor it (remove copy/cut,
 /// prepend our items), track, and invoke the choice.
 unsafe fn track_and_invoke(
@@ -167,39 +214,33 @@ unsafe fn track_and_invoke(
     x: i32,
     y: i32,
 ) -> Result<MenuResult> {
-    let hmenu = CreatePopupMenu()?;
+    let hmenu = MenuGuard(CreatePopupMenu()?);
     let _ = cmenu.QueryContextMenu(
-        hmenu,
+        hmenu.0,
         0,
         ID_CMD_FIRST,
         ID_CMD_LAST,
         CMF_NORMAL | CMF_EXPLORE | CMF_CANRENAME,
     );
-    remove_shell_verbs(cmenu, hmenu, remove_verbs);
-    insert_own_items(hmenu, own_items);
+    remove_shell_verbs(cmenu, hmenu.0, remove_verbs);
+    insert_own_items(hmenu.0, own_items);
 
     let _ = SetForegroundWindow(hwnd);
-    let chosen = TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hwnd, None);
+    let chosen = TrackPopupMenu(hmenu.0, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hwnd, None);
 
-    let result = if chosen.0 == 0 {
+    let result = if chosen.0 <= 0 {
         MenuResult::None
-    } else if chosen.0 as u32 >= OWN_ID_BASE {
+    } else if (chosen.0 as u32) >= OWN_ID_BASE {
         MenuResult::Own(chosen.0 as u32)
     } else {
         let verb_id = (chosen.0 as u32).wrapping_sub(ID_CMD_FIRST);
-        let info = CMINVOKECOMMANDINFOEX {
-            cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-            fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
-            hwnd,
-            lpVerb: PCSTR(verb_id as usize as *const u8),
-            nShow: SW_SHOWNORMAL.0,
-            ptInvoke: POINT { x, y },
-            ..Default::default()
-        };
-        let _ = cmenu.InvokeCommand(&info as *const _ as *const _);
-        MenuResult::Shell
+        let info = build_invoke_command_info(hwnd, verb_id, x, y);
+        match cmenu.InvokeCommand(&info as *const _ as *const _) {
+            Ok(()) => MenuResult::Shell,
+            Err(err) if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => MenuResult::None,
+            Err(err) => return Err(err),
+        }
     };
-    let _ = DestroyMenu(hmenu);
     Ok(result)
 }
 
@@ -215,7 +256,7 @@ pub fn show_for_paths(
     if paths.is_empty() {
         return Ok(MenuResult::None);
     }
-    init_com();
+    let _ole = OleScope::enter();
     let (x, y) = match (screen_x, screen_y) {
         (Some(x), Some(y)) => (x, y),
         _ => cursor_pos(),
@@ -290,7 +331,7 @@ pub fn show_for_paths(
 /// our own items prepended. Falls back to an own-items-only menu when the
 /// shell background menu can't be obtained.
 pub fn show_background_menu(folder: &str, own_items: &[OwnMenuItem]) -> Result<MenuResult> {
-    init_com();
+    let _ole = OleScope::enter();
     let (x, y) = cursor_pos();
     let hwnd = unsafe { GetForegroundWindow() };
 
@@ -321,19 +362,36 @@ pub fn show_background_menu(folder: &str, own_items: &[OwnMenuItem]) -> Result<M
             Some(cm) => track_and_invoke(&cm, own_items, &["paste"], hwnd, x, y),
             None => {
                 // Fallback: only our own items.
-                let hmenu = CreatePopupMenu()?;
-                insert_own_items(hmenu, own_items);
+                let hmenu = MenuGuard(CreatePopupMenu()?);
+                insert_own_items(hmenu.0, own_items);
                 let _ = SetForegroundWindow(hwnd);
                 let chosen =
-                    TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hwnd, None);
-                let result = if chosen.0 as u32 >= OWN_ID_BASE {
+                    TrackPopupMenu(hmenu.0, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hwnd, None);
+                let result = if chosen.0 > 0 && (chosen.0 as u32) >= OWN_ID_BASE {
                     MenuResult::Own(chosen.0 as u32)
                 } else {
                     MenuResult::None
                 };
-                let _ = DestroyMenu(hmenu);
                 Ok(result)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_invoke_command_info_populates_both_narrow_and_wide_intresource_verbs() {
+        let info = build_invoke_command_info(HWND::default(), 42, 120, 240);
+        assert_eq!(info.fMask & CMIC_MASK_UNICODE, CMIC_MASK_UNICODE);
+        assert_eq!(info.lpVerb.0 as usize, 42);
+        assert_eq!(info.lpVerbW.0 as usize, 42);
+        assert_eq!(info.ptInvoke.x, 120);
+        assert_eq!(info.ptInvoke.y, 240);
+
+        let _ole1 = OleScope::enter();
+        let _ole2 = OleScope::enter();
     }
 }

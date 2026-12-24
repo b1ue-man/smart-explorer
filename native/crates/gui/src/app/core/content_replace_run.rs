@@ -132,12 +132,20 @@ pub(in crate::app) struct ReplaceRun {
     updates: Receiver<ReplaceUpdate>,
     done: Receiver<Result<RunTotals, String>>,
     cancel: Arc<AtomicBool>,
+    preview_worker: Option<std::thread::JoinHandle<()>>,
     finished: Option<Result<RunTotals, String>>,
 }
 
+pub(in crate::app) type TrackedWriteWorker = (std::thread::JoinHandle<()>, Arc<AtomicBool>);
+
 impl ReplaceRun {
     /// Starts `job` (a dry run only counts); `Err` when the thread cannot start.
-    pub(in crate::app) fn start(id: u64, job: &ReplaceJob, dry_run: bool) -> Result<Self, String> {
+    /// Writing runs return their `(JoinHandle, cancel)` for `SyncExitGate` tracking.
+    pub(in crate::app) fn start(
+        id: u64,
+        job: &ReplaceJob,
+        dry_run: bool,
+    ) -> Result<(Self, Option<TrackedWriteWorker>), String> {
         let (update_tx, updates) = crossbeam_channel::unbounded();
         let (done_tx, done) = crossbeam_channel::bounded(1);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -146,7 +154,7 @@ impl ReplaceRun {
         let root = job.root.clone();
         let location = job.place.location(&job.root);
         let request = request(job, dry_run);
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("content-replace".into())
             .spawn(move || {
                 let emit = |event: ReplaceEvent| match update(event) {
@@ -166,13 +174,22 @@ impl ReplaceRun {
                 let _ = done_tx.send(result);
             })
             .map_err(|error| format!("Das Ersetzen konnte nicht starten: {error}"))?;
-        Ok(Self {
-            id,
-            updates,
-            done,
-            cancel,
-            finished: None,
-        })
+        let (preview_worker, tracked) = if dry_run {
+            (Some(handle), None)
+        } else {
+            (None, Some((handle, cancel.clone())))
+        };
+        Ok((
+            Self {
+                id,
+                updates,
+                done,
+                cancel,
+                preview_worker,
+                finished: None,
+            },
+            tracked,
+        ))
     }
 
     pub(in crate::app) fn cancel(&self) {
@@ -200,13 +217,33 @@ impl ReplaceRun {
         if !self.updates.is_empty() {
             return (updates, None);
         }
-        (updates, self.finished.take())
+        let end = self.finished.take();
+        if end.is_some()
+            && self
+                .preview_worker
+                .as_ref()
+                .is_some_and(|w| w.is_finished())
+        {
+            if let Some(worker) = self.preview_worker.take() {
+                let _ = worker.join();
+            }
+        }
+        (updates, end)
     }
 }
 
 impl Drop for ReplaceRun {
     fn drop(&mut self) {
         self.cancel();
+        if self
+            .preview_worker
+            .as_ref()
+            .is_some_and(|w| w.is_finished())
+        {
+            if let Some(worker) = self.preview_worker.take() {
+                let _ = worker.join();
+            }
+        }
     }
 }
 
@@ -245,13 +282,19 @@ impl UndoRun {
         place: &TextPlace,
         root: &str,
         undo_id: String,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, TrackedWriteWorker), String> {
         let (done_tx, done) = crossbeam_channel::bounded(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
         let backend = place.backend_for(root);
         let location = place.location(root);
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("content-replace-undo".into())
             .spawn(move || {
+                if flag.load(Ordering::Acquire) {
+                    let _ = done_tx.send(Err("Rückgängig wurde vor Beginn abgebrochen.".into()));
+                    return;
+                }
                 let resolve = |wanted: &str| -> crate::vfs::VfsResult<crate::vfs::BackendHandle> {
                     if wanted == location {
                         Ok(backend.clone())
@@ -269,7 +312,7 @@ impl UndoRun {
                 let _ = done_tx.send(result);
             })
             .map_err(|error| format!("Rückgängig konnte nicht starten: {error}"))?;
-        Ok(Self { search, done })
+        Ok((Self { search, done }, (handle, cancel)))
     }
 
     /// The end of the restore, once it is there: the renames it turned back

@@ -39,8 +39,8 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-use super::layout::PixelRect;
-use super::{DirectPresenter, HeldShow};
+use super::screen_direct::{DirectPresenter, HeldShow};
+use super::screen_direct_layout::PixelRect;
 use crate::screen::core::gpu_picture::GpuPicture;
 use crate::screen::core::pixel_convert::FrameSize;
 use crate::screen::os::viewer_d3d11::{self, ViewerDevice};

@@ -85,16 +85,22 @@ impl App {
         let Some(stamp) = self.begin_clipboard_preparation() else {
             return;
         };
+        let cancel = self.clipboard_preparation.cancel_token();
         let (tx, rx) = unbounded();
         let spawn = std::thread::Builder::new()
             .name("clip-prepare".into())
             .spawn(move || {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
                 let result = if recursive {
                     super::recursive_clipboard::clipboard_snapshot(seeds, &prefix)
                 } else {
-                    prepare_filtered_clipboard(seeds, filter, prefix)
+                    prepare_filtered_clipboard_cancellable(seeds, filter, prefix, &cancel)
                 };
-                let _ = tx.send(PreparationResult { stamp, result });
+                if !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    let _ = tx.send(PreparationResult { stamp, result });
+                }
             });
         match spawn {
             Ok(_) => self.clip_prepare_rx = Some(rx),
@@ -243,10 +249,25 @@ impl App {
     }
 }
 
+#[allow(dead_code)]
 pub(in crate::app) fn prepare_filtered_clipboard(
+    seeds: Vec<FileEntry>,
+    filter: FilterDef,
+    prefix: String,
+) -> Result<Vec<ClipboardVirtualFile>, String> {
+    prepare_filtered_clipboard_cancellable(
+        seeds,
+        filter,
+        prefix,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+
+pub(in crate::app) fn prepare_filtered_clipboard_cancellable(
     mut seeds: Vec<FileEntry>,
     filter: FilterDef,
     prefix: String,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<ClipboardVirtualFile>, String> {
     let cf = CompiledFilter::compile(&filter);
     if let Some(error) = cf.error() {
@@ -278,14 +299,20 @@ pub(in crate::app) fn prepare_filtered_clipboard(
     });
     let mut out = Vec::new();
     for e in &seeds {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Gefilterte Zwischenablage wurde abgebrochen.".to_string());
+        }
         if e.is_dir && !e.is_symlink {
             let base = format!("{}/", e.parent.trim_end_matches('/'));
             let collected = crate::scanner::collect_recursive_with_access(
                 &PathBuf::from(e.path.replace('/', std::path::MAIN_SEPARATOR_STR)),
                 false,
                 e.depth + 1,
-                &std::sync::atomic::AtomicBool::new(false),
+                cancel,
             );
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Gefilterte Zwischenablage wurde abgebrochen.".to_string());
+            }
             if !collected.is_complete() {
                 let first = collected
                     .issues
@@ -298,6 +325,9 @@ pub(in crate::app) fn prepare_filtered_clipboard(
                 ));
             }
             for s in collected.entries {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("Gefilterte Zwischenablage wurde abgebrochen.".to_string());
+                }
                 if !s.is_dir && cf.matches(&s, &prefix) {
                     out.push(ClipboardVirtualFile {
                         abs: s.path.replace('/', "\\"),

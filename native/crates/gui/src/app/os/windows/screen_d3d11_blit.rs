@@ -20,8 +20,8 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL;
 use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING};
 
-use super::super::super::screen_present::{direct_allows_tearing, low_latency};
-use super::super::layout::{blit_rects, colour_space_bits, PixelRect};
+use super::super::screen_direct_layout::{blit_rects, colour_space_bits, PixelRect};
+use super::super::screen_present::{direct_allows_tearing, low_latency};
 use super::{Presenter, State};
 use crate::screen::core::gpu_picture::GpuPicture;
 use crate::screen::core::pixel_convert::YuvMatrix;

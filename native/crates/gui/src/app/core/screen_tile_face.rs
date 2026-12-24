@@ -5,9 +5,14 @@
 use super::screen_prefs::Fit;
 use super::screen_target::ScreenTarget;
 use super::screen_tile_grid::{Probe, Tile};
+use crate::app::{dialog_geometry::dialog_titles, theme};
 use crate::screen::core::session_state::SessionState;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Vec2};
 const LABEL_HEIGHT: f32 = 24.0;
+const NAME_INSET: f32 = 6.0;
+const DOT_INSET: f32 = 10.0;
+const DOT_RADIUS: f32 = 5.0;
+const DOT_GAP: f32 = 6.0;
 
 use super::screen_texts::{error_text, state_text};
 use crate::share::access_grant::CapabilityDecision;
@@ -60,6 +65,89 @@ impl Face {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Open,
+    Ask,
+    Retry,
+}
+
+impl Face {
+    fn action(&self) -> Option<Action> {
+        match self {
+            Self::Picture => Some(Action::Open),
+            Self::Ask => Some(Action::Ask),
+            Self::ProbeFailed(_) | Self::Failed(_) | Self::Limit => Some(Action::Retry),
+            _ => None,
+        }
+    }
+
+    fn description(&self, name: &str, notice: Option<&str>, action: Option<Action>) -> String {
+        let status = match self {
+            Self::Picture => "Vorschau aktiv".to_owned(),
+            _ => self.text(),
+        };
+        let mut text = format!("{name} · {status}");
+        if let Some(notice) = notice.filter(|n| !n.is_empty()) {
+            text.push('\n');
+            text.push_str(notice);
+        }
+        match action {
+            Some(Action::Open) => text.push_str("\nIn Vollansicht öffnen"),
+            Some(Action::Retry) => text.push_str("\nErneut versuchen"),
+            // The state itself already says „Ansehen anfragen“.
+            Some(Action::Ask) | None => {}
+        }
+        text
+    }
+}
+
+fn name_rect(tile: Rect) -> Rect {
+    let width = (tile.width() - NAME_INSET - DOT_INSET - DOT_RADIUS - DOT_GAP).max(0.0);
+    Rect::from_min_size(
+        Pos2::new(tile.left() + NAME_INSET, tile.bottom() - LABEL_HEIGHT),
+        Vec2::new(width, LABEL_HEIGHT),
+    )
+}
+
+fn fitted_name(ui: &egui::Ui, name: &str, width: f32, font: &FontId) -> String {
+    let name = name.replace(['\r', '\n'], " ");
+    dialog_titles::shorten("", "", &name, |candidate| {
+        ui.painter()
+            .layout_no_wrap(candidate.to_owned(), font.clone(), ui.visuals().text_color())
+            .size().x <= width
+    })
+}
+
+fn describe(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    text: String,
+    action: Option<Action>,
+) {
+    let role = if action.is_some() {
+        egui::WidgetType::Button
+    } else {
+        egui::WidgetType::Label
+    };
+    // These are momentary commands, not a selection model. Keyboard focus
+    // must not be announced as a persistent selection.
+    response.widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), false, &text));
+    if response.has_focus() {
+        ui.painter_at(response.rect).rect_stroke(
+            response.rect.shrink(1.0),
+            2.0,
+            egui::Stroke::new(1.5, theme::accent(ui)),
+        );
+        response.show_tooltip_text(text);
+    } else {
+        response.clone().on_hover_text(text);
+    }
+    if action.is_some() {
+        response.clone().on_hover_cursor(CursorIcon::PointingHand);
+    }
+}
+
 /// Draws one tile; its target when the user clicked a tile that can be opened.
 pub fn draw_tile(
     ui: &mut egui::Ui,
@@ -82,10 +170,15 @@ pub fn draw_tile(
     }
     let face = tile.face();
     let image_height = width * 9.0 / 16.0;
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, image_height + LABEL_HEIGHT),
-        Sense::click_and_drag(),
-    );
+    let action = face.action().filter(|_| ui.is_enabled());
+    let sense = if action.is_some() {
+        Sense::click_and_drag()
+    } else if fit == Fit::Actual && tile.picture.is_some() {
+        Sense::drag()
+    } else {
+        Sense::focusable_noninteractive()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, image_height + LABEL_HEIGHT), sense);
     let painter = ui.painter_at(rect);
     let image_area = Rect::from_min_size(rect.min, Vec2::new(width, image_height));
     if !ui.is_rect_visible(image_area) || !image_area.intersect(ui.clip_rect()).is_positive() {
@@ -182,28 +275,28 @@ pub fn draw_tile(
                 width - 16.0,
             );
             let at = image_area.center() - galley.size() / 2.0;
-            painter.galley(at, galley, Color32::from_gray(200));
+            ui.painter_at(image_area).galley(at, galley, Color32::from_gray(200));
         }
     }
-    let label_center = Pos2::new(rect.min.x + 6.0, rect.max.y - LABEL_HEIGHT / 2.0);
+    let label = name_rect(rect);
     painter.circle_filled(
-        Pos2::new(rect.max.x - 10.0, label_center.y),
-        5.0,
+        Pos2::new(rect.right() - DOT_INSET, label.center().y),
+        DOT_RADIUS,
         face.dot(),
     );
-    painter.text(
-        label_center,
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let name = fitted_name(ui, &tile.entry.name, label.width(), &font);
+    ui.painter_at(label).text(
+        label.left_center(),
         Align2::LEFT_CENTER,
-        &tile.entry.name,
-        FontId::proportional(13.0),
+        name,
+        font,
         ui.visuals().text_color(),
     );
-    if let Some(notice) = tile
-        .session
-        .as_ref()
-        .and_then(|session| session.info().notice.clone())
-    {
-        response.clone().on_hover_text(&notice);
+    let notice = tile.session.as_ref().and_then(|session| session.info().notice.clone());
+    let description = face.description(&tile.entry.name, notice.as_deref(), action);
+    describe(ui, &response, description, action);
+    if let Some(notice) = notice {
         if notice.starts_with("Videoencoder nicht verfügbar;") && matches!(face, Face::Picture) {
             painter.text(
                 image_area.left_top() + Vec2::splat(6.0),
@@ -214,19 +307,17 @@ pub fn draw_tile(
             );
         }
     }
-    let openable = matches!(face, Face::Picture | Face::Ask);
-    let can_retry = matches!(face, Face::ProbeFailed(_) | Face::Failed(_) | Face::Limit);
-    if openable || can_retry {
-        response.clone().on_hover_cursor(CursorIcon::PointingHand);
-    }
     if !response.clicked() {
         return None;
     }
-    if can_retry {
-        retry(tile);
-        return None;
+    match action {
+        Some(Action::Open | Action::Ask) => Some(tile.entry.target.clone()),
+        Some(Action::Retry) => {
+            retry(tile);
+            None
+        }
+        None => None,
     }
-    openable.then(|| tile.entry.target.clone())
 }
 
 /// Called only after the uploaded texture was added to a visible paint pass.
@@ -304,5 +395,44 @@ impl Tile {
         } else {
             text
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g_desk_4_l23_tile_name_gap_and_permitted_actions() {
+        let tile = Rect::from_min_size(Pos2::new(42.0, 7.0), Vec2::new(160.0, 114.0));
+        let label = name_rect(tile);
+        assert_eq!(label.left(), tile.left() + 6.0);
+        assert_eq!(label.width(), 133.0);
+        assert_eq!(tile.right() - DOT_INSET - DOT_RADIUS - label.right(), 6.0);
+        assert_eq!(name_rect(Rect::from_min_size(tile.min, Vec2::splat(18.0))).width(), 0.0);
+
+        let name = format!("A{}Z", "M".repeat(98));
+        let ctx = egui::Context::default();
+        ctx.set_style(theme::style(egui::Theme::Light));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let fitted = fitted_name(ui, &name, label.width(), &font);
+                assert!(fitted.starts_with('A') && fitted.contains('…') && fitted.ends_with('Z'));
+                let galley = ui.painter().layout_no_wrap(fitted, font, ui.visuals().text_color());
+                assert!(galley.size().x <= label.width());
+            });
+        });
+        let warning = "Videoencoder nicht verfügbar; Ersatz aktiv";
+        let info = Face::Picture.description(&name, Some(warning), Face::Picture.action());
+        assert!(info.contains(&name) && info.contains(warning) && info.contains("Vorschau aktiv"));
+        assert_eq!(Face::Picture.action(), Some(Action::Open));
+        assert_eq!(Face::Ask.action(), Some(Action::Ask));
+        for face in [Face::Offline, Face::NotShared, Face::Unsupported, Face::NoAnswer] {
+            assert_eq!(face.action(), None);
+        }
+        for face in [Face::Failed("Fehler".into()), Face::ProbeFailed("Fehler".into()), Face::Limit] {
+            assert_eq!(face.action(), Some(Action::Retry));
+        }
     }
 }

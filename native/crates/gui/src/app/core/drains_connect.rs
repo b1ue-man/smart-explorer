@@ -40,6 +40,7 @@ impl App {
     /// unboundedly; their views are rebuilt lazily on activation.
     pub(in crate::app) fn drain_inactive_tabs(&mut self) {
         let active = self.active_tab;
+        let mut bg_errors: Vec<String> = Vec::new();
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if i == active {
                 continue;
@@ -55,6 +56,12 @@ impl App {
                         &mut err,
                         &mut t.read_access.denied,
                     );
+                if let Some(detail) = err {
+                    if t.error_msg.as_deref() != Some(detail.as_str()) {
+                        bg_errors.push(detail.clone());
+                        t.error_msg = Some(detail);
+                    }
+                }
                 if got_done {
                     t.scan_truncated = t.scan_handle.take().is_some_and(|handle| {
                         handle.truncated.load(std::sync::atomic::Ordering::Relaxed)
@@ -68,6 +75,9 @@ impl App {
                     }
                 }
             }
+        }
+        for detail in bg_errors {
+            self.push_app_error("Hintergrund-Tab", detail);
         }
     }
 
@@ -184,7 +194,7 @@ impl App {
         self.error_msg = None;
         match crate::connect::spawn_connect(form, secret) {
             Ok(rx) => {
-                self.connect_rx = Some(rx);
+                self.connect_rx = Some((self.tab_id, rx));
                 self.connecting = true;
             }
             Err(error) => {
@@ -215,13 +225,20 @@ impl App {
     }
 
     pub(in crate::app) fn drain_connect(&mut self) {
-        let msg = match self.connect_rx.as_ref().map(|rx| rx.try_recv()) {
-            Some(Ok(message)) => message,
-            Some(Err(crossbeam_channel::TryRecvError::Empty)) | None => return,
-            Some(Err(crossbeam_channel::TryRecvError::Disconnected)) => {
+        let (origin_tab_id, msg) = match self
+            .connect_rx
+            .as_ref()
+            .map(|(tab_id, rx)| (*tab_id, rx.try_recv()))
+        {
+            Some((tab_id, Ok(message))) => (tab_id, message),
+            Some((_, Err(crossbeam_channel::TryRecvError::Empty))) | None => return,
+            Some((tab_id, Err(crossbeam_channel::TryRecvError::Disconnected))) => {
                 self.connect_rx = None;
                 self.connecting = false;
-                self.error_msg = Some("Verbindungs-Thread wurde ohne Ergebnis beendet.".into());
+                self.apply_tab_connect_error(
+                    tab_id,
+                    "Verbindungs-Thread wurde ohne Ergebnis beendet.".into(),
+                );
                 return;
             }
         };
@@ -229,30 +246,55 @@ impl App {
         self.connecting = false;
         match msg {
             crate::connect::ConnectResult::Ok(c) => {
-                // SFTP/FTP set a remote backend; a share clears it (browsed
-                // locally) but keeps the auth connection alive. Wrap remote
-                // backends with the browsing cache (see `cache_remote`).
-                self.remote = c.remote.map(|mut rs| {
-                    rs.backend = cache_remote(rs.backend);
-                    rs
-                });
-                if let Some(nc) = c.net {
-                    self.net_conn = Some(nc);
-                }
                 self.show_connect = false;
-                // A "save" during connect wrote connections.txt on the worker
-                // thread; refresh the cached list so it shows immediately.
                 self.saved_connections = crate::creds::load_connections();
                 self.notice = Some((
                     format!("✓ Verbunden: {}", c.label),
                     std::time::Instant::now(),
                 ));
-                let pb = PathBuf::from(c.target.replace('/', std::path::MAIN_SEPARATOR_STR));
-                self.start_scan(pb);
+                if self.tab_id == origin_tab_id {
+                    self.apply_connected_to_active_tab(c);
+                } else if let Some(idx) = (0..self.tabs.len())
+                    .find(|&i| i != self.active_tab && self.tabs[i].tab_id == origin_tab_id)
+                {
+                    self.swap_with_tab(idx);
+                    self.apply_connected_to_active_tab(c);
+                    self.swap_with_tab(idx);
+                }
             }
             crate::connect::ConnectResult::Err(e) => {
-                self.error_msg = Some(format!("Verbindung fehlgeschlagen: {}", e));
+                self.apply_tab_connect_error(origin_tab_id, format!("Verbindung fehlgeschlagen: {e}"));
             }
+        }
+    }
+
+    fn apply_connected_to_active_tab(&mut self, c: crate::connect::Connected) {
+        if let Some(mut rs) = c.remote {
+            rs.backend = cache_remote(rs.backend);
+            self.net_conn = c.net;
+            self.enter_connected_remote(rs, c.target, true);
+        } else {
+            if let Some(nc) = c.net {
+                self.net_conn = Some(nc);
+            }
+            let pb = PathBuf::from(c.target.replace('/', std::path::MAIN_SEPARATOR_STR));
+            self.navigate_local(pb);
+        }
+    }
+
+    fn apply_tab_connect_error(&mut self, origin_tab_id: u64, detail: String) {
+        if self.tab_id == origin_tab_id {
+            self.error_msg = Some(detail);
+        } else if let Some(idx) = (0..self.tabs.len())
+            .find(|&i| i != self.active_tab && self.tabs[i].tab_id == origin_tab_id)
+        {
+            self.tabs[idx].error_msg = Some(detail.clone());
+            self.push_app_error("Verbindung", detail.clone());
+            if self.error_msg.is_none() {
+                self.notice = Some((format!("⚠ {detail}"), std::time::Instant::now()));
+            }
+        } else {
+            self.push_app_error("Verbindung", detail);
         }
     }
 }

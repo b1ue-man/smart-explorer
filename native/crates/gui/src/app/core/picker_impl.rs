@@ -372,7 +372,27 @@ impl App {
                             ed.target = value;
                         }
                     }
-                    PickerPurpose::ScanFolder => self.start_scan(PathBuf::from(native)),
+                    PickerPurpose::ScanFolder => {
+                        if p.is_remote {
+                            if let Some(be) = p.backend.clone() {
+                                let rs = crate::connect::RemoteState {
+                                    backend: cache_remote(be),
+                                    label: p.conn_label.clone(),
+                                    agent_version: None,
+                                    zip_return: None,
+                                    sftp: None,
+                                    account: picked_account.clone(),
+                                    endpoint_prefix: (!p.endpoint_prefix.is_empty())
+                                        .then(|| p.endpoint_prefix.clone()),
+                                };
+                                self.enter_connected_remote(rs, p.cwd.clone(), true);
+                            } else {
+                                self.navigate_to_location(&value);
+                            }
+                        } else {
+                            self.navigate_local(PathBuf::from(native));
+                        }
+                    }
                     PickerPurpose::AnalyticsFolder => {
                         // Reuse the picker's live backend for a remote target;
                         // otherwise analyse the local folder.
@@ -425,7 +445,9 @@ impl App {
                             self.start_bisync(backend, p.cwd);
                         }
                     }
-                    PickerPurpose::CopyDest => self.copy_dest = native,
+                    PickerPurpose::CopyDest => {
+                        self.copy_dest = if p.is_remote { value } else { native };
+                    }
                     PickerPurpose::DownloadTo { src, source } => {
                         self.download_to_picked(
                             src,

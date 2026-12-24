@@ -410,6 +410,10 @@ impl ScreenViewerApp {
 
 impl eframe::App for ScreenViewerApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::app::viewport_policy::apply_viewport_policy(
+            ctx,
+            crate::app::viewport_policy::WindowProfile::ScreenAndGrid,
+        );
         let visibility = super::screen_visibility_os::sample(frame, ctx);
         let exit = visibility.exit_chord && !self.exit_chord_held;
         self.exit_chord_held = visibility.exit_chord;

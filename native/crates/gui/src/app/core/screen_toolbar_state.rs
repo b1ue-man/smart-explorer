@@ -393,7 +393,6 @@ impl Pair {
     /// „Dekodier-Bibliothek“ under the session's codec and stage: the
     /// register's offers are known for the library in force only, so
     /// another named library is checked for its presence alone.
-    #[cfg(windows)]
     pub fn libraries(&self) -> Vec<(DecoderLibrary, Option<String>)> {
         let in_force = super::super::screen_prefs::decoder_library_choice();
         let absent = codec_offer::absent_libraries();
@@ -413,7 +412,6 @@ impl Pair {
     }
 
     /// The library the session's offers follow.
-    #[cfg(windows)]
     pub fn library_running(&self) -> DecoderLibrary {
         match self.session.library {
             DecoderLibrary::Automatic => DecoderLibrary::Automatic,
@@ -460,7 +458,6 @@ pub fn pair(ui: &egui::Ui, input: &super::ToolbarInput) -> Pair {
 }
 
 /// „Anzeige“: each entry with the reason it shows no picture here.
-#[cfg(windows)]
 pub fn displays() -> Vec<(DisplayChoice, Option<String>)> {
     codec_offer::with_display_facts(|facts| {
         DisplayChoice::ALL

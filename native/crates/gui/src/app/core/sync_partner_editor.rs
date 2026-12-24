@@ -1,6 +1,6 @@
 //! Reuse the saved-job pages without treating display strings as endpoints.
 //! Only a checked edit command can leave this editor; it never saves a job.
-use super::job_editor_pages::{render_partner_editor_page, JobEditorPage};
+use super::job_editor_pages::{form, render_partner_editor_page, JobEditorPage};
 use super::sync_partners_model::{coordinator, managed_reason};
 use super::JobEditor;
 use crate::partner::{self, PartnerAction, PartnerRecord, Rights};
@@ -152,36 +152,21 @@ pub(super) fn show(ctx: &egui::Context) -> Option<String> {
     let mut open = true;
     let mut cancel = false;
     let mut send = None;
-    super::dialog_geometry::window(ctx, "sync_partner_editor", "Gegenstück bearbeiten")
+    super::dialog_geometry::window(ctx, super::dialog_geometry::SYNC_PARTNER_EDITOR, "Gegenstück bearbeiten")
         .id(key()).open(&mut open).collapsible(false).resizable(true)
         .default_size([640.0, 520.0])
         .max_size(super::theme::window_content_limit(ctx))
         .constrain_to(ctx.screen_rect().shrink(16.0))
+        .vscroll(false)
         .show(ctx, |ui| {
-            ui.label(format!("Geführt von {} · Stand {}", coordinator(policy.record), policy.record.seq));
-            ui.label("Optionen ohne das nötige Recht sind gesperrt. Bei Grenzwerten sind sichere Änderungen weiterhin möglich.");
-            ui.horizontal_wrapped(|ui| {
-                for candidate in JobEditorPage::ALL {
-                    ui.selectable_value(page, candidate, candidate.label());
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt(("partner_settings", *page as u8))
-                .max_height((ctx.screen_rect().height() - 230.0).max(160.0))
-                .show(ui, |ui| render_partner_editor_page(ui, *page, draft, &policy));
-            ui.separator();
-            let action = policy.action(draft);
-            if let Err(message) = &action {
-                ui.label(message);
-            }
-            if let Some(message) = error.as_deref() {
-                ui.colored_label(super::theme::danger(ui), message);
-            }
-            ui.horizontal(|ui| {
-                if ui.add_enabled(action.is_ok(), egui::Button::new("Änderung anfordern")).clicked() {
-                    send = action.ok();
-                }
-                cancel = ui.button("Abbrechen").clicked();
+            let notice = error.as_deref().map(|message| (message, super::theme::danger(ui)));
+            (send, cancel) = form(ui, page, "Änderung anfordern", notice, true, |ui, active| {
+                ui.label(format!(
+                    "Geführt von {} · Stand {}", coordinator(policy.record), policy.record.seq
+                ));
+                ui.label("Optionen ohne das nötige Recht sind gesperrt. Bei Grenzwerten sind sichere Änderungen weiterhin möglich.");
+                render_partner_editor_page(ui, active, draft, &policy);
+                policy.action(draft)
             });
         });
     if cancel || !open {

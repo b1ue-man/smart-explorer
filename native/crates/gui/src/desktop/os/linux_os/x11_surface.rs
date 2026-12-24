@@ -32,6 +32,9 @@ use crate::desktop::core::config::ForeignDesktopIcons;
 use crate::desktop::core::mechanism::{self, Mechanism};
 use crate::desktop::os::store::DesktopDir;
 
+#[path = "x11_placement.rs"]
+mod x11_placement;
+
 /// `_NET_WM_DESKTOP` value "on all workspaces".
 const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
 /// Source indication of a client message: a normal application.
@@ -140,7 +143,7 @@ pub fn attach_surface(
     std::thread::Builder::new()
         .name("x11-surface-watch".into())
         .spawn(move || {
-            if let Err(error) = watch(window, &signals) {
+            if let Err(error) = watch(window, &monitor, &signals) {
                 eprintln!("se Desktop: X11-Fenster {monitor}: {error}");
             }
         })
@@ -217,7 +220,7 @@ fn set_initial(conn: &RustConnection, window: Window, atoms: &Atoms) {
     let _ = conn.flush();
 }
 
-fn watch(window: Window, signals: &SurfaceSignals) -> Result<(), String> {
+fn watch(window: Window, monitor: &str, signals: &SurfaceSignals) -> Result<(), String> {
     let failed = |error: &dyn std::fmt::Display| error.to_string();
     let mechanism = mechanism_now();
     let names = state_names(&mechanism);
@@ -264,6 +267,13 @@ fn watch(window: Window, signals: &SurfaceSignals) -> Result<(), String> {
             | randr::NotifyMask::CRTC_CHANGE
             | randr::NotifyMask::OUTPUT_CHANGE,
     );
+    let mut placement = x11_placement::Placement::default();
+    let mut place = || {
+        if let Err(error) = placement.update(&conn, root, screen, window, monitor) {
+            eprintln!("se Desktop: X11-Platzierung {monitor}: {error}");
+        }
+    };
+    place();
     if shown {
         announce(&conn, root, window, &atoms);
     } else {
@@ -272,6 +282,9 @@ fn watch(window: Window, signals: &SurfaceSignals) -> Result<(), String> {
     conn.flush().map_err(|error| failed(&error))?;
     loop {
         match conn.wait_for_event().map_err(|error| failed(&error))? {
+            Event::DestroyNotify(event) if event.window == window => {
+                return Ok(());
+            }
             Event::MapNotify(event) if event.window == window => {
                 announce(&conn, root, window, &atoms);
             }
@@ -281,8 +294,9 @@ fn watch(window: Window, signals: &SurfaceSignals) -> Result<(), String> {
                 signals.raise(SurfaceSignal::Display);
             }
             Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
-                // The shell reads the monitors every second and starts the
-                // surfaces anew; the view reads its work area again.
+                // Only a new RandR target can request a new placement.
+                // Neither WM ConfigureNotify nor panel changes retry it.
+                place();
                 signals.raise(SurfaceSignal::Display);
             }
             _ => {}

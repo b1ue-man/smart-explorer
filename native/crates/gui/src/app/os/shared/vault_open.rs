@@ -6,6 +6,9 @@ use crossbeam_channel::Receiver;
 use crate::app::vault_modules::vault_feed::{guard, poll, spawn, Poll};
 use crate::app::vault_modules::vault_ui_settings;
 
+#[path = "vault_open_prompt_ui.rs"]
+pub(in crate::app) mod vault_open_prompt_ui;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VaultOpenStep {
     InDrive(PathBuf),
@@ -25,9 +28,10 @@ pub fn open_step(
             Ok(path) => VaultOpenStep::InDrive(path),
             Err(error) => failed_step(error),
         },
-        Ok(None) => {
-            VaultOpenStep::Blocked("Der Tresor ist nicht als Laufwerk eingehängt; ‚Beim Öffnen einhängen‘ ist ausgeschaltet".into())
-        }
+        Ok(None) => VaultOpenStep::Blocked(
+            "Der Tresor ist nicht als Laufwerk eingehängt; ‚Beim Öffnen einhängen‘ ist ausgeschaltet"
+                .into(),
+        ),
         Err(error) => failed_step(error),
     }
 }
@@ -47,10 +51,12 @@ fn missing_runtime_for(location: &str) -> bool {
     let Ok(record) = crate::vault::RegistryStore::open_default().resolve(&site) else {
         return false;
     };
-    crate::daemon::list_mounts().is_ok_and(|mounts| mounts.iter().any(|mount| {
-        matches!(&mount.config.source, crate::mount::MountSource::Vault { site_id } if *site_id == record.id)
-            && matches!(mount.status, crate::mount::MountStatus::RuntimeUnavailable { .. })
-    }))
+    crate::daemon::list_mounts().is_ok_and(|mounts| {
+        mounts.iter().any(|mount| {
+            matches!(&mount.config.source, crate::mount::MountSource::Vault { site_id } if *site_id == record.id)
+                && matches!(mount.status, crate::mount::MountStatus::RuntimeUnavailable { .. })
+        })
+    })
 }
 
 pub const COPY_TITLE: &str = "Klartextkopie öffnen?";
@@ -154,8 +160,23 @@ fn check_copy_backend(backend: &crate::vfs::BackendHandle) -> Result<(), String>
     Ok(())
 }
 
+enum WorkerOutcome {
+    InDrive(PathBuf),
+    CopyAgreed,
+    PromptRootTrust {
+        question: String,
+        reason: String,
+        binding: crate::vault::RootBinding,
+    },
+    PromptCleartextCopy {
+        reason: String,
+        site: Option<String>,
+    },
+    Blocked(String),
+}
+
 struct PendingOpen {
-    rx: Option<Receiver<VaultOpenStep>>,
+    rx: Option<Receiver<WorkerOutcome>>,
     mode: crate::app::OpenMode,
     copy: OpenCopy,
     location: String,
@@ -164,6 +185,66 @@ struct PendingOpen {
 fn pending() -> &'static Mutex<Vec<PendingOpen>> {
     static PENDING: OnceLock<Mutex<Vec<PendingOpen>>> = OnceLock::new();
     PENDING.get_or_init(Mutex::default)
+}
+
+pub(in crate::app) fn drop_pending_for_site(site: &str) {
+    let prefix = crate::vault::vault_location(site, "")
+        .trim_end_matches('/')
+        .to_string();
+    guard(pending()).retain(|p| {
+        !(p.location == prefix || p.location.starts_with(&format!("{prefix}/")))
+    });
+    vault_open_prompt_ui::drop_prompts_for_site(site);
+}
+
+fn evaluate_worker_step(location: &str, step: VaultOpenStep) -> WorkerOutcome {
+    match step {
+        VaultOpenStep::InDrive(path) => WorkerOutcome::InDrive(path),
+        VaultOpenStep::AskForCopy(reason) | VaultOpenStep::Blocked(reason) => {
+            if reason.contains(crate::vault::ROOT_TRUST_REQUIRED) {
+                let record = crate::vault::split_place(location).and_then(|(site, _)| {
+                    crate::vault::RegistryStore::open_default()
+                        .resolve(&site)
+                        .ok()
+                });
+                if let Some(record) = record {
+                    return match crate::vault::mount_policy(&record.id) {
+                        Ok(policy) => {
+                            let question = format!(
+                                "Tresor „{}“\nSpeicherort: {}\nBackend: {}\nKonto/Peer: {}\nRoot: {}\n\nDie technische Rootbegrenzung ist nicht belegt. Diesem Speicherort für das Einhängen vertrauen? \
+                                 Die Freigabe gilt nur für diese Identitäten, erlaubt keine Klartextkopie und kann am Tresor widerrufen werden.",
+                                record.display_label(),
+                                record.location,
+                                policy.binding.backend,
+                                policy.binding.account,
+                                policy.binding.root
+                            );
+                            WorkerOutcome::PromptRootTrust {
+                                question,
+                                reason,
+                                binding: policy.binding,
+                            }
+                        }
+                        Err(error) => WorkerOutcome::Blocked(format!(
+                            "Speicheridentität nicht bestätigt: {error}"
+                        )),
+                    };
+                }
+            } else if reason.starts_with(crate::vault::MOUNT_RUNTIME_MISSING)
+                && missing_runtime_for(location)
+            {
+                let site = crate::vault::split_place(location).map(|(site, _)| site);
+                let policy = site
+                    .as_deref()
+                    .and_then(|s| crate::vault::mount_policy(s).ok());
+                if policy.as_ref().is_some_and(|p| p.cleartext_copy) {
+                    return WorkerOutcome::CopyAgreed;
+                }
+                return WorkerOutcome::PromptCleartextCopy { reason, site };
+            }
+            WorkerOutcome::Blocked(reason)
+        }
+    }
 }
 
 impl crate::app::App {
@@ -180,7 +261,7 @@ impl crate::app::App {
             });
         match spawn {
             Ok(_) => {
-                self.connect_rx = Some(rx);
+                self.connect_rx = Some((self.tab_id, rx));
                 self.connecting = true;
                 self.notice = Some(("Öffne Tresor…".to_string(), std::time::Instant::now()));
             }
@@ -190,28 +271,16 @@ impl crate::app::App {
         }
     }
 
+    /// Resolves drive mount / runtime check completely off the UI thread so a
+    /// slow or hung daemon pipe never freezes `App::update`.
     pub(in crate::app) fn open_vault_file(
         &mut self,
         location: &str,
         mode: crate::app::OpenMode,
         copy: &OpenCopy,
     ) -> VaultFileOpen {
-        match crate::daemon::mount_path_for(location) {
-            Ok(Some(path)) => {
-                crate::app::open_local_path(&path.to_string_lossy(), mode);
-                VaultFileOpen::Opened
-            }
-            Ok(None) if vault_ui_settings::mount_on_open() => {
-                self.start_vault_mount(location, mode, copy)
-            }
-            Ok(None) => self.vault_open_failure(
-                location,
-                "‚Beim Öffnen einhängen‘ ist ausgeschaltet",
-                mode,
-                copy,
-            ),
-            Err(error) => self.vault_open_failure(location, &error, mode, copy),
-        }
+        let mount_on_open = vault_ui_settings::mount_on_open();
+        self.start_vault_open_worker(location, mode, copy, mount_on_open, None)
     }
 
     pub(in crate::app) fn open_vault_path(&mut self, site: &str, path: &str) {
@@ -228,20 +297,12 @@ impl crate::app::App {
         }
     }
 
-    fn start_vault_mount(
+    pub(super) fn start_vault_open_worker(
         &mut self,
         location: &str,
         mode: crate::app::OpenMode,
         copy: &OpenCopy,
-    ) -> VaultFileOpen {
-        self.start_vault_mount_choice(location, mode, copy, None)
-    }
-
-    fn start_vault_mount_choice(
-        &mut self,
-        location: &str,
-        mode: crate::app::OpenMode,
-        copy: &OpenCopy,
+        mount_on_open: bool,
         trust: Option<crate::vault::RootBinding>,
     ) -> VaultFileOpen {
         let target = location.to_string();
@@ -249,15 +310,16 @@ impl crate::app::App {
         let started = spawn(&ctx, "vault-mount", move || {
             if let Some(binding) = trust {
                 if let Err(error) = crate::vault::confirm_root_trust(&binding) {
-                    return VaultOpenStep::Blocked(error);
+                    return WorkerOutcome::Blocked(error);
                 }
             }
-            open_step(
+            let step = open_step(
                 &target,
-                true,
-                &|location: &str| crate::daemon::mount_path_for(location),
-                &|location: &str| crate::daemon::ensure_mounted_for(location),
-            )
+                mount_on_open,
+                &|loc: &str| crate::daemon::mount_path_for(loc),
+                &|loc: &str| crate::daemon::ensure_mounted_for(loc),
+            );
+            evaluate_worker_step(&target, step)
         });
         match started {
             Ok(rx) => {
@@ -267,87 +329,22 @@ impl crate::app::App {
                     copy: copy.clone(),
                     location: location.to_string(),
                 });
-                self.notice = Some((
-                    "Tresor wird eingehängt …".to_string(),
-                    std::time::Instant::now(),
-                ));
+                if mount_on_open {
+                    self.notice = Some((
+                        "Tresordatei wird geöffnet …".to_string(),
+                        std::time::Instant::now(),
+                    ));
+                }
                 VaultFileOpen::Pending
             }
-            Err(error) => self.vault_open_failure(location, &error, mode, copy),
-        }
-    }
-
-    fn vault_open_failure(
-        &mut self,
-        location: &str,
-        reason: &str,
-        mode: crate::app::OpenMode,
-        copy: &OpenCopy,
-    ) -> VaultFileOpen {
-        if reason.contains(crate::vault::ROOT_TRUST_REQUIRED) {
-            let record = crate::vault::split_place(location).and_then(|(site, _)| {
-                crate::vault::RegistryStore::open_default()
-                    .resolve(&site)
-                    .ok()
-            });
-            if let Some(record) = record {
-                match crate::vault::mount_policy(&record.id) {
-                    Ok(policy) => {
-                        let question = format!("Tresor „{}“\nSpeicherort: {}\nBackend: {}\nKonto/Peer: {}\nRoot: {}\n\nDie technische Rootbegrenzung ist nicht belegt. Diesem Speicherort für das Einhängen vertrauen? \
-                            Die Freigabe gilt nur für diese Identitäten, erlaubt keine Klartextkopie und kann am Tresor widerrufen werden.", record.display_label(), record.location, policy.binding.backend, policy.binding.account, policy.binding.root);
-                        if crate::app::confirm_yes_no("Diesem Tresorspeicher vertrauen?", &question)
-                        {
-                            return self.start_vault_mount_choice(
-                                location,
-                                mode,
-                                copy,
-                                Some(policy.binding),
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        self.error_msg =
-                            Some(format!("Speicheridentität nicht bestätigt: {error}"));
-                        return VaultFileOpen::Declined;
-                    }
-                }
-            }
-        } else if reason.starts_with(crate::vault::MOUNT_RUNTIME_MISSING)
-            && missing_runtime_for(location)
-        {
-            return self.ask_vault_copy(location, reason);
-        }
-        self.error_msg = Some(format!("Tresordatei nicht geöffnet: {reason}"));
-        VaultFileOpen::Declined
-    }
-
-    fn ask_vault_copy(&mut self, location: &str, reason: &str) -> VaultFileOpen {
-        let site = crate::vault::split_place(location).map(|(site, _)| site);
-        let policy = site
-            .as_deref()
-            .and_then(|site| crate::vault::mount_policy(site).ok());
-        if policy.as_ref().is_some_and(|policy| policy.cleartext_copy) {
-            return VaultFileOpen::CopyAgreed;
-        }
-        if !crate::app::confirm_yes_no(COPY_TITLE, &copy_question(reason)) {
-            self.notice = Some((
-                "Keine Klartextkopie angelegt".into(),
-                std::time::Instant::now(),
-            ));
-            return VaultFileOpen::Declined;
-        }
-        if let Some(site) = site {
-            if crate::app::confirm_yes_no("Immer für diesen Tresor?", "Diese separate Klartextkopie-Freigabe bei fehlender Laufwerkslaufzeit speichern? Speicherort, fehlende Löschgarantie und Sperrgrenze gelten wie im vorigen Dialog. Die Freigabe ist am Tresor widerrufbar.") {
-                if let Err(error) = crate::vault::set_cleartext_copy_policy(&site, true) {
-                    self.error_msg = Some(format!("Klartextkopie-Freigabe nicht gespeichert: {error}"));
-                    return VaultFileOpen::Declined;
-                }
+            Err(error) => {
+                self.error_msg = Some(format!("Tresordatei nicht geöffnet: {error}"));
+                VaultFileOpen::Declined
             }
         }
-        VaultFileOpen::CopyAgreed
     }
 
-    fn continue_vault_copy(&mut self, copy: OpenCopy, mode: crate::app::OpenMode) {
+    pub(super) fn continue_vault_copy(&mut self, copy: OpenCopy, mode: crate::app::OpenMode) {
         match copy.into_parts() {
             Ok((backend, path, name, id)) => {
                 self.open_remote_file_copy(backend, path, name, id, mode);
@@ -366,9 +363,9 @@ impl crate::app::App {
             while index < held.len() {
                 match poll(&mut held[index].rx) {
                     Poll::Pending => index += 1,
-                    Poll::Ready(step) => {
+                    Poll::Ready(outcome) => {
                         let done = held.remove(index);
-                        answers.push((done, Some(step)));
+                        answers.push((done, Some(outcome)));
                     }
                     Poll::Gone => {
                         let done = held.remove(index);
@@ -377,17 +374,44 @@ impl crate::app::App {
                 }
             }
         }
-        for (done, step) in answers {
-            match step {
-                Some(VaultOpenStep::InDrive(path)) => {
+        for (done, outcome) in answers {
+            match outcome {
+                Some(WorkerOutcome::InDrive(path)) => {
                     crate::app::open_local_path(&path.to_string_lossy(), done.mode);
                 }
-                Some(VaultOpenStep::AskForCopy(reason) | VaultOpenStep::Blocked(reason)) => {
-                    if self.vault_open_failure(&done.location, &reason, done.mode, &done.copy)
-                        == VaultFileOpen::CopyAgreed
-                    {
-                        self.continue_vault_copy(done.copy, done.mode);
-                    }
+                Some(WorkerOutcome::CopyAgreed) => {
+                    self.continue_vault_copy(done.copy, done.mode);
+                }
+                Some(WorkerOutcome::PromptRootTrust {
+                    question,
+                    reason,
+                    binding,
+                }) => {
+                    vault_open_prompt_ui::enqueue(vault_open_prompt_ui::VaultPrompt {
+                        location: done.location,
+                        mode: done.mode,
+                        copy: done.copy,
+                        kind: vault_open_prompt_ui::PromptKind::RootTrust {
+                            question,
+                            reason,
+                            binding,
+                        },
+                    });
+                }
+                Some(WorkerOutcome::PromptCleartextCopy { reason, site }) => {
+                    vault_open_prompt_ui::enqueue(vault_open_prompt_ui::VaultPrompt {
+                        location: done.location,
+                        mode: done.mode,
+                        copy: done.copy,
+                        kind: vault_open_prompt_ui::PromptKind::CleartextCopy {
+                            reason,
+                            site,
+                            remember_always: false,
+                        },
+                    });
+                }
+                Some(WorkerOutcome::Blocked(reason)) => {
+                    self.error_msg = Some(format!("Tresordatei nicht geöffnet: {reason}"));
                 }
                 None => {
                     self.error_msg =

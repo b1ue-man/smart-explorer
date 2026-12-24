@@ -12,6 +12,10 @@ use super::screen_prefs::ViewerPrefs;
 use super::screen_target::ScreenTarget;
 use super::screen_viewer_app::{wgpu_configuration, ScreenViewerApp, Start};
 use crate::app::start_request::StartRequest;
+use crate::app::viewport_policy::{self, WindowProfile};
+
+#[path = "screen_launch_errors.rs"]
+mod errors;
 
 /// The application ID of the viewer window (Wayland app ID, window class).
 pub const APP_ID: &str = "app.smartexplorer.screen";
@@ -26,13 +30,14 @@ fn exit_code(result: eframe::Result<()>) -> i32 {
     }
 }
 
-fn viewport(title: &str) -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default()
-        .with_title(title)
-        .with_app_id(APP_ID)
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([640.0, 400.0])
-        .with_icon(crate::window_icon())
+fn viewport(title: &str, profile: WindowProfile) -> egui::ViewportBuilder {
+    viewport_policy::initial_viewport_builder(
+        egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_app_id(APP_ID)
+            .with_icon(crate::window_icon()),
+        profile,
+    )
 }
 
 /// Opens the viewer window with wgpu. When the window gets no wgpu surface
@@ -49,7 +54,7 @@ fn run_viewer(start: Start, title: &str) -> i32 {
     let wgpu = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: wgpu_configuration(prefs.low_latency),
-        viewport: viewport(title),
+        viewport: viewport(title, WindowProfile::ScreenAndGrid),
         ..Default::default()
     };
     let (first, second) = (start.clone(), start);
@@ -57,7 +62,10 @@ fn run_viewer(start: Start, title: &str) -> i32 {
     let result = super::screen_render_app::run_native(
         APP_ID,
         wgpu,
-        Box::new(move |cc| Ok(Box::new(ScreenViewerApp::new(cc, first, first_prefs)))),
+        Box::new(move |cc| {
+            crate::app::viewport_metrics::bind(cc);
+            Ok(Box::new(ScreenViewerApp::new(cc, first, first_prefs)))
+        }),
     );
     let error = match result {
         Ok(()) => return 0,
@@ -78,13 +86,16 @@ fn run_viewer(start: Start, title: &str) -> i32 {
         renderer: eframe::Renderer::Glow,
         // „Niedrigste Latenz“ under glow: no VSync asked of the driver.
         vsync: !second_prefs.low_latency,
-        viewport: viewport(title),
+        viewport: viewport(title, WindowProfile::ScreenAndGrid),
         ..Default::default()
     };
     exit_code(super::screen_render_app::run_native(
         APP_ID,
         glow,
-        Box::new(move |cc| Ok(Box::new(ScreenViewerApp::new(cc, second, second_prefs)))),
+        Box::new(move |cc| {
+            crate::app::viewport_metrics::bind(cc);
+            Ok(Box::new(ScreenViewerApp::new(cc, second, second_prefs)))
+        }),
     ))
 }
 
@@ -132,35 +143,7 @@ pub fn run_screen_grid(room: Option<&str>) -> i32 {
 
 /// The window of a start that cannot go on: the text and „Schließen“.
 fn error_window(message: &str) -> i32 {
-    struct ErrorWindow(String);
-    impl eframe::App for ErrorWindow {
-        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-            if crate::app::update_stop_ui::close_requested(ctx) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.label(&self.0);
-                ui.add_space(8.0);
-                if ui.button("Schließen").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-        }
-    }
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Bildschirm – Smart Explorer")
-            .with_app_id(APP_ID)
-            .with_inner_size([480.0, 160.0])
-            .with_icon(crate::window_icon()),
-        ..Default::default()
-    };
-    let text = message.to_string();
-    let _ = super::screen_render_app::run_native(
-        APP_ID,
-        options,
-        Box::new(move |_cc| Ok(Box::new(ErrorWindow(text)))),
-    );
+    errors::show(message, None);
     1
 }
 
@@ -187,46 +170,7 @@ pub fn open_grid(room: Option<&str>) -> Result<(), String> {
 /// An error window with `message`, „Schließen“ and a button `choice`;
 /// `true` when the user clicked `choice`.
 pub(super) fn error_window_with_choice(message: &str, choice: &'static str) -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    struct ChoiceWindow(String, &'static str, Arc<AtomicBool>);
-    impl eframe::App for ChoiceWindow {
-        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-            if crate::app::update_stop_ui::close_requested(ctx) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.label(&self.0);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(self.1).clicked() {
-                        self.2.store(true, Ordering::Release);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    if ui.button("Schließen").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-            });
-        }
-    }
-    let chosen = Arc::new(AtomicBool::new(false));
-    let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Glow,
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Bildschirm – Smart Explorer")
-            .with_app_id(APP_ID)
-            .with_inner_size([560.0, 200.0])
-            .with_icon(crate::window_icon()),
-        ..Default::default()
-    };
-    let (text, flag) = (message.to_string(), chosen.clone());
-    let _ = super::screen_render_app::run_native(
-        APP_ID,
-        options,
-        Box::new(move |_cc| Ok(Box::new(ChoiceWindow(text, choice, flag)))),
-    );
-    chosen.load(Ordering::Acquire)
+    errors::show(message, Some(choice))
 }
 
 /// A button of the pages that starts the viewer.

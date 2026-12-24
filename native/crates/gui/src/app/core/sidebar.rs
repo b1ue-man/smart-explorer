@@ -223,7 +223,7 @@ impl App {
                 self.remote = None;
                 self.net_conn = None;
                 self.notice = Some(("Archiv geschlossen".to_string(), std::time::Instant::now()));
-                self.start_scan(PathBuf::from(
+                self.navigate_local(PathBuf::from(
                     parent.replace('/', std::path::MAIN_SEPARATOR_STR),
                 ));
             } else {

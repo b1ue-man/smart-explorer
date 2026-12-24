@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::app::desktop_surface_clipboard::FileClipboard;
-use crate::app::desktop_surface_host::{NativeWindow, SurfaceHost, SystemBackground};
+use crate::app::desktop_surface_host::{NativeWindow, SurfaceHost, SurfaceSpace, SystemBackground};
 use crate::desktop::os::{platform, Monitor};
 
 pub(super) struct LayerHost {
@@ -57,6 +57,10 @@ impl SurfaceHost for LayerHost {
 
     fn monitors(&self) -> &[Monitor] {
         &self.monitors
+    }
+
+    fn surface_space(&self) -> SurfaceSpace {
+        SurfaceSpace::LogicalOutput
     }
 
     fn work_area(&self) -> Option<[i32; 4]> {

@@ -14,7 +14,9 @@ use crate::app::App;
 
 use super::content_replace_confirm::{ConfirmAction, PreviewState, PreviewTotals, ReplaceConfirm};
 use super::content_replace_results::{renames_word, JobSelection, ReplaceJob, UndoState};
-use super::content_replace_run::{ReplaceRun, ReplaceUpdate, RunTotals, UndoRun};
+use super::content_replace_run::{
+    ReplaceRun, ReplaceUpdate, RunTotals, TrackedWriteWorker, UndoRun,
+};
 use super::{KeyOwner, TextPlace, TextTools};
 
 #[path = "content_replace_history.rs"]
@@ -33,6 +35,8 @@ pub(in crate::app) struct ReplaceTools {
     undos: Vec<UndoRun>,
     /// „Ersetzen-Verlauf“: the runs of the journal.
     pub(in crate::app) history: history::ReplaceHistory,
+    /// Newly spawned writing workers waiting to be registered in `App::sync_workers`.
+    spawned_workers: Vec<TrackedWriteWorker>,
 }
 
 impl ReplaceTools {
@@ -63,6 +67,18 @@ impl ReplaceTools {
     /// The ids of the records whose run still writes.
     pub(in crate::app) fn busy_records(&self) -> Vec<u64> {
         self.runs.iter().map(|run| run.id).collect()
+    }
+}
+
+impl TextTools {
+    pub(in crate::app) fn has_untracked_write_workers(&self) -> bool {
+        !self.replace.spawned_workers.is_empty() || self.replace.history.has_spawned_workers()
+    }
+
+    pub(in crate::app) fn take_write_workers(&mut self) -> Vec<TrackedWriteWorker> {
+        let mut out = std::mem::take(&mut self.replace.spawned_workers);
+        out.extend(self.replace.history.take_spawned_workers());
+        out
     }
 }
 
@@ -128,7 +144,7 @@ impl TextTools {
         confirm.previewing(text);
         self.replace.preview_found = PreviewTotals::default();
         match ReplaceRun::start(0, &confirm.job, true) {
-            Ok(run) => self.replace.preview = Some(run),
+            Ok((run, _)) => self.replace.preview = Some(run),
             Err(error) => confirm.state = PreviewState::Failed(error),
         }
     }
@@ -141,7 +157,10 @@ impl TextTools {
         let job = confirm.job;
         let id = self.results.next_id();
         match ReplaceRun::start(id, &job, false) {
-            Ok(run) => {
+            Ok((run, tracked)) => {
+                if let Some(worker) = tracked {
+                    self.replace.spawned_workers.push(worker);
+                }
                 self.results
                     .begin(SearchRecord::new_replace(id, &job), false);
                 self.replace.runs.push(run);
@@ -166,7 +185,8 @@ impl TextTools {
             return;
         };
         match UndoRun::start(search, &record.place, &record.root, undo_id) {
-            Ok(run) => {
+            Ok((run, tracked)) => {
+                self.replace.spawned_workers.push(tracked);
                 info.undo = UndoState::Running;
                 self.replace.undos.push(run);
             }
@@ -378,5 +398,36 @@ impl App {
         let place = self.active_text_place();
         self.text_tools.dialog.open_for_replace(folder, place);
         self.text_tools.owner = KeyOwner::Dialog;
+    }
+}
+
+#[cfg(test)]
+mod worker_tracking_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn queued_replace_write_workers_drain_once_with_live_cancel_tokens() {
+        let mut tools = TextTools::default();
+        assert!(!tools.has_untracked_write_workers());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            while !worker_cancel.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+        });
+        tools.replace.spawned_workers.push((handle, cancel.clone()));
+        assert!(tools.has_untracked_write_workers());
+
+        let mut drained = tools.take_write_workers();
+        assert!(!tools.has_untracked_write_workers());
+        assert_eq!(drained.len(), 1);
+        let (worker, token) = drained.pop().unwrap();
+        token.store(true, Ordering::Release);
+        assert!(cancel.load(Ordering::Acquire));
+        worker.join().unwrap();
     }
 }

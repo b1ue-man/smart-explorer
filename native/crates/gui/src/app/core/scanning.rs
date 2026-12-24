@@ -1,50 +1,182 @@
 use super::prelude::*;
 use super::*;
 
+#[path = "folder_index_scan.rs"]
+mod folder_index_scan;
+
+pub(in crate::app) fn remote_parent_n(path: &str, levels: usize) -> Option<String> {
+    let mut cur = if path.is_empty() { "/" } else { path };
+    let mut moved = false;
+    for _ in 0..levels.max(1) {
+        let trimmed = cur.trim_end_matches('/');
+        if trimmed.is_empty() {
+            break;
+        }
+        match trimmed.rsplit_once('/') {
+            Some(("", _)) => {
+                cur = "/";
+                moved = true;
+                break;
+            }
+            Some((parent, _)) => {
+                cur = parent;
+                moved = true;
+            }
+            None => break,
+        }
+    }
+    moved.then(|| cur.to_string())
+}
+
+pub(in crate::app) fn resolve_remote_typed_path(current_root: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let combined = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else if current_root.is_empty() || current_root == "/" {
+        format!("/{trimmed}")
+    } else {
+        format!("{}/{}", current_root.trim_end_matches('/'), trimmed)
+    };
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            other => stack.push(other),
+        }
+    }
+    if stack.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", stack.join("/"))
+    }
+}
+
 impl App {
-    pub(in crate::app) fn start_scan(&mut self, root: PathBuf) {
-        self.start_scan_navigated(root, true);
-    }
-
-    pub(in crate::app) fn start_scan_navigated(&mut self, root: PathBuf, record_history: bool) {
-        self.start_scan_with(root, record_history, false, false);
-    }
-
-    /// Start listing `root`. A refresh of the current folder keeps the typed
-    /// name filter (`keep_name_filter`); navigating elsewhere clears it so the
-    /// new folder is fully visible. Type/size/date filters are kept either
-    /// way. In recursive mode an active filter prunes the scan (see
-    /// `scan_scope`). `background` (E4c): nobody navigated, the view reads
-    /// itself again; a Share device is listed over a `Job` handle.
-    fn start_scan_with(
-        &mut self,
-        root: PathBuf,
-        record_history: bool,
-        keep_name_filter: bool,
-        background: bool,
-    ) {
-        let requested = root.to_string_lossy();
-        if self.remote.is_none()
-            && self.disconnected_drive(&requested)
-            && (keep_name_filter || !self.selecting_drive_root(&requested))
-        {
-            self.error_msg = Some("Datenträger nicht verbunden".into());
-            return;
-        }
-        self.read_access.new_scan();
-        if let Some(h) = self.scan_handle.take() {
-            h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-
-        if record_history && !self.root_path.is_empty() {
-            self.history.push(self.root_path.clone());
+    pub(in crate::app) fn push_current_history(&mut self) {
+        if !self.root_path.is_empty() || self.remote.is_some() {
+            self.history.push(NavEntry {
+                path: self.root_path.clone(),
+                remote: self.remote.clone(),
+            });
             self.forward.clear();
             if self.history.len() > 100 {
                 self.history.remove(0);
             }
         }
+    }
 
-        // Replace (not clear) to actually release the backing allocation.
+    pub(in crate::app) fn navigate_local(&mut self, root: PathBuf) {
+        self.navigate_local_navigated(root, true);
+    }
+
+    pub(in crate::app) fn navigate_local_navigated(&mut self, root: PathBuf, record_history: bool) {
+        self.start_local_scan_with(root, record_history, false);
+    }
+
+    pub(in crate::app) fn start_scan(&mut self, root: PathBuf) {
+        self.navigate_local(root);
+    }
+
+    pub(in crate::app) fn start_scan_navigated(&mut self, root: PathBuf, record_history: bool) {
+        self.navigate_local_navigated(root, record_history);
+    }
+
+    /// Attach a newly connected `RemoteState` to the active tab, recording the
+    /// previous location (with its previous backend) before switching `self.remote`.
+    pub(in crate::app) fn enter_connected_remote(
+        &mut self,
+        remote: crate::connect::RemoteState,
+        target: String,
+        record_history: bool,
+    ) {
+        if record_history {
+            self.push_current_history();
+        }
+        self.remote = Some(remote);
+        self.start_remote_scan_with(target, false, false, false);
+    }
+
+    pub(in crate::app) fn navigate_remote(&mut self, target: impl Into<String>) {
+        self.navigate_remote_navigated(target.into(), true);
+    }
+
+    pub(in crate::app) fn navigate_remote_navigated(
+        &mut self,
+        target: String,
+        record_history: bool,
+    ) {
+        if self.remote.is_none() {
+            self.navigate_local_navigated(
+                PathBuf::from(target.replace('/', std::path::MAIN_SEPARATOR_STR)),
+                record_history,
+            );
+            return;
+        }
+        self.start_remote_scan_with(target, record_history, false, false);
+    }
+
+    pub(in crate::app) fn navigate_in_current_backend(&mut self, target: &str) {
+        if self.remote.is_some() {
+            self.navigate_remote(target.to_string());
+        } else {
+            self.navigate_local(PathBuf::from(
+                target.replace('/', std::path::MAIN_SEPARATOR_STR),
+            ));
+        }
+    }
+
+    /// Dispatch a user-typed path from the path bar (`Ctrl+L`) or Omnibox.
+    pub(in crate::app) fn navigate_typed_path(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if crate::share::PeerOpenTarget::from_endpoint(trimmed).is_some()
+            || crate::vault::is_vault_locator(trimmed)
+            || crate::connect::is_remote_url(trimmed)
+        {
+            self.navigate_to_location(trimmed);
+            return;
+        }
+        if trimmed == "~"
+            || trimmed.starts_with("~/")
+            || trimmed.starts_with("~\\")
+            || is_local_style(trimmed)
+        {
+            let expanded = expand_omni_path(trimmed, &self.home, "");
+            if !expanded.is_empty() {
+                self.navigate_local(PathBuf::from(expanded));
+            }
+            return;
+        }
+        if let Some(n) = omni_up_levels(trimmed) {
+            self.navigate_up_n(n);
+            return;
+        }
+        if self.remote.is_some() {
+            let target = resolve_remote_typed_path(&self.root_path, trimmed);
+            if !target.is_empty() {
+                self.navigate_remote(target);
+            }
+        } else {
+            let expanded = expand_omni_path(trimmed, &self.home, &self.root_path);
+            if !expanded.is_empty() {
+                self.navigate_local(PathBuf::from(expanded));
+            }
+        }
+    }
+
+    fn reset_listing_for_scan(&mut self, next_root: String, keep_name_filter: bool) {
+        self.read_access.new_scan();
+        if let Some(h) = self.scan_handle.take() {
+            h.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.entries = Vec::new();
         self.view = Vec::new();
         self.tree.rows.clear();
@@ -59,75 +191,108 @@ impl App {
         self.view_dirty = false;
         self.band_press = None;
         self.band_active = false;
-        // Opening a folder clears the NAME search so the new folder is fully
-        // visible; other filters (type/size/date/ext) are kept on purpose.
         if !keep_name_filter {
             self.filter.text.clear();
             self.text_draft.clear();
         }
-        // Remote roots too: a Windows `PathBuf` separates with `\`, which
-        // vault and Share backends reject, while Unix keeps `\` as a name
-        // character (`local_path_text` is the identity there).
-        let root_text = local_path_text(&root);
-        if self.root_path != root_text {
+        if self.root_path != next_root {
             self.tree.collapsed.clear();
             self.read_access = Default::default();
         }
-        self.root_path = root_text;
+        self.root_path = next_root;
+    }
 
-        let (tx, rx) = unbounded();
-        let scope = self.scan_scope();
-        // Route remote roots through the backend walk; local roots (incl. drive
-        // letters and UNC) keep the fast std::fs path. Decided centrally here by
-        // path style, so every navigation entry point is handled without edits:
-        // an active remote session stays remote as long as the target isn't a
-        // local-style path; otherwise we drop back to local.
-        let stay_remote = self.remote.is_some() && !is_local_style(&self.root_path);
-        if !stay_remote {
-            self.remote = None;
-            // "Recent" is for local quick-access; remote locations live in the
-            // saved-connections list instead (a remote path would fail a later
-            // local scan).
-            self.add_recent(&self.root_path.clone());
+    fn start_local_scan_with(
+        &mut self,
+        root: PathBuf,
+        record_history: bool,
+        keep_name_filter: bool,
+    ) {
+        let requested = root.to_string_lossy();
+        if self.disconnected_drive(&requested)
+            && (keep_name_filter || !self.selecting_drive_root(&requested))
+        {
+            self.error_msg = Some("Datenträger nicht verbunden".into());
+            return;
         }
+        if record_history {
+            self.push_current_history();
+        }
+        self.remote = None;
+        let root_text = local_path_text(&root);
+        self.reset_listing_for_scan(root_text, keep_name_filter);
+        self.add_recent(&self.root_path.clone());
         if !keep_name_filter || self.drive_binding.is_none() {
             self.bind_scan_drive();
         }
-        // Per-location sort preference (after `remote` is finalized, so the key
-        // is namespaced by connection). Default if unset; no inheritance.
         self.dirs_first = self
             .dir_sort
             .get(&self.location_key(&self.root_path))
             .copied()
             .unwrap_or(DEFAULT_DIRS_FIRST);
-        let handle = match self.remote.as_ref() {
-            Some(rs) if background => {
-                let explorer = rs.backend.clone();
-                crate::rscan::start_scan_backend_with(
-                    // Opened on the scan's thread, never on the frame loop.
-                    Box::new(move || crate::daemon::job_handle(&explorer)),
-                    self.root_path.clone(),
-                    scope.max_depth,
-                    scope.retention,
-                    tx,
-                )
-            }
-            Some(rs) => crate::rscan::start_scan_backend(
-                rs.backend.clone(),
+        let (tx, rx) = unbounded();
+        let scope = self.scan_scope();
+        let handle = start_scan(
+            root,
+            ScanOpts {
+                follow_symlinks: false,
+                max_depth: scope.max_depth,
+                retention: scope.retention,
+            },
+            tx,
+        );
+        self.scan_retention = scope.pruned_with;
+        self.scan_truncated = false;
+        self.scan_rx = Some(rx);
+        self.scan_handle = Some(handle);
+        self.scan_running = true;
+    }
+
+    fn start_remote_scan_with(
+        &mut self,
+        target: String,
+        record_history: bool,
+        keep_name_filter: bool,
+        background: bool,
+    ) {
+        let Some(rs_backend) = self.remote.as_ref().map(|rs| rs.backend.clone()) else {
+            return;
+        };
+        if record_history {
+            self.push_current_history();
+        }
+        let root_text = if target.is_empty() {
+            "/".to_string()
+        } else {
+            target
+        };
+        self.reset_listing_for_scan(root_text, keep_name_filter);
+        if !keep_name_filter || self.drive_binding.is_none() {
+            self.bind_scan_drive();
+        }
+        self.dirs_first = self
+            .dir_sort
+            .get(&self.location_key(&self.root_path))
+            .copied()
+            .unwrap_or(DEFAULT_DIRS_FIRST);
+        let (tx, rx) = unbounded();
+        let scope = self.scan_scope();
+        let handle = if background {
+            crate::rscan::start_scan_backend_with(
+                Box::new(move || crate::daemon::job_handle(&rs_backend)),
                 self.root_path.clone(),
                 scope.max_depth,
                 scope.retention,
                 tx,
-            ),
-            None => start_scan(
-                root,
-                ScanOpts {
-                    follow_symlinks: false,
-                    max_depth: scope.max_depth,
-                    retention: scope.retention,
-                },
+            )
+        } else {
+            crate::rscan::start_scan_backend(
+                rs_backend,
+                self.root_path.clone(),
+                scope.max_depth,
+                scope.retention,
                 tx,
-            ),
+            )
         };
         self.scan_retention = scope.pruned_with;
         self.scan_truncated = false;
@@ -140,36 +305,52 @@ impl App {
         if self.root_path.is_empty() {
             return;
         }
+        if self.remote.is_some() {
+            if let Some(parent) = remote_parent_n(&self.root_path, 1) {
+                self.navigate_remote(parent);
+            }
+            return;
+        }
         let p = PathBuf::from(self.root_path.replace('/', std::path::MAIN_SEPARATOR_STR));
         if let Some(parent) = p.parent() {
             let parent_buf = parent.to_path_buf();
             if !parent_buf.as_os_str().is_empty() {
-                self.start_scan(parent_buf);
+                self.navigate_local(parent_buf);
             }
         }
     }
 
     pub(in crate::app) fn navigate_back(&mut self) {
         if let Some(prev) = self.history.pop() {
-            self.forward.push(self.root_path.clone());
-            if prev.is_empty() {
-                self.show_landing_page();
-                return;
-            }
-            let p = PathBuf::from(prev.replace('/', std::path::MAIN_SEPARATOR_STR));
-            self.start_scan_navigated(p, false);
+            self.forward.push(NavEntry {
+                path: self.root_path.clone(),
+                remote: self.remote.clone(),
+            });
+            self.apply_nav_entry(prev);
         }
     }
 
     pub(in crate::app) fn navigate_forward(&mut self) {
         if let Some(next) = self.forward.pop() {
-            self.history.push(self.root_path.clone());
-            if next.is_empty() {
-                self.show_landing_page();
-                return;
-            }
-            let p = PathBuf::from(next.replace('/', std::path::MAIN_SEPARATOR_STR));
-            self.start_scan_navigated(p, false);
+            self.history.push(NavEntry {
+                path: self.root_path.clone(),
+                remote: self.remote.clone(),
+            });
+            self.apply_nav_entry(next);
+        }
+    }
+
+    fn apply_nav_entry(&mut self, entry: NavEntry) {
+        if entry.path.is_empty() && entry.remote.is_none() {
+            self.show_landing_page();
+            return;
+        }
+        if let Some(remote) = entry.remote {
+            self.remote = Some(remote);
+            self.start_remote_scan_with(entry.path, false, false, false);
+        } else {
+            let p = PathBuf::from(entry.path.replace('/', std::path::MAIN_SEPARATOR_STR));
+            self.start_local_scan_with(p, false, false);
         }
     }
 
@@ -186,12 +367,14 @@ impl App {
         if self.root_path.is_empty() {
             return;
         }
-        // Explicit refresh → drop the browsing cache so we re-list fresh.
         if let Some(rs) = &self.remote {
             rs.backend.invalidate_cache();
+            let target = self.root_path.clone();
+            self.start_remote_scan_with(target, false, true, background);
+            return;
         }
         let p = PathBuf::from(self.root_path.replace('/', std::path::MAIN_SEPARATOR_STR));
-        self.start_scan_with(p, false, true, background);
+        self.start_local_scan_with(p, false, true);
     }
 
     pub(in crate::app) fn cancel_scan(&mut self) {
@@ -212,10 +395,7 @@ impl App {
     }
 
     /// Run a recursive name search SERVER-SIDE (the SSH agent) under the current
-    /// remote folder, replacing the listing with the streamed matches (shown as
-    /// a flat list of paths relative to the search root). The server does the
-    /// enumeration + name match, so huge remote trees are searchable without
-    /// pulling the whole listing. RegExp isn't supported server-side.
+    /// remote folder, replacing the listing with the streamed matches.
     pub(in crate::app) fn run_remote_search(&mut self, query: String) {
         let backend = match self.remote.as_ref() {
             Some(rs) if rs.backend.supports_search() => rs.backend.clone(),
@@ -242,7 +422,6 @@ impl App {
             max_results: 100_000,
             want_dirs: self.filter.include_dirs,
         };
-        // Reset the listing (mirrors start_scan_navigated).
         self.entries = Vec::new();
         self.view = Vec::new();
         self.tree.rows.clear();
@@ -257,8 +436,6 @@ impl App {
         self.failed_paths = Vec::new();
         self.summary_cache = None;
         self.view_dirty = false;
-        // Flat, cross-folder results; the server already applied the name match,
-        // so clear the name filter (size/date/ext filters still refine the view).
         self.recursive = false;
         self.filter.text.clear();
         self.text_draft.clear();
@@ -272,228 +449,32 @@ impl App {
             std::time::Instant::now(),
         ));
     }
+}
 
-    // ─── Folder index lifecycle ─────────────────────────────────────────
-    pub(in crate::app) fn start_index_build(&mut self) {
-        self.start_index_build_with(false);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_parent_and_typed_paths_preserve_literal_backslashes() {
+        assert_eq!(
+            remote_parent_n("/srv/ordner\\mit\\backslash/kind", 1),
+            Some("/srv/ordner\\mit\\backslash".to_string())
+        );
+        assert_eq!(
+            remote_parent_n("/srv/ordner\\mit\\backslash", 1),
+            Some("/srv".to_string())
+        );
+        assert_eq!(remote_parent_n("/srv", 1), Some("/".to_string()));
+        assert_eq!(remote_parent_n("/", 1), None);
+
+        assert_eq!(
+            resolve_remote_typed_path("/srv/a\\b", "unter\\name"),
+            "/srv/a\\b/unter\\name"
+        );
+        assert_eq!(
+            resolve_remote_typed_path("/srv/a\\b/c", "../d\\e"),
+            "/srv/a\\b/d\\e"
+        );
     }
-
-    pub(in crate::app) fn verify_loaded_optical_index(&mut self) {
-        self.start_index_build_with(true);
-    }
-
-    fn start_index_build_with(&mut self, only_loaded_optical: bool) {
-        if !self.drive_index_ready() {
-            self.notice = Some((
-                "Laufwerksbestand wird gelesen; Indexaufbau danach erneut starten.".into(),
-                Instant::now(),
-            ));
-            return;
-        }
-        if self.index_building {
-            return;
-        }
-        if self.index_save_active() {
-            self.notice = Some((
-                "Ordnerindex wird gerade gespeichert; Aufbau danach erneut starten.".to_string(),
-                std::time::Instant::now(),
-            ));
-            return;
-        }
-        if let Some(c) = self.index_cancel.take() {
-            c.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.capture_index_drives();
-        self.index_building = true;
-        self.index_progress = 0;
-        self.index_progress_path = String::new();
-        let roots: Vec<PathBuf> = if self.drives.is_empty() {
-            vec![self.home.clone()]
-        } else {
-            self.drives.iter().map(PathBuf::from).collect()
-        };
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let started = if only_loaded_optical {
-            super::optical_index::verify_loaded_async(
-                roots,
-                folder_index_path(),
-                self.folder_index.clone(),
-                tx,
-                cancel.clone(),
-            )
-        } else {
-            super::optical_index::build_async(
-                roots,
-                folder_index_path(),
-                self.folder_index.clone(),
-                tx,
-                cancel.clone(),
-                true,
-            )
-        };
-        match started {
-            Ok(()) => {
-                self.index_rx = Some(rx);
-                self.index_cancel = Some(cancel);
-            }
-            Err(error) => {
-                self.index_building = false;
-                self.index_rx = None;
-                self.index_cancel = None;
-                self.error_msg = Some(format!(
-                    "Ordnerindex-Worker konnte nicht gestartet werden: {error}"
-                ));
-            }
-        }
-    }
-
-    pub(in crate::app) fn cancel_index_build(&mut self) {
-        if let Some(c) = self.index_cancel.as_ref() {
-            c.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        if self.index_building {
-            self.notice = Some((
-                "Index-Abbruch angefordert; der vorhandene Index bleibt erhalten.".to_string(),
-                std::time::Instant::now(),
-            ));
-        }
-    }
-
-    pub(in crate::app) fn drain_index(&mut self) {
-        let rx = match self.index_rx.take() {
-            Some(r) => r,
-            None => return,
-        };
-        let mut keep_receiver = true;
-        for _ in 0..16 {
-            match rx.try_recv() {
-                Ok(IndexMsg::Progress { count, current }) => {
-                    self.index_progress = count;
-                    self.index_progress_path = current;
-                }
-                Ok(IndexMsg::Complete(idx)) => {
-                    if self.drive_state.index_obsolete {
-                        self.index_dirty = true;
-                        self.finish_index_worker();
-                        keep_receiver = false;
-                        break;
-                    }
-                    self.folder_index = idx;
-                    self.finish_index_worker();
-                    keep_receiver = false;
-                    if !self.folder_search_query.is_empty() {
-                        self.run_folder_search();
-                    }
-                    self.notice = Some((
-                        format!("✓ Index gebaut: {} Ordner", self.folder_index.len()),
-                        std::time::Instant::now(),
-                    ));
-                    break;
-                }
-                Ok(IndexMsg::Canceled) => {
-                    self.finish_index_worker();
-                    keep_receiver = false;
-                    self.notice = Some((
-                        "Indexaufbau abgebrochen; der vorhandene Index bleibt erhalten."
-                            .to_string(),
-                        std::time::Instant::now(),
-                    ));
-                    break;
-                }
-                Ok(IndexMsg::Failed(error)) => {
-                    self.finish_index_worker();
-                    keep_receiver = false;
-                    self.error_msg = Some(format!("Ordnerindex fehlgeschlagen: {error}"));
-                    break;
-                }
-                Err(crossbeam_channel::TryRecvError::Empty) => break,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.finish_index_worker();
-                    keep_receiver = false;
-                    self.error_msg =
-                        Some("Ordnerindex-Worker wurde ohne Abschlussmeldung beendet.".to_string());
-                    break;
-                }
-            }
-        }
-        if keep_receiver {
-            self.index_rx = Some(rx);
-        }
-    }
-
-    fn finish_index_worker(&mut self) {
-        self.index_building = false;
-        self.index_cancel = None;
-        self.index_progress_path.clear();
-    }
-
-    /// Two-stage search: fuzzy scoring runs synchronously (pure CPU, fast),
-    /// then a background thread stats the candidates and re-ranks by mtime —
-    /// disk I/O never blocks the UI thread.
-    pub(in crate::app) fn run_folder_search(&mut self) {
-        self.folder_search_seq = self.folder_search_seq.wrapping_add(1);
-        if self.folder_search_query.is_empty() || self.folder_index.is_empty() {
-            self.folder_search_results.clear();
-            self.folder_search_rx = None;
-            return;
-        }
-        let scored = self
-            .folder_index
-            .search_scored(&self.folder_search_query, 90);
-        // Provisional, score-only results shown immediately
-        self.folder_search_results = scored.iter().take(30).cloned().collect();
-        let seq = self.folder_search_seq;
-        let (tx, rx) = unbounded();
-        match std::thread::Builder::new()
-            .name("search-rank".into())
-            .spawn(move || {
-                let ranked = crate::folder_index::stat_and_rank(scored, 30);
-                let _ = tx.send((seq, ranked));
-            }) {
-            Ok(_) => self.folder_search_rx = Some(rx),
-            Err(error) => {
-                self.folder_search_rx = None;
-                self.error_msg = Some(format!(
-                    "Ordnersuche-Ranking konnte nicht gestartet werden: {error}"
-                ));
-            }
-        }
-    }
-
-    pub(in crate::app) fn drain_folder_search(&mut self) {
-        let mut done = false;
-        let mut disconnected = false;
-        if let Some(rx) = self.folder_search_rx.as_ref() {
-            loop {
-                match rx.try_recv() {
-                    Ok((seq, ranked)) => {
-                        if seq == self.folder_search_seq {
-                            self.folder_search_results = ranked;
-                            done = true;
-                        }
-                    }
-                    Err(crossbeam_channel::TryRecvError::Empty) => break,
-                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                        disconnected = !done;
-                        break;
-                    }
-                }
-            }
-        }
-        if done || disconnected {
-            self.folder_search_rx = None;
-        }
-        if disconnected {
-            self.error_msg = Some("Ordnersuche-Ranking wurde ohne Ergebnis beendet.".to_string());
-        }
-    }
-
-    // ─── Background clipboard-key poller ────────────────────────────────
-    // egui consumes Ctrl+C/X/V for its own text clipboard and, for a file
-    // (CF_HDROP, no text) clipboard, emits NO paste event and triggers NO
-    // repaint when idle — so update() never runs on the keypress and any
-    // in-frame key poll is dead. A separate thread polls the real OS key
-    // state ~30×/s, fires only when OUR window is the foreground window, and
-    // wakes the UI via ctx.request_repaint().
 }

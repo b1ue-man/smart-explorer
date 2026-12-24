@@ -1,14 +1,6 @@
-//! One viewer session of the desktop viewer (SCR-M7, U25-3/4): what the GUI
-//! thread sees of it (`SessionInfo`, the newest picture), the handle that
-//! sends frames and ends it, and the connection to the daemon that a test
-//! replaces (`Backend`). Opening, reading and decoding happen on threads of
-//! their own (`screen_decode_thread`); the GUI thread only takes the newest
-//! picture out of a slot and reads the state, so decoding and a slow
-//! connection never block it. Picture contents are never logged.
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+//! One viewer session of the desktop viewer (SCR-M7, U25-3/4).
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
-
-use eframe::egui;
 
 pub use super::screen_session_backend::{
     Backend, DecoderOpener, Opener, ProbeInfo, Prober, StreamLink, Wake,
@@ -16,118 +8,23 @@ pub use super::screen_session_backend::{
 use super::screen_target::ScreenTarget;
 use super::screen_visibility::ResumeGate;
 use crate::daemon::StreamRequest;
-use crate::screen::core::host_backend::YuvPicture;
-use crate::screen::core::pixel_convert::{BgraImage, FrameSize};
+use crate::screen::core::input_model::InputEvent;
 use crate::screen::core::session_state::SessionState;
 use crate::screen::core::visibility::ViewerVisibility;
-use crate::screen::core::window_list::WindowList;
-use crate::screen::core::wire_control::{
-    ControlBlock, ControlHolder, HostStats, SetMode, StreamInfo, StreamMode, ViewerFrame,
-};
-use crate::screen::core::wire_hello::{ScreenErrorCode, ScreenHelloOk, SessionMode};
+use crate::screen::core::wire_control::{SetMode, StreamMode, ViewerFrame};
+use crate::screen::core::wire_hello::SessionMode;
+
+const MAX_QUEUED_MOVE_FRAMES: usize = 128;
+const MAX_QUEUED_INPUT_FRAMES: usize = 512;
 
 pub use super::screen_chain_window::LatencyWindow;
 
 #[path = "screen_session_choice.rs"]
 mod choice;
 pub(crate) use choice::{hardware_bars_tiles, library_refusal_for};
-
-/// The planes or the pixels of a decoded picture.
-pub enum PictureData {
-    Bgra(BgraImage),
-    Yuv(YuvPicture),
-}
-
-/// The newest decoded picture of a session.
-pub struct Picture {
-    /// Counts the pictures of the session; the draw code uploads a picture
-    /// to the GPU once.
-    pub seq: u64,
-    pub presented: super::screen_presented::PresentedFrame,
-    pub size: FrameSize,
-    pub data: PictureData,
-    pub memory: Option<Arc<crate::screen::core::frame_memory::MemoryLease>>,
-}
-
-/// Why a session ended, as the status line shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EndInfo {
-    pub text: String,
-    /// The code the host or the relay gave, if any.
-    pub code: Option<String>,
-}
-
-/// What the viewer knows of a session (U25-3 `ViewerSession`).
-#[derive(Clone, Debug)]
-pub struct SessionInfo {
-    pub state: SessionState,
-    pub reason: Option<String>,
-    pub end: Option<EndInfo>,
-    pub hello: Option<ScreenHelloOk>,
-    /// `direct` or `relay`, from the handshake.
-    pub path: Option<String>,
-    pub controller: Option<ControlHolder>,
-    pub blocked: Option<ControlBlock>,
-    /// The host holds this viewer's input back for now (E2, `CONTROL_STATE`).
-    pub held: Option<crate::screen::core::wire_control::InputHeld>,
-    pub stream: Option<StreamInfo>,
-    pub stats: Option<HostStats>,
-    /// Not delivered by the relay yet; shown as „–“.
-    pub rtt_ms: Option<u32>,
-    pub clock_offset_us: i64,
-    pub windows: Option<WindowList>,
-    pub family: Option<crate::screen::core::family_viewer::FamilyViewer>,
-    pub family_icon: Option<std::sync::Arc<egui::IconData>>,
-    pub icons: Arc<Mutex<super::screen_icons::ScreenIcons>>,
-    pub icon_peer: String,
-    /// The text of the last error frame that did not end the session.
-    pub notice: Option<String>,
-    /// The host refused the control (`control_busy`): another device has it.
-    pub control_denied: bool,
-    pub latency: LatencyWindow,
-    /// How often the host accepted this session (a connection counts once).
-    pub accepted: u32,
-    pub pictures: u64,
-    /// The host's pointer for the overlay (plan 2026-11-14 P6).
-    pub cursor: crate::screen::core::cursor_overlay::CursorView,
-    /// The decoder of the running picture group with its stage (BK6).
-    pub decoder: Option<String>,
-}
-
-impl SessionInfo {
-    fn new() -> Self {
-        Self {
-            state: SessionState::Connecting,
-            reason: None,
-            end: None,
-            hello: None,
-            path: None,
-            controller: None,
-            blocked: None,
-            held: None,
-            stream: None,
-            stats: None,
-            rtt_ms: None,
-            clock_offset_us: 0,
-            windows: None,
-            family: None,
-            family_icon: None,
-            icons: Arc::new(Mutex::new(super::screen_icons::ScreenIcons::default())),
-            icon_peer: String::new(),
-            notice: None,
-            control_denied: false,
-            latency: LatencyWindow::default(),
-            accepted: 0,
-            pictures: 0,
-            cursor: Default::default(),
-            decoder: None,
-        }
-    }
-
-    pub fn is_ended(&self) -> bool {
-        self.end.is_some() || self.state == SessionState::Ended
-    }
-}
+#[path = "screen_session_info.rs"]
+mod info;
+pub use info::{refusal_end, EndInfo, Picture, PictureData, SessionInfo};
 
 /// What the GUI thread and the session's threads share.
 pub struct Shared {
@@ -159,6 +56,7 @@ pub struct Shared {
     pub(super) local: super::screen_decode_local::DecodeLocal,
     /// The window's Direct3D 11 presenter while it takes GPU pictures (P8).
     pub(super) direct: super::screen_direct::DirectSlot,
+    queued_inputs: AtomicUsize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -192,7 +90,43 @@ impl Shared {
             first_codec: Mutex::new(None),
             local: Default::default(),
             direct: Default::default(),
+            queued_inputs: AtomicUsize::new(0),
         })
+    }
+
+    pub(super) fn try_enqueue_input(&self, pure_move: bool) -> bool {
+        let cap = if pure_move {
+            MAX_QUEUED_MOVE_FRAMES
+        } else {
+            MAX_QUEUED_INPUT_FRAMES
+        };
+        let mut cur = self.queued_inputs.load(Ordering::Acquire);
+        loop {
+            if cur >= cap {
+                return false;
+            }
+            match self.queued_inputs.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    pub(super) fn note_input_dequeued(&self) {
+        let _ = self
+            .queued_inputs
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                Some(cur.saturating_sub(1))
+            });
+    }
+
+    pub(super) fn clear_queued_inputs(&self) {
+        self.queued_inputs.store(0, Ordering::Release);
     }
 
     pub fn info(&self) -> MutexGuard<'_, SessionInfo> {
@@ -215,9 +149,7 @@ impl Shared {
         picture
     }
 
-    /// The newest picture once the preview's gap has passed (Codex 12/13):
-    /// one that came within it waits in the slot (a newer one replaces it),
-    /// so a still screen's last change is shown. `Err(wait)`: the gap's rest.
+    /// The newest picture once the preview's gap has passed.
     pub fn take_due_picture(&self) -> Result<Option<Picture>, std::time::Duration> {
         let gap = std::time::Duration::from_millis(self.present_gap_ms());
         let mut taken = lock(&self.taken_at);
@@ -284,23 +216,6 @@ pub enum Outgoing {
     Frame(ViewerFrame),
     Passthrough(ViewerFrame),
     Close,
-}
-
-/// The refusal text `code: message` of the relay as an end: the code of a
-/// known refusal gets its German text.
-pub fn refusal_end(message: &str) -> EndInfo {
-    if let Some((code, detail)) = message.split_once(": ") {
-        if ScreenErrorCode::from_key(code).is_some() {
-            return EndInfo {
-                text: super::screen_texts::error_text(code, Some(detail)),
-                code: Some(code.into()),
-            };
-        }
-    }
-    EndInfo {
-        text: message.to_string(),
-        code: None,
-    }
 }
 
 /// A viewer session: the GUI's handle.
@@ -472,9 +387,18 @@ impl ViewerSession {
             if self.info().family.is_some() {
                 super::family_viewer_session::input(self, events);
             } else {
-                let _ = self
-                    .outbox
-                    .send(Outgoing::Frame(ViewerFrame::Input(events)));
+                let pure_move = !events.is_empty()
+                    && events
+                        .iter()
+                        .all(|ev| matches!(ev, InputEvent::PointerAbs { .. }));
+                if self.shared.try_enqueue_input(pure_move)
+                    && self
+                        .outbox
+                        .send(Outgoing::Frame(ViewerFrame::Input(events)))
+                        .is_err()
+                {
+                    self.shared.note_input_dequeued();
+                }
             }
             return;
         }
@@ -495,5 +419,28 @@ impl ViewerSession {
 impl Drop for ViewerSession {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod input_queue_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_input_queue_drops_excess_pointer_moves_while_preserving_button_capacity() {
+        let shared = Shared::new(false, 0);
+        for _ in 0..MAX_QUEUED_MOVE_FRAMES {
+            assert!(shared.try_enqueue_input(true));
+        }
+        assert!(!shared.try_enqueue_input(true));
+        for _ in MAX_QUEUED_MOVE_FRAMES..MAX_QUEUED_INPUT_FRAMES {
+            assert!(shared.try_enqueue_input(false));
+        }
+        assert!(!shared.try_enqueue_input(false));
+
+        shared.note_input_dequeued();
+        assert!(shared.try_enqueue_input(false));
+        shared.clear_queued_inputs();
+        assert!(shared.try_enqueue_input(true));
     }
 }

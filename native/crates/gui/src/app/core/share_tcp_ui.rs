@@ -7,6 +7,7 @@
 //! a port it does not share) keeps its own host grant; it needs no
 //! acknowledgement, has no fixed lifetime and waits for the host without a
 //! time limit (user rule r7).
+use crate::app::theme;
 use crate::desktop::core::tiles::TileService;
 use crate::share::access_constraints::{TcpDirection, TcpHost};
 use crate::share::peer_select::present_relation;
@@ -203,7 +204,7 @@ fn panel(ui: &mut egui::Ui, id: egui::Id, nodes: &[&str], target: Option<PeerOpe
             ui.label(info);
         }
         if let Some(error) = &state.error {
-            ui.colored_label(egui::Color32::RED, error);
+            ui.colored_label(theme::danger(ui), error);
         }
         let tunnels: Vec<_> = state
             .tunnels
@@ -273,7 +274,7 @@ fn tunnel_lines(ui: &mut egui::Ui, tunnel: &TunnelView) {
         }
     ));
     if let Some(error) = &tunnel.last_error {
-        ui.colored_label(egui::Color32::RED, error);
+        ui.colored_label(theme::danger(ui), error);
     }
 }
 

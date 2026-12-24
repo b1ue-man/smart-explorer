@@ -99,7 +99,7 @@ fn switch(shared: &Shared, ctx: &egui::Context, on: bool, place: String) {
         .spawn(move || {
             let place = Some(place.trim().to_string()).filter(|place| !place.is_empty());
             let result = if on {
-                let (letter, folder) = if cfg!(windows) {
+                let (letter, folder) = if crate::app::DRIVES_USE_LETTERS {
                     (place, None)
                 } else {
                     (None, place)
@@ -242,14 +242,14 @@ impl App {
 fn ui_place(ui: &mut egui::Ui, place: &mut String, enabled: bool, busy: bool) -> bool {
     let mut changed = false;
     ui.add_enabled_ui(!enabled && !busy, |ui| {
-        let label = if cfg!(windows) {
+        let label = if crate::app::DRIVES_USE_LETTERS {
             "Laufwerksbuchstabe"
         } else {
             "Einhängeort"
         };
         let mut form = crate::app::settings_form::Form::new(ui, "devices_place_form", &[label]);
         form.row_labelled(ui, label, |ui, field_label| {
-            if cfg!(windows) {
+            if crate::app::DRIVES_USE_LETTERS {
                 let shown = if place.is_empty() {
                     "Automatisch".to_string()
                 } else {

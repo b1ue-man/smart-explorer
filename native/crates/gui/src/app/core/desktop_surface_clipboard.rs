@@ -6,7 +6,7 @@
 //! `x-special/gnome-copied-files`); the X11 surface follows with DSK-M6. A
 //! process without a provider keeps the earlier answer "not available", and
 //! the surface then carries the paths as text with a marker (`clip_text`).
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#![allow(dead_code)]
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 

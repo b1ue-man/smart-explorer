@@ -1,122 +1,130 @@
 use super::prelude::*;
 use super::*;
 
+#[path = "command_labels.rs"]
+pub(in crate::app) mod command_labels;
+
+use command_labels::{Command, ORDER};
+use super::frame_keyboard::input_owner;
+
+fn menu_body(ui: &mut egui::Ui, width: f32, render: impl FnOnce(&mut egui::Ui)) {
+    let client = ui.ctx().screen_rect();
+    ui.set_width(width.min((client.width() - 36.0).max(1.0)));
+    egui::ScrollArea::vertical()
+        .min_scrolled_height(0.0)
+        .max_height((client.height() - 96.0).max(22.0))
+        .show(ui, render);
+}
+
 impl App {
-    pub(super) fn toolbar_commands_width(ui: &egui::Ui, wide: bool) -> f32 {
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let labels = [
-            "Rekursiv",
-            "Neu",
-            "Verbindung",
-            "Sync",
-            "Einstellungen",
-            "Ansicht",
-            "»",
-        ];
-        let mut width = 16.0; // separator and rounding to physical pixels
-        for label in labels.into_iter().chain(wide.then_some("Share-Server")) {
-            width += ui.fonts(|fonts| {
-                fonts
-                    .layout_no_wrap(label.into(), font.clone(), Color32::WHITE)
-                    .size()
-                    .x
-            }) + 2.0 * ui.spacing().button_padding.x
-                + ui.spacing().item_spacing.x;
-        }
-        width
+    pub(in crate::app) fn share_button(&self, ui: &mut egui::Ui) -> egui::Response {
+        let label = self.share_target_label();
+        let response = ui.button(command_labels::SHARE);
+        command_labels::accessible(&response, format!("{} · {label}", command_labels::SHARE));
+        response.on_hover_text(label)
     }
 
-    pub(in crate::app) fn ui_commandbar(&mut self, ui: &mut egui::Ui, wide: bool) {
-        if ui
-            .toggle_value(&mut self.recursive, "Rekursiv")
-            .on_hover_text(
-                "Unterordner durchsuchen (Ctrl+R) · mit aktivem Filter werden nur Treffer behalten",
-            )
-            .changed()
-            && !self.root_path.is_empty()
-        {
-            self.rescan();
+    pub(in crate::app) fn ui_commandbar(&mut self, ui: &mut egui::Ui, direct: usize) {
+        let (inline, more) = ORDER.split_at(direct);
+        let mut split_anchor = None;
+        for &cmd in inline {
+            let response = self.draw_command(ui, cmd, false);
+            if cmd == Command::View { split_anchor = Some(response.rect); }
         }
-        ui.separator();
-        ui.add_enabled_ui(!self.root_path.is_empty(), |ui| self.ui_new_menu(ui));
-        ui.menu_button("Verbindung", |ui| {
-            ui.set_width(300.0);
-            egui::ScrollArea::vertical()
-                .min_scrolled_height(0.0)
-                .max_height(super::dialog_geometry::remaining_height(ui, 2.0))
-                .show(ui, |ui| self.ui_menu_connect(ui));
-            if crate::mount::drive_mount_supported() && ui.button("Remote-Laufwerke…").clicked() {
-                self.open_mount_manager();
-                ui.close_menu();
-            }
-        });
-        ui.menu_button("Sync", |ui| {
-            ui.set_width(320.0);
-            egui::ScrollArea::vertical()
-                .min_scrolled_height(0.0)
-                .max_height(super::dialog_geometry::remaining_height(ui, 2.0))
-                .show(ui, |ui| self.ui_menu_sync(ui));
-        });
-        if ui.button("Einstellungen").clicked() {
-            self.settings.open = !self.settings.open;
-        }
-        if wide
-            && ui
-                .selectable_label(self.show_share, "Share-Server")
-                .clicked()
-        {
-            self.show_share = !self.show_share;
-        }
-        let view = ui.menu_button("Ansicht", |ui| self.ui_view_menu(ui));
-        self.accel_push('S', view.response.rect, AccelAct::Split);
-        ui.menu_button("»", |ui| {
-            if !wide {
-                if ui
-                    .selectable_label(self.show_share, "Share-Server")
-                    .clicked()
-                {
-                    self.show_share = !self.show_share;
-                    ui.close_menu();
+        let overflow = ui.menu_button("»", |ui| {
+            menu_body(ui, 320.0, |ui| {
+                for &cmd in more {
+                    self.draw_command(ui, cmd, true);
                 }
-                ui.separator();
+                if !more.is_empty() { ui.separator(); }
+                self.ui_file_menu(ui);
+            });
+        }).response.on_hover_text("Weitere Befehle");
+        self.accel_push('S', split_anchor.unwrap_or(overflow.rect), AccelAct::Split);
+    }
+
+    fn draw_command(&mut self, ui: &mut egui::Ui, cmd: Command, nested: bool) -> egui::Response {
+        let label = cmd.label();
+        let response = ui.push_id(("explorer.command", cmd), |ui| match cmd {
+            Command::Recursive => {
+                let r = ui.toggle_value(&mut self.recursive, label)
+                    .on_hover_text("Unterordner durchsuchen (Strg+R) · mit aktivem Filter werden nur Treffer behalten");
+                if r.changed() && !self.root_path.is_empty() { self.rescan(); }
+                r
             }
-            self.ui_file_menu(ui);
-        })
-        .response
-        .on_hover_text("Weitere Befehle");
+            Command::Settings | Command::Share => {
+                let r = if cmd == Command::Settings { ui.button(label) } else { self.share_button(ui) };
+                if r.clicked() {
+                    input_owner::remember_focus(&r, "settings");
+                    if cmd == Command::Share {
+                        self.show_share = true;
+                    } else {
+                        self.settings.open = !self.settings.open;
+                    }
+                    if nested { ui.close_menu(); }
+                }
+                r
+            }
+            Command::New | Command::Connect | Command::Sync | Command::View => {
+                let enabled = cmd != Command::New || !self.root_path.is_empty();
+                ui.add_enabled_ui(enabled, |ui| {
+                    let contents = |ui: &mut egui::Ui| match cmd {
+                        Command::New => self.ui_new_menu(ui),
+                        Command::Connect => {
+                            self.ui_menu_connect(ui);
+                            if crate::mount::drive_mount_supported() && ui.button("Remote-Laufwerke…").clicked() {
+                                self.open_mount_manager();
+                                ui.close_menu();
+                            }
+                        }
+                        Command::Sync => self.ui_menu_sync(ui),
+                        _ => self.ui_view_menu(ui),
+                    };
+                    if nested {
+                        // Expand in the same bounded scroller. A second flyout
+                        // cannot fit next to » on a half-width client.
+                        egui::CollapsingHeader::new(label).id_salt(cmd)
+                            .show(ui, contents).header_response
+                    } else {
+                        ui.menu_button(label, |ui| menu_body(ui, 320.0, contents)).response
+                    }
+                }).inner
+            }
+        }).inner;
+        if response.gained_focus() { response.scroll_to_me(None); }
+        response
     }
 
     fn ui_new_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Neu", |ui| {
-            if ui.button("Ordner").clicked() {
-                self.create_new_folder();
+        if ui.button("Ordner").clicked() {
+            self.create_new_folder();
+            ui.close_menu();
+        }
+        ui.separator();
+        for (label, base, ext) in [
+            ("Textdatei", "Neue Textdatei", "txt"),
+            ("Markdown", "Neue Notiz", "md"),
+            ("CSV-Tabelle", "Neue Tabelle", "csv"),
+            ("JSON", "Neue Datei", "json"),
+            ("HTML", "Neue Seite", "html"),
+            ("Rust-Datei", "Neue Datei", "rs"),
+        ] {
+            if ui.button(label).clicked() {
+                self.create_new_file(base, ext);
                 ui.close_menu();
             }
-            ui.separator();
-            for (label, base, ext) in [
-                ("Textdatei", "Neue Textdatei", "txt"),
-                ("Markdown", "Neue Notiz", "md"),
-                ("CSV-Tabelle", "Neue Tabelle", "csv"),
-                ("JSON", "Neue Datei", "json"),
-                ("HTML", "Neue Seite", "html"),
-                ("Rust-Datei", "Neue Datei", "rs"),
-            ] {
-                if ui.button(label).clicked() {
-                    self.create_new_file(base, ext);
-                    ui.close_menu();
-                }
-            }
-        });
+        }
     }
 
     fn ui_file_menu(&mut self, ui: &mut egui::Ui) {
         let selected = !self.selection.is_empty();
+        ui.strong("Öffnen und anzeigen");
         // Also the way to the search and the view where the local Windows
         // shell menu and Linux (no local context menu) have no own entry.
         if ui
             .add_enabled(
                 !self.root_path.is_empty(),
-                egui::Button::new("In Dateien suchen…   Ctrl+Shift+F"),
+                egui::Button::new(command_labels::FIND),
             )
             .on_hover_text("Volltextsuche im aktuellen Ordner (wie Notepad++)")
             .clicked()
@@ -127,7 +135,7 @@ impl App {
         if ui
             .add_enabled(
                 !self.root_path.is_empty(),
-                egui::Button::new("In Dateien ersetzen…   Ctrl+Shift+H"),
+                egui::Button::new(command_labels::REPLACE),
             )
             .on_hover_text("Text in Dateien des aktuellen Ordners ersetzen (wie Notepad++)")
             .clicked()
@@ -148,9 +156,10 @@ impl App {
             ui.close_menu();
         }
         ui.separator();
+        ui.strong("Kopieren und verschieben");
         for (label, cut) in [
-            ("Kopieren   Ctrl+C", false),
-            ("Ausschneiden   Ctrl+X", true),
+            ("Kopieren   Strg+C", false),
+            ("Ausschneiden   Strg+X", true),
         ] {
             if ui.add_enabled(selected, egui::Button::new(label)).clicked() {
                 self.clipboard_copy_files(cut);
@@ -160,13 +169,15 @@ impl App {
         if ui
             .add_enabled(
                 !self.root_path.is_empty(),
-                egui::Button::new("Einfügen   Ctrl+V"),
+                egui::Button::new("Einfügen   Strg+V"),
             )
             .clicked()
         {
             self.clipboard_paste_files();
             ui.close_menu();
         }
+        ui.separator();
+        ui.strong("Freigeben");
         if ui
             .add_enabled(
                 selected && self.remote.is_none(),
@@ -176,6 +187,12 @@ impl App {
             .clicked()
         {
             self.open_quickshare_send_selected();
+            ui.close_menu();
+        }
+        ui.separator();
+        ui.strong("Verwalten");
+        if ui.add_enabled(self.selection.len() == 1, egui::Button::new("Umbenennen   F2")).clicked() {
+            self.open_rename();
             ui.close_menu();
         }
         ui.separator();
@@ -210,10 +227,9 @@ impl App {
     }
 
     fn ui_view_menu(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .selectable_label(self.split, "Zwei Bereiche   F6")
-            .clicked()
-        {
+        let split = ui.selectable_label(self.split, command_labels::SPLIT);
+        command_labels::accessible(&split, command_labels::split_action(self.split).to_owned());
+        if split.clicked() {
             self.toggle_split();
             ui.close_menu();
         }

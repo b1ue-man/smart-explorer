@@ -2,6 +2,9 @@ use super::clipboard_keys::take_clipboard_keys;
 use super::prelude::*;
 use super::*;
 
+#[path = "input_owner.rs"]
+pub(in crate::app) mod input_owner;
+
 impl App {
     pub(in crate::app) fn update_keyboard(&mut self, ctx: &egui::Context) {
         // The native poller observes foreground key presses even in text fields
@@ -17,70 +20,13 @@ impl App {
             self.error_msg =
                 Some("Zwischenablage-Tastaturüberwachung wurde unerwartet beendet.".to_string());
         }
-        if self.show_help {
-            let close = ctx.input_mut(|input| {
-                input.consume_key(egui::Modifiers::NONE, egui::Key::F1)
-                    || input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-            });
-            if close {
-                self.show_help = false;
-            }
-            self.accel_mode = false;
+        if !self.explorer_input(ctx) {
             return;
         }
-        if self.settings.open {
-            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                self.settings.open = false;
-            }
-            self.accel_mode = false;
+        // Capture modifiers before consume_key removes the evidence of Alt+N.
+        self.track_accelerators(ctx);
+        if self.accel_mode && self.handle_accelerator(ctx) {
             return;
-        }
-        if self.blocks_explorer_shortcuts() {
-            self.accel_mode = false;
-            return;
-        }
-        // egui's menu Areas handle Escape during layout. Let an open menu
-        // consume it (and own file commands) before the explorer clears a
-        // selection or acts on Delete. Tooltips use a different paint order.
-        let menu_open = ctx.memory(|memory| {
-            memory.any_popup_open()
-                || memory
-                    .areas()
-                    .visible_layer_ids()
-                    .iter()
-                    .any(|layer| layer.order == egui::Order::Foreground)
-        });
-        if menu_open && !ctx.wants_keyboard_input() {
-            self.accel_mode = false;
-            return;
-        }
-        // ─── Alt key-overlay (accelerators) ────────────────────────────
-        // While the overlay is up, a bare letter/digit fires its control (using
-        // last frame's rects — controls don't move) and closes the overlay; Esc
-        // closes it. Runs before the other shortcuts so the key is consumed
-        // before type-to-jump or a text field sees it.
-        if self.accel_mode {
-            let targets = self.accel_all();
-            let hit = ctx.input_mut(|i| {
-                use egui::{Key, Modifiers};
-                if i.consume_key(Modifiers::NONE, Key::Escape) {
-                    return Some(None);
-                }
-                for (c, _rect, act) in &targets {
-                    if let Some(k) = accel_key(*c) {
-                        if i.consume_key(Modifiers::NONE, k) {
-                            return Some(Some(*act));
-                        }
-                    }
-                }
-                None
-            });
-            if let Some(act) = hit {
-                self.accel_mode = false;
-                if let Some(a) = act {
-                    self.exec_accel(a);
-                }
-            }
         }
 
         // ─── Global keyboard shortcuts ─────────────────────────────────
@@ -284,37 +230,7 @@ impl App {
                 }
             }
         });
-        // A mouse click means the user took manual control of the list, so a
-        // later Enter-on-folder should not bounce back to the filter, and the
-        // Alt overlay (if any) closes.
-        if ctx.input(|i| i.pointer.any_pressed()) {
-            self.search_nav_from_filter = false;
-            self.accel_mode = false;
-        }
-        // Alt key-overlay toggle: a clean Alt tap (pressed and released with no
-        // other key or click) toggles the overlay; using Alt as a modifier
-        // (Alt+←, Alt+1, …) does not. egui exposes Alt only as a modifier flag,
-        // so detect it via the state transition.
-        let (alt_now, key_or_click) = ctx.input(|i| {
-            (
-                i.modifiers.alt,
-                i.pointer.any_pressed()
-                    || i.events
-                        .iter()
-                        .any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
-            )
-        });
-        if alt_now && !self.alt_prev {
-            self.alt_dirty = false; // Alt just went down
-        }
-        if alt_now && key_or_click {
-            self.alt_dirty = true; // used together with another input
-        }
-        if !alt_now && self.alt_prev && !self.alt_dirty {
-            self.accel_mode = !self.accel_mode; // clean tap released
-        }
-        self.alt_prev = alt_now;
-
+        let source_tab = (self.active_tab, self.tab_id);
         for act in acts {
             match act {
                 KbdAct::RecursiveArrow(expand) => self.recursive_arrow(expand),
@@ -373,11 +289,11 @@ impl App {
                         self.search_nav_from_filter = false;
                     }
                 }
-                KbdAct::Properties => self.show_properties(),
+                KbdAct::Properties => self.show_selection_properties(ctx),
                 KbdAct::PermanentDelete => self.delete_permanent(),
                 KbdAct::RevealInExplorer => {
-                    if let Some(p) = self.focus_path() {
-                        self.open_in_explorer(&p);
+                    if self.focus_path().is_some() || !self.selection.is_empty() {
+                        self.reveal_selection();
                     }
                 }
                 KbdAct::InvertSelection => self.invert_selection(),
@@ -417,13 +333,7 @@ impl App {
                 KbdAct::ToggleSplit => self.toggle_split(),
                 KbdAct::StarCurrent => self.star_current_folder(),
                 KbdAct::SelectTab(n) => {
-                    // Alt+9 = last tab; otherwise the Nth tab if it exists.
-                    let target = if n == 8 {
-                        self.tabs.len().saturating_sub(1)
-                    } else {
-                        n
-                    };
-                    if target < self.tabs.len() {
+                    if let Some(target) = crate::app::central_tabs::tab_strip::direct(n, self.tabs.len()) {
                         self.switch_tab(target);
                     }
                 }
@@ -437,11 +347,10 @@ impl App {
         }
         // Omnibox Enter / dropdown-row activation (captured in `ui_filterbar`),
         // processed now that the frame's view + folder-search hits have settled.
-        if std::mem::take(&mut self.filter_enter) {
+        let enter = std::mem::take(&mut self.filter_enter);
+        let click = self.omni_activate.take().is_some();
+        if (enter || click) && source_tab == (self.active_tab, self.tab_id) {
             self.handle_omni_enter(ctx);
-        }
-        if let Some(a) = self.omni_activate.take() {
-            self.execute_omni(a, ctx);
         }
 
         // Drain the background clipboard-key poller (Windows). This is what
@@ -452,29 +361,8 @@ impl App {
 
         // File-clipboard ops, triggered by egui's semantic Copy/Cut/Paste
         // events, the OS-level key poller above, or the key-combo fallback.
-        self.run_clipboard_keys(keys);
-    }
-
-    fn blocks_explorer_shortcuts(&self) -> bool {
-        self.show_analytics
-            || self.settings.open
-            || self.copy_open
-            || self.show_help
-            || self.show_disclaimer
-            || self.show_errors_dialog
-            || self.show_connect
-            || self.show_bisync_conflicts
-            || self.show_preview
-            || self.show_sync_jobs
-            || self.show_daemon_log
-            || self.show_share
-            || self.job_editor.is_some()
-            || self.merge.is_some()
-            || self.remote_ctx.is_some()
-            || self.picker.is_some()
-            || self.rename_open.is_some()
-            || (self.show_update_dialog && self.update_ready.is_some())
-            || self.unsigned_update_prompt.is_some()
-            || self.text_tools.owns_keyboard()
+        if !self.child_owns_input() && !self.settings.open && !self.show_help {
+            self.run_clipboard_keys(keys);
+        }
     }
 }

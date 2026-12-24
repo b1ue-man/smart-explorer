@@ -37,6 +37,15 @@ impl super::App {
             self.clear_disconnected_source_view();
             report.tabs_closed += 1;
         }
+        let retain_unmatched = |entry: &super::NavEntry| {
+            !tab_matches(entry.remote.as_ref(), &entry.path)
+        };
+        self.history.retain(retain_unmatched);
+        self.forward.retain(retain_unmatched);
+        for tab in &mut self.tabs {
+            tab.history.retain(retain_unmatched);
+            tab.forward.retain(retain_unmatched);
+        }
         report
     }
 }

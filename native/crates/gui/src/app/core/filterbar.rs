@@ -1,6 +1,7 @@
 use super::prelude::*;
 use super::*;
 use crate::app::theme;
+use crate::app::omni_accel::omni_selection::Selection;
 
 impl App {
     pub(in crate::app) fn ui_filterbar(&mut self, ui: &mut egui::Ui) {
@@ -66,7 +67,7 @@ impl App {
                     })
                     .desired_width(search_width),
             );
-            let resp = resp.on_hover_text("Name filtern · /Ordner suchen · Pfad öffnen · ›Befehl · .. eine Ebene hoch (Ctrl+F)");
+            let resp = resp.on_hover_text("Name filtern · /Ordner suchen · Pfad öffnen · ›Befehl · .. eine Ebene hoch (Strg+F)");
             let field_rect = resp.rect;
             if self.name_filter_focus || self.folder_search_focus {
                 resp.request_focus();
@@ -102,30 +103,24 @@ impl App {
                 self.filter_enter = true;
             }
             // Dropdown: roots, commands, and folder-search jumps.
-            if resp.has_focus() {
+            let popup_id = egui::Id::new("omni_popup");
+            let on_popup = ui.ctx().input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_down() || i.pointer.any_released()))
+                .and_then(|pos| ui.ctx().layer_id_at(pos))
+                .is_some_and(|layer| layer.id == popup_id);
+            if resp.has_focus() || on_popup || self.filter_enter || resp.changed() {
                 let items = self.build_omni_items();
-                if !items.is_empty() {
-                    let (down, up) = ui.input_mut(|i| {
-                        (
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                        )
-                    });
-                    if down {
-                        self.omni_sel = Some(match self.omni_sel {
-                            Some(s) => (s + 1).min(items.len() - 1),
-                            None => 0,
-                        });
-                    }
-                    if up {
-                        self.omni_sel = match self.omni_sel {
-                            Some(0) | None => None,
-                            Some(s) => Some(s - 1),
-                        };
-                    }
-                    let sel = self.omni_sel;
+                let mut selection = Selection::load(ui.ctx(), self, &items, resp.changed());
+                if !items.is_empty() && (resp.has_focus() || on_popup) {
+                    if on_popup { resp.request_focus(); }
+                    let (down, up) = ui.input_mut(|i| (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    ));
+                    if down { selection.arrow(true); }
+                    if up { selection.arrow(false); }
+                    let sel = selection.index();
                     let mut clicked: Option<OmniAction> = None;
-                    egui::Area::new(egui::Id::new("omni_popup"))
+                    egui::Area::new(popup_id).movable(false)
                         .order(egui::Order::Foreground)
                         .fixed_pos(field_rect.left_bottom() + egui::vec2(0.0, 3.0))
                         .show(ui.ctx(), |ui| {
@@ -136,14 +131,12 @@ impl App {
                                     .id_salt("omni_results")
                                     .max_height((ui.ctx().screen_rect().bottom() - field_rect.bottom() - 24.0).clamp(80.0, 360.0))
                                     .show(ui, |ui| {
+                                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                                         for (i, it) in items.iter().enumerate() {
-                                            let r = ui
-                                                .selectable_label(
-                                                    Some(i) == sel,
-                                                    format!("{}  {}", it.icon, it.label),
-                                                )
-                                                .on_hover_text(&it.sub);
-                                            if r.clicked() {
+                                            let r = ui.add(egui::SelectableLabel::new(
+                                                Some(i) == sel, format!("{}  {}", it.icon, it.label),
+                                            )).on_hover_text(&it.sub);
+                                            if selection.row(&r, i, ui.clip_rect()) {
                                                 clicked = Some(it.action.clone());
                                             }
                                         }
@@ -154,6 +147,8 @@ impl App {
                         self.omni_activate = Some(a);
                     }
                 }
+                self.omni_sel = selection.index();
+                selection.store(ui.ctx());
             }
 
             let active = self.filter_is_active();
@@ -249,7 +244,7 @@ impl App {
                     "Nur Einträge, deren Namen Windows nicht normal ansprechen kann: reservierte \
                      Gerätenamen (NUL, CON, AUX, PRN, COM1…, LPT1…, auch mit Endung), Namen mit \
                      Punkt oder Leerzeichen am Ende, ungültige Zeichen. Solche Einträge lassen \
-                     sich hier löschen (Entf / Shift+Entf) und umbenennen (F2).",
+                     sich hier löschen (Entf / Umschalt+Entf) und umbenennen (F2).",
                 )
                 .changed();
             if changed {

@@ -1,6 +1,8 @@
 use super::super::prelude::*;
 use super::super::*;
 
+use crate::app::shell_commands::command_labels::BACKGROUND;
+
 impl App {
     pub(in crate::app) fn show_shell_menu_for(&mut self, clicked_path: &str, ctx: &egui::Context) {
         use crate::shell_menu::{MenuResult, OwnMenuItem};
@@ -36,11 +38,11 @@ impl App {
             },
             OwnMenuItem {
                 id: menu_ids::COPY_TO,
-                label: "Kopieren nach... (Filter + Struktur)".to_string(),
+                label: "Kopieren nach… (Filter + Struktur)".to_string(),
             },
             OwnMenuItem {
                 id: menu_ids::MOVE_TO,
-                label: "Verschieben nach...".to_string(),
+                label: "Verschieben nach…".to_string(),
             },
             OwnMenuItem {
                 id: menu_ids::RENAME,
@@ -58,7 +60,7 @@ impl App {
         if clicked_is_dir {
             own.push(OwnMenuItem {
                 id: menu_ids::FIND_IN_FOLDER,
-                label: "In Dateien suchen... (Ctrl+Shift+F)".to_string(),
+                label: BACKGROUND[4].to_string(),
             });
         } else {
             own.push(OwnMenuItem {
@@ -125,23 +127,23 @@ impl App {
         let own = vec![
             OwnMenuItem {
                 id: menu_ids::PASTE,
-                label: "Einfuegen".to_string(),
+                label: BACKGROUND[0].to_string(),
             },
             OwnMenuItem {
                 id: menu_ids::NEW_FOLDER,
-                label: "Neuer Ordner (Ctrl+Shift+N)".to_string(),
+                label: BACKGROUND[1].to_string(),
             },
             OwnMenuItem {
                 id: menu_ids::SELECT_ALL,
-                label: "Alles auswaehlen (Ctrl+A)".to_string(),
+                label: BACKGROUND[2].to_string(),
             },
             OwnMenuItem {
                 id: menu_ids::REFRESH,
-                label: "Aktualisieren (F5)".to_string(),
+                label: BACKGROUND[3].to_string(),
             },
             OwnMenuItem {
                 id: menu_ids::FIND_IN_FILES,
-                label: "In Dateien suchen... (Ctrl+Shift+F)".to_string(),
+                label: BACKGROUND[4].to_string(),
             },
         ];
         let folder = self.root_path.replace('/', "\\");

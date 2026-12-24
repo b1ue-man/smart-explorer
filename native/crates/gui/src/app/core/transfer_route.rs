@@ -151,19 +151,55 @@ pub(in crate::app) fn dialog_job(
     conflict: Conflict,
     mode: CopyMode,
 ) -> Result<TransferJob, String> {
+    dialog_job_to(
+        selection,
+        &TransferPlace::local(),
+        target_dir,
+        preserve_structure,
+        conflict,
+        mode,
+    )
+}
+
+/// "Kopieren/Verschieben nach…" into an explicit `target` place (local or remote).
+pub(in crate::app) fn dialog_job_to(
+    selection: &TransferSelection,
+    target: &TransferPlace,
+    target_dir: &str,
+    preserve_structure: bool,
+    conflict: Conflict,
+    mode: CopyMode,
+) -> Result<TransferJob, String> {
     let layout = if preserve_structure {
         Layout::Tree
     } else {
         Layout::Flatten
     };
-    build_job(
-        selection,
-        &TransferPlace::local(),
-        target_dir,
-        layout,
-        conflict,
-        mode,
-    )
+    build_job(selection, target, target_dir, layout, conflict, mode)
+}
+
+/// True when `raw` names a remote/vault/share/project locator that must never
+/// be passed to `TransferPlace::local()`.
+pub(in crate::app) fn is_remote_destination_locator(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if crate::connect::is_remote_url(trimmed)
+        || crate::vault::is_vault_locator(trimmed)
+        || crate::share::PeerOpenTarget::from_endpoint(trimmed).is_some()
+        || crate::project::parse_locator(trimmed).is_ok()
+    {
+        return true;
+    }
+    if let Some((scheme, rest)) = trimmed.split_once(':') {
+        if scheme.len() >= 2
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-')
+            && (rest.starts_with("//") || rest.starts_with("\\\\"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// "Fehlende übertragen": the same selection into the target roots the earlier

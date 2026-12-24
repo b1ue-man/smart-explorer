@@ -108,7 +108,7 @@ pub(in crate::app) struct PickerState {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 pub(in crate::app) enum ClipKey {
     Copy,
     Cut,

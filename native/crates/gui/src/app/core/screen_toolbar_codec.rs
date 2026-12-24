@@ -212,8 +212,7 @@ fn codec_hint() -> String {
 
 /// „Dekodierer-Bibliothek: Automatisch / FFmpeg / Media Foundation“ and
 /// „Anzeige: Automatisch / Direct3D 11 / wgpu“ (plan 2026-11-17 P8), on
-/// Windows, where both libraries and both displays exist.
-#[cfg(windows)]
+/// platforms where multiple libraries and displays exist.
 fn output_rows(
     ui: &mut egui::Ui,
     facts: &SessionFacts,
@@ -221,6 +220,9 @@ fn output_rows(
     now: Instant,
     out: &mut Vec<ToolbarAction>,
 ) {
+    if !super::super::SCREEN_OUTPUT_CHOICE_SUPPORTED {
+        return;
+    }
     use super::super::screen_prefs::{DecoderLibrary, DisplayChoice};
     let (library, display) = super::super::screen_prefs::stored_output();
     let state = applied::library_state(library, facts, waits(ui, Setting::Library, facts, now));
@@ -247,17 +249,6 @@ fn output_rows(
         out.push(ToolbarAction::Display(picked));
         changed(ui, Setting::Display, facts, now);
     }
-}
-
-/// One library and one display elsewhere: nothing to choose.
-#[cfg(not(windows))]
-fn output_rows(
-    _ui: &mut egui::Ui,
-    _facts: &SessionFacts,
-    _pair: &Pair,
-    _now: Instant,
-    _out: &mut Vec<ToolbarAction>,
-) {
 }
 
 /// Stores a „Codec“ or „Dekodierer“ choice in `prefs` and the process

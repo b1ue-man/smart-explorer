@@ -121,3 +121,56 @@ fn speed_task_local_clipboard_streams_are_read_while_the_gui_thread_is_busy() {
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the source stays");
     drop(gui);
 }
+
+#[test]
+fn local_clipboard_sta_worker_outlives_clipboard_clear_until_active_streams_close() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("streamed.bin");
+    let bytes: Vec<u8> = (0..65_536u32).map(|i| (i % 239) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let gui = Apartment::enter();
+    let placed = place_files(vec![VirtualFile {
+        abs: path.to_string_lossy().into_owned(),
+        rel: "streamed.bin".into(),
+        size: bytes.len() as u64,
+        mtime_ms: 0,
+    }])
+    .expect("virtual files on the clipboard");
+
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (continue_tx, continue_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let _apartment = Apartment::enter();
+        let object = unsafe { OleGetClipboard().expect("clipboard object") };
+        let stream = first_stream(&object).expect("first stream");
+        let cloned = unsafe { stream.Clone().expect("cloned stream") };
+        drop(object);
+        drop(stream);
+        ready_tx.send(()).unwrap();
+        continue_rx.recv().unwrap();
+        let data = read_all(&cloned).map_err(|e| e.to_string());
+        drop(cloned);
+        done_tx.send(data).unwrap();
+    });
+
+    ready_rx.recv_timeout(DEADLINE).unwrap();
+    unsafe { OleSetClipboard(None::<&IDataObject>) }.expect("clipboard emptied while stream open");
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(
+        !placed.exited(),
+        "STA worker must stay alive while cloned ReadStream is still open"
+    );
+
+    continue_tx.send(()).unwrap();
+    let read_back = done_rx.recv_timeout(DEADLINE).unwrap().expect("read cloned stream after clear");
+    assert_eq!(read_back, bytes);
+    reader.join().unwrap();
+
+    let deadline = Instant::now() + DEADLINE;
+    while !placed.exited() {
+        assert!(Instant::now() < deadline, "STA worker exits after last stream drops");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(gui);
+}

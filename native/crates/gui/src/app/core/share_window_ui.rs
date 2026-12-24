@@ -1,12 +1,33 @@
 use super::*;
 
+pub(in crate::app) fn effective_tab(tab: usize, trash: bool) -> usize {
+    if tab > 9 || (tab == pages_ui::TAB_TRASH && !trash) {
+        pages_ui::TAB_DIAGNOSTICS
+    } else {
+        tab
+    }
+}
+
+pub(in crate::app) fn route_label(tab: usize, trash: bool) -> String {
+    let tab = effective_tab(tab, trash);
+    let area = crate::app::settings_navigation::for_share_tab(tab);
+    let label = crate::app::settings_navigation::AREAS.iter()
+        .find(|(page, _)| *page == area).map_or("Diagnose und Protokolle", |(_, label)| *label);
+    format!("Einstellungen → {label} → {}", pages_ui::tab_label(tab))
+}
+
 impl App {
+    pub(in crate::app) fn share_target_label(&self) -> String {
+        route_label(self.share_tab, crate::host_trash::available())
+    }
+
     pub(in crate::app) fn ui_share(&mut self, ctx: &egui::Context) {
         // Existing sidebar, event and --open-page callers keep setting the
-        // legacy tab. The settings window consumes that exact route next frame.
+        // legacy tab. Consume it once, without simulating a subpage click.
         self.settings.open = true;
         self.settings.page = crate::app::settings_navigation::for_share_tab(self.share_tab);
         self.show_share = false;
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("share.focus"), true));
         ctx.request_repaint();
     }
 
@@ -18,11 +39,14 @@ impl App {
         use crate::app::settings_ui::SettingsPage;
         let page = crate::app::settings_navigation::canonical(self.settings.page);
         let valid = crate::app::settings_navigation::for_share_tab(self.share_tab) == page;
-        if !valid {
-            if let Some(tab) = crate::app::settings_navigation::default_share_tab(page) {
-                self.share_tab = tab;
-            }
-        }
+        let trash = crate::host_trash::available();
+        let original = self.share_tab;
+        let mut selected = effective_tab(if valid { original } else {
+            crate::app::settings_navigation::default_share_tab(page).unwrap_or(pages_ui::TAB_DIAGNOSTICS)
+        }, trash);
+        let focus = ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("share.focus")))
+            .unwrap_or(false);
+        if focus { ui.ctx().move_to_top(ui.layer_id()); }
         self.ui_share_top(ui);
         let tabs: &[usize] = match page {
             SettingsPage::ThisDevice => &[pages_ui::TAB_THIS_DEVICE, pages_ui::TAB_EXPORTS],
@@ -40,7 +64,7 @@ impl App {
         let requests = pages_ui::open_request_count(&self.share_profiles);
         ui.horizontal_wrapped(|ui| {
             for &tab in tabs {
-                if tab == pages_ui::TAB_TRASH && !crate::host_trash::available() {
+                if tab == pages_ui::TAB_TRASH && !trash {
                     continue;
                 }
                 let label = if tab == pages_ui::TAB_REQUESTS && requests > 0 {
@@ -48,16 +72,23 @@ impl App {
                 } else {
                     pages_ui::tab_label(tab).to_string()
                 };
-                if ui.selectable_label(self.share_tab == tab, label).clicked() {
-                    if self.share_tab == tab {
+                let response = ui.selectable_label(selected == tab, label);
+                if focus && selected == tab {
+                    response.request_focus();
+                    response.scroll_to_me(Some(egui::Align::Center));
+                }
+                if response.clicked() {
+                    if selected == tab {
                         pages_ui::back(ui);
+                    } else {
+                        self.share_tab = tab;
+                        selected = tab;
                     }
-                    self.share_tab = tab;
                 }
             }
         });
         ui.separator();
-        match self.share_tab {
+        match selected {
             pages_ui::TAB_DEVICES => device_page_ui::ui(self, ui),
             pages_ui::TAB_ROOMS => room_page_ui::ui(self, ui),
             pages_ui::TAB_EXPORTS => self.ui_share_exports(ui),
@@ -86,7 +117,7 @@ impl App {
         }
         // Navigation actions inside a legacy page still pick their original
         // tab, including diagnostics and pending requests.
-        if crate::app::settings_navigation::for_share_tab(self.share_tab) != page {
+        if self.share_tab != original && crate::app::settings_navigation::for_share_tab(self.share_tab) != page {
             self.settings.page = crate::app::settings_navigation::for_share_tab(self.share_tab);
         }
     }

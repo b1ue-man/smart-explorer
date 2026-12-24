@@ -216,16 +216,34 @@ impl DesktopDir {
     }
 
     /// `se desktop remove`: the whole folder. Links inside are removed as
-    /// links; nothing outside the folder is touched.
+    /// links through `local_access` confinement; nothing outside the folder is touched.
     pub fn delete_all(&self) -> Result<(), String> {
-        match std::fs::symlink_metadata(&self.root) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("{}: {error}", self.root.display())),
-            Ok(meta) if !meta.is_dir() => std::fs::remove_file(&self.root)
-                .map_err(|error| format!("{}: {error}", self.root.display())),
-            Ok(_) => std::fs::remove_dir_all(&self.root)
-                .map_err(|error| format!("{}: {error}", self.root.display())),
+        let meta = match crate::local_access::symlink_metadata(&self.root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("{}: {error}", self.root.display())),
+            Ok(meta) => meta,
+        };
+        if crate::local_access::metadata_is_link_like(&self.root, &meta) {
+            return std::fs::remove_file(&self.root)
+                .or_else(|_| std::fs::remove_dir(&self.root))
+                .map_err(|error| format!("{}: {error}", self.root.display()));
         }
+        if !meta.is_dir() {
+            return std::fs::remove_file(&self.root)
+                .map_err(|error| format!("{}: {error}", self.root.display()));
+        }
+        let parent = self
+            .root
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "{}: Stammverzeichnis kann nicht als Desktop-Ordner gelöscht werden",
+                    self.root.display()
+                )
+            })?;
+        crate::transfer::remove_owned_tree(parent, &self.root)
+            .map_err(|error| format!("{}: {error}", self.root.display()))
     }
 
     /// Appends one line `<unix s.ms>\t<event>\t<detail>` to `shell.log` (the
@@ -258,4 +276,23 @@ pub fn unix_now() -> i64 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_all_removes_nested_desktop_tree_and_is_idempotent_when_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_root = tmp.path().join("desktop");
+        let dir = DesktopDir::at(desktop_root.clone());
+        dir.create().unwrap();
+        std::fs::write(desktop_root.join("state.json"), b"{}").unwrap();
+        std::fs::write(desktop_root.join("layout").join("main.json"), b"{}").unwrap();
+
+        dir.delete_all().unwrap();
+        assert!(!desktop_root.exists());
+        dir.delete_all().unwrap();
+    }
 }

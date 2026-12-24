@@ -80,24 +80,46 @@ impl App {
                 .is_some_and(|(place, _)| place.same_place(&target))
         });
         match shown {
-            Some(index) if index != self.active_tab => self.switch_tab(index),
-            Some(_) => {}
+            Some(index) if index != self.active_tab => {
+                self.switch_tab(index);
+                if target.backend().is_some() {
+                    self.navigate_remote(job.target_dir.clone());
+                } else {
+                    self.navigate_local(PathBuf::from(
+                        job.target_dir.replace('/', std::path::MAIN_SEPARATOR_STR),
+                    ));
+                }
+            }
+            Some(_) => {
+                if target.backend().is_some() {
+                    self.navigate_remote(job.target_dir.clone());
+                } else {
+                    self.navigate_local(PathBuf::from(
+                        job.target_dir.replace('/', std::path::MAIN_SEPARATOR_STR),
+                    ));
+                }
+            }
             None => {
                 self.new_tab();
-                self.remote = target.backend().map(|backend| crate::connect::RemoteState {
-                    backend: backend.clone(),
-                    label: connection_label(&job.target_label, &job.target_dir),
-                    agent_version: None,
-                    zip_return: None,
-                    sftp: None,
-                    account: None,
-                    endpoint_prefix: None,
-                });
+                if let Some(backend) = target.backend() {
+                    let rs = crate::connect::RemoteState {
+                        backend: backend.clone(),
+                        label: connection_label(&job.target_label, &job.target_dir),
+                        agent_version: None,
+                        zip_return: None,
+                        sftp: None,
+                        account: None,
+                        endpoint_prefix: None,
+                    };
+                    self.enter_connected_remote(rs, job.target_dir.clone(), false);
+                } else {
+                    self.navigate_local_navigated(
+                        PathBuf::from(job.target_dir.replace('/', std::path::MAIN_SEPARATOR_STR)),
+                        false,
+                    );
+                }
             }
         }
-        self.start_scan(PathBuf::from(
-            job.target_dir.replace('/', std::path::MAIN_SEPARATOR_STR),
-        ));
     }
 }
 

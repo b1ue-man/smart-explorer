@@ -15,13 +15,17 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use crate::app::theme;
+use crate::app::viewport_policy::{self, WindowProfile};
 use crate::share::access_approval::{ApprovalCommand, ApprovalDecision, ApprovalId, ApprovalView};
 use crate::share::consent_launch::{
-    approval_context, approval_context_complete, capability_label, notify_from_window, request_line,
+    approval_context_complete, notify_from_window,
 };
+
+#[path = "consent_layout.rs"]
+mod consent_layout;
 
 /// How often the window reads its requests.
 const POLL: Duration = Duration::from_secs(1);
@@ -48,19 +52,23 @@ pub fn run_access_consent(id: String) -> eframe::Result<()> {
         }
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Zugriff bestätigen – Smart Explorer")
-            .with_inner_size([520.0, 400.0])
-            .with_min_inner_size([420.0, 320.0])
-            .with_always_on_top()
-            .with_active(true)
-            .with_icon(crate::window_icon()),
+        viewport: viewport_policy::initial_viewport_builder(
+            egui::ViewportBuilder::default()
+                .with_title("Zugriff bestätigen – Smart Explorer")
+                .with_always_on_top()
+                .with_active(true)
+                .with_icon(crate::window_icon()),
+            WindowProfile::AccessConsent,
+        ),
         ..Default::default()
     };
     eframe::run_native(
         "Smart Explorer Zugriff",
         options,
-        Box::new(move |cc| Ok(Box::new(ConsentWindow::new(id, &cc.egui_ctx)))),
+        Box::new(move |cc| {
+            crate::app::viewport_metrics::bind(cc);
+            Ok(Box::new(ConsentWindow::new(id, &cc.egui_ctx)))
+        }),
     )
 }
 
@@ -86,6 +94,7 @@ struct ConsentWindow {
     shown_at: Option<Instant>,
     /// The requests the window listed at the previous frame, in their order.
     listed: Vec<ApprovalId>,
+    press: consent_layout::Press,
     update_stop: bool,
 }
 
@@ -100,6 +109,7 @@ impl ConsentWindow {
             state,
             shown_at: None,
             listed: Vec::new(),
+            press: consent_layout::Press::default(),
             update_stop: false,
         }
     }
@@ -111,29 +121,47 @@ impl ConsentWindow {
     /// Sends the answer `decision` for the request `id`; one answer is sent at a time.
     fn answer(&self, ctx: &egui::Context, id: &str, decision: ApprovalDecision) {
         {
+            // The poll thread can replace the snapshot even in the middle of a
+            // paint. Revalidate and acquire the busy slot under the same lock.
             let mut state = lock(&self.state);
-            if state.sending.is_some() {
+            if self.update_stop
+                || state.gone
+                || !state.views.iter().map(|view| &view.id).eq(self.listed.iter())
+                || !state.views.iter().any(|view| {
+                    view.id.as_str() == id
+                        && (matches!(&decision, ApprovalDecision::Deny)
+                            || approval_context_complete(view))
+                })
+                || !try_begin_sending(&mut state, id)
+            {
                 return;
             }
-            state.sending = Some(id.to_string());
-            state.error = None;
         }
-        let (id, state, ctx) = (id.to_string(), self.state.clone(), ctx.clone());
-        let _ = std::thread::Builder::new()
+        let (id_for_thread, state_arc, wake) = (id.to_string(), self.state.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new()
             .name("access-consent-answer".into())
             .spawn(move || {
-                let result = crate::daemon::decide_access_approval(&id, decision);
-                let mut state = lock(&state);
-                state.sending = None;
-                match result {
-                    Ok(_) => state.views.retain(|view| view.id.as_str() != id.as_str()),
-                    Err(error) => state.error = Some(error),
-                }
-                ctx.request_repaint();
+                let mut reset = SendingResetGuard {
+                    state: &state_arc,
+                    ctx: &wake,
+                    armed: true,
+                };
+                let result = crate::daemon::decide_access_approval(&id_for_thread, decision);
+                finish_sending(&state_arc, &id_for_thread, result);
+                reset.armed = false;
+                wake.request_repaint();
             });
+        if let Err(error) = spawned {
+            finish_sending(
+                &self.state,
+                id,
+                Err(format!("Antwort konnte nicht gesendet werden: {error}")),
+            );
+            ctx.request_repaint();
+        }
     }
 
-    fn body(&self, ui: &mut egui::Ui, state: &State, armed: bool) {
+    fn body(&mut self, ui: &mut egui::Ui, state: &State, armed: bool) {
         if state.views.is_empty() {
             if state.gone {
                 ui.label("Diese Rückfrage ist nicht mehr offen.");
@@ -160,7 +188,15 @@ impl ConsentWindow {
             if index > 0 {
                 ui.separator();
             }
-            self.request_block(ui, state, index, view, armed);
+            ui.push_id(view.id.as_str(), |ui| {
+                ui.group(|ui| {
+                    if let Some(decision) =
+                        consent_layout::request_block(ui, state, view, armed, &mut self.press)
+                    {
+                        self.answer(ui.ctx(), view.id.as_str(), decision);
+                    }
+                });
+            });
         }
         ui.add_space(8.0);
         ui.add(egui::Label::new(SHARED_ANSWERS).wrap());
@@ -168,81 +204,11 @@ impl ConsentWindow {
             ui.colored_label(theme::danger(ui), error.as_str());
         }
     }
-
-    /// One open request of the device with its own answers.
-    fn request_block(
-        &self,
-        ui: &mut egui::Ui,
-        state: &State,
-        index: usize,
-        view: &ApprovalView,
-        armed: bool,
-    ) {
-        ui.heading(request_line(view));
-        ui.add_space(6.0);
-        egui::Grid::new(("access_consent_facts", index))
-            .num_columns(2)
-            .spacing([12.0, 4.0])
-            .show(ui, |ui| {
-                row(
-                    ui,
-                    "Gerät",
-                    &format!("{} ({})", view.device_name, view.device_id),
-                );
-                row(ui, "Beziehung", &relation(view));
-                row(ui, "Fingerabdruck", &fingerprint(&view.fingerprint));
-                row(ui, "Recht", capability_label(view.capability));
-                if let Some(account) = &view.account_label {
-                    row(ui, "Konto", account);
-                }
-                if let Some(command) = &view.command {
-                    row(ui, "Befehl", &command_text(command));
-                }
-            });
-        for detail in approval_context(view) {
-            ui.add(egui::Label::new(detail).wrap());
-        }
-        if view.older_client_terminal {
-            ui.add_space(4.0);
-            let note = format!(
-                "Älteres Smart Explorer auf {}: das Terminal wartet dort höchstens 60 Sekunden.",
-                view.device_name
-            );
-            ui.colored_label(theme::warning(ui), note);
-        }
-        ui.add_space(6.0);
-        let id = view.id.as_str();
-        let idle = state.sending.is_none();
-        let allow = armed && idle && approval_context_complete(view);
-        let sending = state.sending.as_deref() == Some(id);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(allow, egui::Button::new("Diesmal erlauben"))
-                .clicked()
-            {
-                self.answer(ui.ctx(), id, ApprovalDecision::Once);
-            }
-            if ui
-                .add_enabled(allow, egui::Button::new("Immer erlauben"))
-                .clicked()
-            {
-                self.answer(ui.ctx(), id, ApprovalDecision::Always);
-            }
-            if ui
-                .add_enabled(idle, egui::Button::new("Ablehnen"))
-                .clicked()
-            {
-                self.answer(ui.ctx(), id, ApprovalDecision::Deny);
-            }
-            if sending {
-                ui.spinner();
-            }
-        });
-    }
 }
 
 impl eframe::App for ConsentWindow {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        viewport_policy::apply_viewport_policy(ctx, WindowProfile::AccessConsent);
         // V8: a new update-stop request closes the window, without an answer.
         if crate::app::update_stop_ui::close_requested(ctx) {
             self.update_stop = true;
@@ -257,6 +223,7 @@ impl eframe::App for ConsentWindow {
             // Every change moves the blocks: a request that appears, and one that
             // ends under the pointer, arm the allowing answers anew, so a second
             // click cannot allow the request that moved into place (C5).
+            self.press = consent_layout::Press::default();
             self.shown_at = Some(Instant::now());
             if listed.iter().any(|id| !self.listed.contains(id)) {
                 let attention = egui::UserAttentionType::Critical;
@@ -270,8 +237,13 @@ impl eframe::App for ConsentWindow {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.body(ui, &state, armed));
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.body(ui, &state, armed));
         });
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.press = consent_layout::Press::default();
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -348,10 +320,44 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn row(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.label(RichText::new(label).strong());
-    ui.add(egui::Label::new(value).wrap());
-    ui.end_row();
+fn try_begin_sending(state: &mut State, id: &str) -> bool {
+    if state.sending.is_some() {
+        return false;
+    }
+    state.sending = Some(id.to_string());
+    state.error = None;
+    true
+}
+
+fn finish_sending(state: &Mutex<State>, id: &str, result: Result<usize, String>) {
+    let mut state = lock(state);
+    state.sending = None;
+    match result {
+        Ok(_) => {
+            state.error = None;
+            state.views.retain(|view| view.id.as_str() != id);
+        }
+        Err(error) => state.error = Some(error),
+    }
+}
+
+struct SendingResetGuard<'a> {
+    state: &'a Mutex<State>,
+    ctx: &'a egui::Context,
+    armed: bool,
+}
+
+impl Drop for SendingResetGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut state = lock(self.state);
+            state.sending = None;
+            if state.error.is_none() {
+                state.error = Some("Antwort wurde unerwartet abgebrochen.".into());
+            }
+            self.ctx.request_repaint();
+        }
+    }
 }
 
 fn relation(view: &ApprovalView) -> String {
@@ -377,5 +383,22 @@ fn command_text(command: &ApprovalCommand) -> String {
         ApprovalCommand::Argv { program, args } => format!("{program} {}", args.join(" ")),
         ApprovalCommand::Shell { text } => format!("Shell: {text}"),
         ApprovalCommand::Login => "Terminal (Login-Shell)".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_consent_answer_clears_sending_lock_and_allows_retry() {
+        let state = Mutex::new(State::default());
+        assert!(try_begin_sending(&mut lock(&state), "req-1"));
+        assert!(!try_begin_sending(&mut lock(&state), "req-2"));
+        finish_sending(&state, "req-1", Err("daemon nicht erreichbar".into()));
+        let snap = lock(&state).clone();
+        assert!(snap.sending.is_none());
+        assert_eq!(snap.error.as_deref(), Some("daemon nicht erreichbar"));
+        assert!(try_begin_sending(&mut lock(&state), "req-1"));
     }
 }

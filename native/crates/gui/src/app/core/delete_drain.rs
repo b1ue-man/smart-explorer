@@ -24,11 +24,19 @@ impl App {
         }
         if let Some(outcome) = outcome {
             let expected_origin = self.trash_origin;
+            if expected_origin == Some(DeleteOrigin::Recovery)
+                || outcome.origin == DeleteOrigin::Recovery
+            {
+                super::temp_recovery_ui::invalidate_recovery_count_cache();
+            }
             let join_error = self.finish_delete_worker();
             self.apply_delete_successes(&outcome);
             self.report_delete_outcome(&outcome, join_error, expected_origin);
         } else if disconnected {
             let origin = self.trash_origin;
+            if origin == Some(DeleteOrigin::Recovery) {
+                super::temp_recovery_ui::invalidate_recovery_count_cache();
+            }
             let progress = self.trash_progress.clone();
             let join_error = self.finish_delete_worker();
             let detail = join_error.unwrap_or_else(|| match progress {

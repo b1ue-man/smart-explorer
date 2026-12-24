@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use super::super::platform::{self, GnomeShellBridge};
 use super::super::store::DesktopDir;
 use super::super::surface_link::RemoteEnd;
 use super::super::Monitor;
@@ -15,9 +16,6 @@ use super::Shell;
 use crate::desktop::core::config::ForeignDesktopIcons;
 use crate::desktop::core::mechanism::{Mechanism, SessionFacts};
 use crate::desktop::core::protocol::StopReason;
-
-#[cfg(target_os = "linux")]
-use super::super::platform::gnome_steward::{Arrival, GnomeSteward, Wanted};
 
 /// After a foreign extension was switched off or on the facts of the session
 /// are read again once, this long afterwards.
@@ -38,24 +36,16 @@ pub(super) enum Remote {
 
 /// The steward of the Linux adapter; nothing elsewhere.
 pub(super) struct Bridge {
-    #[cfg(target_os = "linux")]
-    steward: GnomeSteward,
+    steward: GnomeShellBridge,
 }
 
 impl Bridge {
-    #[cfg(target_os = "linux")]
     pub(super) fn new(dir: DesktopDir, gui: PathBuf) -> Bridge {
         Bridge {
-            steward: GnomeSteward::new(dir, gui),
+            steward: GnomeShellBridge::new(dir, gui),
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
-    pub(super) fn new(_dir: DesktopDir, _gui: PathBuf) -> Bridge {
-        Bridge {}
-    }
-
-    #[cfg(target_os = "linux")]
     fn sync(
         &mut self,
         mechanism: &Mechanism,
@@ -63,49 +53,27 @@ impl Bridge {
         monitors: &[Monitor],
         icons: ForeignDesktopIcons,
     ) -> Outcome {
-        let round = self.steward.sync(&Wanted {
-            mechanism,
-            surface_on,
-            monitors,
-            icons,
-        });
+        let (active, session_changed) =
+            self.steward.sync(mechanism, surface_on, monitors, icons);
         Outcome {
-            active: round.active,
-            session_changed: round.session_changed,
+            active,
+            session_changed,
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn sync(
-        &mut self,
-        _mechanism: &Mechanism,
-        _surface_on: bool,
-        _monitors: &[Monitor],
-        _icons: ForeignDesktopIcons,
-    ) -> Outcome {
-        Outcome::default()
-    }
-
-    #[cfg(target_os = "linux")]
     fn arrivals(&mut self) -> Vec<Remote> {
         self.steward
             .arrivals()
             .into_iter()
             .map(|arrival| match arrival {
-                Arrival::Surface { key, end } => Remote::Surface { key, end },
-                Arrival::Rejected(why) => Remote::Rejected(why),
+                Ok((key, end)) => Remote::Surface { key, end },
+                Err(why) => Remote::Rejected(why),
             })
             .collect()
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn arrivals(&mut self) -> Vec<Remote> {
-        Vec::new()
-    }
-
     /// The shell's end: no control file, token or socket remains.
     pub(super) fn finish(&mut self) {
-        #[cfg(target_os = "linux")]
         self.steward.finish();
     }
 }
@@ -113,15 +81,7 @@ impl Bridge {
 /// `extension_state` of the status for the session `facts`; `None` outside
 /// GNOME on Wayland and on other platforms.
 pub fn extension_state(facts: &SessionFacts) -> Option<&'static str> {
-    #[cfg(target_os = "linux")]
-    {
-        super::super::platform::extension_state(facts)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = facts;
-        None
-    }
+    platform::extension_state(facts)
 }
 
 impl Shell {

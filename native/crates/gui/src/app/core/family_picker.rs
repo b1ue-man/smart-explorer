@@ -6,6 +6,7 @@
 //! without a feed (older than 0.5.189) is asked once when the page shows.
 use super::screen_target::ScreenTarget;
 use super::share_rdp_ui::feed::{self, FeedRead};
+use crate::app::theme;
 use crate::desktop::core::tiles;
 use crate::screen::core::family_protocol::{FamilyListEntry, FamilyListing};
 use eframe::egui;
@@ -109,7 +110,7 @@ pub fn panel(ui: &mut egui::Ui, target: &ScreenTarget) {
         }
         if let Some(error) = &state.error {
             let text = super::device_page_layout::explain_remote_error(error);
-            ui.colored_label(egui::Color32::RED, text);
+            ui.colored_label(theme::danger(ui), text);
         }
         let control = windows.control;
         if let Some(list) = windows.listing.as_ref().or(state.list.as_ref()) {

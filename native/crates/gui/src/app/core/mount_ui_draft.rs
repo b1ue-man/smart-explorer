@@ -185,7 +185,7 @@ impl App {
                 ui.separator();
                 // Dokany is the Windows runtime; under Linux `install_controls`
                 // shows whether FUSE is ready instead.
-                if !cfg!(target_os = "linux") {
+                if crate::app::DRIVES_USE_LETTERS {
                     ui.label(
                         "Voraussetzung: offizielle Dokany-2.3.1-Laufzeit (kein Entwicklermodus).",
                     );

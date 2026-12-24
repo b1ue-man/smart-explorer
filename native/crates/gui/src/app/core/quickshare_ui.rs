@@ -2,7 +2,8 @@
 //! global incoming-offer consent banner/modal, and received-item rendering.
 
 use crate::app::prelude::*;
-use crate::app::{theme, App};
+use crate::app::{dialog_geometry, theme, App};
+use crate::app::dialog_geometry::dialog_regions::clicked_for;
 use crate::quickshare::{
     now_unix_secs, QsBleMode, QsBleStatus, QsOfferSummary, QsTransferDirection, QsTransferRecord,
     QsTransferState, QsVisibility,
@@ -26,19 +27,24 @@ impl App {
         if offers.is_empty() {
             return;
         }
-        let bounds = ctx.screen_rect().shrink(16.0);
-        egui::Window::new("Quick Share · Eingehende Übertragung")
-            .id(egui::Id::new("quickshare_incoming_banner"))
-            .collapsible(false)
-            .resizable(true)
-            .default_width(380.0)
-            .anchor(egui::Align2::RIGHT_TOP, [-16.0, 40.0])
-            .constrain_to(bounds)
-            .show(ctx, |ui| {
-                for offer in &offers {
-                    self.render_offer_card(ui, offer);
-                }
-            });
+        dialog_geometry::transient(
+            ctx, egui::Id::new("quickshare_incoming_banner"), "Quick Share · Eingehende Übertragung",
+        )
+        .collapsible(false)
+        .resizable(true)
+        .default_width(380.0)
+        .anchor(egui::Align2::RIGHT_TOP, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("qs_incoming_cards")
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for offer in &offers {
+                        ui.push_id(&offer.offer_id, |ui| self.render_offer_card(ui, offer));
+                    }
+                });
+        });
     }
 
     /// Quick Share section inside `Einstellungen → Verbindungen → Netzwerk`.
@@ -191,7 +197,7 @@ impl App {
             ui.separator();
             ui.label(RichText::new("Eingehende Angebote").strong());
             for offer in &snap.pending_offers {
-                self.render_offer_card(ui, offer);
+                ui.push_id(&offer.offer_id, |ui| self.render_offer_card(ui, offer));
             }
         }
 
@@ -283,10 +289,10 @@ impl App {
                 ui.label(format!("WLAN-Zugangsdaten: {ssid} ({sec})"));
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Annehmen").clicked() {
+                if clicked_for(&ui.button("Annehmen"), (offer.offer_id.clone(), true)) {
                     self.quickshare.accept_offer(offer.offer_id.clone());
                 }
-                if ui.button("Ablehnen").clicked() {
+                if clicked_for(&ui.button("Ablehnen"), (offer.offer_id.clone(), false)) {
                     self.quickshare.reject_offer(offer.offer_id.clone());
                 }
             });

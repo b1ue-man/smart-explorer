@@ -251,6 +251,7 @@ pub(in crate::app) fn sync_recovery_manifest(remote_edits: &[RemoteEdit]) -> io:
     if entries.is_empty() {
         return remove_current_manifest(&directory);
     }
+    let _ = super::temp::ensure_current_session_marker();
     let manifest = RecoveryManifest {
         schema: RECOVERY_MANIFEST_SCHEMA,
         entries,

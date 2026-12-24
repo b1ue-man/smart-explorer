@@ -6,6 +6,7 @@
 //! service's setup state (an open administrator prompt of Smart Explorer,
 //! a declined or impossible setup) and lists every running target tunnel
 //! with a handling to close it.
+use crate::app::theme;
 use crate::rdp::HostProbe;
 use crate::share::tcp_forward::{TunnelId, TunnelRole, TunnelView};
 use eframe::egui;
@@ -131,7 +132,7 @@ pub fn this_device(ui: &mut egui::Ui) {
             });
         }
         if let Some(error) = &state.error {
-            ui.colored_label(egui::Color32::RED, error);
+            ui.colored_label(theme::danger(ui), error);
         }
     }
     if let Some(id) = close {

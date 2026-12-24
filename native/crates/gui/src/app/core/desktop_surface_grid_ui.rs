@@ -9,9 +9,10 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 
 use super::desktop_surface_actions::{DesktopOp, SurfaceActions};
+use super::desktop_surface_host::desktop_surface_metrics::Metrics;
 use super::desktop_surface_host::{self as host_ui, SurfaceHost};
 use super::desktop_surface_input_ui as input;
 use super::desktop_surface_menu_ui::{self as menu, Cx};
@@ -19,18 +20,23 @@ use super::desktop_surface_rename_ui::{Rename, RenameOutcome};
 use super::desktop_surface_tile_ui::{self as tile_ui, TileState, CELL};
 use super::desktop_surface_view_model::{ItemRef, ViewModel};
 use super::desktop_surface_wallpaper_ui::Wallpaper;
-use crate::desktop::core::layout::{Cell, ItemId, LayoutOp};
-use crate::desktop::os::open_target;
+use crate::desktop::core::layout::{ItemId, LayoutOp};
 use crate::desktop::os::store::unix_now;
 
+#[path = "desktop_grid_projection.rs"]
+pub(in crate::app) mod desktop_grid_projection;
+#[path = "desktop_room_flyout.rs"]
+pub(in crate::app) mod desktop_room_flyout;
 #[path = "desktop_surface_windows.rs"]
 mod windows;
+
+pub use desktop_grid_projection::{cell_rect, rows_for};
+use desktop_grid_projection::{EdgeHover, Projection};
 
 /// Space between the work area's edge and the first cell.
 const MARGIN: f32 = 12.0;
 /// How long a message of a finished handling stays.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
-const FLYOUT_COLUMNS: f32 = 4.0;
 
 /// What the view keeps between frames.
 #[derive(Default)]
@@ -45,7 +51,11 @@ pub struct SurfaceState {
     /// The session gives the surface an alpha channel (`transparent`).
     pub transparent: bool,
     band: Option<Pos2>,
-    sent_rows: Option<u32>,
+    pub(super) page: usize,
+    drag: Option<ItemId>,
+    edge: EdgeHover,
+    reveal_member: Option<ItemId>,
+    keys: windows::Ownership,
     notices: Vec<(String, Instant)>,
     wallpaper: Wallpaper,
 }
@@ -87,25 +97,45 @@ pub fn show_surface(
     state
         .notices
         .retain(|(_, at)| now.saturating_duration_since(*at) < NOTICE_FOR);
-    egui::CentralPanel::default()
+    let before = windows::Snapshot::read(ctx, state);
+    let blocking = windows::show(ctx);
+    let upper = windows::Snapshot::read(ctx, state);
+    let mut cx = Cx {
+        view,
+        state,
+        host,
+        actions,
+    };
+    let (projection, room) = egui::CentralPanel::default()
         .frame(egui::Frame::none())
         .show(ctx, |ui| {
-            let screen = ui.max_rect();
-            let transparent = state.transparent;
-            state
+            let metrics = Metrics::read(ctx, ui.max_rect(), host);
+            let area = metrics.work_area();
+            let transparent = cx.state.transparent;
+            cx.state
                 .wallpaper
-                .paint(ui, view.config(), transparent, screen, host);
-            let area = work_area(ui.ctx(), screen, host);
-            let mut cx = Cx {
-                view,
-                state,
-                host,
-                actions,
-            };
-            grid(ui, area, &mut cx);
-            status_panel(ui.ctx(), area, &mut cx);
-        });
-    windows::show(ctx);
+                .paint(ui, cx.view.config(), transparent, &metrics, host);
+            if blocking || (!before.catalog.open && upper.catalog.open) {
+                ui.disable();
+            }
+            let (projection, room) = grid(ui, area, &metrics, &mut cx);
+            windows::status_panel(ctx, projection.body, &mut cx);
+            (projection, room)
+        })
+        .inner;
+    let after = windows::Snapshot::read(ctx, cx.state);
+    let transition = blocking
+        || upper.blocked
+        || upper.catalog.owns_input
+        || upper.catalog.open != after.catalog.open
+        || ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+    let events = cx.state.keys.events(ctx, before, after, transition);
+    if let Some(room) = room {
+        room.keyboard(ctx, events, &mut cx);
+    } else if !after.room {
+        input::keyboard(ctx, events, &projection, &mut cx);
+    }
+    input::dropped_files(ctx, &mut cx);
 }
 
 /// A tile's platform icon (the file's own, else the first named one), cached.
@@ -143,81 +173,70 @@ fn tile_icon(
     id
 }
 
-/// The work area in points of the window (the whole window while unknown).
-fn work_area(ctx: &egui::Context, screen: Rect, host: &dyn SurfaceHost) -> Rect {
-    let (Some(monitor), Some(work)) = (host_ui::monitor_rect(host), host.work_area()) else {
-        return screen;
+// The grid and room have a single logical cursor, not one egui focus
+// target per tile. Enter is handled after all windows, never as a fake click.
+fn pointer_sense(drag: bool) -> Sense {
+    let mut sense = if drag {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
     };
-    let ppp = ctx.pixels_per_point();
-    // A surface placed on the work area itself (Windows, so the task bar
-    // stays) is the work area; insets apply only to a monitor-sized window.
-    let window = screen.size() * ppp;
-    let work_size = Vec2::new((work[2] - work[0]) as f32, (work[3] - work[1]) as f32);
-    if (window - work_size).abs().max_elem() <= 2.0 {
-        return screen;
+    sense.focusable = false;
+    sense
+}
+
+fn grid(
+    ui: &mut egui::Ui,
+    area: Rect,
+    metrics: &Metrics,
+    cx: &mut Cx<'_>,
+) -> (Projection, Option<desktop_room_flyout::RoomKeys>) {
+    let projection = Projection::new(cx.view.monitor(), area, cx.view.visible());
+    let pages = projection.pages.len();
+    let state = &mut *cx.state;
+    state.page = state.page.min(pages - 1);
+    if state.drag.is_none() {
+        let room = state.open_room.as_ref().map(|id| ItemId::Room {
+            room_id: id.clone(),
+        });
+        let focus = state
+            .rename
+            .as_ref()
+            .map(|edit| &edit.item)
+            .or(room.as_ref())
+            .or(state.focus.as_ref());
+        if let Some(page) = focus.and_then(|id| projection.page_of(id)) {
+            state.page = page;
+        }
     }
-    let offset = |x: i32, y: i32| screen.min + Vec2::new(x as f32, y as f32) / ppp;
-    let area = Rect::from_min_max(
-        offset(work[0] - monitor[0], work[1] - monitor[1]),
-        offset(work[2] - monitor[0], work[3] - monitor[1]),
-    );
-    area.intersect(screen)
-}
-
-/// The rectangle of a grid cell in the work area.
-pub fn cell_rect(area: Rect, cell: Cell) -> Rect {
-    let x = area.left() + MARGIN + cell.col as f32 * CELL.x;
-    let y = area.top() + MARGIN + cell.row as f32 * CELL.y;
-    Rect::from_min_size(Pos2::new(x, y), CELL)
-}
-
-fn cell_at(area: Rect, pos: Pos2, rows: u32) -> Cell {
-    let col = ((pos.x - area.left() - MARGIN) / CELL.x).floor().max(0.0) as u32;
-    let row = ((pos.y - area.top() - MARGIN) / CELL.y).floor().max(0.0) as u32;
-    Cell {
-        col,
-        row: row.min(rows.saturating_sub(1)),
+    if projection.strip(ui, &mut state.page, state.rename.is_none()) {
+        state.focus = None;
+        state.open_room = None;
+        state.keys.grid_clicked = true;
+        ui.ctx().request_repaint();
     }
-}
-
-/// Rows of whole cells in the work area (the shell's `Grid` value).
-pub fn rows_for(area: Rect) -> u32 {
-    (((area.height() - 2.0 * MARGIN) / CELL.y).floor() as u32).max(1)
-}
-
-fn grid(ui: &mut egui::Ui, area: Rect, cx: &mut Cx<'_>) {
-    let rows = rows_for(area);
-    if cx.view.rows().is_some_and(|current| current != rows) && cx.state.sent_rows != Some(rows) {
-        cx.state.sent_rows = Some(rows);
-        let monitor = cx.view.monitor().to_string();
-        cx.view.layout_op(LayoutOp::Grid { monitor, rows });
-    }
-    background(ui, area, cx);
-    let items = cx.view.visible();
+    let body = projection.body;
+    background(ui, body, cx);
     let now = unix_now();
-    let placed: Vec<(ItemId, Rect)> = items
-        .iter()
-        .map(|(item, cell)| (item.clone(), cell_rect(area, *cell)))
-        .collect();
+    let placed = projection.placed(cx.state.page);
     for (item, rect) in &placed {
-        item_tile(ui, item, *rect, area, now, cx);
+        item_tile(ui, item, *rect, now, cx);
     }
-    if let Some(room) = cx.state.open_room.clone() {
-        room_flyout(ui.ctx(), &room, &placed, now, cx);
-    }
+    drag_tile(ui, &projection, metrics, now, cx);
+    let room = desktop_room_flyout::show(ui.ctx(), area, &placed, now, cx);
     rename_editor(ui, &placed, cx);
     rubber_band(ui, &placed, cx);
-    input::keyboard(ui.ctx(), &items, cx);
-    input::dropped_files(ui.ctx(), cx);
+    (projection, room)
 }
 
 fn background(ui: &mut egui::Ui, area: Rect, cx: &mut Cx<'_>) {
     let response = ui.interact(
         area,
         egui::Id::new("se-desktop-surface"),
-        Sense::click_and_drag(),
+        pointer_sense(true),
     );
     if response.clicked() || response.secondary_clicked() {
+        cx.state.keys.grid_clicked = true;
         cx.state.selected.clear();
         cx.state.focus = None;
         cx.state.open_room = None;
@@ -229,7 +248,7 @@ fn background(ui: &mut egui::Ui, area: Rect, cx: &mut Cx<'_>) {
     response.context_menu(|ui| menu::surface_menu(ui, cx));
 }
 
-fn item_tile(ui: &mut egui::Ui, item: &ItemId, rect: Rect, area: Rect, now: i64, cx: &mut Cx<'_>) {
+fn item_tile(ui: &mut egui::Ui, item: &ItemId, rect: Rect, now: i64, cx: &mut Cx<'_>) {
     let Some(found) = cx.view.lookup(item) else {
         return;
     };
@@ -240,9 +259,8 @@ fn item_tile(ui: &mut egui::Ui, item: &ItemId, rect: Rect, area: Rect, now: i64,
     };
     let icon = tile_icon(ui.ctx(), look.icon, file);
     let is_room = matches!(found, ItemRef::Room(_));
-    let is_file = matches!(found, ItemRef::File(_));
     let id = egui::Id::new(("se-desktop-item", item.encode()));
-    let mut response = ui.interact(rect, id, Sense::click_and_drag());
+    let mut response = ui.interact(rect, id, pointer_sense(true));
     let state = TileState {
         selected: cx.state.selected.contains(item),
         hovered: response.hovered(),
@@ -254,8 +272,15 @@ fn item_tile(ui: &mut egui::Ui, item: &ItemId, rect: Rect, area: Rect, now: i64,
             .is_some_and(|rename| rename.item == *item),
     };
     tile_ui::paint(ui, rect, &look, state, icon);
+    if cx.state.focus.as_ref() == Some(item) {
+        let accent = crate::app::theme::accent(ui);
+        ui.painter().rect_stroke(rect.shrink(2.0), 2.0, (1.5, accent));
+    }
     if let Some(tooltip) = &look.tooltip {
         response = response.on_hover_text(tooltip.as_str());
+    }
+    if response.clicked() || response.secondary_clicked() {
+        cx.state.keys.grid_clicked = true;
     }
     if response.clicked() {
         let toggle = ui.input(|input| input.modifiers.command);
@@ -270,25 +295,9 @@ fn item_tile(ui: &mut egui::Ui, item: &ItemId, rect: Rect, area: Rect, now: i64,
     if response.secondary_clicked() && !cx.state.selected.contains(item) {
         select(cx.state, item, false);
     }
-    if response.dragged() {
-        // DSK-M5: over another program's window the selection goes out
-        // through the system's drag and drop (Windows).
-        if is_file && menu::drag_out_selected(ui.ctx(), item, cx) {
-            return;
-        }
-        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
-            let ghost = Rect::from_center_size(pointer, CELL);
-            let ghost_state = TileState {
-                dimmed: true,
-                ..TileState::default()
-            };
-            tile_ui::paint(ui, ghost, &look, ghost_state, icon);
-        }
-    }
-    if response.drag_stopped() {
-        if let Some(pointer) = response.interact_pointer_pos() {
-            drop_item(ui.ctx(), item, pointer, area, cx);
-        }
+    if response.drag_started() {
+        cx.state.edge = EdgeHover::default();
+        cx.state.drag = Some(item.clone());
     }
     response.context_menu(|ui| menu::item_menu(ui, item, cx));
 }
@@ -306,103 +315,106 @@ pub fn select(state: &mut SurfaceState, item: &ItemId, toggle: bool) {
     state.focus = Some(item.clone());
 }
 
-/// A tile let go: its cell here, or the monitor under the pointer when it
-/// left the window (Windows, X11, layer backend).
-fn drop_item(ctx: &egui::Context, item: &ItemId, pointer: Pos2, area: Rect, cx: &mut Cx<'_>) {
-    if !ctx.screen_rect().contains(pointer) {
-        // The host knows the point itself (layer backend, logical
-        // coordinates); else it follows from the window's rectangle.
-        let point = match cx.host.global_point([pointer.x, pointer.y]) {
-            Some(point) => point,
-            None => {
-                let Some(inner) = ctx.input(|input| input.viewport().inner_rect) else {
-                    return;
-                };
-                let global = (inner.min.to_vec2() + pointer.to_vec2()) * ctx.pixels_per_point();
-                [global.x.round() as i32, global.y.round() as i32]
-            }
+/// Keep the source ID alive even when an edge turn hides its tile.
+fn drag_tile(ui: &mut egui::Ui, grid: &Projection, metrics: &Metrics, now: i64, cx: &mut Cx<'_>) {
+    let Some(item) = cx.state.drag.take() else {
+        return;
+    };
+    if !ui.is_enabled() || windows::popup(ui.ctx()) {
+        return;
+    }
+    let (pointer, down, released) = ui.input(|i| {
+        (
+            i.pointer.interact_pos(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+        )
+    });
+    let Some(pos) = pointer else {
+        if down {
+            cx.state.drag = Some(item);
+            cx.state.edge = EdgeHover::default();
+        }
+        return;
+    };
+    if released {
+        cx.state.edge = EdgeHover::default();
+        let covered = metrics.screen.contains(pos)
+            && ui.ctx().layer_id_at(pos).is_some_and(|layer| layer != ui.layer_id());
+        if !covered {
+            drop_item(&item, pos, grid, metrics, cx);
+        }
+        return;
+    }
+    if !down {
+        return;
+    }
+    let Some(found) = cx.view.lookup(&item) else {
+        return;
+    };
+    let look = tile_ui::look(found, now);
+    let file = match found {
+        ItemRef::File(file) => cx.view.file_path(file),
+        _ => None,
+    };
+    if matches!(found, ItemRef::File(_)) && menu::drag_out_selected(ui.ctx(), &item, cx) {
+        cx.state.edge = EdgeHover::default();
+        return;
+    }
+    let ghost = Rect::from_center_size(pos, CELL);
+    let icon = tile_icon(ui.ctx(), look.icon, file);
+    let dim = TileState {
+        dimmed: true,
+        ..TileState::default()
+    };
+    tile_ui::paint(ui, ghost, &look, dim, icon);
+    cx.state.drag = Some(item);
+    let (page, wait) = cx.state.edge.update(
+        Instant::now(),
+        Some(pos),
+        grid.body,
+        cx.state.page,
+        grid.pages.len(),
+    );
+    if page != cx.state.page {
+        cx.state.page = page;
+        cx.state.focus = None;
+        cx.state.open_room = None;
+        ui.ctx().request_repaint();
+    }
+    if let Some(wait) = wait {
+        ui.ctx().request_repaint_after(wait);
+    }
+}
+
+fn drop_item(item: &ItemId, pointer: Pos2, grid: &Projection, metrics: &Metrics, cx: &mut Cx<'_>) {
+    if !metrics.screen.contains(pointer) {
+        let Some(point) = metrics.global_point(cx.host, pointer) else {
+            return;
         };
         if let Some(monitor) = host_ui::monitor_at(cx.host, point) {
-            if monitor != cx.view.monitor() {
-                let item = item.clone();
-                cx.view.layout_op(LayoutOp::MoveToMonitor { item, monitor });
+            if monitor != grid.monitor {
+                cx.view.layout_op(LayoutOp::MoveToMonitor {
+                    item: item.clone(),
+                    monitor,
+                });
             }
         }
         return;
     }
-    let cell = cell_at(area, pointer, cx.view.rows().unwrap_or(1));
-    let monitor = cx.view.monitor().to_string();
-    cx.view.layout_op(LayoutOp::Move {
-        item: item.clone(),
-        monitor,
-        col: cell.col,
-        row: cell.row,
-    });
-}
-
-/// The member devices of an open room beside its tile (C4.7).
-fn room_flyout(
-    ctx: &egui::Context,
-    room_id: &str,
-    placed: &[(ItemId, Rect)],
-    now: i64,
-    cx: &mut Cx<'_>,
-) {
-    let item = ItemId::Room {
-        room_id: room_id.to_string(),
-    };
-    let anchor = placed
-        .iter()
-        .find(|(placed_item, _)| *placed_item == item)
-        .map(|(_, rect)| *rect);
-    let (Some(anchor), Some(ItemRef::Room(room))) = (anchor, cx.view.lookup(&item)) else {
-        cx.state.open_room = None;
+    let Some(layout) = cx.view.model().map(|model| &model.layout) else {
         return;
     };
-    let room = room.clone();
-    let shown = egui::Area::new(egui::Id::new("se-desktop-room"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(anchor.right_top() + Vec2::new(6.0, 0.0))
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new(&room.name).strong());
-                if room.members.is_empty() {
-                    ui.label("Keine Geräte in diesem Raum");
-                }
-                ui.set_max_width(CELL.x * FLYOUT_COLUMNS);
-                ui.horizontal_wrapped(|ui| {
-                    for member in &room.members {
-                        let member_item = ItemId::Device {
-                            key: member.key.clone(),
-                        };
-                        let (rect, response) = ui.allocate_exact_size(CELL, Sense::click());
-                        let look = tile_ui::device_look(member, now);
-                        let state = TileState {
-                            selected: cx.state.selected.contains(&member_item),
-                            hovered: response.hovered(),
-                            ..TileState::default()
-                        };
-                        let icon = tile_icon(ui.ctx(), look.icon, None);
-                        tile_ui::paint(ui, rect, &look, state, icon);
-                        if response.clicked() {
-                            select(cx.state, &member_item, false);
-                        }
-                        if response.double_clicked() {
-                            menu::activate(&member_item, cx);
-                        }
-                        response.context_menu(|ui| menu::item_menu(ui, &member_item, cx));
-                    }
-                });
-            });
+    let Some(cell) = grid.drop_cell(cx.state.page, pointer, layout) else {
+        return;
+    };
+    if layout.cells.get(item).is_some_and(|source| *source != cell) {
+        cx.view.layout_op(LayoutOp::Move {
+            item: item.clone(),
+            monitor: grid.monitor.clone(),
+            col: cell.col,
+            row: cell.row,
         });
-    let outside = ctx.input(|input| {
-        input.pointer.any_pressed()
-            && input.pointer.interact_pos().is_some_and(|pointer| {
-                !shown.response.rect.contains(pointer) && !anchor.contains(pointer)
-            })
-    });
-    if outside && !ctx.memory(|memory| memory.any_popup_open()) {
-        cx.state.open_room = None;
     }
 }
 
@@ -462,36 +474,6 @@ fn rubber_band(ui: &egui::Ui, placed: &[(ItemId, Rect)], cx: &mut Cx<'_>) {
     }
 }
 
-/// Connection state, "Verbinden", unreadable profiles, vaults without data
-/// and the messages of finished handlings, at the work area's bottom right.
-fn status_panel(ctx: &egui::Context, area: Rect, cx: &mut Cx<'_>) {
-    let lines = cx.view.status_lines();
-    let offers_connect = cx.view.offers_connect();
-    let profiles_broken = cx
-        .view
-        .model()
-        .is_some_and(|model| model.tiles.profiles_error.is_some());
-    if lines.is_empty() && cx.state.notices.is_empty() {
-        return;
-    }
-    egui::Area::new(egui::Id::new("se-desktop-status"))
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::RIGHT_BOTTOM)
-        .fixed_pos(area.right_bottom() - Vec2::splat(MARGIN))
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                for line in &lines {
-                    ui.label(line.as_str());
-                }
-                if offers_connect && ui.button("Verbinden").clicked() {
-                    cx.view.connect();
-                }
-                if profiles_broken && ui.button("Geräte & Freigaben öffnen").clicked() {
-                    cx.actions.open(open_target::share_page());
-                }
-                for (notice, _) in &cx.state.notices {
-                    ui.colored_label(Color32::from_rgb(255, 154, 158), notice.as_str());
-                }
-            });
-        });
-}
+#[cfg(test)]
+#[path = "g_desk_5_tests.rs"]
+mod g_desk_5_tests;

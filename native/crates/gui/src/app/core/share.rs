@@ -23,7 +23,7 @@ mod rooms_ui;
 #[path = "share_this_device_ui.rs"]
 mod this_device_ui;
 #[path = "share_window_ui.rs"]
-mod window_ui;
+pub(in crate::app) mod window_ui;
 use super::prelude::*;
 use super::*;
 
@@ -294,7 +294,7 @@ impl App {
             }
         }
         self.share_opening = Some(target.clone());
-        self.share_opening_origin = Some(self.share_open_context_key());
+        self.share_opening_origin = Some((self.tab_id, self.share_open_context_key()));
         self.mark_target_status(&target, crate::share::ShareStatus::Connecting);
         let (tx, rx) = unbounded();
         let spawned = std::thread::Builder::new()
@@ -328,13 +328,18 @@ impl App {
             .unwrap_or(false)
     }
 
-    fn share_open_context_key(&self) -> String {
-        let endpoint = self
-            .remote
-            .as_ref()
+    pub(super) fn share_open_context_key(&self) -> String {
+        Self::share_open_context_key_for(self.remote.as_ref(), &self.root_path)
+    }
+
+    pub(super) fn share_open_context_key_for(
+        remote: Option<&crate::connect::RemoteState>,
+        root_path: &str,
+    ) -> String {
+        let endpoint = remote
             .and_then(|r| r.endpoint_prefix.clone())
             .unwrap_or_else(|| "local".to_string());
-        format!("{endpoint}|{}", self.root_path)
+        format!("{endpoint}|{root_path}")
     }
 
     fn share_can_auto_open(&self) -> bool {

@@ -52,10 +52,35 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn ui_compact_status(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let errors = self.progress.errors.max(self.failed_paths.len() as u64)
+                + self.app_errors.len().max(usize::from(self.error_msg.is_some())) as u64;
+            let name = if errors > 0 { format!("Status · {errors} Fehler") }
+                else { "Status & Übertragungen".to_owned() };
+            ui.menu_button(name, |ui| {
+                ui.set_width((ui.ctx().screen_rect().width() - 36.0).clamp(180.0, 560.0));
+                egui::ScrollArea::vertical().min_scrolled_height(0.0)
+                    .max_height((ui.ctx().screen_rect().height() - 64.0).max(28.0))
+                    .show(ui, |ui| self.ui_status(ui));
+            });
+            let running = self.transfer_center.lane.active.iter().filter(|t| !t.progress.done).count();
+            let text = if running > 0 {
+                format!("{running} Übertragung(en) aktiv")
+            } else if self.sync_running || self.bisync_running {
+                "Sync läuft…".to_owned()
+            } else if let Some(error) = &self.error_msg {
+                error.clone()
+            } else if self.scan_running {
+                format!("{} gescannt", self.progress.scanned)
+            } else {
+                format!("{} Einträge · {} ausgewählt", self.tree.rows.len(), self.selection.len())
+            };
+            ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
+        });
+    }
+
     pub(in crate::app) fn ui_status(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        crate::app::host_key_ui::window(self, &ctx);
-        crate::app::share_rights_ui::window(self, &ctx);
         let sel_bytes = self.selection_bytes();
         let progress = self.progress.clone();
         let transfers: Vec<(usize, TransferProgress, String, bool)> = self
@@ -262,7 +287,7 @@ fn ui_sync_chip(ui: &mut egui::Ui, progress: Option<&crate::sync::SyncProgress>)
     if let Some(p) = progress {
         let rate = rate_text(p.stats.bytes, p.elapsed_ms);
         let detail = format!(
-            "{} kopiert, {} geloescht, {} | {}",
+            "{} kopiert, {} gelöscht, {} | {}",
             p.stats.copied,
             p.stats.deleted,
             format_bytes(p.stats.bytes),
@@ -276,7 +301,7 @@ fn ui_sync_chip(ui: &mut egui::Ui, progress: Option<&crate::sync::SyncProgress>)
         };
         ui_progress_chip(ui, &text, None);
     } else {
-        ui_progress_chip(ui, "Sync laeuft...", None);
+        ui_progress_chip(ui, "Sync läuft…", None);
     }
 }
 

@@ -5,6 +5,7 @@
 //! both from the running background worker once a second while the tab is
 //! drawn; it never starts a worker (without one there are no sessions).
 //! Who may watch or control this device is set per device on „Zugriff“.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -14,16 +15,20 @@ use crate::app::theme;
 use crate::screen::core::registry::SessionView;
 use crate::share::access_approval::{ApprovalDecision, ApprovalView};
 use crate::share::access_grant::Capability;
+use crate::share::consent_launch::approval_context_complete;
 
 /// Interval of the reader.
 const POLL: Duration = Duration::from_secs(1);
 /// The reader ends this long after the tab was last drawn.
 const IDLE: Duration = Duration::from_secs(10);
+/// Delay before allowing buttons arm on newly arrived requests (prevents row-shift misclicks).
+const ARM_DELAY: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 struct TabState {
     sessions: Vec<SessionView>,
     approvals: Vec<ApprovalView>,
+    first_seen_at: HashMap<String, Instant>,
     loaded: bool,
     error: Option<String>,
     reader: bool,
@@ -87,11 +92,12 @@ pub fn ui(ui: &mut egui::Ui) {
             }
         }
     }
-    let (sessions, approvals, loaded, error) = {
+    let (sessions, approvals, first_seen_at, loaded, error) = {
         let current = lock(&shared);
         (
             current.sessions.clone(),
             current.approvals.clone(),
+            current.first_seen_at.clone(),
             current.loaded,
             current.error.clone(),
         )
@@ -114,23 +120,41 @@ pub fn ui(ui: &mut egui::Ui) {
     if approvals.is_empty() {
         ui.label("Keine offene Rückfrage für den Bildschirm.");
     }
+    let mut any_warming_up = false;
     for request in &approvals {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(crate::share::consent_launch::request_line(request));
-            if ui.button("Diesmal erlauben").clicked() {
-                decide(request, ApprovalDecision::Once);
-            }
-            if ui.button("Immer erlauben").clicked() {
-                decide(request, ApprovalDecision::Always);
-            }
-            if ui.button("Ablehnen").clicked() {
-                decide(request, ApprovalDecision::Deny);
-            }
+        let armed = first_seen_at
+            .get(request.id.as_str())
+            .is_some_and(|seen| seen.elapsed() >= ARM_DELAY);
+        if !armed {
+            any_warming_up = true;
+        }
+        let can_allow = armed && approval_context_complete(request);
+        ui.push_id(("screen_approval", request.id.as_str()), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::share::consent_launch::request_line(request));
+                if ui
+                    .add_enabled(can_allow, egui::Button::new("Diesmal erlauben"))
+                    .clicked()
+                {
+                    decide(&shared, ui.ctx(), request, ApprovalDecision::Once);
+                }
+                if ui
+                    .add_enabled(can_allow, egui::Button::new("Immer erlauben"))
+                    .clicked()
+                {
+                    decide(&shared, ui.ctx(), request, ApprovalDecision::Always);
+                }
+                if ui.button("Ablehnen").clicked() {
+                    decide(&shared, ui.ctx(), request, ApprovalDecision::Deny);
+                }
+            });
         });
     }
+    if any_warming_up {
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+    }
     crate::app::share_screen_codec_ui::ui(ui);
-    #[cfg(target_os = "linux")]
-    crate::app::share_screen_portal_ui::ui(ui);
+    crate::app::ui_screen_portal_section(ui);
     theme::section(ui, "Laufende Sitzungen");
     if !loaded {
         ui.horizontal(|ui| {
@@ -144,30 +168,32 @@ pub fn ui(ui: &mut egui::Ui) {
         return;
     }
     for session in &sessions {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(session_row(session));
-            if ui.button("Beenden").clicked() {
-                stop(Some(session.id.clone()));
-            }
-        });
-        egui::CollapsingHeader::new("Statistik und Diagnose")
-            .id_salt(("screen_statistics", &session.id))
-            .show(ui, |ui| {
-                ui.label(format!(
-                    "{} Bilder/s · {} kbit/s",
-                    session.fps, session.bitrate_kbps
-                ));
-                ui.monospace(format!(
-                    "Quelle: {}\nZustand: {}\nKodierung: {}\nVerbindung: {}",
-                    session.source,
-                    session.state.key(),
-                    session.codec.as_deref().unwrap_or("unbekannt"),
-                    session.path
-                ));
+        ui.push_id(("screen_session", session.id.as_str()), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(session_row(session));
+                if ui.button("Beenden").clicked() {
+                    stop(&shared, ui.ctx(), Some(session.id.clone()));
+                }
             });
+            egui::CollapsingHeader::new("Statistik und Diagnose")
+                .id_salt(("screen_statistics", &session.id))
+                .show(ui, |ui| {
+                    ui.label(format!(
+                        "{} Bilder/s · {} kbit/s",
+                        session.fps, session.bitrate_kbps
+                    ));
+                    ui.monospace(format!(
+                        "Quelle: {}\nZustand: {}\nKodierung: {}\nVerbindung: {}",
+                        session.source,
+                        session.state.key(),
+                        session.codec.as_deref().unwrap_or("unbekannt"),
+                        session.path
+                    ));
+                });
+        });
     }
     if sessions.len() > 1 && ui.button("Alle beenden").clicked() {
-        stop(None);
+        stop(&shared, ui.ctx(), None);
     }
 }
 
@@ -187,21 +213,84 @@ fn open_all_devices(ui: &mut egui::Ui) {
     }
 }
 
-fn stop(session: Option<String>) {
-    let _ = std::thread::Builder::new()
+fn stop(shared: &Arc<Mutex<TabState>>, ctx: &egui::Context, session: Option<String>) {
+    let slot = shared.clone();
+    let wake = ctx.clone();
+    if let Err(error) = std::thread::Builder::new()
         .name("share-screen-stop".into())
         .spawn(move || {
-            let _ = crate::daemon::screen_stop(session);
-        });
+            match crate::daemon::screen_stop(session.clone()) {
+                Ok(_) => {
+                    let refreshed = crate::daemon::screen_sessions();
+                    let mut current = lock(&slot);
+                    current.error = None;
+                    if let Ok((_, sessions)) = refreshed {
+                        current.sessions = sessions;
+                    } else if let Some(target_id) = session.as_deref() {
+                        current.sessions.retain(|s| s.id != target_id);
+                    } else {
+                        current.sessions.clear();
+                    }
+                }
+                Err(error) => {
+                    lock(&slot).error = Some(error);
+                }
+            }
+            wake.request_repaint();
+        })
+    {
+        lock(shared).error = Some(format!("Sitzung konnte nicht beendet werden: {error}"));
+    }
 }
 
-fn decide(request: &ApprovalView, decision: ApprovalDecision) {
+fn decide(
+    shared: &Arc<Mutex<TabState>>,
+    ctx: &egui::Context,
+    request: &ApprovalView,
+    decision: ApprovalDecision,
+) {
     let id = request.id.as_str().to_string();
-    let _ = std::thread::Builder::new()
+    let slot = shared.clone();
+    let wake = ctx.clone();
+    if let Err(error) = std::thread::Builder::new()
         .name("share-screen-decide".into())
         .spawn(move || {
-            let _ = crate::daemon::decide_access_approval(&id, decision);
-        });
+            match crate::daemon::decide_access_approval(&id, decision) {
+                Ok(_) => {
+                    let refreshed = crate::daemon::access_approvals();
+                    let mut current = lock(&slot);
+                    current.error = None;
+                    if let Ok(pending) = refreshed {
+                        update_approvals(&mut current, pending);
+                    } else {
+                        current.approvals.retain(|r| r.id.as_str() != id.as_str());
+                        current.first_seen_at.remove(&id);
+                    }
+                }
+                Err(error) => {
+                    lock(&slot).error = Some(error);
+                }
+            }
+            wake.request_repaint();
+        })
+    {
+        lock(shared).error = Some(format!("Rückfrage konnte nicht beantwortet werden: {error}"));
+    }
+}
+
+fn update_approvals(current: &mut TabState, pending: Vec<ApprovalView>) {
+    let now = Instant::now();
+    let filtered: Vec<ApprovalView> = pending.into_iter().filter(is_screen_request).collect();
+    current
+        .first_seen_at
+        .retain(|id, _| filtered.iter().any(|req| req.id.as_str() == id.as_str()));
+    for req in &filtered {
+        current
+            .first_seen_at
+            .entry(req.id.as_str().to_string())
+            .or_insert(now);
+    }
+    current.approvals = filtered;
 }
 
 /// Reads sessions and confirmations once a second until the tab rests.
@@ -218,17 +307,20 @@ fn read(shared: &Arc<Mutex<TabState>>, ctx: &egui::Context) {
         let approvals = crate::daemon::access_approvals();
         {
             let mut current = lock(shared);
-            current.error = sessions
+            let poll_error = sessions
                 .as_ref()
                 .err()
                 .or(approvals.as_ref().err())
                 .cloned();
+            if poll_error.is_some() {
+                current.error = poll_error;
+            }
             if let Ok((_, sessions)) = sessions {
                 current.sessions = sessions;
                 current.loaded = true;
             }
             if let Ok(pending) = approvals {
-                current.approvals = pending.into_iter().filter(is_screen_request).collect();
+                update_approvals(&mut current, pending);
             }
         }
         ctx.request_repaint();

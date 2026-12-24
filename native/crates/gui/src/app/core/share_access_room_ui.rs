@@ -3,12 +3,13 @@
 //! n Mitglieder erlauben“) writes the same right for every member admitted
 //! when the dialog opened, each at its own revision. Each member gets a right
 //! of its own; members admitted later get nothing (no room-wide rule).
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
 use super::access_dialog::AccessDraft;
-use super::programs_ui::{self, controls};
+use super::access_dialog::access_dialog_body::{self, Choice};
+use super::programs_ui;
 use super::{cached_provider_status, exec_device_views, ExecDeviceView};
-use crate::app::{theme, App};
+use crate::app::{dialog_geometry::dialog_titles, App};
 use crate::share::access_grant::{AccessGrant, AccessGrantChange};
 use crate::share::{ExecProviderStatus, RoomProfile};
 
@@ -88,13 +89,50 @@ pub(in crate::app) fn ui_room_access(app: &mut App, ui: &mut egui::Ui, room: &Ro
         let accounts = programs_ui::account_options(&views);
         let right = (AccessGrant::default(), Vec::new());
         let draft = AccessDraft::of(&room.id, &room.name, 0, right, accounts);
-        open(ui.ctx(), RoomDialog { draft, members });
+        open(ui.ctx(), RoomDialog { draft, members: members.clone() });
+    }
+    if let Some(mut dialog) = current(ui.ctx()).filter(|d| d.draft.key == room.id) {
+        // A later admission never silently broadens the original scope.
+        // Resolve in snapshot order: a reordered table is not a policy change.
+        let by_key: std::collections::BTreeMap<_, _> = members.iter()
+            .map(|m| (m.key.as_str(), m))
+            .collect();
+        let current: Vec<_> = dialog.members.iter()
+            .filter_map(|old| by_key.get(old.key.as_str()).copied().cloned())
+            .collect();
+        if !ready || dialog.members != current {
+            let mut visible = true;
+            let mut reload = false;
+            room_window(ui.ctx(), &dialog.draft.title)
+                .open(&mut visible)
+                .show(ui.ctx(), |ui| {
+                    reload = access_dialog_body::reload(ui, ready && !current.is_empty());
+                });
+            if !visible {
+                close(ui.ctx());
+            } else if reload {
+                dialog.members = current;
+                dialog.draft.title.clone_from(&room.name);
+                open(ui.ctx(), dialog);
+            }
+            return;
+        }
     }
     let provider = cached_provider_status(ui);
     let now = crate::share::core_now_secs();
     if let Some(planned) = show(ui.ctx(), &provider, &room.id, now) {
         apply_all(app, &views, planned);
     }
+}
+
+fn room_window<'a>(ctx: &egui::Context, name: &str) -> crate::app::dialog_geometry::DialogWindow<'a> {
+    let title = dialog_titles::fit(ctx, "Zugriff für", &format!("alle Mitglieder von {name}"), 480.0);
+    crate::app::dialog_geometry::window(ctx, "share_access_room_ui.0", title)
+        .id(dialog_id())
+        .collapsible(false)
+        .resizable(true)
+        .default_width(480.0)
+        .vscroll(false)
 }
 
 /// The dialog of the room `room_key` while it is open; the changes of its
@@ -107,58 +145,21 @@ pub(super) fn show(
 ) -> Option<Vec<Planned>> {
     let mut dialog = current(ctx).filter(|dialog| dialog.draft.key == room_key)?;
     let (mut visible, mut done, mut result) = (true, false, None);
-    let count = dialog.members.len();
-    crate::app::dialog_geometry::window(
-        ctx,
-        "share_access_room_ui.0",
-        format!("Zugriff für alle Mitglieder von {}", dialog.draft.title),
-    )
-    .id(dialog_id())
-    .collapsible(false)
-    .resizable(true)
-    .default_width(480.0)
-    .open(&mut visible)
-    .show(ctx, |ui| {
-        let names: Vec<&str> = dialog.members.iter().map(|m| m.name.as_str()).collect();
-        ui.label(format!(
-            "Gilt für {count} zugelassene Mitglieder: {}.",
-            names.join(", ")
-        ));
-        let scope = "Jedes Mitglied erhält ein eigenes Recht. Später zugelassene Mitglieder \
-                         erhalten nichts.";
-        ui.label(RichText::new(scope).small().color(theme::muted(ui)));
-        let other_accounts = crate::share::exec_run_as_supported();
-        controls(ui, &mut dialog.draft, &provider.user_label, other_accounts);
-        ui.separator();
-        for note in programs_ui::notes(&dialog.draft, "Jedes Mitglied", provider, now) {
-            ui.colored_label(theme::danger(ui), note);
-        }
-        let narrowing = "Laufende Befehle eines Mitglieds enden, wenn die Änderung seine \
-                             Rechte einschränkt.";
-        ui.label(narrowing);
-        let problem = dialog.draft.problem(provider, true, now);
-        if let Some(reason) = &problem {
-            ui.label(RichText::new(reason).color(theme::muted(ui)));
-        }
-        let allows = dialog
-            .draft
-            .decisions
-            .iter()
-            .any(|(capability, decision)| !capability.requires_context() && decision.is_on());
-        let label = if allows {
-            format!("Gewählte Befehls- und Bildschirmrechte für {count} Mitglieder erlauben")
-        } else {
-            format!("Befehle, Terminal und Bildschirmrechte für {count} Mitglieder entziehen")
-        };
-        ui.horizontal_wrapped(|ui| {
-            let confirm = egui::Button::new(RichText::new(label).strong());
-            if ui.add_enabled(problem.is_none(), confirm).clicked() {
-                result = Some(planned(&dialog, now));
-                done = true;
+    room_window(ctx, &dialog.draft.title)
+        .open(&mut visible)
+        .show(ctx, |ui| {
+            let members: Vec<_> = dialog.members.iter()
+                .map(|m| (m.key.as_str(), m.name.as_str(), m.revision))
+                .collect();
+            match access_dialog_body::show(ui, &mut dialog.draft, provider, true, Some(&members), now) {
+                Choice::Apply => {
+                    result = Some(planned(&dialog, now));
+                    done = true;
+                }
+                Choice::Cancel => done = true,
+                Choice::None => {}
             }
-            done |= ui.button("Abbrechen").clicked();
         });
-    });
     if done || !visible {
         close(ctx);
     } else {

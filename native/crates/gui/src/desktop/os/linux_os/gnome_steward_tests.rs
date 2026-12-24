@@ -385,3 +385,111 @@ fn integration_is_applied(
     )
     .is_applied(trace)
 }
+
+#[test]
+fn gnome_steward_aborts_install_and_takeover_when_ledger_cannot_be_persisted() {
+    let mut h = harness(true);
+    let ding = DESKTOP_ICON_EXTENSIONS[0];
+    std::fs::remove_file(h.dir.state_path()).unwrap();
+    let one = [monitor("DP-1", 0)];
+    let round = h.steward.sync(&wanted(
+        &EXTENSION,
+        true,
+        &one,
+        ForeignDesktopIcons::TakeOver,
+    ));
+    assert!(!round.session_changed);
+    assert!(
+        !task_fixtures::paths(h.root.path())
+            .extensions_dir
+            .join(GNOME_EXTENSION_UUID)
+            .exists(),
+        "extension files must not be installed without a persisted ledger entry"
+    );
+    assert!(
+        h.store.list("enabled-extensions").contains(&ding.to_string()),
+        "foreign desktop icons must not be disabled when ledger persistence fails"
+    );
+}
+
+#[test]
+fn gnome_listener_enforces_concurrent_hello_limit_without_killing_accept_loop() {
+    use super::gnome_channel::{peer_credentials, GnomeListener, ListenerEvent};
+    let root = tempfile::tempdir().unwrap();
+    let files = runtime(root.path());
+    files.new_token().unwrap();
+    let token = files.read_token().unwrap();
+    let listener = GnomeListener::bind_with_limit(
+        &files,
+        Arc::new(peer_credentials),
+        Duration::from_millis(400),
+        2,
+    )
+    .unwrap();
+    assert!(listener.is_alive());
+
+    let _slow1 = UnixStream::connect(listener.socket()).unwrap();
+    let _slow2 = UnixStream::connect(listener.socket()).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+
+    let _excess = UnixStream::connect(listener.socket()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_limit_rejection = false;
+    while Instant::now() < deadline {
+        for ev in listener.drain() {
+            if let ListenerEvent::Rejected(why) = ev {
+                if why.contains("gleichzeitige") {
+                    saw_limit_rejection = true;
+                }
+            }
+        }
+        if saw_limit_rejection {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(saw_limit_rejection, "excess handshake must be rejected");
+    assert!(listener.is_alive(), "accept thread must stay alive");
+
+    drop(_slow1);
+    drop(_slow2);
+    std::thread::sleep(Duration::from_millis(30));
+
+    let mut valid = UnixStream::connect(listener.socket()).unwrap();
+    write_frame(&mut valid, &hello("gnome-0", Some(&token))).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut accepted = false;
+    while Instant::now() < deadline {
+        if listener
+            .drain()
+            .into_iter()
+            .any(|ev| matches!(ev, ListenerEvent::Accepted(a) if a.index == 0))
+        {
+            accepted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(accepted, "listener continues accepting after limit rejection");
+}
+
+#[test]
+fn desktop_dir_delete_all_does_not_traverse_symlinks_outside_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let protected = outside.join("wichtig.txt");
+    std::fs::write(&protected, b"darf nicht verschwinden").unwrap();
+
+    let desktop_root = tmp.path().join("desktop");
+    let dir = DesktopDir::at(desktop_root.clone());
+    dir.create().unwrap();
+    std::os::unix::fs::symlink(&outside, desktop_root.join("link_out")).unwrap();
+
+    dir.delete_all().unwrap();
+    assert!(!desktop_root.exists());
+    assert_eq!(
+        std::fs::read(&protected).unwrap(),
+        b"darf nicht verschwinden"
+    );
+}

@@ -5,6 +5,7 @@
 //! again by itself once the session is unlocked, and a confirmed window
 //! opens by itself. Independent from Exec; the double-start guard stays.
 use super::share_rdp_ui::feed::{self, FeedRead};
+use crate::app::theme;
 use crate::desktop::core::tiles;
 use crate::share::peer_select::present_relation;
 use crate::{
@@ -22,6 +23,9 @@ mod catalog;
 mod jobs;
 #[path = "share_apps_store.rs"]
 mod store;
+#[path = "surface_catalog_frame.rs"]
+pub(in crate::app) mod surface_catalog_frame;
+pub use surface_catalog_frame::open_surface;
 
 /// Shown while the outcome of a start is being clarified (design 6 F4).
 pub const CLARIFYING: &str = "Startergebnis wird geklärt";
@@ -66,11 +70,6 @@ struct State {
     opened: Option<LaunchRequest>,
 }
 type Shared = Arc<Mutex<State>>;
-#[derive(Clone)]
-struct Surface {
-    target: PeerOpenTarget,
-    label: String,
-}
 
 /// Constructed only from a matching live authenticated daemon receipt. An
 /// opener must still obtain P4's current generation-bound selection evidence.
@@ -95,40 +94,9 @@ pub fn device(ui: &mut egui::Ui, profiles: &ShareProfiles, device: &str, key: &s
         }
     }
 }
-pub fn open_surface(ctx: &egui::Context, target: PeerOpenTarget, label: String) {
-    let id = egui::Id::new("device-apps-windows");
-    ctx.data_mut(|d| {
-        let windows = d.get_temp_mut_or_insert_with(id, Vec::<Surface>::new);
-        if !windows.iter().any(|w| w.target == target) {
-            windows.push(Surface { target, label });
-        }
-    });
-    ctx.request_repaint();
-}
+
 pub fn surface_windows(ctx: &egui::Context) {
-    let id = egui::Id::new("device-apps-windows");
-    let windows = ctx.data_mut(|d| {
-        d.get_temp_mut_or_insert_with(id, Vec::<Surface>::new)
-            .clone()
-    });
-    let mut closed = Vec::new();
-    for window in windows {
-        let mut open = true;
-        egui::Window::new(format!("Programme · {}", window.label))
-            .id(id.with(window.target.endpoint_prefix()))
-            .open(&mut open)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                panel(ui, &window.target, None);
-            });
-        if !open {
-            closed.push(window.target);
-        }
-    }
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_insert_with(id, Vec::<Surface>::new)
-            .retain(|w| !closed.contains(&w.target));
-    });
+    surface_catalog_frame::windows(ctx, |ui, target| panel(ui, target, None));
 }
 
 /// The host state of `target` in the background service's feed.
@@ -205,6 +173,11 @@ fn panel(ui: &mut egui::Ui, target: &PeerOpenTarget, expected: Option<&str>) {
     {
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.restored && !state.busy {
+            if expected.is_none() {
+                surface_catalog_frame::show(ui, &mut state, |ui, _, _| {
+                    ui.spinner();
+                });
+            }
             drop(state);
             jobs::restore(ui.ctx(), &shared, target.clone());
             return;
@@ -231,76 +204,86 @@ fn panel(ui: &mut egui::Ui, target: &PeerOpenTarget, expected: Option<&str>) {
         if load {
             state.catalog_round = Some(state.events);
         }
-        load |= ui
-            .add_enabled(!state.busy, egui::Button::new("Neu laden"))
-            .clicked();
-        if state.busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    state
-                        .pending
-                        .as_deref()
-                        .unwrap_or("Programmanfrage läuft …"),
-                );
-            });
-        }
-        if !event.present && state.catalog.is_none() {
-            ui.label(super::share_rdp_ui::OFFLINE);
-        }
-        if let Some(error) = &state.error {
-            let text = super::device_page_layout::explain_remote_error(error);
-            ui.colored_label(egui::Color32::RED, text);
-        }
-        if let Some(saved) = &state.saved {
-            ui.separator();
-            ui.label(format!("Letzter Start: {}", saved.name));
-            match &state.receipt {
-                Some(result) => {
-                    let locked = receipt_ui(ui, result, state.catalog.as_ref());
-                    if locked && ui.button("Bildschirm steuern").clicked() {
-                        screen = true;
+        let mut render = |ui: &mut egui::Ui, state: &mut State, page: Option<catalog::Page>| {
+            load |= ui
+                .add_enabled(!state.busy, egui::Button::new("Neu laden"))
+                .clicked();
+            if state.busy {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        state
+                            .pending
+                            .as_deref()
+                            .unwrap_or("Programmanfrage läuft …"),
+                    );
+                });
+            }
+            if !event.present && state.catalog.is_none() {
+                ui.label(super::share_rdp_ui::OFFLINE);
+            }
+            if let Some(error) = &state.error {
+                let text = super::device_page_layout::explain_remote_error(error);
+                egui::Frame::none().fill(theme::palette(ui).surface).show(ui, |ui| {
+                    ui.colored_label(theme::danger(ui), text);
+                });
+            }
+            if let Some(saved) = &state.saved {
+                ui.separator();
+                ui.label(format!("Letzter Start: {}", saved.name));
+                match &state.receipt {
+                    Some(result) => {
+                        let locked = receipt_ui(ui, result, state.catalog.as_ref());
+                        if locked && ui.button("Bildschirm steuern").clicked() {
+                            screen = true;
+                        }
+                    }
+                    None => {
+                        ui.label(CLARIFYING);
                     }
                 }
-                None => {
-                    ui.label(CLARIFYING);
-                }
-            }
-            if let Some(window) = confirmed(target, &state) {
-                if OPENER.get().is_some() {
-                    if state.opened.as_ref() == Some(&window.request) {
-                        ui.label("Programmfenster wurde geöffnet.");
+                if let Some(window) = confirmed(target, state) {
+                    if OPENER.get().is_some() {
+                        if state.opened.as_ref() == Some(&window.request) {
+                            ui.label("Programmfenster wurde geöffnet.");
+                        } else {
+                            state.opened = Some(window.request.clone());
+                            open = Some(window);
+                        }
                     } else {
-                        state.opened = Some(window.request.clone());
-                        open = Some(window);
+                        ui.label("Fensterbindung bestätigt; der Anschluss an die aktuelle Fernfensterauswahl ist noch nicht verfügbar.");
                     }
-                } else {
-                    ui.label("Fensterbindung bestätigt; der Anschluss an die aktuelle Fernfensterauswahl ist noch nicht verfügbar.");
                 }
             }
-        }
-        // A start that waited for the locked session runs again by itself
-        // with a new request once the catalog reports it unlocked (F5).
-        if let Some(app) = state.relaunch.clone() {
-            let waiting = state
-                .receipt
-                .as_ref()
-                .is_some_and(|r| r.state == LaunchState::ConsentRequired);
-            let unlocked = state.catalog.as_ref().map(|c| c.session.unlocked);
-            if !waiting {
-                state.relaunch = None;
-            } else if unlocked == Some(true) && !state.busy && !load {
-                launch = state
-                    .catalog
+            // A start that waited for the locked session runs again by itself
+            // with a new request once the catalog reports it unlocked (F5).
+            if let Some(app) = state.relaunch.clone() {
+                let waiting = state
+                    .receipt
                     .as_ref()
-                    .and_then(|c| c.apps.iter().find(|a| a.app_id == app).cloned());
-                state.relaunch = None;
+                    .is_some_and(|r| r.state == LaunchState::ConsentRequired);
+                let unlocked = state.catalog.as_ref().map(|c| c.session.unlocked);
+                if !waiting {
+                    state.relaunch = None;
+                } else if unlocked == Some(true) && !state.busy && !load {
+                    launch = state
+                        .catalog
+                        .as_ref()
+                        .and_then(|c| c.apps.iter().find(|a| a.app_id == app).cloned());
+                    state.relaunch = None;
+                }
             }
-        }
-        if let Some(catalog) = state.catalog.clone() {
-            icon_batch = catalog::show(ui, &mut state, &catalog, open_receipt, &mut launch);
-        } else if !state.busy && event.present {
-            ui.label("Der Programmkatalog wird geladen, sobald das Gerät antwortet.");
+            if state.catalog.is_some() {
+                let page = page.unwrap_or_else(|| catalog::header(ui, state, id.with("search")));
+                icon_batch = catalog::show(ui, state, page, open_receipt, &mut launch);
+            } else if !state.busy && event.present {
+                ui.label("Der Programmkatalog wird geladen, sobald das Gerät antwortet.");
+            }
+        };
+        if expected.is_none() {
+            surface_catalog_frame::show(ui, &mut state, render);
+        } else {
+            render(ui, &mut state, None);
         }
     }
     if load {
@@ -409,6 +392,10 @@ fn confirmed(target: &PeerOpenTarget, state: &State) -> Option<ConfirmedAppWindo
         window: window.clone(),
     })
 }
+
+#[cfg(test)]
+#[path = "g_desk_4_tests.rs"]
+mod g_desk_4_tests;
 
 #[cfg(test)]
 #[path = "batches_device_navigation_task_tests.rs"]

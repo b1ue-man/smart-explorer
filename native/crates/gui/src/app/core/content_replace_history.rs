@@ -9,6 +9,7 @@
 //! is connected to that place. A run with renames (plan
 //! docs/plaene/2026-11-29-namen-sperre-mcp, D2) names their number, and
 //! „Rückgängig“ reports the renames it turned back.
+use std::sync::atomic::{AtomicBool, Ordering};
 use crossbeam_channel::TryRecvError;
 
 use crate::agent_proto::ReplaceSkip;
@@ -47,6 +48,8 @@ pub(in crate::app) struct ReplaceHistory {
     /// The running „Rückgängig“ or „Verwerfen“ and its outcome text.
     busy: Option<Receiver<Result<String, String>>>,
     notice: Option<Result<String, String>>,
+    /// Newly spawned mutating workers waiting to be registered with `SyncExitGate`.
+    spawned_workers: Vec<(std::thread::JoinHandle<()>, Arc<AtomicBool>)>,
 }
 
 /// `2026-11-28 14:03 – „foo“ → „bar“: 3 Stellen in 2 Dateien, angewendet,
@@ -194,7 +197,42 @@ fn background<T: Send + 'static>(
     receiver
 }
 
+fn background_tracked(
+    name: &str,
+    work: impl FnOnce(&AtomicBool) -> Result<String, String> + Send + 'static,
+) -> (
+    Receiver<Result<String, String>>,
+    Option<(std::thread::JoinHandle<()>, Arc<AtomicBool>)>,
+) {
+    let (done, receiver) = crossbeam_channel::bounded(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let started = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _ = done.send(work(&flag));
+        });
+    match started {
+        Ok(handle) => (receiver, Some((handle, cancel))),
+        Err(error) => {
+            let (failed, receiver) = crossbeam_channel::bounded(1);
+            let _ = failed.send(Err(format!("konnte nicht starten: {error}")));
+            (receiver, None)
+        }
+    }
+}
+
 impl ReplaceHistory {
+    pub(in crate::app) fn has_spawned_workers(&self) -> bool {
+        !self.spawned_workers.is_empty()
+    }
+
+    pub(in crate::app) fn take_spawned_workers(
+        &mut self,
+    ) -> Vec<(std::thread::JoinHandle<()>, Arc<AtomicBool>)> {
+        std::mem::take(&mut self.spawned_workers)
+    }
+
     /// Opens the window for the place of the active tab and reads the journal.
     pub(in crate::app) fn open(&mut self, place: TextPlace) {
         self.open = true;
@@ -247,7 +285,10 @@ impl ReplaceHistory {
         };
         match action {
             RunAction::Discard(id) => {
-                self.busy = Some(background("replace-discard", move || {
+                let (rx, worker) = background_tracked("replace-discard", move |cancel| {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err(format!("Verwerfen {id}: vor Beginn abgebrochen."));
+                    }
                     let freed = ReplaceJournal::open_default()
                         .and_then(|journal| journal.discard(&id))
                         .map_err(|error| format!("Verwerfen {id}: {error}"))?;
@@ -255,7 +296,11 @@ impl ReplaceHistory {
                         "Lauf {id} verworfen, {} freigegeben.",
                         ReplaceSkip::size_text(freed)
                     ))
-                }));
+                });
+                if let Some(tracked) = worker {
+                    self.spawned_workers.push(tracked);
+                }
+                self.busy = Some(rx);
             }
             RunAction::Undo(id) => {
                 let Some(run) = list.runs.iter().find(|run| run.id == id) else {
@@ -268,14 +313,21 @@ impl ReplaceHistory {
                         return;
                     }
                 };
-                self.busy = Some(background("replace-history-undo", move || {
+                let (rx, worker) = background_tracked("replace-history-undo", move |cancel| {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err(format!("Rückgängig {id}: vor Beginn abgebrochen."));
+                    }
                     let resolve =
                         |_: &str| -> crate::vfs::VfsResult<BackendHandle> { Ok(backend.clone()) };
                     let summary = ReplaceJournal::open_default()
                         .and_then(|journal| journal.undo(&id, &resolve))
                         .map_err(|error| format!("Rückgängig {id}: {error}"))?;
                     Ok(undo_text(&id, &summary))
-                }));
+                });
+                if let Some(tracked) = worker {
+                    self.spawned_workers.push(tracked);
+                }
+                self.busy = Some(rx);
             }
         }
     }

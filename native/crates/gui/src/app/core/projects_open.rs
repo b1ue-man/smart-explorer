@@ -45,7 +45,7 @@ impl App {
         let index = self.tabs.len() - 1;
         self.switch_tab(index);
         let folder = folder.replace('/', std::path::MAIN_SEPARATOR_STR);
-        self.start_scan_navigated(PathBuf::from(folder), false);
+        self.navigate_local_navigated(PathBuf::from(folder), false);
     }
 
     /// Every frame: an opened view becomes a new tab, as `drain_connect`
@@ -73,9 +73,7 @@ impl App {
         self.tabs.push(TabState::default());
         let index = self.tabs.len() - 1;
         self.switch_tab(index);
-        self.remote = Some(remote);
-        let target = connected.target.replace('/', std::path::MAIN_SEPARATOR_STR);
-        self.start_scan_navigated(PathBuf::from(target), false);
+        self.enter_connected_remote(remote, connected.target, false);
         self.notice = Some((format!("✓ {}", connected.label), Instant::now()));
     }
 }

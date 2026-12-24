@@ -19,13 +19,21 @@ impl App {
             self.error_msg = Some(crate::vault::PROVIDE_REFUSED.to_string());
             return;
         }
+        let cancel = self.clipboard_preparation.cancel_token();
         let (tx, rx) = unbounded();
         let worker = std::thread::Builder::new()
             .name("clip-long-paths".into())
             .spawn(move || {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
                 let backend = crate::vfs::LocalBackend::new("");
                 let result =
                     download_clipboard_snapshot(&backend, files).map(PreparedTempClipboard::new);
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    drop(result);
+                    return;
+                }
                 let _ = tx.send(PreparationResult { stamp, result });
             });
         match worker {

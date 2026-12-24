@@ -13,7 +13,7 @@ use crate::mount::{MountSnapshot, MountStatus};
 
 /// The label of the button.
 pub(in crate::app) fn open_button_label() -> &'static str {
-    if cfg!(windows) {
+    if crate::app::DRIVES_USE_LETTERS {
         "Im Explorer öffnen"
     } else {
         "Im Dateimanager öffnen"
@@ -34,7 +34,8 @@ impl App {
     /// appears as „Laufwerk: …“.
     pub(in crate::app) fn open_in_file_manager(&mut self, location: PathBuf) {
         self.spawn_mount_action("Laufwerk wird geöffnet", move || {
-            show(&location).map(|()| MountUiResult::Opened)
+            crate::app::platform_helpers::show_mounted_drive_location(&location)
+                .map(|()| MountUiResult::Opened)
         });
     }
 }
@@ -42,27 +43,6 @@ impl App {
 /// The same for a folder given as text (the status of the device tree).
 pub(in crate::app) fn open_in_file_manager_path(app: &mut App, location: &str) {
     app.open_in_file_manager(PathBuf::from(location));
-}
-
-#[cfg(target_os = "linux")]
-fn show(location: &Path) -> Result<(), String> {
-    crate::mount::os::linux_os::show_folders(&[location.to_path_buf()])
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(windows)]
-fn show(location: &Path) -> Result<(), String> {
-    crate::app::platform_helpers::open_local_path(
-        &location.to_string_lossy(),
-        crate::app::support_paths::OpenMode::Default,
-    );
-    Ok(())
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn show(_location: &Path) -> Result<(), String> {
-    Err("Laufwerke gibt es nur unter Windows und Linux".into())
 }
 
 /// The one-time hint, once the device tree is mounted and the hint was not

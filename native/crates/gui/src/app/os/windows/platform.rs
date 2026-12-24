@@ -65,10 +65,42 @@ pub(in crate::app) fn drive_info_list(drives: &[String]) -> Vec<(String, u64, u6
 }
 
 pub(in crate::app) fn reveal_path_in_file_manager(path: &str) {
+    use std::ffi::c_void;
+    use std::os::windows::process::CommandExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::SHParseDisplayName;
+
+    if path.is_empty() || path.contains('\0') {
+        return;
+    }
     let p = path.replace('/', "\\");
-    let _ = std::process::Command::new("explorer.exe")
-        .arg(format!("/select,{}", p))
-        .spawn();
+    let wide: Vec<u16> = p.encode_utf16().chain(Some(0)).collect();
+    let _ole = crate::shell_menu::OleScope::enter();
+    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    let opened = unsafe {
+        if SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).is_ok()
+            && !pidl.is_null()
+        {
+            let hr = windows_sys::Win32::UI::Shell::SHOpenFolderAndSelectItems(
+                pidl.cast(),
+                0,
+                std::ptr::null(),
+                0,
+            );
+            CoTaskMemFree(Some(pidl as *const c_void));
+            hr >= 0
+        } else {
+            false
+        }
+    };
+    if !opened {
+        let escaped = p.replace('"', "");
+        let _ = std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{escaped}\""))
+            .spawn();
+    }
 }
 
 fn shell_execute_path(path: &str, verb: Option<&str>) {

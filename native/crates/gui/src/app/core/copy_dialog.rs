@@ -88,12 +88,15 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(
-                                !self.copy_dest.trim().is_empty(),
+                                !self.copy_dest.trim().is_empty() && self.copy_dest_rx.is_none(),
                                 egui::Button::new(RichText::new(title).strong()),
                             )
                             .clicked()
                         {
                             self.confirm_copy();
+                        }
+                        if self.copy_dest_rx.is_some() {
+                            ui.spinner();
                         }
                         if ui.button("Schließen").clicked() {
                             close = true;
@@ -103,6 +106,7 @@ impl App {
             });
 
         if close {
+            self.copy_dest_rx = None;
             self.copy_open = false;
         }
     }

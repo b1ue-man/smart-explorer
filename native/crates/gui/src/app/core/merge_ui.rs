@@ -11,10 +11,13 @@ impl App {
         let mut open = true;
         let mut decision = None;
         let mut retry = false;
-        super::dialog_geometry::window(ctx, "merge_ui.0", format!("Zeilenvergleich: {}", m.rel)).open(&mut open)
+        let id = egui::Id::new("merge_ui.0");
+        let title = super::dialogs::file_title(ctx, id, "Zeilenvergleich", &m.rel, 900.0);
+        super::dialog_geometry::window(ctx, "merge_ui.0", title).id(id).open(&mut open)
             .collapsible(false).resizable(true).default_size([900.0, 600.0])
             .max_size(theme::window_content_limit(ctx)).constrain_to(ctx.screen_rect().shrink(16.0))
             .show(ctx, |ui| {
+                super::dialogs::original(ui, &m.rel);
                 if busy {
                     ui.horizontal(|ui| { ui.spinner(); ui.label("Originale laden oder sicher speichern…"); });
                     if ui.button("Abbrechen").clicked() { self.cancel_merge(); }

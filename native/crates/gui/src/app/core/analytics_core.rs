@@ -380,12 +380,12 @@ impl App {
                 }
             }
         }
-        let native = if source.is_remote() {
-            target.to_string()
+        if source.is_remote() {
+            self.navigate_remote(target.to_string());
         } else {
-            target.replace('/', std::path::MAIN_SEPARATOR_STR)
-        };
-        self.start_scan(PathBuf::from(native));
+            let native = target.replace('/', std::path::MAIN_SEPARATOR_STR);
+            self.navigate_local(PathBuf::from(native));
+        }
     }
 
     pub(in crate::app) fn ui_summary(&mut self, ui: &mut egui::Ui) {

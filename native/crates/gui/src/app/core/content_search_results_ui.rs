@@ -4,6 +4,9 @@
 //! umbrechen“ a long line takes several rows of the monospace grid.
 use std::collections::HashSet;
 
+#[path = "results_dock.rs"]
+pub(in crate::app) mod results_dock;
+
 use super::content_search_nav::WithinQuery;
 use super::content_search_panel_menu::menu;
 use super::content_search_results::{Row, RowKind, SearchResults};
@@ -249,49 +252,6 @@ impl ResultsPanel {
         self.cursor = Some(row);
     }
 
-    pub(in crate::app) fn show(
-        &mut self,
-        ctx: &egui::Context,
-        results: &mut SearchResults,
-        running: bool,
-    ) -> Vec<PanelAction> {
-        let mut actions = Vec::new();
-        let max = (ctx.screen_rect().height() * 0.8).max(120.0);
-        let panel = egui::TopBottomPanel::bottom("content_search_results")
-            .resizable(true)
-            .default_height(220.0)
-            .height_range(80.0..=max)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong("Suchergebnisse");
-                    if running && ui.button("Abbrechen").clicked() {
-                        actions.push(PanelAction::CancelRuns);
-                    }
-                    if ui.button("Leeren").clicked() {
-                        actions.push(PanelAction::Clear);
-                    }
-                    if let Some((search, label)) = self.undo_target(results) {
-                        if ui.button("Rückgängig").on_hover_text(label).clicked() {
-                            actions.push(PanelAction::Undo(search));
-                        }
-                    }
-                    if let Some(notice) = &self.notice {
-                        ui.colored_label(super::theme::danger(ui), notice.as_str());
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("×").on_hover_text("Ausblenden").clicked() {
-                            self.visible = false;
-                        }
-                    });
-                });
-                ui.separator();
-                ui.scope(|ui| self.body(ui, results, running, &mut actions));
-            });
-        self.rect = Some(panel.response.rect);
-        self.show_within(ctx, &mut actions);
-        actions
-    }
-
     fn body(
         &mut self,
         ui: &mut egui::Ui,
@@ -318,6 +278,7 @@ impl ResultsPanel {
             egui::ScrollArea::both()
         }
         .id_salt("content_search_rows")
+        .min_scrolled_height(0.0)
         .auto_shrink([false, false]);
         if std::mem::take(&mut self.scroll_to_cursor) {
             if let Some(index) = self

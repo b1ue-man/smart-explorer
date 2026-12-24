@@ -77,7 +77,7 @@ impl PixelRect {
 
 /// Where the child window and the picture are.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))] // read by the Windows presenter
+#[allow(dead_code)] // read by the Windows presenter
 pub struct DirectGeometry {
     /// The child window in the parent's client area.
     pub child: PixelRect,
@@ -111,7 +111,7 @@ pub fn geometry(area: Rect, dest: Rect, ppp: f32, overlays: &[Rect]) -> DirectGe
 /// child of `width` × `height`) that lies inside the child: the source
 /// rectangle in picture pixels and the destination rectangle in the child.
 /// `None` when nothing of the picture is inside.
-#[cfg_attr(not(windows), allow(dead_code))] // the Windows presenter's
+#[allow(dead_code)] // the Windows presenter's
 pub fn blit_rects(
     width: i32,
     height: i32,
@@ -141,7 +141,7 @@ pub fn blit_rects(
 /// decoded stream (`Some((bt709, full_range))`: matrix bit, nominal range
 /// 16–235 = 1 or 0–255 = 2), or of the output (`None`: RGB full range for
 /// playback, all bits 0).
-#[cfg_attr(not(windows), allow(dead_code))] // the Windows presenter's
+#[allow(dead_code)] // the Windows presenter's
 pub fn colour_space_bits(stream: Option<(bool, bool)>) -> u32 {
     match stream {
         None => 0,

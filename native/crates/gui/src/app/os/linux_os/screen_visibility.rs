@@ -1,6 +1,6 @@
 //! X11 EWMH stacking + declared opaque regions intersected with XShape bounds.
 //! Unknown opacity/shape, query races and Wayland stay conservatively visible.
-use super::super::screen_visibility::WindowVisibility;
+use super::screen_visibility::WindowVisibility;
 use eframe::egui::{self, Rect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
@@ -274,7 +274,7 @@ fn sample_x11(
                     .translate(rect.min.to_vec2())
                     .intersect(rect);
                 if occluded.is_positive() {
-                    super::subtract(&mut visible, occluded);
+                    super::screen_visibility_shared::subtract(&mut visible, occluded);
                 }
             }
         }

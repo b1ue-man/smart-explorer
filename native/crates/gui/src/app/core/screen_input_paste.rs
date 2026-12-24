@@ -14,26 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-#[cfg(windows)]
-#[path = "../os/windows/screen_keyboard.rs"]
-mod platform;
-#[cfg(target_os = "linux")]
-#[path = "../os/linux_os/screen_keyboard.rs"]
-mod platform;
-#[cfg(not(any(windows, target_os = "linux")))]
-mod platform {
-    pub fn held(_key: super::Key) -> bool {
-        false
-    }
-
-    pub fn paste_keys_held(_ctrl: bool, _shift: bool) -> bool {
-        false
-    }
-
-    pub fn ctrl_alt_text(_physical: super::Key, _shift: bool) -> Option<String> {
-        None
-    }
-}
+use super::super::screen_keyboard_os as platform;
 
 /// How long a swallowed paste is waited for before the key state decides.
 const PASTE_WAIT: Duration = Duration::from_millis(50);
@@ -84,7 +65,8 @@ impl InputMapper {
     /// Whether `key` is down or was let go in this frame (Windows only:
     /// egui-winit makes `Copy`, `Cut` and `Paste` of Einfg and Entf there).
     fn struck(&self, key: Key) -> bool {
-        cfg!(windows) && (platform::held(key) || self.paste.released.contains(&key))
+        super::super::INSERT_DELETE_CLIPBOARD_KEYS
+            && (platform::held(key) || self.paste.released.contains(&key))
     }
 
     /// Whether this frame's `Copy`, `Cut` or `Paste` came from `special`

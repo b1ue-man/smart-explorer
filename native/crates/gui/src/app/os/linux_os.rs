@@ -1,11 +1,15 @@
 #[path = "shared/platform_helpers.rs"]
 pub(in crate::app) mod shared_platform_helpers;
+#[path = "linux_os/viewport_metrics.rs"]
+pub(in crate::app) mod viewport_metrics;
 
+pub(in crate::app) use super::viewport_policy::PropertiesSupport;
 pub(in crate::app) use shared_platform_helpers::*;
 
 use super::prelude::*;
 use super::support_paths::OpenMode;
 use super::*;
+use std::sync::Mutex;
 
 pub(in crate::app) fn confirm_yes_no(title: &str, msg: &str) -> bool {
     rfd::MessageDialog::new()
@@ -115,6 +119,18 @@ pub(in crate::app) fn set_context_menu_enabled(_on: bool) -> std::io::Result<()>
 }
 
 pub(in crate::app) fn show_properties_for_path(_path: &str) {}
+
+pub(in crate::app) fn properties_support() -> PropertiesSupport {
+    PropertiesSupport::InlineProperties
+}
+
+pub(in crate::app) fn local_path_line_ending() -> &'static str {
+    "\n"
+}
+
+pub(in crate::app) fn format_local_path_for_copy(path: &str) -> String {
+    path.to_string()
+}
 
 /// A surface process of se Desktop installs a provider (DSK-M7: Wayland
 /// `wl_data_device`); every other process has none and keeps the answer
@@ -271,4 +287,94 @@ pub(in crate::app) fn shell_icon_rgba(path: &std::path::Path) -> Option<(u32, Ve
 /// The first of `names` (freedesktop icon names) the icon theme has.
 pub(in crate::app) fn named_icon_rgba(names: &[&str]) -> Option<(u32, Vec<u8>)> {
     crate::screen::os::app_icons::named_icon_rgba(names)
+}
+
+/// Linux (DRV-M4): missing fuse3 is installed when a drive mounts (install-on-use);
+/// shows FUSE status and install notes. Never `true`.
+pub(in crate::app) fn mount_runtime_install_controls(
+    ui: &mut egui::Ui,
+    _enabled: bool,
+    _link_label: &str,
+) -> bool {
+    let (report, note) = cached_fuse_runtime_report();
+    ui.vertical(|ui| {
+        if report.ready {
+            ui.label(format!(
+                "FUSE bereit ({})",
+                report
+                    .fusermount3
+                    .path
+                    .as_deref()
+                    .unwrap_or("fusermount3")
+            ));
+        } else {
+            if let Some(note) = &note {
+                ui.label(note);
+            }
+            ui.label("FUSE ist nicht bereit:");
+            for problem in &report.problems {
+                ui.label(format!("• {problem}"));
+            }
+        }
+        if let Some(seconds) = report.kernel_request_timeout_s.filter(|seconds| *seconds > 0) {
+            ui.label(format!(
+                "Hinweis: Der Kernel bricht ein Laufwerk ab, wenn eine Anfrage länger als {seconds} s dauert."
+            ));
+        }
+        if report.wsl {
+            ui.label(
+                "Hinweis: Unter WSL zeigt der Windows-Explorer Laufwerke nur unter /mnt/wsl.",
+            );
+        }
+    });
+    false
+}
+
+fn cached_fuse_runtime_report() -> (crate::mount::FuseRuntimeReport, Option<String>) {
+    type Cached = (Instant, crate::mount::FuseRuntimeReport, Option<String>);
+    static CACHED: Mutex<Option<Cached>> = Mutex::new(None);
+    let mut cached = CACHED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match cached.as_ref() {
+        Some((read, report, note)) if read.elapsed() < std::time::Duration::from_secs(2) => {
+            (report.clone(), note.clone())
+        }
+        _ => {
+            let report = crate::mount::fuse_runtime_report(false);
+            let note = crate::mount::drive_runtime_note();
+            *cached = Some((Instant::now(), report.clone(), note.clone()));
+            (report, note)
+        }
+    }
+}
+
+/// Shows a mounted FUSE folder in the session's file manager (`FileManager1` / `xdg-open`).
+pub(in crate::app) fn show_mounted_drive_location(
+    location: &std::path::Path,
+) -> Result<(), String> {
+    crate::mount::os::linux_os::show_folders(&[location.to_path_buf()])
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Unmounts a Linux FUSE drive folder first, preserving busy mounts with a user-facing reason.
+pub(in crate::app) fn unmount_mounted_drive_folder(
+    id: &crate::mount::MountId,
+    folder: Option<&std::path::Path>,
+) -> Result<bool, String> {
+    let Some(folder) = folder else {
+        return Ok(false);
+    };
+    crate::mount::unmount_drive_folder(folder, false).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::ResourceBusy {
+            format!(
+                "Laufwerk wird noch benutzt: {} (offene Dateien oder Arbeitsverzeichnisse). Schließe sie und wirf erneut aus; im Terminal erzwingt `se drive unmount --force {id}` das Auswerfen.",
+                folder.display()
+            )
+        } else {
+            format!("Laufwerk aushängen: {error}")
+        }
+    })?;
+    Ok(true)
 }

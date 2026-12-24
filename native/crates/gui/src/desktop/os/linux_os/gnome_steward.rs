@@ -24,7 +24,9 @@ use super::gnome_settings::GnomeSettings;
 use super::integration::{LinuxIntegration, LinuxPaths};
 use super::session_facts::DESKTOP_ICON_EXTENSIONS;
 use crate::desktop::core::config::ForeignDesktopIcons;
-use crate::desktop::core::ledger::{LedgerEntry, Registration, Trace};
+use crate::desktop::core::ledger::{
+    LedgerEntry, Registration, Trace, GNOME_EXTENSION_UUID,
+};
 use crate::desktop::core::mechanism::{GnomeVariant, Mechanism};
 use crate::desktop::os::control::Integration;
 use crate::desktop::os::store::{unix_now, DesktopDir};
@@ -144,11 +146,16 @@ impl GnomeSteward {
         round
     }
 
-    /// The token and the listener, once per start of the shell.
+    /// The token and the listener, once per start of the shell (or rebound if the accept thread died).
     fn open_channel(&mut self) -> bool {
-        if self.listener.is_some() {
+        if self
+            .listener
+            .as_ref()
+            .is_some_and(GnomeListener::is_alive)
+        {
             return true;
         }
+        self.listener = None;
         let Some(files) = &self.files else {
             self.dir.log("gnome_channel", "XDG_RUNTIME_DIR fehlt");
             return false;
@@ -172,14 +179,44 @@ impl GnomeSteward {
 
     /// Installs the extension and, with the consent, takes the foreign one
     /// over; `true` when a foreign extension was switched off.
+    /// Ledger-First: records `state.json` traces before mutating the system.
     fn ensure(&mut self, key: Applied) -> bool {
         let first = self.applied != Some(key);
         self.checked = Some(Instant::now());
+        let now = unix_now();
+        let pre_entries = [
+            LedgerEntry {
+                kind: Registration::GnomeExtensionFiles,
+                target: GNOME_EXTENSION_UUID.to_string(),
+                applied_at: now,
+            },
+            LedgerEntry {
+                kind: Registration::GnomeExtensionEnabled,
+                target: GNOME_EXTENSION_UUID.to_string(),
+                applied_at: now,
+            },
+        ];
+        if let Err(error) = self.record_checked(&pre_entries) {
+            self.applied = None;
+            self.dir.log("gnome_ledger_failed", &error);
+            return false;
+        }
         self.applied = Some(key);
         match install(&self.paths, &self.gnome, &*self.bus, key.variant) {
             Ok(report) => {
-                for entry in report.entries {
-                    self.record(entry);
+                if !report
+                    .entries
+                    .iter()
+                    .any(|e| e.kind == Registration::GnomeExtensionEnabled)
+                {
+                    if let Err(error) =
+                        self.forget_checked(Registration::GnomeExtensionEnabled, GNOME_EXTENSION_UUID)
+                    {
+                        self.dir.log("gnome_ledger_failed", &error);
+                    }
+                }
+                if let Err(error) = self.record_checked(&report.entries) {
+                    self.dir.log("gnome_ledger_failed", &error);
                 }
                 if first {
                     self.dir
@@ -190,7 +227,11 @@ impl GnomeSteward {
                         .log("gnome_extension", "gsettings fehlt: nur die Dateien liegen");
                 }
             }
-            Err(error) => self.dir.log("gnome_extension_failed", &error),
+            Err(error) => {
+                self.applied = None;
+                self.dir.log("gnome_extension_failed", &error);
+                return false;
+            }
         }
         first && key.take_over && self.take_over_foreign()
     }
@@ -205,13 +246,27 @@ impl GnomeSteward {
             if !on {
                 continue;
             }
+            let pre_entry = [LedgerEntry {
+                kind: Registration::ForeignExtensionDisabled,
+                target: (*uuid).to_string(),
+                applied_at: unix_now(),
+            }];
+            if let Err(error) = self.record_checked(&pre_entry) {
+                self.dir.log("gnome_ledger_failed", &error);
+                continue;
+            }
             match take_over(&*self.bus, uuid) {
                 Ok(entry) => {
-                    self.record(entry);
+                    if let Err(error) = self.record_checked(&[entry]) {
+                        self.dir.log("gnome_ledger_failed", &error);
+                    }
                     self.dir.log("foreign_extension_disabled", uuid);
                     changed = true;
                 }
-                Err(error) => self.dir.log("foreign_extension_failed", &error),
+                Err(error) => {
+                    let _ = self.forget_checked(Registration::ForeignExtensionDisabled, uuid);
+                    self.dir.log("foreign_extension_failed", &error);
+                }
             }
         }
         changed
@@ -242,7 +297,11 @@ impl GnomeSteward {
             };
             match integration.unapply(&trace) {
                 Ok(()) => {
-                    self.forget(Registration::ForeignExtensionDisabled, &uuid);
+                    if let Err(error) =
+                        self.forget_checked(Registration::ForeignExtensionDisabled, &uuid)
+                    {
+                        self.dir.log("gnome_ledger_failed", &error);
+                    }
                     self.dir.log("foreign_extension_enabled", &uuid);
                     changed = true;
                 }
@@ -252,30 +311,37 @@ impl GnomeSteward {
         changed
     }
 
-    fn record(&self, entry: LedgerEntry) {
-        let Ok(_lock) = self.dir.lock() else {
-            return;
-        };
-        if let Ok(Some(mut state)) = self.dir.read_state() {
+    fn record_checked(&self, entries: &[LedgerEntry]) -> Result<(), String> {
+        let _lock = self.dir.lock()?;
+        let mut state = self
+            .dir
+            .read_state()?
+            .ok_or_else(|| "state.json fehlt".to_string())?;
+        let mut dirty = false;
+        for entry in entries {
             let known = state
                 .ledger
                 .iter()
                 .any(|known| known.kind == entry.kind && known.target == entry.target);
             if !known {
-                state.record(entry);
-                let _ = self.dir.write_state(&state);
+                state.record(entry.clone());
+                dirty = true;
             }
         }
+        if dirty {
+            self.dir.write_state(&state)?;
+        }
+        Ok(())
     }
 
-    fn forget(&self, kind: Registration, target: &str) {
-        let Ok(_lock) = self.dir.lock() else {
-            return;
-        };
-        if let Ok(Some(mut state)) = self.dir.read_state() {
-            state.forget(kind, target);
-            let _ = self.dir.write_state(&state);
-        }
+    fn forget_checked(&self, kind: Registration, target: &str) -> Result<(), String> {
+        let _lock = self.dir.lock()?;
+        let mut state = self
+            .dir
+            .read_state()?
+            .ok_or_else(|| "state.json fehlt".to_string())?;
+        state.forget(kind, target);
+        self.dir.write_state(&state)
     }
 
     /// `desktop-gnome.json` with a higher generation when the monitors

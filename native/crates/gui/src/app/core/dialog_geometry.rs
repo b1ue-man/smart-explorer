@@ -2,11 +2,95 @@
 //! and numeric dimensions; titles, paths and widget memory are never persisted.
 use eframe::egui;
 
+#[path = "dialog_regions.rs"]
+pub(in crate::app) mod dialog_regions;
+#[path = "dialog_resize.rs"]
+mod dialog_resize;
+#[path = "dialog_titles.rs"]
+pub(in crate::app) mod dialog_titles;
+#[path = "decision_body.rs"]
+pub(in crate::app) mod decision_body;
+#[cfg(test)]
+#[path = "g_desk_1_tests.rs"]
+mod g_desk_1_tests;
+
+pub(in crate::app) const SYNC_PARTNER_EDITOR: &str = "sync_partner_editor";
+
+// Closed set of dialog kinds. Never extend this with a path or a dynamic title.
+pub(in crate::app) const KEYS: &[&str] = &[
+    "analytics_ui.0",
+    "bisync_conflict_ui.0",
+    "bisync_ui.0",
+    "connect_dialog_ui.0",
+    crate::app::content_search_dialog::DIALOG_KEY,
+    "copy_dialog.0",
+    "dialogs.0",
+    "dialogs.1",
+    "dialogs.2",
+    "dialogs.3",
+    "error_log_ui.0",
+    "host_key_ui.0",
+    "job_editor_ui.0",
+    "licenses_ui.0",
+    "menus_sync_jobs.0",
+    "menus_sync_jobs.1",
+    "merge_ui.0",
+    "mount_recovery",
+    "mount_discard",
+    "mount_ui.0",
+    "mount_ui_draft.0",
+    "picker.analytics",
+    "picker.bisync",
+    "picker.copy",
+    "picker.mask_scope",
+    "picker.mirror",
+    "picker.open",
+    "picker.reclaim",
+    "picker.save",
+    "picker.source",
+    "picker.target",
+    "projects_ui.0",
+    "reclaim_ui.0",
+    "settings_ui.0",
+    "share_access_dialog_ui.0",
+    "share_access_room_ui.0",
+    "share_rights_ui.0",
+    "share_screen_codec_ui.0",
+    "share_screen_codec_ui.1",
+    "share_window_ui.0",
+    "sync_exit_gate.0",
+    "sync_exit_gate.rdp",
+    SYNC_PARTNER_EDITOR,
+    "sync_partner_review",
+    "sync_job_log_ui.0",
+    "sync_job_state_ui.0",
+    "sync_versions_ui.0",
+    "transfer_window.0",
+    "vault_actions_ui.0",
+    "vault_add_ui.0",
+    "vault_check_ui.0",
+    "vault_compare_ui.0",
+    "vault_compare_ui.1",
+    "vault_create_ui.0",
+    "vault_settings_ui.0",
+    "vault_sync_editor_ui.0",
+    "vault_unlock_ui.0",
+    "vault_unlock_ui.1",
+];
+
 pub(super) struct DialogWindow<'open> {
     window: egui::Window<'open>,
-    key: &'static str,
+    key: Option<&'static str>,
     id: egui::Id,
+    title_id: egui::Id,
     default_size: egui::Vec2,
+    minimum: egui::Vec2,
+    maximum: egui::Vec2,
+}
+
+fn content_limit(ctx: &egui::Context) -> egui::Vec2 {
+    let measured = reachable_rect(ctx).size() - dialog_titles::chrome(ctx);
+    super::theme::window_content_limit(ctx).min(measured).max(egui::Vec2::splat(1.0))
 }
 
 pub(super) fn window<'open>(
@@ -14,18 +98,29 @@ pub(super) fn window<'open>(
     key: &'static str,
     title: impl Into<egui::WidgetText>,
 ) -> DialogWindow<'open> {
-    let limit = super::theme::window_content_limit(ctx);
+    let mut dialog = transient(ctx, egui::Id::new(key), title).vscroll(true);
+    dialog.key = KEYS.iter().copied().find(|&registered| registered == key);
+    dialog
+}
+
+/// Direct windows have the same limits, but no disk key and no implicit scroll.
+pub(in crate::app) fn transient<'open>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: impl Into<egui::WidgetText>,
+) -> DialogWindow<'open> {
+    let limit = content_limit(ctx);
+    let title = title.into();
+    let fitted = dialog_titles::fit(ctx, "", title.text(), limit.x);
+    let title = if fitted == title.text() { title } else { fitted.into() };
     DialogWindow {
-        window: egui::Window::new(title)
-            .id(egui::Id::new(key))
-            .resizable(true)
-            .min_size(limit.min(egui::vec2(220.0, 96.0)))
-            .max_size(limit)
-            .constrain_to(reachable_rect(ctx))
-            .vscroll(true),
-        key,
-        id: egui::Id::new(key),
+        title_id: egui::Id::new(title.text()),
+        window: egui::Window::new(title).id(id).resizable(true).constrain_to(reachable_rect(ctx)),
+        key: None,
+        id,
         default_size: egui::vec2(340.0, 420.0),
+        minimum: egui::vec2(220.0, 96.0),
+        maximum: limit,
     }
 }
 
@@ -35,30 +130,49 @@ impl<'open> DialogWindow<'open> {
         ctx: &egui::Context,
         contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        let limit = super::theme::window_content_limit(ctx);
-        let saved = super::dialog_geometry_store::load(self.key);
-        let initial = saved
-            .map(egui::Vec2::from)
-            .unwrap_or(self.default_size)
-            .min(limit);
-        self.window = self.window.default_size(initial);
-        let correction_id = egui::Id::new(("picker_initial_correction", self.key));
-        let fresh_picker = self.key.starts_with("picker.")
-            && saved.is_none()
-            && ctx.memory(|memory| memory.area_rect(self.id).is_none());
-        if let Some(height) = ctx.data_mut(|data| data.remove_temp::<f32>(correction_id)) {
-            if !ctx.input(|input| input.pointer.any_down()) {
-                // One settling frame uses measured content chrome. Afterwards
-                // normal resizing resumes; existing user sizes never enter here.
-                let height = height.clamp(1.0, limit.y);
-                self.window = self.window.min_height(height).max_height(height);
+        let limit = self.maximum.min(content_limit(ctx)).max(egui::Vec2::splat(1.0));
+        let bounds = dialog_resize::Bounds {
+            limit,
+            minimum: self.minimum.min(limit),
+            client: ctx.screen_rect(),
+            ppp: ctx.pixels_per_point(),
+            viewport: ctx.input(|i| i.raw.viewport_id),
+        };
+        let saved = self.key.and_then(super::dialog_geometry_store::load);
+        let picker = self.key.filter(|key| key.starts_with("picker.") && saved.is_none());
+        let fresh = picker.filter(|_| ctx.memory(|memory| memory.area_rect(self.id).is_none()));
+        let initial = saved.map(egui::Vec2::from).unwrap_or_else(|| {
+            if picker.is_some() && self.default_size == picker_initial_size(ctx) {
+                picker_wish(ctx)
+            } else {
+                self.default_size
             }
+        });
+        let state_id = self.id.with(("dialog_projection", self.key));
+        let title_id = state_id.with("title");
+        let title_changed = ctx.data_mut(|d| {
+            let previous = d.get_temp::<egui::Id>(title_id);
+            d.insert_temp(title_id, self.title_id);
+            previous.is_some_and(|id| id != self.title_id)
+        });
+        let mut state = ctx.data(|d| d.get_temp::<dialog_resize::State>(state_id))
+            .unwrap_or_else(|| dialog_resize::State::new(initial, bounds));
+        let correction_id = state_id.with("picker_initial_correction");
+        let correction = ctx.data_mut(|d| d.remove_temp::<f32>(correction_id));
+        if let Some(height) = correction {
+            state.wish.y = height;
+        }
+        let projection = state.project(bounds, correction.is_some());
+        self.window = self.window.default_size(bounds.project(state.wish))
+            .min_size(bounds.minimum).max_size(limit);
+        if let Some(size) = projection {
+            self.window = self.window.min_size(size).max_size(size);
         }
         let result = self.window.show(ctx, |ui| {
             let popup_height = (ctx.screen_rect().height() - ui.spacing().menu_margin.sum().y)
                 .max(ui.spacing().interact_size.y);
             ui.spacing_mut().combo_height = popup_height;
-            if super::dialog_geometry_store::failed() {
+            if self.key.is_some() && super::dialog_geometry_store::failed() {
                 ui.colored_label(
                     super::theme::warning(ui),
                     "Die Dialoggröße konnte nicht dauerhaft gespeichert werden.",
@@ -66,51 +180,25 @@ impl<'open> DialogWindow<'open> {
             }
             contents(ui)
         });
-        {
-            if let Some(response) = &result {
-                if response.inner.is_some() {
-                    let style = ctx.style();
-                    let frame = egui::Frame::window(&style);
-                    let title = ctx
-                        .fonts(|fonts| fonts.row_height(&egui::TextStyle::Heading.resolve(&style)))
-                        + frame.inner_margin.sum().y;
-                    let chrome = frame.inner_margin.sum()
-                        + frame.outer_margin.sum()
-                        + egui::vec2(0.0, title);
-                    let size = (response.response.rect.size() - chrome)
-                        .max(egui::Vec2::splat(1.0))
-                        .min(limit);
-                    if fresh_picker {
-                        if let Some(list) = ctx.data(|data| {
-                            data.get_temp::<f32>(egui::Id::new(("picker_list_height", self.key)))
-                        }) {
-                            let content_chrome = size.y - list;
-                            let target = 160.0_f32.min((limit.y - content_chrome).max(1.0));
-                            ctx.data_mut(|data| {
-                                data.insert_temp(
-                                    correction_id,
-                                    (content_chrome + target).min(limit.y),
-                                )
-                            });
-                            ctx.request_repaint();
-                        }
-                    }
-                    let state_id = egui::Id::new(("dialog_geometry_observed", self.key));
-                    let previous = ctx.data(|data| data.get_temp::<([f32; 2], bool)>(state_id));
-                    let down = ctx.input(|input| input.pointer.any_down());
-                    let changed = previous.is_some_and(|(old, _)| {
-                        (old[0] - size.x).abs() >= 0.5 || (old[1] - size.y).abs() >= 0.5
-                    });
-                    let pending = previous.is_some_and(|(_, pending)| pending) || (down && changed);
-                    if pending && !down {
-                        super::dialog_geometry_store::save(self.key, [size.x, size.y]);
-                    }
-                    ctx.data_mut(|data| {
-                        data.insert_temp(state_id, ([size.x, size.y], pending && down))
-                    });
+        if let Some(response) = result.as_ref().filter(|r| r.inner.is_some()) {
+            let size = bounds.project(response.response.rect.size() - dialog_titles::chrome(ctx));
+            if let Some(key) = fresh {
+                let list_id = egui::Id::new(("picker_list_height", key));
+                if let Some(list) = ctx.data(|data| data.get_temp::<f32>(list_id)) {
+                    ctx.data_mut(|data| data.insert_temp(correction_id, (size.y - list).max(0.0) + 160.0));
+                    ctx.request_repaint();
                 }
             }
+            let stable = projection.is_none() && fresh.is_none() && !title_changed;
+            let change = state.observe(ctx, response.response.layer_id, size, stable);
+            if let (Some(key), Some(wish)) = (self.key, change) {
+                super::dialog_geometry_store::save(key, [wish.x, wish.y]);
+            }
+        } else {
+            // A collapsed window has no active edges or observed content.
+            state = dialog_resize::State::new(state.wish, bounds);
         }
+        ctx.data_mut(|data| data.insert_temp(state_id, state));
         result
     }
 
@@ -144,19 +232,19 @@ impl<'open> DialogWindow<'open> {
         self
     }
     pub(super) fn max_size(mut self, value: impl Into<egui::Vec2>) -> Self {
-        self.window = self.window.max_size(value);
+        self.maximum = value.into();
         self
     }
     pub(super) fn max_width(mut self, value: f32) -> Self {
-        self.window = self.window.max_width(value);
+        self.maximum.x = value;
         self
     }
     pub(super) fn max_height(mut self, value: f32) -> Self {
-        self.window = self.window.max_height(value);
+        self.maximum.y = value;
         self
     }
     pub(super) fn min_width(mut self, value: f32) -> Self {
-        self.window = self.window.min_width(value);
+        self.minimum.x = value;
         self
     }
     pub(super) fn constrain_to(mut self, value: egui::Rect) -> Self {
@@ -193,13 +281,17 @@ pub(super) fn remaining_height(ui: &egui::Ui, action_rows: f32) -> f32 {
 /// The initial target doubles that usable list, not the old outer window.
 /// Header/footer dimensions follow current font metrics and control spacing.
 pub(super) fn picker_initial_size(ctx: &egui::Context) -> egui::Vec2 {
+    picker_wish(ctx).min(super::theme::window_content_limit(ctx))
+}
+
+fn picker_wish(ctx: &egui::Context) -> egui::Vec2 {
     let style = ctx.style();
     let row = style.spacing.interact_size.y;
     let label = ctx.fonts(|fonts| fonts.row_height(&egui::TextStyle::Body.resolve(&style)));
     let spacing = style.spacing.item_spacing.y;
     let header = 2.0 * row + label + 6.0 + 4.0 * spacing;
     let footer = row + label + 6.0 + 4.0 * spacing;
-    egui::vec2(760.0, 160.0 + header + footer).min(super::theme::window_content_limit(ctx))
+    egui::vec2(760.0, 160.0 + header + footer)
 }
 
 pub(super) fn picker_footer_height(ui: &egui::Ui) -> f32 {

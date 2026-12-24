@@ -79,12 +79,16 @@ impl App {
             .map(|entry| entry.path.to_string())
             .unwrap_or_else(|| {
                 if self.remote.is_none() || is_local_style(&self.root_path) {
-                    crate::local_access::display_path(&crate::local_access::normalize_scan_root(
-                        Path::new(&self.root_path),
-                    ))
-                    .replace('\\', "/")
+                    local_path_text(Path::new(&crate::local_access::display_path(
+                        &crate::local_access::normalize_scan_root(Path::new(&self.root_path)),
+                    )))
                 } else {
-                    self.root_path.replace('\\', "/")
+                    let trimmed = self.root_path.trim_end_matches('/');
+                    if trimmed.is_empty() {
+                        "/".to_string()
+                    } else {
+                        trimmed.to_string()
+                    }
                 }
             })
     }
@@ -152,7 +156,7 @@ impl App {
                 );
             }
         } else {
-            self.start_scan(PathBuf::from(
+            self.navigate_local(PathBuf::from(
                 loc.replace('/', std::path::MAIN_SEPARATOR_STR),
             ));
         }
@@ -167,6 +171,8 @@ impl App {
     /// Exchange the App's working fields with the state parked in `tabs[i]`.
     pub(in crate::app) fn swap_with_tab(&mut self, i: usize) {
         let mut t = std::mem::take(&mut self.tabs[i]);
+        std::mem::swap(&mut t.tab_id, &mut self.tab_id);
+        std::mem::swap(&mut t.error_msg, &mut self.error_msg);
         std::mem::swap(&mut t.root_path, &mut self.root_path);
         std::mem::swap(&mut t.drive_binding, &mut self.drive_binding);
         std::mem::swap(&mut t.recursive, &mut self.recursive);
@@ -249,16 +255,17 @@ impl App {
         }
         if self.tabs.len() < 2 {
             let cur = self.root_path.clone();
+            let cur_is_remote = self.remote.is_some();
             self.tabs.push(TabState::default());
             let new_idx = self.tabs.len() - 1;
             let prev = self.active_tab;
             self.switch_tab(new_idx);
-            let target = if cur.is_empty() {
+            let target = if cur.is_empty() || cur_is_remote {
                 self.home.clone()
             } else {
                 PathBuf::from(cur.replace('/', std::path::MAIN_SEPARATOR_STR))
             };
-            self.start_scan_navigated(target, false);
+            self.navigate_local_navigated(target, false);
             self.switch_tab(prev);
         }
         let other = (0..self.tabs.len())

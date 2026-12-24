@@ -17,6 +17,7 @@ type RollbackResult = Result<(String, crate::updater::RollbackDownload), String>
 type UnsignedPrompt = super::update_unsigned_ui::UnsignedUpdatePrompt;
 type ShareOpenRx =
     Receiver<Result<(String, crate::vfs::BackendHandle, crate::share::ShareStatus), String>>;
+type CopyDestJobRx = Receiver<Result<crate::transfer::TransferJob, String>>;
 
 #[derive(Clone)]
 pub(in crate::app) enum ReadyUpdate {
@@ -108,18 +109,17 @@ pub struct App {
     pub(in crate::app) reclaim_stale_days: u64,
 
     pub(in crate::app) recursive: bool,
-    pub(in crate::app) history: Vec<String>,
-    pub(in crate::app) forward: Vec<String>,
+    pub(in crate::app) history: Vec<NavEntry>,
+    pub(in crate::app) forward: Vec<NavEntry>,
 
     // ─── Tabs ───────────────────────────────────────────────────────────
+    pub(in crate::app) tab_id: u64,
     pub(in crate::app) tabs: Vec<TabState>,
     pub(in crate::app) active_tab: usize,
-    /// Split-screen: show two tabs side by side. `panes` are the tab indices
-    /// in the left/right slots; the focused one equals `active_tab`.
+    /// Split-screen: two tabs side by side; `panes` holds left/right tab indices.
     pub(in crate::app) split: bool,
     pub(in crate::app) panes: [usize; 2],
-    /// Which split slot (0 = left, 1 = right) currently has focus. Selecting a
-    /// tab in the top bar applies it to THIS pane (not always the left one).
+    /// Focused split slot (0 = left, 1 = right).
     pub(in crate::app) focused_pane: usize,
 
     // dialog state
@@ -128,6 +128,7 @@ pub struct App {
     pub(in crate::app) copy_dest: String,
     pub(in crate::app) copy_preserve: bool,
     pub(in crate::app) copy_conflict: Conflict,
+    pub(in crate::app) copy_dest_rx: Option<CopyDestJobRx>,
 
     pub(in crate::app) error_msg: Option<String>,
     pub(in crate::app) notice: Option<(String, std::time::Instant)>,
@@ -172,44 +173,30 @@ pub struct App {
     pub(in crate::app) view_dirty: bool,
 
     // Rubber-band selection
-    pub(in crate::app) band_press: Option<(f32, f32)>, // (screen x, screen y) at press
+    pub(in crate::app) band_press: Option<(f32, f32)>,
     pub(in crate::app) band_active: bool,
     pub(in crate::app) band_base: HashSet<Arc<str>>,
-    /// Set while rendering the NON-focused split pane so its `ui_table` ignores
-    /// the rubber-band gesture (which belongs to the focused pane only) —
-    /// otherwise one drag-box would select in both panes.
+    /// Suppresses rubber-band gesture while rendering the non-focused split pane.
     pub(in crate::app) band_suppressed: bool,
-    /// Last time a scroll input arrived — drives a short full-rate repaint tail
-    /// so trackpad scrolling glides to a smooth stop (egui smooths the delta
-    /// over frames but doesn't request those frames itself).
+    /// Last scroll timestamp driving a short repaint tail for trackpad glide.
     pub(in crate::app) last_scroll_at: Option<Instant>,
 
     // ─── File drag (between tabs/panes; out to Explorer on Windows) ──────
-    /// Absolute forward-slash source paths being dragged (empty = no drag).
     pub(in crate::app) drag_files: Vec<String>,
     pub(in crate::app) drag_active: bool,
-    /// Backend the drag started from when the source view is remote (None =
-    /// local). Lets a drop download/upload/cross-copy as needed.
+    /// Remote backend the drag started from (`None` = local).
     pub(in crate::app) drag_src: Option<crate::vfs::BackendHandle>,
-    /// Filter that was active in the source view when a drag started. Remote
-    /// folder copies use it to expand selected folders like the recursive view.
+    /// Active filter in the source view when a drag started.
     pub(in crate::app) drag_filter: Option<(FilterDef, String)>,
-    /// Tab the drag started from (drop onto the same tab is a no-op).
     pub(in crate::app) drag_source_tab: usize,
-    /// Once we've handed an active drag to the OS (drag-out), don't re-trigger.
     pub(in crate::app) drag_out_started: bool,
-    /// Per-frame: rect of each tab's header label, for drop routing.
     pub(in crate::app) tab_header_rects: Vec<(usize, egui::Rect)>,
-    /// Per-frame: (tab index, rect) of each split pane, for drop routing.
     pub(in crate::app) pane_rects: Vec<(usize, egui::Rect)>,
-    /// Tab index whose `ui_table` is rendering right now (focused tab, or the
-    /// parked pane during its swapped render) — so a drag knows its source.
     pub(in crate::app) current_render_tab: usize,
-    /// False until we've revealed the window (maximized) after the first paint.
     pub(in crate::app) shown: bool,
-    /// Defer updater cleanup and daemon restart until the first frame has
-    /// durably acknowledged this replacement process.
+    /// Defer updater cleanup and daemon restart until startup ack is persisted.
     pub(in crate::app) post_update_startup_pending: bool,
+    pub(in crate::app) post_update_ack_retry: Option<(Instant, Instant)>,
     pub(in crate::app) post_update_daemon_at: Option<Instant>,
 
     pub(in crate::app) pending_scroll_row: Option<usize>,
@@ -225,6 +212,7 @@ pub struct App {
     // Breadcrumb / path edit
     pub(in crate::app) path_edit_mode: bool,
     pub(in crate::app) path_edit_focus: bool,
+    pub(in crate::app) path_edit_draft: String,
     /// Request focus on the folder-search / name-filter fields next frame.
     pub(in crate::app) folder_search_focus: bool,
     pub(in crate::app) name_filter_focus: bool,
@@ -339,7 +327,7 @@ pub struct App {
     pub(in crate::app) show_connect: bool,
     pub(in crate::app) connecting: bool,
     pub(in crate::app) connect_form: crate::connect::ConnectForm,
-    pub(in crate::app) connect_rx: Option<Receiver<crate::connect::ConnectResult>>,
+    pub(in crate::app) connect_rx: Option<(u64, Receiver<crate::connect::ConnectResult>)>,
     /// The saved connection the dialog edits ("Verbindung bearbeiten").
     pub(in crate::app) connect_edit: Option<crate::creds::SavedConnection>,
 
@@ -475,7 +463,7 @@ pub struct App {
     pub(in crate::app) share_last_op_log_at: Instant,
     pub(in crate::app) share_open_rx: Option<ShareOpenRx>,
     pub(in crate::app) share_opening: Option<crate::share::PeerOpenTarget>,
-    pub(in crate::app) share_opening_origin: Option<String>,
+    pub(in crate::app) share_opening_origin: Option<(u64, String)>,
     /// Folder to open once the pending Share connection is ready (favourites
     /// re-open a peer at their exact path instead of `/`).
     pub(in crate::app) share_opening_path: Option<String>,

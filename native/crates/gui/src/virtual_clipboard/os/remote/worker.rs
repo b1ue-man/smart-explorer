@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::Arc;
 use windows::core::{Error, Interface, Result};
 use windows::Win32::Foundation::{E_OUTOFMEMORY, E_UNEXPECTED, HGLOBAL, HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::Marshal::CoMarshalInterface;
+use windows::Win32::System::Com::Marshal::{CoMarshalInterface, CoReleaseMarshalData};
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{
     CoDisconnectObject, IDataObject, IStream, MSHCTX_LOCAL, MSHLFLAGS_NORMAL, STREAM_SEEK_SET,
@@ -226,7 +226,10 @@ fn marshal(object: &IDataObject) -> Result<IStream> {
             None,
             MSHLFLAGS_NORMAL.0 as u32,
         )?;
-        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        if let Err(error) = stream.Seek(0, STREAM_SEEK_SET, None) {
+            let _ = CoReleaseMarshalData(&stream);
+            return Err(error);
+        }
         Ok(stream)
     }
 }

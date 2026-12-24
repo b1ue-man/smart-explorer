@@ -1,6 +1,11 @@
 use super::prelude::*;
 use super::*;
 
+use crate::app::shell_commands::command_labels;
+
+#[path = "omni_selection.rs"]
+pub(in crate::app) mod omni_selection;
+
 impl App {
     /// Commit the debounced name/extension drafts into the active filter and
     /// rebuild the view. Shared by the keystroke debounce and Enter (which must
@@ -46,9 +51,7 @@ impl App {
             let name = e.name.to_string();
             let id = e.id.as_ref().map(|s| s.to_string());
             if is_dir {
-                self.start_scan(PathBuf::from(
-                    path.replace('/', std::path::MAIN_SEPARATOR_STR),
-                ));
+                self.navigate_in_current_backend(&path);
                 self.text_draft.clear();
                 self.filter.text.clear();
                 self.recompute_view();
@@ -66,21 +69,18 @@ impl App {
 
     // ─── Alt key-overlay (accelerators) ─────────────────────────────────────
 
-    /// Register a control for the Alt overlay (only while it's showing).
+    /// Keep a full set even for a key in the Alt-release pass.
     pub(in crate::app) fn accel_push(&mut self, c: char, rect: egui::Rect, act: AccelAct) {
-        if self.accel_mode {
-            self.accel_targets.push((c, rect, act));
-        }
+        self.accel_targets.push((c, rect, act));
     }
 
-    /// All overlay targets this frame: the registered toolbar controls plus a
-    /// digit per visible tab (1..9).
+    /// A hidden tab still has its original digit. NOTHING has no hit area.
     pub(in crate::app) fn accel_all(&self) -> Vec<(char, egui::Rect, AccelAct)> {
         let mut v = self.accel_targets.clone();
-        for (i, rect) in &self.tab_header_rects {
-            if *i < 9 {
-                v.push(((b'1' + *i as u8) as char, *rect, AccelAct::Tab(*i)));
-            }
+        for i in 0..self.tabs.len().min(9) {
+            let rect = self.tab_header_rects.iter().find(|(index, _)| *index == i)
+                .map_or(egui::Rect::NOTHING, |(_, rect)| *rect);
+            v.push(((b'1' + i as u8) as char, rect, AccelAct::Tab(i)));
         }
         v
     }
@@ -107,8 +107,34 @@ impl App {
             egui::Id::new("accel_overlay"),
         ));
         painter.rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha(110));
-        for (c, rect, _) in self.accel_all() {
-            draw_accel_badge(&painter, rect, c);
+        let mut hidden = Vec::new();
+        let mut top = ctx.screen_rect().top() + 16.0;
+        for (c, rect, act) in self.accel_all() {
+            if let AccelAct::Split = act {
+                let x = rect.left().min(ctx.screen_rect().right() - 160.0).max(ctx.screen_rect().left());
+                top = rect.bottom() + 36.0;
+                egui::Area::new(egui::Id::new("accel.split"))
+                    .order(egui::Order::Tooltip).interactable(false)
+                    .fixed_pos(egui::pos2(x, rect.bottom() + 2.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            let label = ui.label(command_labels::SPLIT_HINT);
+                            command_labels::accessible(&label, command_labels::split_action(self.split).to_owned());
+                        });
+                    });
+            } else if rect.width() >= 17.0 && rect.height() >= 17.0 {
+                draw_accel_badge(&painter, rect, c);
+            } else if let AccelAct::Tab(i) = act {
+                hidden.push(format!("{c} · {}", self.tab_title(i)));
+            }
+        }
+        if !hidden.is_empty() {
+            let colors = theme::Palette::new(ctx.style().visuals.dark_mode);
+            let block = painter.layout(hidden.join("     "), egui::TextStyle::Button.resolve(&ctx.style()),
+                colors.text, (ctx.screen_rect().width() - 40.0).max(1.0));
+            let origin = egui::pos2(ctx.screen_rect().left() + 16.0, top);
+            painter.rect_filled(egui::Rect::from_min_size(origin, block.size()).expand(6.0), 2.0, colors.panel);
+            painter.galley(origin, block, colors.text);
         }
     }
 
@@ -118,33 +144,33 @@ impl App {
     /// mode: run the first command (`>`), navigate the typed path / `..`, or
     /// fall through to the in-list cursorless navigation (plain filter text).
     pub(in crate::app) fn handle_omni_enter(&mut self, ctx: &egui::Context) {
-        if let Some(sel) = self.omni_sel {
-            let items = self.build_omni_items();
-            if let Some(it) = items.get(sel) {
-                let action = it.action.clone();
-                self.execute_omni(action, ctx);
+        let items = self.build_omni_items();
+        let mut selection = omni_selection::Selection::load(ctx, self, &items, false);
+        match selection.enter() {
+            omni_selection::Enter::Activate(index) => {
+                self.execute_omni(items[index].action.clone(), ctx);
                 return;
             }
+            omni_selection::Enter::Reveal => {
+                selection.store(ctx);
+                self.name_filter_focus = true;
+                ctx.request_repaint();
+                return;
+            }
+            omni_selection::Enter::Unmarked => {}
         }
         let raw = self.text_draft.clone();
         match omni_mode(&raw) {
             OmniMode::Command | OmniMode::FolderSearch => {
                 // No row highlighted → take the best match (top dropdown row).
-                if let Some(it) = self.build_omni_items().into_iter().next() {
+                if let Some(it) = items.into_iter().next() {
                     self.execute_omni(it.action, ctx);
                 } else {
                     self.clear_omni();
                 }
             }
             OmniMode::Path => {
-                if let Some(n) = omni_up_levels(&raw) {
-                    self.navigate_up_n(n);
-                } else {
-                    let p = expand_omni_path(&raw, &self.home, &self.root_path);
-                    if !p.is_empty() {
-                        self.start_scan(PathBuf::from(p));
-                    }
-                }
+                self.navigate_typed_path(&raw);
                 self.clear_omni();
             }
             OmniMode::Filter => self.handle_filter_enter(),
@@ -182,6 +208,14 @@ impl App {
                             action: OmniAction::Cmd(*cmd),
                         });
                     }
+                }
+                if fuzzy_contains(command_labels::SHARE, q) || fuzzy_contains("Share-Server", q) {
+                    items.push(OmniItem {
+                        icon: "↗",
+                        label: command_labels::SHARE.to_owned(),
+                        sub: self.share_target_label(),
+                        action: OmniAction::Cmd(OmniCmd::OpenShareSettings),
+                    });
                 }
                 self.push_root_items(&mut items, q);
             }
@@ -273,13 +307,8 @@ impl App {
             }
             OmniAction::Cmd(cmd) => match cmd {
                 OmniCmd::NewFolder => self.create_new_folder(),
-                OmniCmd::Reveal => {
-                    if let Some(p) = self.focus_path() {
-                        self.open_in_explorer(&p);
-                    } else if !self.root_path.is_empty() {
-                        self.open_in_explorer(&self.root_path.clone());
-                    }
-                }
+                OmniCmd::Reveal => self.reveal_selection(),
+                OmniCmd::OpenShareSettings => self.show_share = true,
                 OmniCmd::Terminal => self.open_terminal_here(),
                 OmniCmd::CopyPath => {
                     if !self.root_path.is_empty() {
@@ -306,6 +335,12 @@ impl App {
 
     /// Navigate up `n` folder levels from the current root.
     pub(in crate::app) fn navigate_up_n(&mut self, n: usize) {
+        if self.remote.is_some() {
+            if let Some(parent) = super::scanning::remote_parent_n(&self.root_path, n) {
+                self.navigate_remote(parent);
+            }
+            return;
+        }
         let mut p = PathBuf::from(self.root_path.replace('/', std::path::MAIN_SEPARATOR_STR));
         for _ in 0..n.max(1) {
             match p.parent() {
@@ -313,8 +348,8 @@ impl App {
                 _ => break,
             }
         }
-        if !p.as_os_str().is_empty() && p.to_string_lossy() != self.root_path {
-            self.start_scan(p);
+        if !p.as_os_str().is_empty() && local_path_text(&p) != self.root_path {
+            self.navigate_local(p);
         }
     }
 
@@ -330,8 +365,8 @@ impl App {
         }
         let e = &self.entries[idx];
         if e.is_dir {
-            let p = PathBuf::from(e.path.replace('/', std::path::MAIN_SEPARATOR_STR));
-            self.start_scan(p);
+            let path = e.path.to_string();
+            self.navigate_in_current_backend(&path);
             return;
         }
         let (path, name) = (e.path.to_string(), e.name.to_string());

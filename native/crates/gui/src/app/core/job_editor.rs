@@ -2,6 +2,7 @@
 //! under its previous names.
 pub(in crate::app) use crate::syncjobs::editor::{min_to_hm, JobEditor};
 
+use super::job_editor_pages::edit;
 use super::sync_partner_editor::{gated, locked_field, EditPolicy};
 use crate::partner::Rights;
 use eframe::egui;
@@ -28,8 +29,7 @@ pub(super) fn filter_page(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<
         .map(|p| p.need(Rights::Write, "Ignorieren"));
     gated(ui, denial, |ui| {
         ui.vertical(|ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut ed.ignore)
+            edit(ui, "ignore", egui::TextEdit::multiline(&mut ed.ignore)
                     .hint_text("**/*.tmp\nnode_modules/**")
                     .desired_rows(3)
                     .desired_width(360.0),
@@ -73,11 +73,11 @@ pub(super) fn filter_page(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<
         })
         .map(|p| p.need(Rights::Write, "Größe (KB)"));
     gated(ui, denial, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("min");
-            ui.add(egui::TextEdit::singleline(&mut ed.filter_min_size_kb).desired_width(70.0));
+            edit(ui, "filter_min_size_kb", egui::TextEdit::singleline(&mut ed.filter_min_size_kb).desired_width(70.0));
             ui.label("max");
-            ui.add(egui::TextEdit::singleline(&mut ed.filter_max_size_kb).desired_width(70.0));
+            edit(ui, "filter_max_size_kb", egui::TextEdit::singleline(&mut ed.filter_max_size_kb).desired_width(70.0));
         });
     });
     ui.end_row();
@@ -91,11 +91,11 @@ pub(super) fn filter_page(ui: &mut egui::Ui, ed: &mut JobEditor, policy: Option<
         })
         .map(|p| p.need(Rights::Write, "Alter (Tage)"));
     gated(ui, denial, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("jünger als");
-            ui.add(egui::TextEdit::singleline(&mut ed.filter_max_age_days).desired_width(60.0));
+            edit(ui, "filter_max_age_days", egui::TextEdit::singleline(&mut ed.filter_max_age_days).desired_width(60.0));
             ui.label("älter als");
-            ui.add(egui::TextEdit::singleline(&mut ed.filter_min_age_days).desired_width(60.0));
+            edit(ui, "filter_min_age_days", egui::TextEdit::singleline(&mut ed.filter_min_age_days).desired_width(60.0));
         });
     });
     ui.end_row();

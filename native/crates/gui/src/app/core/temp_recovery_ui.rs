@@ -1,8 +1,64 @@
+use crate::app::delete_worker::DeleteReporter;
 use crate::app::theme;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 use super::prelude::*;
 use super::*;
-use crate::app::delete_worker::DeleteReporter;
-use std::sync::atomic::{AtomicBool, Ordering};
+
+const RECOVERY_COUNT_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct RecoveryCountCache {
+    result: Option<Result<usize, String>>,
+    checked_at: Option<Instant>,
+    loading: bool,
+}
+
+fn recovery_cache() -> &'static Mutex<RecoveryCountCache> {
+    static CACHE: OnceLock<Mutex<RecoveryCountCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+pub(in crate::app) fn invalidate_recovery_count_cache() {
+    let mut cache = recovery_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    cache.checked_at = None;
+}
+
+fn poll_or_spawn_recovery_count(ctx: &egui::Context) -> (Option<Result<usize, String>>, bool) {
+    let mut cache = recovery_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let stale = cache
+        .checked_at
+        .is_none_or(|at| at.elapsed() >= RECOVERY_COUNT_TTL);
+    if !cache.loading && stale {
+        cache.loading = true;
+        let wake = ctx.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("temp-recovery-count".into())
+            .spawn(move || {
+                let counted = recovery_session_count();
+                {
+                    let mut slot = recovery_cache()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    slot.result = Some(counted.map_err(|error| error.to_string()));
+                    slot.checked_at = Some(Instant::now());
+                    slot.loading = false;
+                }
+                wake.request_repaint();
+            })
+        {
+            cache.loading = false;
+            cache.result = Some(Err(error.to_string()));
+            cache.checked_at = Some(Instant::now());
+        }
+    }
+    (cache.result.clone(), cache.loading)
+}
 
 impl App {
     pub(super) fn ui_temp_recovery(&mut self, ui: &mut egui::Ui) {
@@ -12,13 +68,26 @@ impl App {
                 .small()
                 .color(theme::muted(ui)),
         );
-        let count = match recovery_session_count() {
-            Ok(count) => count,
-            Err(error) => {
+        let (cached, loading) = poll_or_spawn_recovery_count(ui.ctx());
+        let count = match cached {
+            Some(Ok(count)) => count,
+            Some(Err(error)) => {
                 ui.colored_label(
                     theme::danger(ui),
                     format!("Wiederherstellungsdaten konnten nicht geprüft werden: {error}"),
                 );
+                return;
+            }
+            None => {
+                if loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.colored_label(
+                            theme::muted(ui),
+                            "Wiederherstellungsdaten werden geprüft …",
+                        );
+                    });
+                }
                 return;
             }
         };
@@ -54,39 +123,47 @@ impl App {
                     ),
                 )
             {
-                self.start_temp_recovery_cleanup();
+                self.start_temp_recovery_cleanup(count);
             }
         });
     }
 
-    fn start_temp_recovery_cleanup(&mut self) {
-        let plan = match recovery_delete_plan() {
-            Ok(plan) => plan,
-            Err(error) => {
-                self.error_msg = Some(format!(
-                    "Wiederherstellungsdaten konnten nicht geplant werden: {error}"
-                ));
-                return;
-            }
-        };
-        if plan.directories.is_empty() {
-            self.error_msg =
-                Some("Keine sicher löschbaren Wiederherstellungssitzungen gefunden.".to_string());
-            return;
-        }
+    fn start_temp_recovery_cleanup(&mut self, estimated_sessions: usize) {
         let (tx, rx) = unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
-        let attempted = plan.discovered;
-        let initial = DeleteProgress::new(DeleteKind::Permanent, DeleteOrigin::Recovery, attempted);
+        let initial = DeleteProgress::new(
+            DeleteKind::Permanent,
+            DeleteOrigin::Recovery,
+            estimated_sessions.max(1),
+        );
         let worker_progress = initial.clone();
         let spawn = std::thread::Builder::new()
             .name("temp-recovery-cleanup".into())
             .spawn(move || {
+                let plan = match recovery_delete_plan() {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        let mut outcome =
+                            DeleteOutcome::new(DeleteKind::Permanent, DeleteOrigin::Recovery, 1);
+                        outcome.record_error(
+                            temp_root().to_string_lossy().replace('\\', "/"),
+                            format!("Wiederherstellungsdaten konnten nicht geplant werden: {error}"),
+                        );
+                        DeleteReporter::new(tx, worker_cancel, worker_progress).finish(outcome);
+                        invalidate_recovery_count_cache();
+                        return;
+                    }
+                };
+                let attempted = plan.discovered;
                 let retained = plan.directories.len();
                 let mut outcome =
                     DeleteOutcome::new(DeleteKind::Permanent, DeleteOrigin::Recovery, attempted);
-                let mut reporter = DeleteReporter::new(tx, worker_cancel.clone(), worker_progress);
+                let mut reporter = DeleteReporter::new(
+                    tx,
+                    worker_cancel.clone(),
+                    DeleteProgress::new(DeleteKind::Permanent, DeleteOrigin::Recovery, attempted),
+                );
                 for directory in plan.directories {
                     let display = directory.to_string_lossy().replace('\\', "/");
                     if worker_cancel.load(Ordering::Acquire)
@@ -145,6 +222,7 @@ impl App {
                         ),
                     );
                 }
+                invalidate_recovery_count_cache();
                 reporter.finish(outcome);
             });
         self.install_delete_worker(spawn, rx, cancel, initial, DeleteOrigin::Recovery);

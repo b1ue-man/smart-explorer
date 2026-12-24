@@ -2,6 +2,42 @@ use super::prelude::*;
 use super::*;
 use crate::app::theme;
 
+use super::dialog_geometry::{dialog_regions, dialog_titles};
+use super::shell_commands::command_labels;
+
+pub(in crate::app) fn file_title(
+    ctx: &egui::Context,
+    id: egui::Id,
+    short: &str,
+    name: &str,
+    default_width: f32,
+) -> String {
+    let frame = egui::Frame::window(&ctx.style());
+    let width = ctx.memory(|m| m.area_rect(id)).map_or(default_width, |r|
+        r.width() - frame.inner_margin.sum().x - frame.outer_margin.sum().x
+    ).min(theme::window_content_limit(ctx).x);
+    if short == "Ansicht" {
+        let font = egui::TextStyle::Heading.resolve(&ctx.style());
+        let suffix = " – Ansicht";
+        let reserve = ctx.fonts(|f| f.layout_no_wrap(suffix.into(), font, Color32::WHITE).size().x);
+        let value = dialog_titles::fit(ctx, "", name, width - reserve);
+        if !value.is_empty() { return format!("{value}{suffix}"); }
+    } else {
+        let prefix = format!("{short}:");
+        let value = dialog_titles::fit(ctx, &prefix, name, width);
+        if value != prefix { return value; }
+    }
+    short.to_owned()
+}
+
+/// The unabridged value also supplies a selectable, accessible name.
+pub(in crate::app) fn original(ui: &mut egui::Ui, name: &str) {
+    egui::ScrollArea::vertical().id_salt("original_name")
+        .min_scrolled_height(0.0).max_height(45.0).show(ui, |ui| {
+            ui.add(egui::Label::new(name).selectable(true).wrap());
+        });
+}
+
 impl App {
     pub(in crate::app) fn ui_rename_dialog(&mut self, ctx: &egui::Context) {
         let mut confirm = false;
@@ -9,36 +45,44 @@ impl App {
         let mut focus = self.rename_focus;
         if let Some((path, draft)) = self.rename_open.as_mut() {
             let title = path.rsplit('/').next().unwrap_or("").to_string();
-            super::dialog_geometry::window(ctx, "dialogs.0", format!("Umbenennen: {}", title))
+            let id = egui::Id::new("dialogs.0");
+            let caption = file_title(ctx, id, "Umbenennen", &title, 440.0);
+            let mut open = true;
+            super::dialog_geometry::window(ctx, "dialogs.0", caption)
+                .id(id).open(&mut open).vscroll(false)
                 .default_size([440.0, 140.0])
                 .collapsible(false)
                 .resizable(true)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    let resp =
-                        ui.add(egui::TextEdit::singleline(draft).desired_width(f32::INFINITY));
-                    if focus {
-                        resp.request_focus();
-                        focus = false;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        confirm = true;
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let footer = dialog_regions::actions_height(ui, &["Umbenennen", "Abbrechen"]);
+                    dialog_regions::show(ui, "rename.fields", 0.0, footer, |ui, regions| {
+                        regions.body(ui, |_| (), |ui, ()| {
+                            original(ui, &title);
+                            let edit = ui.add(egui::TextEdit::singleline(draft).desired_width(f32::INFINITY));
+                            if focus {
+                                edit.request_focus();
+                                edit.scroll_to_me(None);
+                                focus = false;
+                            }
+                            if edit.lost_focus() && !ui.memory(|m| m.any_popup_open())
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                confirm = true;
+                            }
+                        });
+                        if !ui.memory(|m| m.any_popup_open())
+                            && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            cancel = true;
+                        }
+                        ui.horizontal_wrapped(|ui| {
                             if ui.button(RichText::new("Umbenennen").strong()).clicked() {
                                 confirm = true;
                             }
-                            if ui.button("Abbrechen").clicked() {
-                                cancel = true;
-                            }
+                            if ui.button("Abbrechen").clicked() { cancel = true; }
                         });
                     });
                 });
+            cancel |= !open;
         }
         self.rename_focus = focus;
         if confirm {
@@ -209,24 +253,24 @@ impl App {
                             "Navigation",
                             &[
                                 ("Alt+←/→", "Zurück / Vor"),
-                                ("Alt+↑  ·  Backspace", "Eine Ebene hoch"),
-                                ("Enter", "Öffnen (Ordner betreten / Datei öffnen)"),
+                                ("Alt+↑  ·  Rücktaste", "Eine Ebene hoch"),
+                                ("Eingabe", "Öffnen (Ordner betreten / Datei öffnen)"),
                                 ("F5", "Aktualisieren"),
-                                ("Ctrl+L", "Pfad bearbeiten"),
-                                ("Ctrl+R", "Rekursiv umschalten"),
-                                ("Ctrl+F  ·  F3", "Suchleiste (Filter / Pfad / Befehl); F3 bei einer gewählten Datei: Ansehen"),
-                                ("Ctrl+Shift+O", "Ordnersuche (alle indizierten Ordner)"),
+                                ("Strg+L", "Pfad bearbeiten"),
+                                ("Strg+R", "Rekursiv umschalten"),
+                                ("Strg+F  ·  F3", "Suchleiste (Filter / Pfad / Befehl); F3 bei einer gewählten Datei: Ansehen"),
+                                ("Strg+Umschalt+O", "Ordnersuche (alle indizierten Ordner)"),
                                 (
                                     "Suchleiste",
                                     "Tippen filtert · Pfad oder C:\\… öffnen · .. (…) hoch · ›  für Befehle",
                                 ),
                                 ("↑/↓ in der Leiste", "Vorschläge (Wurzeln, Ordnersprünge, Befehle)"),
                                 (
-                                    "Leiste → Enter",
+                                    "Leiste → Eingabe",
                                     "1 Treffer: öffnen/betreten (Leiste bleibt aktiv); mehrere: in die Liste springen",
                                 ),
                                 (
-                                    "Liste → Enter",
+                                    "Liste → Eingabe",
                                     "Öffnen; bei Ordner aus der Suche zurück zur Leiste",
                                 ),
                                 ("·  ›Analyse", "Speicher-Analyse: Treemap, größte Ordner/Dateien"),
@@ -235,22 +279,26 @@ impl App {
                         (
                             "Suche in Dateien und Ansicht",
                             &[
-                                ("Ctrl+Shift+F", "In Dateien suchen (Notepad++-Felder, Regex, Ordnerpfad-Regex)"),
-                                ("F4 / Shift+F4", "Nächster / voriger Treffer der Suchergebnisse"),
-                                ("Doppelklick / Enter im Ergebnis", "Textansicht an der Trefferzeile"),
+                                ("Strg+Umschalt+F", "In Dateien suchen (Notepad++-Felder, Regex, Ordnerpfad-Regex)"),
+                                command_labels::REPLACE_HELP,
+                                ("F4 / Umschalt+F4", "Nächster / voriger Treffer der Suchergebnisse"),
+                                ("Doppelklick / Eingabe im Ergebnis", "Textansicht an der Trefferzeile"),
                                 ("F3 (Datei gewählt)", "Datei in der Textansicht"),
-                                ("In der Ansicht: Ctrl+F", "In der Datei suchen; F3 / Shift+F3 nächster / voriger"),
-                                ("In der Ansicht: Ctrl+G", "Gehe zu Zeile"),
-                                ("In der Ansicht: Ctrl+C", "Ausgewählte Zeilen kopieren (Zeilennummern anklicken)"),
+                                ("In der Ansicht: Strg+F", "In der Datei suchen; F3 / Umschalt+F3 nächster / voriger"),
+                                ("In der Ansicht: Strg+G", "Gehe zu Zeile"),
+                                ("In der Ansicht: Strg+C", "Ausgewählte Zeilen kopieren (Zeilennummern anklicken)"),
                             ],
                         ),
                         (
                             "Tabs",
                             &[
-                                ("Ctrl+T", "Neuer Tab"),
-                                ("Ctrl+W", "Tab schließen"),
-                                ("Ctrl+Tab / Ctrl+Shift+Tab", "Nächster / vorheriger Tab"),
-                                ("Alt+1 … Alt+9", "Zu Tab 1 … 9 (Alt+9 = letzter)"),
+                                ("Strg+T", "Neuer Tab"),
+                                ("Strg+W", "Tab schließen"),
+                                ("Strg+Tab / Strg+Umschalt+Tab", "Nächster / vorheriger Tab"),
+                                ("Alt+1 bis Alt+8", "Tab 1 bis 8"),
+                                ("Alt+9", "letzter Tab"),
+                                ("Alt, dann 1 bis 9", "Tab 1 bis 9"),
+                                ("F6 · Alt, dann S", "Zwei Bereiche"),
                                 (
                                     "Alt (tippen)",
                                     "Tastenkürzel einblenden: Buchstabe/Ziffer wählt das Bedienelement (Esc schließt)",
@@ -261,33 +309,33 @@ impl App {
                             "Auswahl",
                             &[
                                 ("Klick / Ziehen", "Auswählen / Rechteck-Auswahl"),
-                                ("Ctrl+Klick", "Einzeln hinzufügen/entfernen"),
-                                ("Shift+Klick / Shift+Pfeile", "Bereich auswählen"),
-                                ("Ctrl+A", "Alles auswählen"),
-                                ("Ctrl+I", "Auswahl umkehren"),
+                                ("Strg+Klick", "Einzeln hinzufügen/entfernen"),
+                                ("Umschalt+Klick / Umschalt+Pfeile", "Bereich auswählen"),
+                                ("Strg+A", "Alles auswählen"),
+                                ("Strg+I", "Auswahl umkehren"),
                                 ("Esc", "Auswahl aufheben"),
-                                ("↑/↓ · PageUp/Down · Home/End", "Cursor bewegen"),
+                                ("↑/↓ · Bild ↑/↓ · Pos1/Ende", "Cursor bewegen"),
                                 ("Tippen", "Zum Eintrag springen"),
                             ],
                         ),
                         (
                             "Dateiaktionen",
                             &[
-                                ("Ctrl+C / Ctrl+X / Ctrl+V", "Kopieren / Ausschneiden / Einfügen"),
-                                ("Ctrl+Shift+C", "Pfade als Text kopieren"),
+                                ("Strg+C / Strg+X / Strg+V", "Kopieren / Ausschneiden / Einfügen"),
+                                ("Strg+Umschalt+C", "Pfade als Text kopieren"),
                                 (
                                     "Entf",
                                     "Papierkorb, sofern verfügbar; sonst endgültig mit Bestätigung",
                                 ),
                                 (
-                                    "Shift+Entf",
+                                    "Umschalt+Entf",
                                     "Endgültig löschen, sofern die Quelle dies unterstützt",
                                 ),
                                 ("F2", "Umbenennen"),
-                                ("Ctrl+Shift+N", "Neuer Ordner"),
-                                ("Alt+Enter", "Eigenschaften"),
-                                ("Ctrl+Shift+E", "Im Explorer anzeigen"),
-                                ("Ctrl+B", "Aktuellen Ordner zu Favoriten"),
+                                ("Strg+Umschalt+N", "Neuer Ordner"),
+                                ("Alt+Eingabe", "Eigenschaften"),
+                                ("Strg+Umschalt+E", "Im Explorer anzeigen"),
+                                ("Strg+B", "Aktuellen Ordner zu Favoriten"),
                             ],
                         ),
                         ("Sonstiges", &[("F1", "Diese Hilfe")]),
@@ -295,6 +343,12 @@ impl App {
                     for (title, rows) in groups {
                         ui.add_space(4.0);
                         ui.label(RichText::new(*title).strong().color(theme::accent(ui)));
+                        if ui.available_width() < 560.0 {
+                            for (k, d) in *rows {
+                                ui.add(egui::Label::new(format!("{k} — {d}")).wrap());
+                            }
+                            continue;
+                        }
                         egui::Grid::new(*title)
                             .num_columns(2)
                             .striped(true)
@@ -302,7 +356,7 @@ impl App {
                             .show(ui, |ui| {
                                 for (k, d) in *rows {
                                     ui.label(RichText::new(*k).monospace());
-                                    ui.label(*d);
+                                    ui.add(egui::Label::new(*d).wrap());
                                     ui.end_row();
                                 }
                             });

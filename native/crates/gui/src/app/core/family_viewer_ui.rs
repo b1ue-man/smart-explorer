@@ -1,7 +1,9 @@
 //! Local family menu, metadata and resize presentation on the existing viewer.
 use super::super as app;
 use super::*;
-use crate::screen::core::wire_control::{ControlAction, ControlRequest, ViewerFrame};
+
+#[path = "family_menu_body.rs"]
+mod family_menu_body;
 
 impl FamilyViewerApp {
     pub(super) fn can_control(&self) -> bool {
@@ -66,7 +68,10 @@ impl FamilyViewerApp {
 
     pub(super) fn menu(&mut self, ctx: &egui::Context) {
         let was_open = self.menu;
-        self.local_block = was_open;
+        // The chord is consumed before menu(). Keep the closing pass local
+        // even when Ctrl+Alt+M has already cleared self.menu.
+        let previous = egui::Id::new("family-menu-was-open");
+        self.local_block = was_open || ctx.data(|d| d.get_temp::<bool>(previous).unwrap_or_default());
         egui::Area::new(egui::Id::new("family-menu-button"))
             .anchor(egui::Align2::LEFT_TOP, [8.0, 8.0])
             .order(egui::Order::Foreground)
@@ -84,107 +89,15 @@ impl FamilyViewerApp {
             }
         }
         if !self.menu {
+            ctx.data_mut(|d| d.remove::<bool>(previous));
             return;
         }
         let mut open = self.menu;
-        egui::Window::new("Fenstermenü · Strg+Alt+M")
-            .id(egui::Id::new("family-menu"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label(&self.title);
-                if let Some(session) = &self.session {
-                    let info = session.info();
-                    ui.label(format!(
-                        "Verbindung: {} · {:?}",
-                        info.path.as_deref().unwrap_or("wird hergestellt"),
-                        info.state
-                    ));
-                    if let Some(family) = &info.family {
-                        if let Some(notice) = &family.notice {
-                            ui.label(notice);
-                        }
-                    }
-                    // A codec reason or a stage's notice in German, never
-                    // the host's English key (fix 2026-11-19).
-                    let reason = info.reason.as_deref().map(|reason| {
-                        super::super::screen_texts::codec_reason_text(reason, None)
-                            .unwrap_or_else(|| reason.to_string())
-                    });
-                    if let Some(reason) = reason.as_ref().or(info.notice.as_ref()) {
-                        ui.label(reason);
-                    }
-                }
-                let allowed = self.control && self.can_control();
-                if ui
-                    .add_enabled(
-                        self.target.control,
-                        egui::Checkbox::new(&mut self.control, "Steuern"),
-                    )
-                    .on_hover_text("Steuern benötigt eine mit Steuerrecht geöffnete Sitzung.")
-                    .changed()
-                {
-                    if let Some(session) = &self.session {
-                        self.widget.release_input(session);
-                        app::family_viewer_session::disarm(session);
-                        session.send(ViewerFrame::ControlRequest(ControlRequest {
-                            action: if self.control {
-                                ControlAction::Take
-                            } else {
-                                ControlAction::Release
-                            },
-                        }));
-                    }
-                }
-                if !self.target.control {
-                    ui.label("Zum Steuern in der Fensterliste „Steuern“ wählen und neu öffnen.");
-                }
-                if ui
-                    .add_enabled(allowed, egui::Button::new("Fensterfokus bestätigen"))
-                    .clicked()
-                {
-                    if let (Some(session), Some(snapshot)) = (&self.session, self.snapshot()) {
-                        let identity = snapshot
-                            .focused_target()
-                            .map(|t| t.identity)
-                            .unwrap_or(snapshot.root);
-                        app::family_viewer_session::operate(
-                            session,
-                            identity,
-                            WindowOperation::Focus,
-                        );
-                    }
-                }
-                ui.checkbox(&mut self.remote_resize, "Lokale Größe an Programm senden");
-                let close = allowed
-                    && self.snapshot().is_some_and(|s| {
-                        s.members
-                            .iter()
-                            .any(|m| m.identity == s.root && m.operations.close)
-                    });
-                if ui
-                    .add_enabled(close, egui::Button::new("Programm schließen"))
-                    .clicked()
-                {
-                    self.close_program();
-                }
-                if !close {
-                    ui.label(
-                        "Reguläres Schließen ist für das Hauptfenster aktuell nicht freigegeben.",
-                    );
-                }
-                if ui.button("Fensterzustand aktualisieren").clicked() {
-                    if let Some(session) = &self.session {
-                        session.send(ViewerFrame::FamilySnapshot);
-                    }
-                }
-                ui.checkbox(&mut self.diagnostics, "Diagnose anzeigen");
-                ui.separator();
-                if ui.button("Verbindung trennen").clicked() {
-                    self.stop(ctx);
-                }
-            });
+        let disconnect = family_menu_body::window(ctx, &mut open, |ui| self.menu_contents(ui));
+        if open && disconnect.is_some_and(|button| button.clicked()) {
+            self.stop(ctx);
+        }
+        ctx.data_mut(|d| d.insert_temp(previous, open));
         self.menu = open;
     }
 

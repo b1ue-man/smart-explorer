@@ -281,13 +281,13 @@ fn gui_design_task_workspace_layout_selection_filters_and_split() {
             }
             h.click("Bericht.md");
             h.click("»");
-            h.assert_visible("Kopieren   Ctrl+C");
+            h.assert_visible("Kopieren   Strg+C");
             if name == "minimum" {
-                h.assert_visible("Share-Server");
+                h.assert_visible("Share öffnen …");
             }
             h.key(egui::Key::Escape);
             h.settle();
-            assert!(!h.capture.contains("Kopieren   Ctrl+C"));
+            assert!(!h.capture.contains("Kopieren   Strg+C"));
             assert_eq!(
                 h.app.selection.len(),
                 1,
