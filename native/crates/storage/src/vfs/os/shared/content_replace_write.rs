@@ -21,6 +21,8 @@ use super::{Backend, Scheme, StageDurability, StageFinish, VfsMeta};
 const STAGE_PURPOSE: &str = "text-replace";
 /// Attempts at a stage name on a backend whose stages are created exclusively.
 const STAGE_ATTEMPTS: usize = 3;
+/// Block size for stage writes so cancellation is noticed during slow uploads.
+const WRITE_CHUNK: usize = 256 * 1024;
 
 /// A file to replace in.
 pub(super) struct Candidate {
@@ -130,7 +132,9 @@ pub(super) fn process(run: &Run<'_>, candidate: Candidate) {
             return;
         }
     };
-    match publish(run.backend, &path, &replaced.content, &meta) {
+    match publish(run.backend, &path, &replaced.content, &meta, &|| {
+        run.stopped()
+    }) {
         Ok(()) => {
             writer.applied(entry);
             if written_back(run.backend, &path, &replaced.content) {
@@ -139,12 +143,19 @@ pub(super) fn process(run: &Run<'_>, candidate: Candidate) {
                 run.skip(rel, ReplaceSkip::VerifyFailed);
             }
         }
+        Err(PublishError::Canceled) => {
+            writer.abandon(entry);
+        }
         Err(PublishError::Changed) => {
             writer.abandon(entry);
             run.skip(rel, ReplaceSkip::Changed);
         }
         Err(PublishError::Failed(error)) => {
             writer.abandon(entry);
+            run.skip(rel, ReplaceSkip::WriteFailed(error));
+        }
+        Err(PublishError::Uncertain(error)) => {
+            writer.keep(entry);
             run.skip(rel, ReplaceSkip::WriteFailed(error));
         }
     }
@@ -223,22 +234,37 @@ pub(super) fn read_whole(
 
 /// Why new content was not published.
 pub(super) enum PublishError {
-    /// The file is no longer in the state it was read in.
+    /// Stopped before `promote_staged` was invoked; the destination was not touched.
+    Canceled,
+    /// The file is no longer in the state it was read in (before `promote_staged`).
     Changed,
+    /// Failed before `promote_staged` was invoked; the destination was not touched.
     Failed(String),
+    /// `promote_staged` failed (or post-promote `confirm_namespace` failed):
+    /// the destination may already hold the new bytes, so the backup and
+    /// pending journal entry must remain intact for inspection/undo.
+    Uncertain(String),
 }
 
-/// Publishes `content` at `path` if the file is still as `expected` says.
+/// Publishes `content` at `path` if the file is still as `expected` says and
+/// `stopped()` never fires before `promote_staged`.
 pub(super) fn publish(
     backend: &dyn Backend,
     path: &str,
     content: &[u8],
     expected: &VfsMeta,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<(), PublishError> {
+    if stopped() {
+        return Err(PublishError::Canceled);
+    }
     let failed = |error: io::Error| PublishError::Failed(error.to_string());
     let mode = super::unix_mode(backend, path).ok().flatten();
     let mut attempt = 0;
     let (stage, mut writer) = loop {
+        if stopped() {
+            return Err(PublishError::Canceled);
+        }
         let stage = super::unique_staging_path(backend, path, STAGE_PURPOSE).map_err(failed)?;
         match backend.open_write_copy_stage_sized(&stage, content.len() as u64) {
             Ok(writer) => break (stage, writer),
@@ -251,10 +277,25 @@ pub(super) fn publish(
             Err(error) => return Err(failed(error)),
         }
     };
-    let written = (|| {
-        writer.write_all(content)?;
+    let mut canceled = false;
+    let written: io::Result<()> = (|| {
+        for chunk in content.chunks(WRITE_CHUNK) {
+            if stopped() {
+                canceled = true;
+                return Ok(());
+            }
+            writer.write_all(chunk)?;
+        }
+        if stopped() {
+            canceled = true;
+            return Ok(());
+        }
         writer.flush()?;
         drop(writer);
+        if stopped() {
+            canceled = true;
+            return Ok(());
+        }
         let finish = StageFinish {
             mtime_ms: None,
             mode,
@@ -262,9 +303,17 @@ pub(super) fn publish(
         };
         super::finish_stage(backend, &stage, finish).map(drop)
     })();
+    if canceled {
+        discard(backend, &stage);
+        return Err(PublishError::Canceled);
+    }
     if let Err(error) = written {
         discard(backend, &stage);
         return Err(failed(error));
+    }
+    if stopped() {
+        discard(backend, &stage);
+        return Err(PublishError::Canceled);
     }
     let unchanged = backend.stat(path).is_ok_and(|now| {
         !now.is_dir
@@ -279,11 +328,81 @@ pub(super) fn publish(
         discard(backend, &stage);
         return Err(PublishError::Changed);
     }
+    if stopped() {
+        discard(backend, &stage);
+        return Err(PublishError::Canceled);
+    }
     if let Err(error) = backend.promote_staged(&stage, path) {
         discard(backend, &stage);
-        return Err(failed(error));
+        return Err(PublishError::Uncertain(format!(
+            "{error} (Ausgang unklar, Originalsicherung im Ersetzungsjournal behalten)"
+        )));
+    }
+    let parent = namespace_parent(backend, path);
+    if let Err(error) = super::confirm_namespace(backend, parent) {
+        return Err(PublishError::Uncertain(format!(
+            "Verzeichnisbestätigung nach Veröffentlichung fehlgeschlagen: {error} \
+             (Originalsicherung im Ersetzungsjournal behalten)"
+        )));
     }
     Ok(())
+}
+
+/// Parent directory locator of `path` in `backend`'s path grammar, preserving
+/// Unix root (`/`) and Windows drive/volume roots (`C:/`, `//?/C:/`).
+pub(super) fn namespace_parent<'a>(backend: &dyn Backend, path: &'a str) -> &'a str {
+    let Some(slash) = path.rfind('/') else {
+        return if backend.scheme() == Scheme::Local {
+            "."
+        } else {
+            ""
+        };
+    };
+    if slash == 0 {
+        return "/";
+    }
+    let head = &path[..slash];
+    if is_windows_volume_root(head) {
+        &path[..=slash]
+    } else {
+        head
+    }
+}
+
+/// Directory locator normalized for `confirm_namespace` (e.g. bare `"C:"` -> `"C:/"`).
+pub(super) fn namespace_dir(backend: &dyn Backend, dir: &str) -> String {
+    if dir.is_empty() {
+        return if backend.scheme() == Scheme::Local {
+            ".".to_string()
+        } else {
+            String::new()
+        };
+    }
+    if is_windows_volume_root(dir) {
+        format!("{dir}/")
+    } else {
+        dir.to_string()
+    }
+}
+
+fn is_windows_volume_root(head: &str) -> bool {
+    let bytes = head.as_bytes();
+    if bytes.len() == 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return true;
+    }
+    if let Some(rest) = head
+        .strip_prefix("//?/")
+        .or_else(|| head.strip_prefix("//./"))
+    {
+        let rb = rest.as_bytes();
+        if rb.len() == 2 && rb[1] == b':' && rb[0].is_ascii_alphabetic() {
+            return true;
+        }
+        if rest.starts_with("Volume{") && rest.ends_with('}') && !rest[7..].contains('/') {
+            return true;
+        }
+    }
+    false
 }
 
 /// Removes a stage this run created and never published.

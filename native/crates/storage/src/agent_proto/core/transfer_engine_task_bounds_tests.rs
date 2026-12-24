@@ -267,10 +267,14 @@ fn transfer_engine_task_only_generated_stage_names_are_discardable() {
     for name in [
         "a.txt.se-upload-0123456789abcdef",
         "a.se-daemon-tree-00000000000000ff",
+        "a.txt.se-agent-write-0123456789abcdef",
+        "a.txt.se-agent-copy-fedcba9876543210",
+        "a.txt.se-agent-tree-0011223344556677",
         "a.bin.se-agent-batch-0000000000000007-0.part",
         "a.bin.se-agent-batch-00000000000000aa-1f.part",
     ] {
         assert!(is_discardable_stage(name), "{name}");
+        assert!(crate::vfs::is_staging_name(name), "{name}");
     }
     for name in [
         "notes.txt",
@@ -287,6 +291,118 @@ fn transfer_engine_task_only_generated_stage_names_are_discardable() {
     ] {
         assert!(!is_discardable_stage(name), "{name}");
     }
+}
+
+#[test]
+fn agent_stages_fit_long_utf8_names_and_publish_full_destinations() {
+    use super::batch_put::handle_put_batch;
+    use super::promotion::promote_staged_replace;
+    use super::put_tree::handle_put_tree;
+    use super::transfer::{create_staged_file, handle_write};
+    use std::sync::mpsc::channel;
+
+    let root = temp_dir("long_stages");
+    let ascii_250 = format!("{}.txt", "a".repeat(246));
+    assert_eq!(ascii_250.len(), 250);
+    let utf8_252 = format!("{}.txt", "ä".repeat(124));
+    assert_eq!(utf8_252.len(), 252);
+
+    // 1. create_staged_file produces <= 255-byte names recognized by is_staging_name and is_discardable_stage.
+    for purpose in ["write", "copy", "tree"] {
+        for target_name in [&ascii_250, &utf8_252] {
+            let dest = root.join(target_name);
+            let dest_str = dest.to_string_lossy().into_owned();
+            let (stage_path, file) = create_staged_file(&dest_str, purpose, 42).unwrap();
+            drop(file);
+            let stage_name = stage_path.file_name().unwrap().to_str().unwrap();
+            assert!(stage_name.len() <= 255, "{stage_name}");
+            assert!(stage_name.encode_utf16().count() <= 255, "{stage_name}");
+            assert!(!stage_name.ends_with(".part"), "{stage_name}");
+            assert!(crate::vfs::is_staging_name(stage_name), "{stage_name}");
+            assert!(is_discardable_stage(stage_name), "{stage_name}");
+            std::fs::remove_file(&stage_path).unwrap();
+        }
+    }
+
+    // 2. handle_write publishes to the full 250-byte destination name.
+    let write_dest = root.join(&ascii_250);
+    let (tx, rx) = channel();
+    tx.send(Frame::Data(b"written-250".to_vec())).unwrap();
+    tx.send(Frame::End).unwrap();
+    drop(tx);
+    handle_write(
+        &Captured::default().sink(),
+        1,
+        &write_dest.to_string_lossy(),
+        &rx,
+        &AtomicBool::new(false),
+        promote_staged_replace,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&write_dest).unwrap(), b"written-250");
+    std::fs::remove_file(&write_dest).unwrap();
+
+    // 3. handle_put_batch (EntryStage::create) handles 250-byte ASCII and 252-byte UTF-8 names.
+    let batch_ascii = root.join(&ascii_250);
+    let batch_utf8 = root.join(&utf8_252);
+    let entries = vec![
+        BatchEntry {
+            path: batch_ascii.to_string_lossy().into_owned(),
+            size: 5,
+            nonce: 0x0123_4567_89ab_cdef,
+            mtime_ms: None,
+        },
+        BatchEntry {
+            path: batch_utf8.to_string_lossy().into_owned(),
+            size: 4,
+            nonce: 0xfedc_ba98_7654_3210,
+            mtime_ms: None,
+        },
+    ];
+    let (tx, rx) = channel();
+    tx.send(Frame::Data(b"batch".to_vec())).unwrap();
+    tx.send(Frame::ItemEnd {
+        index: 0,
+        error: None,
+    })
+    .unwrap();
+    tx.send(Frame::Data(b"utf8".to_vec())).unwrap();
+    tx.send(Frame::ItemEnd {
+        index: 1,
+        error: None,
+    })
+    .unwrap();
+    tx.send(Frame::End).unwrap();
+    drop(tx);
+    let captured = Captured::default();
+    handle_put_batch(&captured.sink(), 2, &entries, &rx, &AtomicBool::new(false)).unwrap();
+    assert_eq!(std::fs::read(&batch_ascii).unwrap(), b"batch");
+    assert_eq!(std::fs::read(&batch_utf8).unwrap(), b"utf8");
+
+    // 4. handle_put_tree publishes a 250-byte child name cleanly.
+    let tree_root = root.join("tree_out");
+    let (tx, rx) = channel();
+    tx.send(Frame::TreeEntry {
+        rel: ascii_250.clone(),
+        is_dir: false,
+        size: 4,
+        mtime_ms: 0,
+    })
+    .unwrap();
+    tx.send(Frame::Data(b"tree".to_vec())).unwrap();
+    tx.send(Frame::End).unwrap();
+    drop(tx);
+    handle_put_tree(
+        &Captured::default().sink(),
+        3,
+        &tree_root.to_string_lossy(),
+        &rx,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(tree_root.join(&ascii_250)).unwrap(), b"tree");
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[cfg(unix)]

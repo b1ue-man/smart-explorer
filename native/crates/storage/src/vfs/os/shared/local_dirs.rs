@@ -135,9 +135,3 @@ fn validate_plain_component(path: &Path, metadata: &std::fs::Metadata) -> io::Re
     }
     Ok(())
 }
-
-#[cfg(all(test, unix))]
-mod mkdir_tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
-}

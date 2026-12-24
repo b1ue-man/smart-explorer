@@ -37,7 +37,7 @@ const RESERVE_PERCENT: u64 = 5;
 /// Upper bound of the reserve (AOSP `DEFAULT_THRESHOLD_MAX_BYTES`).
 const RESERVE_MAX: u64 = 500 * 1024 * 1024;
 /// Room one journal file may take beyond its length (one cluster).
-const FILE_SLACK: u64 = 64 * 1024;
+pub(super) const FILE_SLACK: u64 = 64 * 1024;
 /// Length of a record without its texts (field names, numbers, hashes).
 const RECORD_BASE: u64 = 512;
 /// The most bytes JSON writes for one byte of text (`\u00XX`).

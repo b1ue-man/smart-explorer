@@ -235,3 +235,145 @@ fn replace_rest_task_journal_history_sizes_and_discard_per_run() {
     assert_eq!(journal.discard("20261128-000000-0000abcd").unwrap(), 12);
     assert_eq!(journal.history().unwrap().len(), 1);
 }
+
+/// Oversized replacement texts (> 1 MiB and heavy JSON escaping) and legacy
+/// oversized `run.sealed` headers remain readable in `history()` and undoable,
+/// and `RunWriter::finish()` surfaces header rewrite failures without losing
+/// `undo_id` (`R1-1-006`, `R1-1-014`).
+#[test]
+fn replace_rest_task_large_headers_and_status_write_failures_preserve_undo() {
+    use super::super::replace_journal::{
+        backup_label, backup_name, header_label, sha256_hex, store_entry, EntryRecord, RunRecord,
+    };
+    use super::super::replace_journal_seal::{seal_new_file, seal_replace_file};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().join("large_tree");
+    std::fs::create_dir_all(&root_dir).unwrap();
+    let root = root_dir.to_string_lossy().replace('\\', "/");
+    std::fs::write(root_dir.join("target.txt"), "Welt\n").unwrap();
+
+    let journal_dir = dir.path().join("journal");
+    let journal = ReplaceJournal::open_at(&journal_dir, [9u8; 32]);
+    let resolve = |_: &str| -> crate::vfs::VfsResult<crate::vfs::BackendHandle> {
+        Ok(Arc::new(LocalBackend::new(&root)))
+    };
+
+    // 1. 1-MiB+ replacement with JSON-escaped characters (`\n`, `\"`, `\x01`).
+    let big_replacement = format!("{}{}", "x".repeat(1024 * 1024), "\n\"\x01".repeat(80_000));
+    let (summary, _) = replace(&journal, &root, "Welt", &big_replacement);
+    assert_eq!(summary.files_changed, 1);
+    let id = summary.undo_id.expect("undo id for large replacement");
+    let run_sealed_len = std::fs::metadata(journal_dir.join(&id).join("run.sealed"))
+        .unwrap()
+        .len();
+    assert!(
+        run_sealed_len < 512 * 1024,
+        "run.sealed stayed compact: {run_sealed_len}"
+    );
+    let runs = journal.history().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, ReplaceRunState::Applied);
+    assert_eq!(runs[0].replacement, big_replacement);
+
+    let undone = journal.undo(&id, &resolve).unwrap();
+    assert_eq!(undone.restored, ["target.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(root_dir.join("target.txt")).unwrap(),
+        "Welt\n"
+    );
+    assert_eq!(journal.history().unwrap()[0].state, ReplaceRunState::Undone);
+    journal.discard(&id).unwrap();
+
+    // 2. Pre-existing legacy oversized `run.sealed` (> 1 MiB inline JSON without companion file).
+    let legacy_id = "20261224-120000-0000beef";
+    let legacy_dir = journal_dir.join(legacy_id);
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy_replacement = "L".repeat(1024 * 1024 + 4096);
+    let new_content = format!("{legacy_replacement}\n");
+    std::fs::write(root_dir.join("target.txt"), &new_content).unwrap();
+    let legacy_record = RunRecord {
+        id: legacy_id.to_string(),
+        created_ms: 42,
+        location: root.clone(),
+        root: root.clone(),
+        pattern: "Welt".to_string(),
+        replacement: legacy_replacement.clone(),
+        mode: "normal".to_string(),
+        state: "applied".to_string(),
+        files_changed: 1,
+        replacements: 1,
+        names_changed: 0,
+        pattern_external: false,
+        replacement_external: false,
+    };
+    let legacy_plain = serde_json::to_vec(&legacy_record).unwrap();
+    assert!(legacy_plain.len() > 1024 * 1024);
+    seal_replace_file(
+        journal.key(),
+        &header_label(legacy_id),
+        &legacy_plain,
+        &legacy_dir.join("run.sealed"),
+    )
+    .unwrap();
+    let orig = b"Welt\n";
+    seal_new_file(
+        journal.key(),
+        &backup_label(legacy_id, 0),
+        orig,
+        &legacy_dir.join(backup_name(0)),
+    )
+    .unwrap();
+    store_entry(
+        journal.key(),
+        &legacy_dir,
+        legacy_id,
+        &EntryRecord {
+            index: 0,
+            rel: "target.txt".to_string(),
+            path: format!("{root}/target.txt"),
+            original_size: orig.len() as u64,
+            original_sha256: sha256_hex(orig),
+            new_sha256: sha256_hex(new_content.as_bytes()),
+            replacements: 1,
+            status: "applied".to_string(),
+        },
+    )
+    .unwrap();
+
+    let listed = journal.history().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].state, ReplaceRunState::Applied);
+    assert_eq!(listed[0].replacement.len(), legacy_replacement.len());
+    let undone = journal.undo(legacy_id, &resolve).unwrap();
+    assert_eq!(undone.restored, ["target.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(root_dir.join("target.txt")).unwrap(),
+        "Welt\n"
+    );
+
+    // 3. `RunWriter::finish()` surfaces `seal_replace_file` errors while preserving `id`.
+    let writer = journal
+        .begin(&root, &root, &ContentQuery::text("Welt"), "Erde")
+        .unwrap();
+    let run_id = writer.id();
+    let entry = writer
+        .backup(
+            ("target.txt", &format!("{root}/target.txt")),
+            b"Welt\n",
+            b"Erde\n",
+            1,
+        )
+        .unwrap();
+    writer.applied(entry);
+    // Replace `run.sealed` with a directory so atomic file replacement fails on all OSes.
+    let sealed_path = journal_dir.join(&run_id).join("run.sealed");
+    std::fs::remove_file(&sealed_path).unwrap();
+    std::fs::create_dir(&sealed_path).unwrap();
+    let finished = writer.finish(1, 1, 0).expect("run must be retained");
+    assert_eq!(finished.id, run_id);
+    assert!(
+        finished.status_error.is_some(),
+        "header rewrite failure must not be swallowed"
+    );
+}

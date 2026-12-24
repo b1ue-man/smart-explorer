@@ -21,13 +21,15 @@ use super::replace_journal_seal::{open_file, seal_replace_file, JournalKey};
 use super::{BackendHandle, VfsResult};
 use crate::agent_proto::{ContentQuery, TextMode};
 
+#[path = "replace_journal_header.rs"]
+pub(super) mod header;
 #[path = "replace_journal_run.rs"]
 mod run;
 #[path = "replace_journal_space.rs"]
 pub(super) mod space;
 
-pub(super) use run::{RenameDraft, RunWriter};
-use space::{check_start, record_need, Ledger, SpaceProbe};
+pub(super) use run::{FinishedRun, RenameDraft, RunWriter};
+use space::{check_start, Ledger, SpaceProbe};
 
 /// The secret-store account of the journal key.
 const KEY_ACCOUNT: &str = "replace:journal:key";
@@ -120,6 +122,12 @@ pub(super) struct RunRecord {
     /// Absent in runs from before the names.
     #[serde(default)]
     pub(super) names_changed: u64,
+    /// True when the full `pattern` is stored in `pattern.sealed`.
+    #[serde(default, skip_serializing_if = "header::is_false")]
+    pub(super) pattern_external: bool,
+    /// True when the full `replacement` is stored in `replacement.sealed`.
+    #[serde(default, skip_serializing_if = "header::is_false")]
+    pub(super) replacement_external: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -216,24 +224,11 @@ impl ReplaceJournal {
     }
 
     pub(super) fn read_record(&self, dir: &Path, id: &str) -> VfsResult<RunRecord> {
-        let plain = open_file(
-            &self.key,
-            &header_label(id),
-            &dir.join(HEADER_NAME),
-            RECORD_LIMIT,
-        )?;
-        serde_json::from_slice(&plain)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
+        header::read_header(&self.key, dir, id)
     }
 
     pub(super) fn write_record(&self, dir: &Path, record: &RunRecord) -> VfsResult<()> {
-        let plain = serde_json::to_vec(record).map_err(|error| io_error(error.to_string()))?;
-        seal_replace_file(
-            &self.key,
-            &header_label(&record.id),
-            &plain,
-            &dir.join(HEADER_NAME),
-        )
+        header::write_header_bounded(&self.key, dir, record, header::LARGE_HEADER_LIMIT)
     }
 
     /// The runs, newest first, each with the bytes it takes; a run whose
@@ -257,7 +252,7 @@ impl ReplaceJournal {
                 continue;
             }
             let bytes = tree_bytes(&dir);
-            runs.push(match self.read_record(&dir, &id) {
+            runs.push(match header::read_full_header(&self.key, &dir, &id) {
                 Ok(record) => ReplaceRun {
                     mode: TextMode::parse(&record.mode).unwrap_or_default(),
                     state: RunState::parse(&record.state),
@@ -344,9 +339,10 @@ impl ReplaceJournal {
         replacement: &str,
     ) -> VfsResult<RunWriter> {
         crate::support_dirs::ensure_private_dir(&self.dir)?;
-        // Room for the run's own record, written now and once more at the end.
-        let texts = [location, root, query.pattern.as_str(), replacement];
-        let base = 2 * record_need(&texts);
+        // Room for the run's own record (and any companion text files),
+        // written now and rewritten once at the end.
+        let base =
+            header::header_space_need(location, root, query.pattern.as_str(), replacement)?;
         check_start(&self.space, &self.dir, base)?;
         let mut suffix = [0u8; 4];
         getrandom::getrandom(&mut suffix).map_err(|error| io_error(error.to_string()))?;
@@ -357,20 +353,20 @@ impl ReplaceJournal {
         );
         let dir = self.run_dir(&id)?;
         crate::support_dirs::ensure_private_dir(&dir)?;
-        let record = RunRecord {
-            id: id.clone(),
-            created_ms: now_ms(),
-            location: location.to_string(),
-            root: root.to_string(),
-            pattern: query.pattern.clone(),
-            replacement: replacement.to_string(),
-            mode: query.mode.key().to_string(),
-            state: RunState::Running.key().to_string(),
-            files_changed: 0,
-            replacements: 0,
-            names_changed: 0,
+        let record = match header::create_initial_header(
+            &self.key,
+            &dir,
+            &id,
+            now_ms(),
+            (location, root, query.mode.key()),
+            (&query.pattern, replacement),
+        ) {
+            Ok(record) => record,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(error);
+            }
         };
-        self.write_record(&dir, &record)?;
         let space = Ledger::new(self.space.clone(), dir.clone(), base);
         Ok(RunWriter::new(self.key.clone(), dir, record, space))
     }

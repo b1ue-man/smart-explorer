@@ -362,3 +362,121 @@ fn replace_names_task_order_frees_names_first_and_old_records_stay_readable() {
     .unwrap();
     assert_eq!(rename.via, None);
 }
+
+/// A rename chain in one folder (`a.txt -> aa.txt`, `aa.txt -> aaaa.txt`)
+/// verifies every step without reporting a false `VerifyFailed` (`R1-1-004`).
+#[test]
+fn replace_names_task_chain_renames_verify_without_false_failure() {
+    let fixture = fixture("kette");
+    fixture.write("a.txt", b"eins\n");
+    fixture.write("aa.txt", b"zwei\n");
+    let names_only = ReplaceTargets {
+        content: false,
+        file_names: true,
+        folder_names: false,
+    };
+    let mut dry = request(TextMode::Normal, "a", "aa", names_only);
+    dry.dry_run = true;
+    let (preview, preview_events) = fixture.run(&dry, false);
+    assert_eq!(
+        (preview.names_changed, preview.skipped),
+        (2, 0),
+        "{preview_events:?}"
+    );
+
+    let (summary, events) = fixture.run(&request(TextMode::Normal, "a", "aa", names_only), false);
+    assert_eq!((summary.names_changed, summary.skipped), (2, 0), "{events:?}");
+    assert_eq!(fixture.names(""), ["aa.txt", "aaaa.txt"]);
+    assert_eq!(fixture.read("aa.txt"), b"eins\n");
+    assert_eq!(fixture.read("aaaa.txt"), b"zwei\n");
+
+    let id = summary.undo_id.expect("undo id");
+    assert_eq!(fixture.journal.history().unwrap()[0].names_changed, 2);
+    let undone = fixture.undo(&id);
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(undone.renames_undone.len(), 2);
+    assert_eq!(fixture.names(""), ["a.txt", "aa.txt"]);
+    assert_eq!(fixture.read("a.txt"), b"eins\n");
+    assert_eq!(fixture.read("aa.txt"), b"zwei\n");
+}
+
+/// When a reverse rename is blocked because the former file or folder name is
+/// occupied again, dependent child renames and content restores stay open
+/// instead of modifying the newly created occupant (`R1-1-003`).
+#[test]
+fn replace_names_task_undo_blocks_content_and_children_after_name_conflict() {
+    // 1. Blocked file rename with both `new_sha256` and `original_sha256` occupants.
+    let file_fixture = fixture("konflikt_datei");
+    file_fixture.write("Welt.txt", b"Welt\n");
+    file_fixture.write("frei.txt", b"Welt\n");
+    let (summary, _) = file_fixture.run(&request(TextMode::Normal, "Welt", "Erde", ALL), false);
+    assert_eq!((summary.files_changed, summary.names_changed), (2, 1));
+    let id = summary.undo_id.expect("undo id");
+
+    // Occupy `Welt.txt` with bytes matching `new_sha256` ("Erde\n").
+    file_fixture.write("Welt.txt", b"Erde\n");
+    let first_undo = file_fixture.undo(&id);
+    assert_eq!(first_undo.restored, ["frei.txt"]);
+    assert_eq!(file_fixture.read("frei.txt"), b"Welt\n");
+    assert_eq!(file_fixture.read("Welt.txt"), b"Erde\n");
+    assert_eq!(file_fixture.read("Erde.txt"), b"Erde\n");
+    assert_eq!(
+        file_fixture.journal.history().unwrap()[0].state,
+        ReplaceRunState::PartlyUndone
+    );
+
+    // Occupy `Welt.txt` with bytes matching `original_sha256` ("Welt\n"):
+    // must still NOT mark the content record restored while `Erde.txt` waits.
+    file_fixture.write("Welt.txt", b"Welt\n");
+    let second_undo = file_fixture.undo(&id);
+    assert!(second_undo.restored.is_empty());
+    assert_eq!(file_fixture.read("Erde.txt"), b"Erde\n");
+    assert_eq!(
+        file_fixture.journal.history().unwrap()[0].state,
+        ReplaceRunState::PartlyUndone
+    );
+
+    // Free `Welt.txt`: third undo restores both name (`Erde.txt -> Welt.txt`) and content.
+    std::fs::remove_file(file_fixture.at("Welt.txt")).unwrap();
+    let third_undo = file_fixture.undo(&id);
+    assert!(third_undo.skipped.is_empty(), "{:?}", third_undo.skipped);
+    assert_eq!(third_undo.restored, ["Welt.txt"]);
+    assert!(!file_fixture.at("Erde.txt").exists());
+    assert_eq!(file_fixture.read("Welt.txt"), b"Welt\n");
+    assert_eq!(
+        file_fixture.journal.history().unwrap()[0].state,
+        ReplaceRunState::Undone
+    );
+
+    // 2. Blocked parent folder rename blocks child renames and child content restores.
+    let folder_fixture = fixture("konflikt_ordner");
+    folder_fixture.write("WeltOrdner/Welt-innen.txt", b"Hallo Welt\n");
+    let (summary, _) =
+        folder_fixture.run(&request(TextMode::Normal, "Welt", "Erde", ALL), false);
+    let folder_id = summary.undo_id.expect("undo id");
+
+    // Create an unrelated `WeltOrdner/Erde-innen.txt` with matching `new_sha256`.
+    folder_fixture.write("WeltOrdner/Erde-innen.txt", b"Hallo Erde\n");
+    let blocked_undo = folder_fixture.undo(&folder_id);
+    assert!(blocked_undo.restored.is_empty());
+    assert!(blocked_undo.renames_undone.is_empty());
+    assert_eq!(
+        folder_fixture.read("WeltOrdner/Erde-innen.txt"),
+        b"Hallo Erde\n"
+    );
+    assert!(!folder_fixture.at("WeltOrdner/Welt-innen.txt").exists());
+    assert_eq!(
+        folder_fixture.read("ErdeOrdner/Erde-innen.txt"),
+        b"Hallo Erde\n"
+    );
+
+    std::fs::remove_dir_all(folder_fixture.at("WeltOrdner")).unwrap();
+    let final_undo = folder_fixture.undo(&folder_id);
+    assert!(final_undo.skipped.is_empty(), "{:?}", final_undo.skipped);
+    assert_eq!(final_undo.restored, ["WeltOrdner/Welt-innen.txt"]);
+    assert_eq!(
+        folder_fixture.read("WeltOrdner/Welt-innen.txt"),
+        b"Hallo Welt\n"
+    );
+    assert!(!folder_fixture.at("ErdeOrdner").exists());
+}

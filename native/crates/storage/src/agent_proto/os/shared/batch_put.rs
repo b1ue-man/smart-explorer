@@ -66,9 +66,16 @@ struct EntryStage {
 impl EntryStage {
     fn create(destination: &str, nonce: u64) -> io::Result<Self> {
         ensure_destination_parent_plain(Path::new(destination))?;
+        let split = destination.rfind(['/', '\\']).map_or(0, |index| index + 1);
+        let (parent, name) = destination.split_at(split);
+        if name.is_empty() {
+            return Err(invalid("Paket-Ziel hat keinen Dateinamen"));
+        }
         for attempt in 0..STAGE_ATTEMPTS {
+            let tail = format!(".se-agent-batch-{nonce:016x}-{attempt:x}.part");
             let path = PathBuf::from(format!(
-                "{destination}.se-agent-batch-{nonce:016x}-{attempt:x}.part"
+                "{parent}{}",
+                crate::vfs::fit_stage_name("", name, &tail)
             ));
             match std::fs::OpenOptions::new()
                 .write(true)

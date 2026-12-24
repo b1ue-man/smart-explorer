@@ -46,7 +46,7 @@ fn android_task_apptrash_round_trip_restores_the_original() {
 
 #[test]
 fn android_task_apptrash_restore_never_overwrites_an_occupied_name() {
-    let cases: [(&str, fn()); 2] = [
+    let cases: [(&str, fn()); 3] = [
         (
             "android_task_apptrash_restore_never_overwrites_an_occupied_name",
             || {
@@ -73,6 +73,25 @@ fn android_task_apptrash_restore_never_overwrites_an_occupied_name() {
 
                 assert_eq!(restore_in(&volumes, &entry.id).unwrap(), original);
                 assert!(original.is_file());
+            },
+        ),
+        (
+            "android_task_apptrash_restore_fits_max_component_on_collision",
+            || {
+                let (_fixture, volumes) = volume();
+                let max_name = format!("{}.jpg", "a".repeat(251));
+                assert_eq!(max_name.len(), 255);
+                let original = volumes[0].join(&max_name);
+                write(&original, "trashed-255");
+                let entry = move_to_trash_in(&volumes, &original).unwrap();
+                write(&original, "occupied-255");
+
+                let restored = restore_in(&volumes, &entry.id).unwrap();
+                let restored_name = restored.file_name().unwrap().to_str().unwrap();
+                assert_eq!(restored_name.len(), 255);
+                assert!(restored_name.ends_with(" (2).jpg"), "{restored_name}");
+                assert_eq!(std::fs::read_to_string(&original).unwrap(), "occupied-255");
+                assert_eq!(std::fs::read_to_string(&restored).unwrap(), "trashed-255");
             },
         ),
     ];
@@ -178,6 +197,28 @@ fn android_task_apptrash_names_ids_and_exclusion_rules() {
     assert_eq!(numbered_name("photo.jpg", false, 2), "photo (2).jpg");
     assert_eq!(numbered_name(".profile", false, 3), ".profile (3)");
     assert_eq!(numbered_name("v1.2", true, 2), "v1.2 (2)");
+
+    let max_ascii = format!("{}.jpg", "a".repeat(251));
+    assert_eq!(numbered_name(&max_ascii, false, 1), max_ascii);
+    let collided_ascii = numbered_name(&max_ascii, false, 2);
+    assert_eq!(collided_ascii.len(), 255);
+    assert_eq!(collided_ascii, format!("{} (2).jpg", "a".repeat(247)));
+
+    let max_utf8 = format!("{}.txt", "ä".repeat(125));
+    let collided_utf8 = numbered_name(&max_utf8, false, 2);
+    assert!(collided_utf8.len() <= 255 && collided_utf8.encode_utf16().count() <= 255);
+    assert!(collided_utf8.ends_with(" (2).txt"), "{collided_utf8}");
+    assert!(plain_name(&collided_utf8));
+
+    let max_dir = "d".repeat(255);
+    let collided_dir = numbered_name(&max_dir, true, 12);
+    assert_eq!(collided_dir.len(), 255);
+    assert!(collided_dir.ends_with(" (12)"), "{collided_dir}");
+
+    let huge_ext = format!("a.{}", "e".repeat(253));
+    let collided_huge_ext = numbered_name(&huge_ext, false, 2);
+    assert_eq!(collided_huge_ext.len(), 255);
+    assert!(collided_huge_ext.starts_with("a.e") && collided_huge_ext.ends_with(" (2)"));
 
     assert!(plain_name("a.txt"));
     for name in ["", ".", "..", "a/b", "/a"] {

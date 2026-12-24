@@ -41,8 +41,13 @@ pub(super) fn undo(
     })?;
     let backend = resolve(&record.location)?;
     let mut summary = UndoSummary::default();
-    let mut open =
-        super::replace_journal_rename::undo_renames(journal, &*backend, (&dir, id), &mut summary)?;
+    let (mut open, blocked) = super::replace_journal_rename::undo_renames(
+        journal,
+        &*backend,
+        &record.root,
+        (&dir, id),
+        &mut summary,
+    )?;
     for loaded in entries(journal, &dir, id)? {
         let mut entry = match loaded {
             Ok(entry) => entry,
@@ -53,6 +58,11 @@ pub(super) fn undo(
             }
         };
         if entry.status == "restored" {
+            continue;
+        }
+        if let Some(reason) = blocked.entry_reason(&entry.rel, &entry.path) {
+            open += 1;
+            summary.skipped.push((entry.rel, reason.to_string()));
             continue;
         }
         match restore(journal, &*backend, (&dir, id), &entry) {
@@ -146,9 +156,12 @@ fn restore(
     if sha256_hex(&original) != entry.original_sha256 {
         return Err("Sicherung passt nicht zum Original".to_string());
     }
-    match publish(backend, &entry.path, &original, &meta) {
+    match publish(backend, &entry.path, &original, &meta, &|| false) {
         Ok(()) => Ok(true),
+        Err(PublishError::Canceled) => Err("abgebrochen".to_string()),
         Err(PublishError::Changed) => Err("während des Rückgängigmachens geändert".to_string()),
-        Err(PublishError::Failed(error)) => Err(format!("Schreiben fehlgeschlagen: {error}")),
+        Err(PublishError::Failed(error) | PublishError::Uncertain(error)) => {
+            Err(format!("Schreiben fehlgeschlagen: {error}"))
+        }
     }
 }

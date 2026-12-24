@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use super::super::replace_journal_rename::{record_name, store_rename, RenameRecord, APPLIED};
-use super::super::replace_journal_seal::{seal_new_file, seal_replace_file, JournalKey};
+use super::super::replace_journal_seal::{seal_new_file, JournalKey};
+use super::header::{write_header_bounded, LARGE_HEADER_LIMIT};
 use super::space::{backup_need, record_need, Ledger};
 use super::{
-    backup_label, backup_name, entry_name, header_label, sha256_hex, store_entry, EntryRecord,
-    RunRecord, RunState, HEADER_NAME,
+    backup_label, backup_name, entry_name, sha256_hex, store_entry, EntryRecord, RunRecord,
+    RunState,
 };
 use crate::agent_proto::ReplaceSkip;
 
@@ -48,6 +49,12 @@ pub(in super::super) struct RenameDraft<'a> {
     pub(in super::super) via: Option<&'a str>,
 }
 
+/// Outcome of finalizing a non-empty journal run: its `id` and any error
+/// encountered while persisting the final run header (`run.sealed`).
+pub(in super::super) struct FinishedRun {
+    pub(in super::super) id: String,
+    pub(in super::super) status_error: Option<io::Error>,
+}
 /// A file whose original is kept, before and after its publication.
 pub(in super::super) struct JournalEntry {
     record: EntryRecord,
@@ -71,8 +78,13 @@ impl RunWriter {
     pub(in super::super) fn id(&self) -> String {
         self.record
             .lock()
-            .map(|record| record.id.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .id
+            .clone()
+    }
+
+    pub(in super::super) fn has_entries(&self) -> bool {
+        self.applied.load(Ordering::Relaxed) > 0
     }
 
     /// Keeps `original` of `rel` (at `path`) encrypted and records the file
@@ -139,10 +151,18 @@ impl RunWriter {
         self.space.release(entry.held);
     }
 
-    /// The file stayed unchanged: its backup and record go.
+    /// The file stayed unchanged (pre-promote failure or cancel): its backup and record go.
     pub(in super::super) fn abandon(&self, entry: JournalEntry) {
         let _ = std::fs::remove_file(self.dir.join(entry_name(entry.record.index)));
         let _ = std::fs::remove_file(self.dir.join(backup_name(entry.record.index)));
+        self.space.release(entry.held);
+    }
+
+    /// Publishing failed with an uncertain outcome (during or after
+    /// `promote_staged`): the encrypted original and pending record stay in the
+    /// journal so `undo` can inspect and restore by SHA-256.
+    pub(in super::super) fn keep(&self, entry: JournalEntry) {
+        self.applied.fetch_add(1, Ordering::Relaxed);
         self.space.release(entry.held);
     }
 
@@ -208,31 +228,33 @@ impl RunWriter {
         self.space.release(entry.held);
     }
 
-    /// Ends the run: its totals and state, or (nothing published or
-    /// renamed) no run at all. Returns the run's id when it stays.
+    /// Ends the run: its totals and state, or (nothing published, retained or
+    /// renamed) no run at all. Returns the run's id plus any header-seal error
+    /// when the run stays.
     pub(in super::super) fn finish(
         &self,
         files_changed: u64,
         replacements: u64,
         names_changed: u64,
-    ) -> Option<String> {
+    ) -> Option<FinishedRun> {
         let id = self.id();
         if self.applied.load(Ordering::Relaxed) == 0 {
             let _ = std::fs::remove_dir_all(&self.dir);
             return None;
         }
-        let record = self.record.lock().ok().map(|mut record| {
+        let record = {
+            let mut record = self
+                .record
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             record.files_changed = files_changed;
             record.replacements = replacements;
             record.names_changed = names_changed;
             record.state = RunState::Applied.key().to_string();
             record.clone()
-        });
-        if let Some(record) = record {
-            let plain = serde_json::to_vec(&record).unwrap_or_default();
-            let path = self.dir.join(HEADER_NAME);
-            let _ = seal_replace_file(&self.key, &header_label(&id), &plain, &path);
-        }
-        Some(id)
+        };
+        let status_error =
+            write_header_bounded(&self.key, &self.dir, &record, LARGE_HEADER_LIMIT).err();
+        Some(FinishedRun { id, status_error })
     }
 }

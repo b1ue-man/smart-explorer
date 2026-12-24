@@ -4,7 +4,8 @@
 #[path = "../../native/crates/storage/src/vfs/core/staging_names.rs"]
 mod staging_names;
 
-pub(crate) use staging_names::{fit_stage_name, is_unique_stage};
+#[allow(unused_imports)]
+pub(crate) use staging_names::{fit_stage_name, is_staging_name, is_unique_stage};
 
 // The background marker of a request (E4d): the shared protocol code reads it
 // to mark a request id (`agent_proto/core/request_origin.rs`). The agent's

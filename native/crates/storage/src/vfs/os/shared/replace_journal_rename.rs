@@ -7,6 +7,7 @@
 //! where the new name is still there and the old one free; then the
 //! contents follow (their records name the paths before the renames). A run
 //! from before the names has no rename records and is undone as before.
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
@@ -99,25 +100,145 @@ fn records(journal: &ReplaceJournal, dir: &Path, id: &str) -> VfsResult<Vec<Load
     Ok(found.into_iter().map(|(_, loaded)| loaded).collect())
 }
 
+/// Original paths and directory prefixes whose reverse rename stayed open, so
+/// dependent child renames and file content restores never touch a newly
+/// occupied path.
+pub(super) struct BlockedRenames {
+    case_sensitive: bool,
+    all_blocked: bool,
+    files: HashSet<String>,
+    folders: Vec<String>,
+    rels: HashSet<String>,
+    folder_rels: Vec<String>,
+}
+
+impl BlockedRenames {
+    fn new(case_sensitive: bool) -> Self {
+        Self {
+            case_sensitive,
+            all_blocked: false,
+            files: HashSet::new(),
+            folders: Vec::new(),
+            rels: HashSet::new(),
+            folder_rels: Vec::new(),
+        }
+    }
+
+    fn norm(&self, text: &str) -> String {
+        let trimmed = text.trim_end_matches('/');
+        if self.case_sensitive {
+            trimmed.to_string()
+        } else {
+            super::content_replace_move::fold(trimmed)
+        }
+    }
+
+    fn is_under(candidate: &str, folder: &str) -> bool {
+        !folder.is_empty()
+            && candidate
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    fn block_all(&mut self) {
+        self.all_blocked = true;
+    }
+
+    fn block_record(&mut self, record: &RenameRecord) {
+        let path = self.norm(&record.path_before);
+        let rel = self.norm(&record.rel_before);
+        if !path.is_empty() {
+            self.files.insert(path.clone());
+        }
+        if !rel.is_empty() {
+            self.rels.insert(rel.clone());
+        }
+        if record.folder {
+            if !path.is_empty() {
+                self.folders.push(path);
+            }
+            if !rel.is_empty() {
+                self.folder_rels.push(rel);
+            }
+        }
+    }
+
+    fn child_rename_reason(&self, record: &RenameRecord) -> Option<&'static str> {
+        if self.all_blocked {
+            return Some("abhängige Rückbenennung nicht lesbar");
+        }
+        let pb = self.norm(&record.path_before);
+        let pa = self.norm(&record.path_after);
+        let rb = self.norm(&record.rel_before);
+        let ra = self.norm(&record.rel_after);
+        let under_path = self
+            .folders
+            .iter()
+            .any(|folder| Self::is_under(&pb, folder) || Self::is_under(&pa, folder));
+        let under_rel = self
+            .folder_rels
+            .iter()
+            .any(|folder| Self::is_under(&rb, folder) || Self::is_under(&ra, folder));
+        if under_path || under_rel {
+            Some("übergeordneter Ordner konnte nicht zurückbenannt werden")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn entry_reason(&self, rel: &str, path: &str) -> Option<&'static str> {
+        if self.all_blocked {
+            return Some("abhängige Rückbenennung nicht lesbar");
+        }
+        let p = self.norm(path);
+        let r = self.norm(rel);
+        if (!p.is_empty() && self.files.contains(&p)) || (!r.is_empty() && self.rels.contains(&r)) {
+            return Some("Rückbenennung auf diesen Pfad noch offen");
+        }
+        let under_path = self
+            .folders
+            .iter()
+            .any(|folder| Self::is_under(&p, folder));
+        let under_rel = self
+            .folder_rels
+            .iter()
+            .any(|folder| Self::is_under(&r, folder));
+        if under_path || under_rel {
+            Some("übergeordneter Ordner konnte nicht zurückbenannt werden")
+        } else {
+            None
+        }
+    }
+}
+
 /// Turns the renames of run `id` back; returns how many stay open (named
-/// in `summary.skipped` with the reason).
+/// in `summary.skipped` with the reason) and the set of blocked paths/prefixes.
 pub(super) fn undo_renames(
     journal: &ReplaceJournal,
     backend: &dyn Backend,
+    root: &str,
     (dir, id): (&Path, &str),
     summary: &mut UndoSummary,
-) -> VfsResult<usize> {
+) -> VfsResult<(usize, BlockedRenames)> {
     let mut open = 0usize;
+    let mut blocked = BlockedRenames::new(backend.case_sensitive_paths(root));
     for loaded in records(journal, dir, id)? {
         let mut record = match loaded {
             Ok(record) => record,
             Err((name, reason)) => {
                 open += 1;
+                blocked.block_all();
                 summary.skipped.push((name, reason));
                 continue;
             }
         };
         if record.status == RESTORED {
+            continue;
+        }
+        if let Some(reason) = blocked.child_rename_reason(&record) {
+            open += 1;
+            blocked.block_record(&record);
+            summary.skipped.push((record.rel_after, reason.to_string()));
             continue;
         }
         match restore(backend, &record) {
@@ -137,11 +258,12 @@ pub(super) fn undo_renames(
             }
             Err(reason) => {
                 open += 1;
+                blocked.block_record(&record);
                 summary.skipped.push((record.rel_after, reason));
             }
         }
     }
-    Ok(open)
+    Ok((open, blocked))
 }
 
 /// Turns one rename back: `Ok(true)` renamed back (or found back),
@@ -160,7 +282,7 @@ fn restore(backend: &dyn Backend, record: &RenameRecord) -> Result<bool, String>
                 return Err("der frühere Name ist wieder belegt".to_string());
             }
             execute(backend, (via, &record.path_before), None).map_err(|skip| skip.message())?;
-            return checked(backend, parent, (via_name, old_name));
+            return checked(backend, parent, &record.path_before, (via_name, old_name));
         }
     }
     let has_new = names.contains(new_name);
@@ -196,15 +318,24 @@ fn restore(backend: &dyn Backend, record: &RenameRecord) -> Result<bool, String>
         via.as_deref(),
     )
     .map_err(|skip| skip.message())?;
-    checked(backend, parent, (new_name, old_name))
+    checked(backend, parent, &record.path_before, (new_name, old_name))
 }
 
-/// The folder lists the old name again and not the renamed one.
-fn checked(backend: &dyn Backend, parent: &str, (from, to): (&str, &str)) -> Result<bool, String> {
-    if verified(backend, parent, from, to) {
-        return Ok(true);
+/// The folder lists the old name again, not the renamed one, and confirms
+/// its namespace durability where supported.
+fn checked(
+    backend: &dyn Backend,
+    parent: &str,
+    path_before: &str,
+    (from, to): (&str, &str),
+) -> Result<bool, String> {
+    if !verified(backend, parent, from, to) {
+        return Err(ReplaceSkip::VerifyFailed.message());
     }
-    Err(ReplaceSkip::VerifyFailed.message())
+    let ns_parent = super::content_replace_write::namespace_parent(backend, path_before);
+    super::confirm_namespace(backend, ns_parent)
+        .map_err(|error| format!("Verzeichnisbestätigung fehlgeschlagen: {error}"))?;
+    Ok(true)
 }
 
 /// Whether a failed rename left the entry under its interim name (then its

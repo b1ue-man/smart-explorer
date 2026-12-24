@@ -264,6 +264,9 @@ pub use self::unpublished::{unpublished_error, unpublished_of};
 #[path = "core/content_digest_task_tests.rs"]
 mod content_digest_task_tests;
 #[cfg(test)]
+#[path = "os/shared/content_replace_reliability_tests.rs"]
+mod content_replace_reliability_tests;
+#[cfg(test)]
 #[path = "os/shared/content_replace_tests.rs"]
 mod content_replace_tests;
 #[cfg(test)]

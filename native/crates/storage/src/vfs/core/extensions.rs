@@ -15,14 +15,7 @@ use super::extension_types::{
 use super::transfer_evidence::{EvidencePutOutcome, FileEvidence, PreparePut, StageEvidence};
 use super::{Backend, BatchPut, VfsMeta, VfsResult, VolumeIdentity};
 
-/// Where automatic sync versions can be stored; this grants no root access.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VersionArchivePolicy {
-    #[default]
-    Provider,
-    /// Provider archives are private to its host; use the caller's app data.
-    AppPrivate,
-}
+pub use super::extension_types::VersionArchivePolicy;
 
 /// Per file, in order, its MD5 or `None` (`content_md5_many`).
 type Md5Many = VfsResult<Option<Vec<Option<String>>>>;

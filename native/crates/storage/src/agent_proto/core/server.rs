@@ -14,7 +14,9 @@ use super::search::handle_search;
 use super::server_session::{RequestContext, ServerSession};
 use super::session::{emit, Sink};
 use super::stage_ops::{copy_to_stage, create_dir_one, discard_stage};
-use super::transfer::{copy_file_safe, handle_get_tree, handle_read, handle_write, remove_path};
+use super::transfer::{
+    copy_file_safe_cancellable, handle_get_tree, handle_read, handle_write, remove_path,
+};
 use super::write_new::handle_write_new;
 use super::{read_frame, Frame, PROTO_VERSION};
 
@@ -300,7 +302,7 @@ fn dispatch(context: &RequestContext, id: u64, req: Frame) -> io::Result<()> {
             reply(sink, id, range_ops::finish(&context.stages, &stage))
         }
         Frame::Copy { src, dst } => {
-            reply(sink, id, copy_file_safe(&src, &dst, id).map(|_| Frame::Ok))
+            reply(sink, id, copy_file_safe_cancellable(&src, &dst, id, cancel).map(|_| Frame::Ok))
         }
         Frame::Rename { src, dst } => {
             reply(sink, id, std::fs::rename(&src, &dst).map(|()| Frame::Ok))

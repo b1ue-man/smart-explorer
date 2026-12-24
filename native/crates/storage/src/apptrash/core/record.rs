@@ -101,16 +101,59 @@ pub(super) fn plain_name(name: &str) -> bool {
     )
 }
 
+const MAX_COMPONENT: usize = 255;
+
+fn fits_component(text: &str) -> bool {
+    text.len() <= MAX_COMPONENT && text.encode_utf16().count() <= MAX_COMPONENT
+}
+
+fn fit_prefix_with_tail(prefix: &str, tail: &str) -> String {
+    let mut bytes = tail.len();
+    let mut units = tail.encode_utf16().count();
+    let mut end = 0;
+    for (offset, ch) in prefix.char_indices() {
+        let next_bytes = bytes + ch.len_utf8();
+        let next_units = units + ch.len_utf16();
+        if next_bytes > MAX_COMPONENT || next_units > MAX_COMPONENT {
+            break;
+        }
+        bytes = next_bytes;
+        units = next_units;
+        end = offset + ch.len_utf8();
+    }
+    format!("{}{tail}", &prefix[..end])
+}
+
 /// `name` for the first attempt, then `stem (n).ext` for files and `name (n)`
-/// for folders and dot files.
+/// for folders and dot files. When the numbered candidate exceeds 255 UTF-8
+/// bytes or 255 UTF-16 code units, the stem is shortened on a character
+/// boundary so the collision number (and, whenever at least one stem character
+/// fits alongside it, the file extension) fits one filesystem component.
 pub(super) fn numbered_name(name: &str, is_dir: bool, index: u32) -> String {
     if index <= 1 {
         return name.to_string();
     }
-    match name.rfind('.') {
+    let candidate = match name.rfind('.') {
         Some(dot) if dot > 0 && !is_dir => format!("{} ({index}){}", &name[..dot], &name[dot..]),
         _ => format!("{name} ({index})"),
+    };
+    if fits_component(&candidate) {
+        return candidate;
     }
+    let num_suffix = format!(" ({index})");
+    if let Some(dot) = name.rfind('.').filter(|&dot| dot > 0 && !is_dir) {
+        let stem = &name[..dot];
+        let ext = &name[dot..];
+        let tail = format!("{num_suffix}{ext}");
+        if let Some(first) = stem.chars().next() {
+            if first.len_utf8() + tail.len() <= MAX_COMPONENT
+                && first.len_utf16() + tail.encode_utf16().count() <= MAX_COMPONENT
+            {
+                return fit_prefix_with_tail(stem, &tail);
+            }
+        }
+    }
+    fit_prefix_with_tail(name, &num_suffix)
 }
 
 /// The deepest volume that strictly contains `path` (all paths canonical).

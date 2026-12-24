@@ -241,17 +241,64 @@ pub fn secure_staging_file(_file: &std::fs::File) -> io::Result<()> {
     Ok(())
 }
 
+fn encode_win32_move_path(path: &Path) -> Vec<u16> {
+    use std::path::{Component, PathBuf, Prefix};
+    let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if raw.len() < 248 {
+        let mut out = raw;
+        out.push(0);
+        return out;
+    }
+    let mut clean = PathBuf::new();
+    let mut prefix_kind = None;
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => {
+                prefix_kind = Some(p.kind());
+                clean.push(p.as_os_str());
+            }
+            Component::RootDir => clean.push(r"\"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let mut out = raw;
+                out.push(0);
+                return out;
+            }
+            Component::Normal(n) => clean.push(n),
+        }
+    }
+    let mut out: Vec<u16> = match prefix_kind {
+        Some(Prefix::Verbatim(_))
+        | Some(Prefix::VerbatimUNC(..))
+        | Some(Prefix::VerbatimDisk(_))
+        | Some(Prefix::DeviceNS(_)) => clean.as_os_str().encode_wide().collect(),
+        Some(Prefix::Disk(_)) => {
+            let mut v: Vec<u16> = r"\\?\".encode_utf16().collect();
+            v.extend(clean.as_os_str().encode_wide());
+            v
+        }
+        Some(Prefix::UNC(..)) => {
+            let mut v: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+            let rest: Vec<u16> = clean.as_os_str().encode_wide().collect();
+            v.extend_from_slice(
+                rest.strip_prefix(&[b'\\' as u16, b'\\' as u16])
+                    .unwrap_or(&rest),
+            );
+            v
+        }
+        None => clean.as_os_str().encode_wide().collect(),
+    };
+    out.push(0);
+    out
+}
+
 pub fn replace_file_atomic(source: &Path, destination: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
 
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
+    let source = encode_win32_move_path(source);
+    let destination = encode_win32_move_path(destination);
     let ok = unsafe {
         MoveFileExW(
             source.as_ptr(),
@@ -270,12 +317,8 @@ pub fn replace_file_atomic(source: &Path, destination: &Path) -> io::Result<()> 
 pub fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
 
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let destination: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
+    let source = encode_win32_move_path(source);
+    let destination = encode_win32_move_path(destination);
     // Omitting MOVEFILE_REPLACE_EXISTING is the Win32 no-replace primitive.
     let ok = unsafe {
         MoveFileExW(

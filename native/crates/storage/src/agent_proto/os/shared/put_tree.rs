@@ -1,9 +1,15 @@
-use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
+
+#[path = "tree_manifest.rs"]
+mod tree_manifest;
+
+pub use tree_manifest::{
+    TreeManifestValidator, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_TEXT_BYTES,
+};
 
 use super::promotion::{
     ensure_plain_directory_tree, validate_destination_root, validate_file_destination,
@@ -11,66 +17,6 @@ use super::promotion::{
 };
 use super::session::{emit, Inbound, Sink};
 use super::{Frame, ValidatedRelativePath};
-
-pub const MAX_TREE_ENTRIES: u64 = 1_000_000;
-pub const MAX_TREE_TEXT_BYTES: u64 = 128 * 1024 * 1024;
-pub const MAX_TREE_DEPTH: usize = 512;
-
-#[derive(Default)]
-pub struct TreeManifestValidator {
-    seen: BTreeMap<String, bool>,
-    entries: u64,
-    text_bytes: u64,
-}
-
-impl TreeManifestValidator {
-    pub fn record(
-        &mut self,
-        relative: &ValidatedRelativePath,
-        is_dir: bool,
-    ) -> io::Result<()> {
-        let path = relative.as_str();
-        if relative.depth() > MAX_TREE_DEPTH {
-            return Err(invalid("tree manifest exceeds its depth limit"));
-        }
-        self.entries = self
-            .entries
-            .checked_add(1)
-            .ok_or_else(|| invalid("tree entry count overflow"))?;
-        self.text_bytes = self
-            .text_bytes
-            .checked_add(path.len() as u64)
-            .ok_or_else(|| invalid("tree path text budget overflow"))?;
-        if self.entries > MAX_TREE_ENTRIES || self.text_bytes > MAX_TREE_TEXT_BYTES {
-            return Err(invalid(
-                "tree manifest exceeds its bounded collection budget",
-            ));
-        }
-        if self.seen.contains_key(path) {
-            return Err(invalid("tree manifest contains a duplicate relative path"));
-        }
-        for (index, byte) in path.bytes().enumerate() {
-            if byte == b'/' && self.seen.get(&path[..index]) == Some(&false) {
-                return Err(invalid("tree manifest places an entry below a file"));
-            }
-        }
-        if !is_dir {
-            let descendant_prefix = format!("{path}/");
-            if self
-                .seen
-                .range(descendant_prefix.clone()..)
-                .next()
-                .is_some_and(|(existing, _)| existing.starts_with(&descendant_prefix))
-            {
-                return Err(invalid(
-                    "tree manifest replaces an entry ancestor with a file",
-                ));
-            }
-        }
-        self.seen.insert(path.to_string(), is_dir);
-        Ok(())
-    }
-}
 
 pub struct BufferedTreeEntry {
     pub relative: ValidatedRelativePath,
@@ -188,15 +134,31 @@ impl BufferedTree {
     }
 
     pub fn publish_local(
-        mut self,
+        self,
         root: &Path,
         purpose: &str,
         request_id: u64,
     ) -> io::Result<u64> {
+        self.publish_local_cancellable(root, purpose, request_id, &AtomicBool::new(false))
+    }
+
+    pub fn publish_local_cancellable(
+        mut self,
+        root: &Path,
+        purpose: &str,
+        request_id: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<u64> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(canceled());
+        }
         validate_destination_root(root)?;
         // Inspect every existing destination ancestor before the first mkdir or
         // publication. The apply phase repeats these checks to close races.
         for entry in &self.entries {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(canceled());
+            }
             let destination = entry.relative.join_local(root);
             if entry.is_dir {
                 validate_destination_root(&destination)?;
@@ -204,17 +166,26 @@ impl BufferedTree {
                 validate_file_destination(&destination)?;
             }
         }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(canceled());
+        }
         ensure_plain_directory_tree(root)?;
         for entry in self.entries.iter().filter(|entry| entry.is_dir) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(canceled());
+            }
             ensure_plain_directory_tree(&entry.relative.join_local(root))?;
         }
         for entry in self.entries.iter_mut().filter(|entry| !entry.is_dir) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(canceled());
+            }
             let destination = entry.relative.join_local(root);
             entry
                 .file
                 .take()
                 .ok_or_else(|| io::Error::other("tree file has no buffered content"))?
-                .publish_local(&destination, purpose, request_id)?;
+                .publish_local_cancellable(&destination, purpose, request_id, cancel)?;
         }
         Ok(self.file_count)
     }
@@ -257,7 +228,9 @@ pub fn handle_put_tree(
             break;
         }
     }
-    receiver.finish()?.publish_local(root, "tree", id)?;
+    receiver
+        .finish()?
+        .publish_local_cancellable(root, "tree", id, cancel)?;
     emit(sink, id, &Frame::Ok)
 }
 

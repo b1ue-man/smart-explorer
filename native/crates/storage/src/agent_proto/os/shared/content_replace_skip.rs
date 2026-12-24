@@ -102,7 +102,11 @@ impl ReplaceSkip {
                 format!("Sicherung des Originals fehlgeschlagen, Datei unverändert: {cause}")
             }
             Self::WriteFailed(cause) => {
-                format!("Schreiben fehlgeschlagen, Datei unverändert: {cause}")
+                if cause.contains("Ersetzungsjournal") {
+                    format!("Schreiben fehlgeschlagen: {cause}")
+                } else {
+                    format!("Schreiben fehlgeschlagen, Datei unverändert: {cause}")
+                }
             }
             Self::JournalFull {
                 needed,

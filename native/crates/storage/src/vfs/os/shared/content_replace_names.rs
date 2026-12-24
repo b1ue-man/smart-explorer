@@ -13,7 +13,7 @@
 //! afterwards the folder is listed again and every rename must show there
 //! (new name present, old one gone), else `VerifyFailed`. A dry run makes
 //! the same checks and renames nothing. A cancel ends it between two renames.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::agent_proto::{join_rel, walk_names, NameWalkEvent, ReplaceSkip, SkipReason};
 
@@ -195,12 +195,18 @@ fn rename_in_folder(
     if done.is_empty() {
         return;
     }
-    // Read back: the folder lists every new name and none of the old ones.
+    let ns_dir = super::content_replace_write::namespace_dir(run.backend, &parent);
+    let confirmed = super::confirm_namespace(run.backend, &ns_dir).is_ok();
+    // Read back: the folder lists every new name and none of the old ones,
+    // except an old name that a later step in the same chain took over.
+    let reclaimed: HashSet<&str> = done.iter().map(|item| item.to.as_str()).collect();
     let listed = Names::list(run.backend, &parent);
     for item in done {
-        let shown = listed
-            .as_ref()
-            .is_ok_and(|names| names.contains(&item.to) && !names.contains(&item.from));
+        let shown = confirmed
+            && listed.as_ref().is_ok_and(|names| {
+                names.contains(&item.to)
+                    && (reclaimed.contains(item.from.as_str()) || !names.contains(&item.from))
+            });
         if shown {
             run.renamed(item.rels(), item.folder, item.replacements);
         } else {

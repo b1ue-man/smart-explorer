@@ -4,6 +4,15 @@
 use super::{KeyTally, VfsMeta};
 use crate::types::{win32_name_issue, Win32NameIssue};
 
+/// Where automatic sync versions can be stored; this grants no root access.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VersionArchivePolicy {
+    #[default]
+    Provider,
+    /// Provider archives are private to its host; use the caller's app data.
+    AppPrivate,
+}
+
 /// Why an existing entry is missing from a listing or walk. An omission is
 /// never an absence: its counterpart and baseline entries stay protected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

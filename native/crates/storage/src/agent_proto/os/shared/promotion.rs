@@ -138,8 +138,20 @@ impl StagedLocalFile {
     }
 
     pub fn copy_to_writer(&self, writer: &mut dyn Write) -> io::Result<u64> {
+        self.copy_to_writer_cancellable(writer, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub fn copy_to_writer_cancellable(
+        &self,
+        writer: &mut dyn Write,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<u64> {
+        const COPY_BLOCK: u64 = 8 * 1024 * 1024;
         if !self.finished {
             return Err(io::Error::other("tree spool file is incomplete"));
+        }
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(publish_canceled());
         }
         let metadata = std::fs::symlink_metadata(&self.staged)?;
         if !metadata.is_file()
@@ -151,7 +163,19 @@ impl StagedLocalFile {
             return Err(invalid("tree spool file changed size before publication"));
         }
         let mut reader = std::fs::File::open(&self.staged)?;
-        let copied = io::copy(&mut reader, writer)?;
+        let mut copied = 0u64;
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(publish_canceled());
+            }
+            let block = io::copy(&mut (&mut reader).take(COPY_BLOCK), writer)?;
+            if block == 0 {
+                break;
+            }
+            copied = copied
+                .checked_add(block)
+                .ok_or_else(|| invalid("file size overflow"))?;
+        }
         if copied != self.expected {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -167,6 +191,24 @@ impl StagedLocalFile {
         purpose: &str,
         request_id: u64,
     ) -> io::Result<()> {
+        self.publish_local_cancellable(
+            destination,
+            purpose,
+            request_id,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
+
+    pub fn publish_local_cancellable(
+        self,
+        destination: &Path,
+        purpose: &str,
+        request_id: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<()> {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(publish_canceled());
+        }
         ensure_destination_parent_plain(destination)?;
         let destination_text = destination
             .to_str()
@@ -174,16 +216,28 @@ impl StagedLocalFile {
         let (publish_stage, mut writer) =
             create_staged_file(destination_text, purpose, request_id)?;
         let transfer = (|| {
-            self.copy_to_writer(&mut writer)?;
+            self.copy_to_writer_cancellable(&mut writer, cancel)?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(publish_canceled());
+            }
             writer.sync_all()
         })();
         drop(writer);
-        let result = transfer.and_then(|()| promote_staged_replace(&publish_stage, destination));
+        let result = transfer.and_then(|()| {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(publish_canceled());
+            }
+            promote_staged_replace(&publish_stage, destination)
+        });
         if result.is_err() {
             let _ = std::fs::remove_file(&publish_stage);
         }
         result
     }
+}
+
+fn publish_canceled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "put-tree canceled")
 }
 
 impl Drop for StagedLocalFile {

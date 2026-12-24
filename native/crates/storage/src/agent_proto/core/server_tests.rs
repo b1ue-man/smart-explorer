@@ -124,3 +124,70 @@ fn worker_shutdown_joins_cleanup_before_returning() {
         std::panic::catch_unwind(check).unwrap_or_else(|_| panic!("{case}"));
     }
 }
+
+#[test]
+fn cancel_stops_copy_and_put_tree_publication_without_leaking_stages() {
+    use crate::agent_proto::put_tree::BufferedTreeReceiver;
+    use crate::agent_proto::transfer::copy_file_safe_cancellable;
+
+    let root = std::env::temp_dir().join(format!(
+        "se_agent_cancel_publish_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 1. Canceled local copy preserves existing destination and leaves no stage.
+    let src = root.join("src.bin");
+    let dst = root.join("dst.bin");
+    std::fs::write(&src, b"replacement").unwrap();
+    std::fs::write(&dst, b"original").unwrap();
+    let err = copy_file_safe_cancellable(
+        &src.to_string_lossy(),
+        &dst.to_string_lossy(),
+        11,
+        &AtomicBool::new(true),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"original");
+    assert!(!std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().contains(".se-agent-")));
+
+    // 2. Canceled BufferedTree publication after full spooling creates no target directories/files.
+    let mut receiver = BufferedTreeReceiver::create("tree", 12).unwrap();
+    assert!(!receiver
+        .accept(Frame::TreeEntry {
+            rel: "sub".into(),
+            is_dir: true,
+            size: 0,
+            mtime_ms: 0,
+        })
+        .unwrap());
+    assert!(!receiver
+        .accept(Frame::TreeEntry {
+            rel: "sub/item.txt".into(),
+            is_dir: false,
+            size: 4,
+            mtime_ms: 0,
+        })
+        .unwrap());
+    assert!(!receiver.accept(Frame::Data(b"data".to_vec())).unwrap());
+    assert!(receiver.accept(Frame::End).unwrap());
+    let tree = receiver.finish().unwrap();
+
+    let tree_target = root.join("tree_dst");
+    let err = tree
+        .publish_local_cancellable(&tree_target, "tree", 12, &AtomicBool::new(true))
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    assert!(!tree_target.exists());
+
+    let _ = std::fs::remove_dir_all(root);
+}
