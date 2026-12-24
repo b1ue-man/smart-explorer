@@ -435,8 +435,8 @@ internal fun acceptRightsText(chosen: RightsPresetInfo?, codeRights: Rights?): S
         "Das Gerät wird ohne Rechte verbunden. Du kannst sie später unter „Rechte einstellen“ geben."
     chosen != null -> "Das Gerät erhält sofort: ${rightsSummary(chosen.rights)}."
     codeRights != null && !grantsAnything(codeRights) ->
-        "Dein Direct-Code vergibt keine Rechte: das Gerät wird ohne Rechte verbunden."
-    codeRights != null -> "Das Gerät erhält die Rechte deines Direct-Codes: ${rightsSummary(codeRights)}."
+        "Dein Direkt-Code vergibt keine Rechte: das Gerät wird ohne Rechte verbunden."
+    codeRights != null -> "Das Gerät erhält die Rechte deines Direkt-Codes: ${rightsSummary(codeRights)}."
     else -> "Das Gerät wird verbunden, hat aber noch keine Rechte. Danach öffnet sich „Rechte für …“, in dem du sie festlegst."
 }
 

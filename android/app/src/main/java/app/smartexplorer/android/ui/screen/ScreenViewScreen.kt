@@ -4,28 +4,17 @@ import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.view.PointerIcon
 import android.view.Surface
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.ViewConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,16 +43,13 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -78,7 +64,6 @@ import app.smartexplorer.android.ui.login.LoginViewScreen
 import app.smartexplorer.android.ui.login.PairedLogin
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -130,7 +115,6 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
     val scope = rememberCoroutineScope()
     val owned = remember { mutableListOf<ScreenSession>() }
     val switchJobs = remember { arrayOfNulls<Job>(1) }
-    val viewerExtent = remember { intArrayOf(0,0) }
     var current by remember(family, adopted) { mutableStateOf(adopted) }
     var familyMenuOpen by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(if (adopted != null) "preview" else if (target.control) "control" else "view") }
@@ -146,6 +130,7 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
     var keyboardOn by remember { mutableStateOf(false) }
     var barVisible by remember { mutableStateOf(true) }
     var immersive by remember { mutableStateOf(true) }
+    var chainExpanded by remember { mutableStateOf(false) }
     var nativePixels by remember { mutableStateOf(false) }
     var localChordHeld by remember { mutableStateOf(false) }
     val swallowedLocalKeys = remember { mutableSetOf<Int>() }
@@ -163,12 +148,14 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
     var failures by remember { mutableIntStateOf(0) }
     /** Restarts of a decoding thread that died (`onAborted`); a key of the decoder's effect. */
     var decoderRestarts by remember { mutableIntStateOf(0) }
-    var transformTick by remember { mutableIntStateOf(0) }
-    val transform = remember { ViewTransform { transformTick++ } }
+    val projection = remember(nativePixels, settings.source) { ScreenProjection(nativePixels) }
+    val projectionNow by rememberUpdatedState(projection)
     val flush = remember { Channel<Unit>(Channel.CONFLATED) }
     val session = current
     val ui by remember(session) { session?.state ?: MutableStateFlow(ScreenSessionState()) }.collectAsState()
     val metrics = context.resources.displayMetrics
+    fun viewerWidth() = projectionNow.shown.viewW.toInt().takeIf { it > 0 } ?: metrics.widthPixels
+    fun viewerHeight() = projectionNow.shown.viewH.toInt().takeIf { it > 0 } ?: metrics.heightPixels
     val maxFps = ceil(runCatching { context.display?.refreshRate }.getOrNull() ?: 60f).toInt().coerceAtLeast(1)
 
     // One opening at a time (Codex 12/4): a second one waits until the first is in place, so „Steuern“ switched off
@@ -197,7 +184,7 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
             }
             val opened = ScreenSession(target, backend)
             try {
-                opened.open(newMode, settings.source, viewerExtent[0].takeIf { it > 0 } ?: metrics.widthPixels, viewerExtent[1].takeIf { it > 0 } ?: metrics.heightPixels, maxFps, backend.offers(settings.choice), settings.choice)
+                opened.open(newMode, settings.source, viewerWidth(), viewerHeight(), maxFps, backend.offers(settings.choice), settings.choice)
             } catch (e: CoreException) {
                 failure = e.message
                 // A refused first control opening (control busy, permission denied) leaves „Steuern“ off: the viewing
@@ -234,7 +221,7 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
         if (family != null) {
             try {
                 // A family window runs with the stored „Codec“, „Dekodierer“ and „Höchste Datenrate“ like every other view.
-                family.open(viewerExtent[0].takeIf { it > 0 } ?: metrics.widthPixels, viewerExtent[1].takeIf { it > 0 } ?: metrics.heightPixels, maxFps, backend.offers(settings.choice), settings.choice)
+                family.open(viewerWidth(), viewerHeight(), maxFps, backend.offers(settings.choice), settings.choice)
                 current = family.screen
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel
             } catch (error: Exception) { failure = error.message ?: "Fensterverbindung konnte nicht geöffnet werden." }
@@ -247,21 +234,17 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
     }
 
     val host = if (ui.platform == "android") InputHost.ANDROID else InputHost.DESKTOP
-    val geometry = remember { floatArrayOf(1f, 1f, 1f) }
-    // The picture's pixel size for the pointer position (`ViewTransform.toSource`, Codex 7/13).
-    val pictureSize = remember { intArrayOf(0, 0) }
-    pictureSize[0] = ui.stream?.width ?: 0
-    pictureSize[1] = ui.stream?.height ?: 0
-    val aspect = ui.stream?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: (metrics.widthPixels.toFloat() / metrics.heightPixels)
+    val aspect = ui.stream?.let { if (it.width > 0 && it.height > 0) it.width.toFloat() / it.height else 0f }
+        ?: (metrics.widthPixels.toFloat() / metrics.heightPixels.coerceAtLeast(1))
     val viewConfig = remember { ViewConfiguration.get(context) }
     val longPressMs = ViewConfiguration.getLongPressTimeout().toLong()
-    val mapper = remember(host, ui.input) {
+    val mapper = remember(session, host, ui.input, projection) {
         ScreenInputMapper(
             host = host,
             config = InputConfig(longPressMs, viewConfig.scaledTouchSlop.toFloat(), viewConfig.scaledVerticalScrollFactor),
-            toSource = { x, y -> transform.toSource(x, y, geometry[0], geometry[1], geometry[2], pictureSize[0], pictureSize[1]) },
+            toSource = { x, y -> projection.shown.toSource(x, y) },
             caps = ui.input,
-            onZoom = { scale, fx, fy -> transform.zoomBy(scale, fx, fy, geometry[0], geometry[1], geometry[2]) },
+            onZoom = projection::zoom,
         )
     }
     val mapperNow by rememberUpdatedState(mapper)
@@ -271,11 +254,16 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
     val sendingNow by rememberUpdatedState(sending)
     // Text the screen keyboard field shows but the host never got starts the field over (round 12, B1).
     var keyboardResets by remember { mutableIntStateOf(0) }
-    fun releaseInputs() {
-        val drops = mapperNow.textDrops
-        val released = mapperNow.releaseAll()
-        sessionNow?.sendInput(released)
-        if (mapperNow.textDrops != drops) keyboardResets++
+    fun release(owner: ScreenSession?, input: ScreenInputMapper) {
+        val drops = input.textDrops
+        val released = input.releaseAll()
+        owner?.sendInput(released)
+        if (input.textDrops != drops) keyboardResets++
+    }
+    fun releaseInputs() = release(sessionNow, mapperNow)
+    // The outgoing mapper owns the presses; never send its releases to a replacement session.
+    DisposableEffect(session, mapper, zoomMode) {
+        onDispose { release(session, mapper) }
     }
     LaunchedEffect(Unit) {
         for (signal in flush) {
@@ -350,9 +338,8 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
                 session.setMode("full",source,sharpness=settings.sharpness,lossless=settings.lossless)
         }
     }
-    LaunchedEffect(immersive, barVisible) { if (immersive && barVisible) { delay(3000); barVisible = false } }
-    LaunchedEffect(nativePixels, ui.stream?.width, ui.stream?.height) {
-        transform.nativePixels(if (nativePixels) ui.stream?.width else null, if (nativePixels) ui.stream?.height else null)
+    LaunchedEffect(immersive, barVisible, chainExpanded) {
+        if (immersive && barVisible && !chainExpanded) { delay(3000); barVisible = false }
     }
     // The decoder (a thread polling the session's pictures) runs only while the app is at least
     // STARTED; the session itself stays open, so the return needs no new connection and the new
@@ -636,74 +623,39 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
             // whenever input readiness returns (which the keyboard's own layout change
             // triggers) ended the text input session and closed the keyboard at once.
             LaunchedEffect(sending, keyboardOn) { if (sending && !keyboardOn) rootFocus.requestFocus() }
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                @Suppress("UNUSED_VARIABLE") val drawnFor = transformTick // zoom or pan changed: draw again
-                val viewW = constraints.maxWidth.toFloat()
-                val viewH = constraints.maxHeight.toFloat()
-                viewerExtent[0] = constraints.maxWidth
-                viewerExtent[1] = constraints.maxHeight
-                geometry[0] = viewW
-                geometry[1] = viewH
-                geometry[2] = aspect
-                val (w, h) = transform.contentSize(viewW, viewH, aspect)
-                val left = ((viewW - w) / 2 + transform.panX).roundToInt().toFloat()
-                val top = ((viewH - h) / 2 + transform.panY).roundToInt().toFloat()
-                val density = LocalDensity.current
-                val placed = Modifier
-                    .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
-                    .wrapContentSize(Alignment.TopStart,unbounded = true)
-                    .size(with(density) { w.toDp() }, with(density) { h.toDp() })
-                val showFresh = !hiddenSinceFrame || bitmapFrame?.let { session?.isDisplayable(it) } == true
-                val shown = bitmap.takeIf { bitmapGop == ui.stream?.gop && showFresh && bitmapFrame?.let { session?.isDisplayable(it) } == true }
-                val familyImageMissing = family != null && shown == null && surfaceFrame?.let { session?.isDisplayable(it) } != true
-                AndroidView(factory = { ctx -> surfaceView(ctx) { surface = it } },
-                    update = { nativeView ->
-                        ui.stream?.let { if (it.width > 0 && it.height > 0) nativeView.holder.setFixedSize(it.width,it.height) }
-                        // While the host's pointer overlay is drawn, the phone's own pointer over the picture is hidden: one pointer.
-                        nativeView.setPointerIcon(if (hostPointerShown) hiddenPointer else null)
-                    },
-                    modifier = placed.alpha(if (shown == null) 1f else 0f).drawWithContent {
-                        drawContent()
-                        if (shown == null && sourceAfterGop == null && showFresh) {
-                            surfaceFrame?.let { frame ->
-                                if (session?.isDisplayable(frame) == true) { session.confirmPresented(frame); renderReady = true }
-                                else if (session?.awaitsAck(frame) == true) session.confirmPresented(frame)
-                            }
-                        }
-                    })
-                if (sourceAfterGop != null || !showFresh || familyImageMissing) Box(placed.background(Color.Black))
-                if (shown != null && session != null) {
-                    ScreenBitmap(shown,pictures,w.roundToInt(),h.roundToInt(),Modifier,viewW.roundToInt(),viewH.roundToInt(),left.roundToInt(),top.roundToInt(),
-                        identity = bitmapFrame, scaler = session.scaleWorker, onPresented = { frame ->
-                            if (session?.isDisplayable(frame) == true) { session.confirmPresented(frame); renderReady = true }
-                        }) { ready -> if (!ready) renderReady = false }
-                }
-
-                // The host's pointer, when it travels beside the picture (plan 2026-11-14 P6).
-                if (family == null) ScreenCursorOverlay(session?.id ?: 0L, left, top, w, h)
-
-                val gestures = if (sending && !zoomMode) {
-                    Modifier.mapperTouchInput(mapper, longPressMs) { flush.trySend(Unit) }
-                } else {
-                    Modifier
-                        .pointerInput(Unit) { detectTapGestures(onTap = { barVisible = !barVisible }, onDoubleTap = { transform.reset() }) }
-                        .pointerInput(Unit) {
-                            detectTransformGestures { centroid, pan, zoom, _ ->
-                                transform.zoomBy(zoom, centroid.x, centroid.y, viewW, viewH, aspect)
-                                if (nativePixels || transform.zoom > 1f) transform.panBy(pan.x, pan.y, viewW, viewH, aspect)
-                            }
-                        }
-                }
-                Box(Modifier.fillMaxSize().screenVisibility(Rect(left,top,left+w,top+h),ui.stream?.width ?: 0,ui.stream?.height ?: 0) { facts ->
-                    if (!facts.visible || facts.rects().isEmpty() && facts.sourceWidth > 0) {
+            val showFresh = !hiddenSinceFrame || bitmapFrame?.let { session?.isDisplayable(it) } == true
+            val shown = bitmap.takeIf {
+                bitmapGop == ui.stream?.gop && showFresh && bitmapFrame?.let { session?.isDisplayable(it) } == true
+            }
+            ScreenPictureLayer(
+                projection, session, ui, aspect, family != null, hiddenPointer.takeIf { hostPointerShown },
+                shown, bitmapFrame, surfaceFrame, pictures, showFresh, sourceAfterGop != null,
+                onSurface = { surface = it },
+                onReady = { renderReady = it },
+                onVisibility = { facts ->
+                    if (!facts.visible || facts.sourceWidth > 0 && facts.sourceHeight > 0 && facts.rects().isEmpty()) {
                         hiddenSinceFrame = true
                         releaseInputs()
                     }
                     session?.publishVisibility(facts.copy(sourceKey = settings.source))
-                }.then(gestures))
-            }
-            if (family == null && (barVisible || !immersive || keyboardOn)) {
-                Box(Modifier.align(Alignment.TopCenter)) {
+                },
+                onToggleBar = { barVisible = !barVisible },
+                controlInput = if (sending && !zoomMode) {
+                    Modifier.mapperTouchInput(mapper, longPressMs) { flush.trySend(Unit) }
+                } else null,
+            )
+            ScreenControls(
+                actions = screenActions(ended != null, family != null, immersive, barVisible),
+                onReconnect = { scope.launch { openOwn { if (controlOn) "control" else "view" } } },
+                onClose = onClose,
+                onExitFullscreen = { releaseInputs(); immersive = false; barVisible = true },
+            ) { scrollTogether ->
+                if (family != null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        failure?.let { Text(it, color = Color.White, modifier = Modifier.padding(24.dp)) }
+                        FamilyWindowMenu(family, onClose, onLocalUiOpen = { familyMenuOpen = it }, onKeyboard = { keyboardOn = !keyboardOn })
+                    }
+                } else if (barVisible || !immersive || keyboardOn) {
                     ScreenTopBar(
                         title = title,
                         status = status,
@@ -727,6 +679,9 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
                         onStatus = if (failures > 3 && !settings.lossless && status == decodeFailedText) ({ failures = 0; applySettings(settings.copy(choice = settings.choice.copy(codec = ViewerCodecChoice.CODEC_LOSSLESS))) }) else null,
                         onClose = { releaseInputs(); onClose() },
                         info = info,
+                        chainExpanded = chainExpanded,
+                        onChainExpanded = { chainExpanded = it },
+                        scrollTogether = scrollTogether,
                         displayLine = if (ui.accepted) ScreenDisplayReportText.line(settings.display, ui.virtualDisplay, ui.chainVirtualDisplay) else "",
                         nativePixels = nativePixels,
                         onNativePixels = { nativePixels = !nativePixels },
@@ -735,24 +690,6 @@ fun ScreenViewScreen(target: ScreenTarget, title: String, onClose: () -> Unit, a
                         onRemeasure = { session?.remeasure() },
                     )
                 }
-            }
-            if (family == null && immersive && barVisible) {
-                TextButton(onClick = { releaseInputs(); immersive = false; barVisible = true },
-                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(8.dp)) {
-                    Text("Vollbild verlassen · Zurück / Randgeste",color = Color.White)
-                }
-            }
-            if (ended != null) {
-                Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)) {
-                    if (family == null) TextButton(onClick = { scope.launch { openOwn { if (controlOn) "control" else "view" } } }) {
-                        Text(stringResource(R.string.screen_view_reconnect), color = Color.White)
-                    }
-                    TextButton(onClick = onClose) { Text(stringResource(R.string.screen_view_close), color = Color.White) }
-                }
-            }
-            if (family != null) {
-                failure?.let { Text(it, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(24.dp)) }
-                FamilyWindowMenu(family, onClose, onLocalUiOpen = { familyMenuOpen = it }, onKeyboard = { keyboardOn = !keyboardOn })
             }
             // The field stays while the keyboard is on; short input pauses
             // (new picture, visibility) must not close and reopen the IME.
@@ -773,17 +710,6 @@ internal fun surfaceFrameContinues(shown: ScreenPresentedFrame?, next: ScreenPre
     // A new group within the same display epoch continues the picture (ScreenSession keeps the epoch for a key frame of
     // the same reference, Codex 3/13); a new epoch, session or a bitmap in between does not.
     !bitmapShown && shown != null && shown.session == next.session && shown.epoch == next.epoch
-
-/** The surface the decoder renders on; [onSurface] hears when it exists and when it is gone (`null`). */
-private fun surfaceView(context: android.content.Context, onSurface: (Surface?) -> Unit) = SurfaceView(context).apply {
-    holder.addCallback(object : SurfaceHolder.Callback {
-        override fun surfaceCreated(holder: SurfaceHolder) = onSurface(holder.surface)
-
-        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-
-        override fun surfaceDestroyed(holder: SurfaceHolder) = onSurface(null)
-    })
-}
 
 /**
  * The invisible text field that brings up the screen keyboard (U28-8): what is typed becomes `text`

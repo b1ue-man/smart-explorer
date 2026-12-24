@@ -56,6 +56,7 @@ object DevicesWidgetViews {
     /** One row; its tap carries the kind and value of the navigation in a fill-in intent. */
     fun rowViews(context: Context, row: WidgetRow): RemoteViews {
         val view = RemoteViews(context.packageName, R.layout.devices_widget_row)
+        view.setContentDescription(R.id.row_root, rowDescription(row.name, row.state))
         view.setTextViewText(R.id.row_name, row.name)
         view.setTextViewText(R.id.row_state, row.state)
         view.setImageViewResource(R.id.row_dot, if (row.online) R.drawable.widget_dot_online else R.drawable.widget_dot_offline)
@@ -84,3 +85,6 @@ object DevicesWidgetViews {
         return PendingIntent.getActivity(context, 1, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 }
+
+/** Visible row text only; neither the navigation target nor the token is announced. */
+internal fun rowDescription(name: String, state: String): String = "$name, $state"

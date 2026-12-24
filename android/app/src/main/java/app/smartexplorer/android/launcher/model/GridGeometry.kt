@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Grid for a page area (U35-21): [columns] by [rows] cells of [cellWidthDp] by [cellHeightDp]. */
 data class Geometry(
@@ -24,8 +25,22 @@ object GridGeometry {
     /** Height of the dock row beside the cell height: one cell and 8 dp. */
     const val DOCK_PADDING_DP = 8f
 
-    /** Height of the row with the page dots. */
-    const val INDICATOR_DP = 32f
+    /** Minimum for the measured indicator and both pre-measurement estimates. */
+    const val INDICATOR_DP = 48f
+
+    /** All positions are relative to the safe top. Round once, before splitting up the page. */
+    internal data class Bands(val areaH: Int, val indicator: Int, val dockHeight: Int) {
+        val dockTop: Int get() = areaH + indicator
+    }
+
+    internal fun bands(safeHeightPx: Int, iconDp: Int, labelHeightPx: Int, density: Float): Bands {
+        val indicator = max((INDICATOR_DP * density).roundToInt(), labelHeightPx + (8 * density).roundToInt())
+        val cell = (cellMinHeightDp(iconDp) * density).roundToInt()
+        val regular = (dockHeightDp(iconDp) * density).roundToInt()
+        // Sacrifice only the extra dock spacing before squeezing the last full row.
+        val dock = (safeHeightPx - indicator - cell).coerceIn(cell, regular)
+        return Bands(max(1, safeHeightPx - dock - indicator), indicator, dock)
+    }
 
     fun cellMinWidthDp(iconDp: Int): Float = max(iconDp + 16, 72).toFloat()
 

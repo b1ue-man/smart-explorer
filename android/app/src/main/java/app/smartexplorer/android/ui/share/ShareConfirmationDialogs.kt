@@ -110,7 +110,7 @@ internal fun RequestPolicyDialog(policy: ShareRequestPolicy, vm: ShareViewModel,
     ) {
         if (turningOn) {
             Text(
-                "Geräte, die sich mit deinem Direct-Code melden, werden ohne deine Bestätigung angenommen. " +
+                "Geräte, die sich mit deinem Direkt-Code melden, werden ohne deine Bestätigung angenommen. " +
                     "Sie erhalten genau die Rechte, die du hier wählst. Entfernte Identitäten bleiben gesperrt.",
             )
             RightsPresetChips(
@@ -126,11 +126,11 @@ internal fun RequestPolicyDialog(policy: ShareRequestPolicy, vm: ShareViewModel,
             )
             Text(codeRightsText(shown))
             Text(
-                "Diese Wahl gilt auch für den Direct-Code selbst (Zeile „Rechte für Geräte, die mit deinem Direct-Code verbinden“).",
+                "Diese Wahl gilt auch für den Direkt-Code selbst (Zeile „Rechte für Geräte, die mit deinem Direkt-Code verbinden“).",
                 style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
             )
         } else {
-            Text("Neue Geräte warten auf deine ausdrückliche Zustimmung. Vorhandene bewusste Freigaben bleiben erhalten. Die Rechte des Direct-Codes bleiben gespeichert.")
+            Text("Neue Geräte warten auf deine ausdrückliche Zustimmung. Vorhandene bewusste Freigaben bleiben erhalten. Die Rechte des Direkt-Codes bleiben gespeichert.")
         }
     }
 }

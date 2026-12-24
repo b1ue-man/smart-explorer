@@ -95,7 +95,8 @@ fun VaultOpenPolicy(siteId: String, onChanged: () -> Unit = {}) {
         TextButton(enabled = !busy, onClick = { change { VaultApi.openPolicy(siteId) } }) { Text("Speicheridentität erneut abfragen") }
     }
     grant?.let { binding ->
-        ConfirmDialog(title = VaultTexts.TRUST_ROOT, message = bindingText(binding) + "\n\n" + VaultTexts.TRUST_BOUNDARY,
+        ConfirmDialog(title = VaultTexts.TRUST_ROOT, sensitive = true,
+            message = bindingText(binding) + "\n\n" + VaultTexts.TRUST_BOUNDARY,
             confirmLabel = "Diesem Speicherort vertrauen", onConfirm = {
                 grant = null
                 change { VaultApi.confirmRootTrust(siteId, binding) }

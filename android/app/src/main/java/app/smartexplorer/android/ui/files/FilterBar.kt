@@ -37,34 +37,38 @@ internal fun FilterBar(tab: BrowserTab, onOpenSheet: () -> Unit) {
     LaunchedEffect(Unit) { focus.requestFocus() }
     val chips = criterionChips(filter.criteria)
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val error = filter.error
-            OutlinedTextField(
-                value = filter.text,
-                onValueChange = {
-                    filter.text = it
-                    tab.filterChanged()
-                },
-                placeholder = { Text("Name…") },
-                singleLine = true,
-                isError = error != null,
-                supportingText = if (error != null) {
-                    { Text(error) }
-                } else {
-                    null
-                },
-                trailingIcon = if (filter.text.isNotEmpty()) {
-                    {
-                        IconButton(onClick = {
-                            filter.text = ""
-                            tab.filterChanged(immediate = true)
-                        }) { SeIcon(R.drawable.ic_close, contentDescription = "Name löschen") }
-                    }
-                } else {
-                    null
-                },
-                modifier = Modifier.weight(1f).focusRequester(focus),
-            )
+        val error = filter.error
+        OutlinedTextField(
+            value = filter.text,
+            onValueChange = {
+                filter.text = it
+                tab.filterChanged()
+            },
+            placeholder = { Text("Name…") },
+            singleLine = true,
+            isError = error != null,
+            supportingText = if (error != null) {
+                { Text(error) }
+            } else {
+                null
+            },
+            trailingIcon = if (filter.text.isNotEmpty()) {
+                {
+                    IconButton(onClick = {
+                        filter.text = ""
+                        tab.filterChanged(immediate = true)
+                    }) { SeIcon(R.drawable.ic_close, contentDescription = "Name löschen") }
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             FilterChip(
                 selected = filter.recursive,
                 onClick = { tab.setRecursive(!filter.recursive) },

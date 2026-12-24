@@ -15,7 +15,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,7 +33,8 @@ import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.system.Permissions
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
@@ -63,8 +63,10 @@ internal class ScreenLinks(
     /** Opens the group view of a room (its profile ID). */
     val openRoom: (String) -> Unit,
 ) {
-    fun find(relation: String, relationId: String, deviceId: String?): ScreenDevice? =
-        devices.firstOrNull { it.relation == relation && it.relationId == relationId && (deviceId == null || it.deviceId == deviceId) }
+    fun find(relation: String, relationId: String, deviceId: String?): ScreenDevice? {
+        val target = ScreenAddress(relation, relationId, deviceId)
+        return devices.firstOrNull { target.matches(it.relation, it.relationId, it.deviceId) }
+    }
 }
 
 /** Callbacks of the device and room rows. */
@@ -99,7 +101,7 @@ private fun screenEntries(screen: ScreenDevice?, screens: ScreenLinks): List<Pai
     val open = stringResource(R.string.screen_menu_open) to { screens.open(screen, false) }
     // A device whose last probe said „control: off“ does not get the entry; an unknown one does.
     val control = stringResource(R.string.screen_menu_control) to { screens.open(screen, true) }
-    return if (screen.control == "off") listOf(open) else listOf(open, control)
+    return if (offersScreenControl(screen.control)) listOf(open, control) else listOf(open)
 }
 
 /** One rejected session the worker reports (`share.access`, R3 of plan 2026-11-06). */
@@ -149,8 +151,6 @@ internal data class AccessFacts(
     val workerError: String? = null,
 )
 
-private const val ACCESS_REFRESH_MS = 15_000L
-
 /**
  * „Zugriff“: rejected sessions in both directions with reason and way to allow them, grants
  * waiting for re-confirmation („Alle neu bestätigen“), one-way pairings („Eigene Freigaben
@@ -162,40 +162,51 @@ internal fun AccessSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val owner = LocalLifecycleOwner.current
-    var facts by remember { mutableStateOf<AccessFacts?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var reloads by remember { mutableIntStateOf(0) }
+    var state by remember { mutableStateOf(AccessState()) }
+    val reloads = state.reloads
     LaunchedEffect(owner, reloads) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
+            pollAccess {
                 try {
-                    facts = Core.request<AccessFacts>("share.access")
+                    val response = Core.request<AccessFacts>("share.access")
+                    currentCoroutineContext().ensureActive()
+                    if (state.reloads == reloads) state = state.read(response)
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (e: CoreException) {
-                    failure = e.message ?: e.kind
+                    currentCoroutineContext().ensureActive()
+                    if (state.reloads == reloads) state = state.failed(e.message ?: e.kind)
                 }
-                delay(ACCESS_REFRESH_MS)
             }
         }
     }
     fun act(method: String, args: kotlinx.serialization.json.JsonObject) {
         scope.launch {
-            failure = try {
+            val error = try {
                 Core.call(method, args)
                 null
             } catch (e: CoreException) {
                 e.message ?: e.kind
             }
-            reloads++
+            state = state.actionFinished(error)
         }
     }
-    val current = facts ?: return
-    val storageMissing = current.sharesFolders && current.storageAccess == false
-    val gaps = current.gaps.filter { it.kind != "rights_pending" }
-    if (current.notices.isEmpty() && gaps.isEmpty() && !storageMissing && failure == null) return
+    if (!state.visible) return
     SectionHeader("Zugriff")
-    if (storageMissing) {
+    if (state.firstLoad) HintLine("Zugriffsstand wird geladen …")
+    state.readError?.let {
+        HintLine("Zugriffsstand nicht lesbar: $it")
+        if (state.stale) HintLine("Letzter Stand – nicht aktuell")
+        TextButton(
+            onClick = { state = state.retry() },
+            enabled = !state.loading,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) { Text("Erneut laden") }
+    }
+    state.actionError?.let { HintLine("Zugriffsänderung fehlgeschlagen: $it") }
+    val current = state.facts ?: return
+    current.workerError?.takeIf { it.isNotBlank() }?.let { HintLine("Share-Dienst: $it") }
+    if (state.storageMissing) {
         HintLine("„Zugriff auf alle Dateien“ fehlt: andere Geräte sehen in deinen Freigaben im gemeinsamen Speicher nur einen Teil der Dateien (oft leere Ordner).")
         TextButton(onClick = { Permissions.openAllFilesAccessSettings(context) }, modifier = Modifier.padding(horizontal = 8.dp)) {
             Text("Zugriff auf alle Dateien erlauben …")
@@ -207,10 +218,10 @@ internal fun AccessSection() {
             Text("Alle neu bestätigen")
         }
     }
-    gaps.filter { it.kind == "not_shared" }.forEach { gap ->
+    state.gaps.forEach { gap ->
         HintLine(gap.message)
         val contact = gap.contactId
-        if (contact != null) {
+        if (gap.kind == "not_shared" && contact != null) {
             TextButton(
                 onClick = { act("share.setShareBack", buildJsonObject { put("contactId", contact); put("shareBack", true) }) },
                 modifier = Modifier.padding(horizontal = 8.dp),
@@ -227,7 +238,6 @@ internal fun AccessSection() {
             leadingContent = { SeIcon(R.drawable.ic_device, contentDescription = null) },
         )
     }
-    failure?.let { HintLine("Zugriffsstand nicht lesbar: $it") }
 }
 
 /** Section "Geräte": Direct devices; tap opens the device's files. */
@@ -236,7 +246,7 @@ internal fun DevicesSection(devices: List<ShareDevice>, pending: List<PendingRig
     AccessSection()
     SectionHeader("Geräte")
     if (devices.isEmpty()) {
-        HintLine("Noch keine Geräte. „Gerät verbinden“ koppelt per PIN, „Direct-Code hinzufügen“ per Code.")
+        HintLine("Noch keine Geräte. „Gerät verbinden“ koppelt per PIN, „${DirectCodeText.ADD}“ per Code.")
         return
     }
     devices.forEach { device -> DeviceRow(device, pendingFor(rightsTargetOf(device), pending) != null, actions) }

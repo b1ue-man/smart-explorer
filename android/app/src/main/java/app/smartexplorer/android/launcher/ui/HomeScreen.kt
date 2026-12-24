@@ -4,10 +4,10 @@ import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -72,7 +73,7 @@ fun HomeScreen(vm: LauncherViewModel) {
     val haptics = LocalHapticFeedback.current
     val view = LocalView.current
     val direction = LocalLayoutDirection.current
-    val display by vm.display.collectAsStateWithLifecycle()
+    val stored by vm.repository.layout.collectAsStateWithLifecycle()
     val apps by vm.catalog.apps.collectAsStateWithLifecycle()
     val profiles by vm.catalog.profiles.collectAsStateWithLifecycle()
     val shortcutInfos by vm.shortcutInfos.collectAsStateWithLifecycle()
@@ -87,37 +88,48 @@ fun HomeScreen(vm: LauncherViewModel) {
     var mergeArmed by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val iconDp = display.grid.iconDp
+        val iconDp = stored.grid.iconDp
         val left = insets.calculateLeftPadding(direction)
         val right = insets.calculateRightPadding(direction)
         val top = insets.calculateTopPadding()
         val bottom = insets.calculateBottomPadding()
-        val dockHeight = GridGeometry.dockHeightDp(iconDp).dp
-        val indicator = GridGeometry.INDICATOR_DP.dp
-        val areaW = (maxWidth - left - right).coerceAtLeast(1.dp)
-        val areaH = (maxHeight - top - bottom - dockHeight - indicator).coerceAtLeast(1.dp)
+        // The IME belongs to the active panel, not the home grid. Split in integer pixels
+        // once so hit tests, widget sizes and placement agree even at fractional density.
+        val widthPx = with(density) { (constraints.maxWidth - left.roundToPx() - right.roundToPx()).coerceAtLeast(1) }
+        val heightPx = with(density) { constraints.maxHeight - top.roundToPx() - bottom.roundToPx() }
+        val label = measureIndicatorLabel(widthPx)
+        val bands = GridGeometry.bands(heightPx, iconDp, label.labelHeightPx, density.density)
+        val areaW = with(density) { widthPx.toDp() }
+        val areaH = with(density) { bands.areaH.toDp() }
+        val dockHeight = with(density) { bands.dockHeight.toDp() }
+        val indicator = with(density) { bands.indicator.toDp() }
         val geometry = GridGeometry.geometry(areaW.value, areaH.value, iconDp)
-        LaunchedEffect(geometry.columns, geometry.rows) { vm.setGrid(geometry.columns, geometry.rows) }
-        LaunchedEffect(areaW.value, areaH.value, iconDp) { vm.setGeometry(areaW.value, areaH.value, iconDp) }
+        // Do not display the previous asynchronous grid projection for one frame on rotation.
+        // Changes of the window alone never enter an edit of the stored cells.
+        val display = remember(stored, geometry.columns, geometry.rows) {
+            GridGeometry.placeLayout(stored, geometry.columns, geometry.rows)
+        }
+        LaunchedEffect(areaW, areaH, iconDp, density.density) {
+            vm.setGrid(geometry.columns, geometry.rows)
+            vm.setGeometry(areaW.value, areaH.value, iconDp)
+        }
         val metrics = with(density) {
-            val cellW = areaW.toPx() / geometry.columns
+            val cellW = widthPx.toFloat() / geometry.columns
             HomeMetrics(
-                left = left.toPx(),
-                top = top.toPx(),
-                width = areaW.toPx(),
-                height = areaH.toPx(),
+                left = left.roundToPx().toFloat(),
+                top = top.roundToPx().toFloat(),
+                width = widthPx.toFloat(),
+                height = bands.areaH.toFloat(),
                 columns = geometry.columns,
                 rows = geometry.rows,
                 cellW = cellW,
-                cellH = areaH.toPx() / geometry.rows,
-                dockTop = (top + areaH + indicator).toPx(),
-                dockHeight = dockHeight.toPx(),
+                cellH = bands.areaH.toFloat() / geometry.rows,
+                dockTop = (top.roundToPx() + bands.dockTop).toFloat(),
+                dockHeight = bands.dockHeight.toFloat(),
                 zoneHeight = HomeMetrics.zoneHeightPx(density.density),
                 edgeWidth = cellW / 2,
             )
         }
-        val screenW = with(density) { maxWidth.toPx() }
-        val screenH = with(density) { maxHeight.toPx() }
 
         val dragging = drag.active && drag.moved
         val showNewPage = dragging || vm.editSheet
@@ -319,7 +331,7 @@ fun HomeScreen(vm: LauncherViewModel) {
             val excluded = if (drag.origin == DragOrigin.Home && drag.moved &&
                 (drag.item?.isWidget != true || drag.widgetPreview != null)
             ) drag.item?.id else null
-            Box(Modifier.offset(left, top).size(areaW, areaH)) {
+            Box(Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(left, top).size(areaW, areaH)) {
                 HomePager(pagerState, pagesShown, showNewPage, metrics, itemContext, excluded, !drag.active)
                 // The handles of the widget chosen with „Größe ändern“ (U38-9), on its page.
                 val resizing = vm.resizeId?.let { id -> LayoutOps.find(display, id) }
@@ -329,10 +341,10 @@ fun HomeScreen(vm: LauncherViewModel) {
                     WidgetResizeOverlay(resizing.item, display.pages[resizeLocation.index], metrics, itemContext) { vm.endResize() }
                 }
             }
-            Box(Modifier.offset(left, top + areaH).size(areaW, indicator)) {
-                PageIndicator(pagerState.currentPage.coerceAtMost(display.pages.size - 1), display.pages.size, { vm.openDrawer() })
+            Box(Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(left, top + areaH).size(areaW, indicator)) {
+                PageIndicator(pagerState.currentPage, display.pages.size, { vm.openDrawer() }, buttonWidth = label.buttonWidth)
             }
-            Box(Modifier.offset(left, top + areaH + indicator).size(areaW, dockHeight)) {
+            Box(Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset(left, top + areaH + indicator).size(areaW, dockHeight)) {
                 Dock(display.dock, metrics, itemContext, excluded)
             }
         }
@@ -364,15 +376,15 @@ fun HomeScreen(vm: LauncherViewModel) {
             EditSheet(vm, iconDp, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom, start = left, end = right))
         }
         if (vm.seSheet) {
-            SeSheet(vm, onClose = { vm.closeSeSheet() }, modifier = Modifier.padding(bottom = bottom))
+            SeSheet(vm, onClose = { vm.closeSeSheet() })
         }
         SeStatusLine(vm, visibleHasSe && !vm.hasOpenLayer, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + dockHeight + indicator + 8.dp, start = 24.dp, end = 24.dp))
         if (vm.widgetPicker) {
-            WidgetPicker(vm, onClose = { vm.closeWidgetPicker() }, modifier = Modifier.padding(bottom = bottom))
+            WidgetPicker(vm, onClose = { vm.closeWidgetPicker() })
         }
         vm.menu?.let { target ->
             Box(Modifier.fillMaxSize().alpha(if (hiddenDrag && drag.origin == DragOrigin.Menu) 0f else 1f)) {
-                ItemMenu(target, MenuContext(vm, target.source, context), host, screenW, screenH) { vm.menu = null }
+                ItemMenu(target, MenuContext(vm, target.source, context), host) { if (!drag.active) vm.menu = null }
             }
         }
         val draggedEntry = drag.item?.takeIf { it.isApp }?.let { vm.entryFor(it) }

@@ -22,6 +22,10 @@ internal fun FilesOverlays(vm: FilesViewModel, tasks: List<TaskInfo>) {
         LocationPickerDialog(
             title = request.title,
             initialLocation = request.initial,
+            sensitive = when (val action = request.action) {
+                is PickerAction.Transfer -> action.sources.any(::isSensitiveLocation)
+                is PickerAction.ExtractTo -> isSensitiveLocation(action.location)
+            },
             confirmLabel = request.confirmLabel,
             onPick = { vm.onPicked(request.action, it) },
             onDismiss = { vm.picker = null },
@@ -29,7 +33,12 @@ internal fun FilesOverlays(vm: FilesViewModel, tasks: List<TaskInfo>) {
     }
     vm.openProgress?.let { progress ->
         key(progress.taskId) {
-            OpenProgressDialog(progress.name, tasks.firstOrNull { it.id == progress.taskId }, onCancel = { vm.cancelOpen() })
+            OpenProgressDialog(
+                progress.name,
+                tasks.firstOrNull { it.id == progress.taskId },
+                sensitive = isSensitiveLocation(progress.origin),
+                onCancel = { vm.cancelOpen() },
+            )
         }
     }
     ReceivePicker(vm)
@@ -41,6 +50,7 @@ private fun Dialogs(vm: FilesViewModel) {
     when (val dialog = vm.dialog) {
         is FilesDialog.Name -> NameDialog(
             kind = dialog.kind,
+            sensitive = isSensitiveLocation(dialog.entry?.location ?: dialog.parent),
             parent = dialog.parent,
             initialName = dialog.initial,
             isDir = dialog.entry?.isDir ?: (dialog.kind == NameDialogKind.NewFolder),
@@ -53,6 +63,8 @@ private fun Dialogs(vm: FilesViewModel) {
         )
         is FilesDialog.Delete -> DeleteDialog(
             count = dialog.entries.size,
+            sensitive = dialog.withFolders.any { isSensitiveLocation(it.location) } ||
+                dialog.entries.any { isSensitiveLocation(it.location) },
             canTrash = dialog.canTrash,
             folderCount = dialog.folderCount,
             countWithFolders = dialog.withFolders.size,
@@ -68,6 +80,7 @@ private fun Dialogs(vm: FilesViewModel) {
             message = "Dieser Ort hat keinen Papierkorb. ${elements(dialog.locations.size)} werden endgültig gelöscht.",
             confirmLabel = "Endgültig löschen",
             destructive = true,
+            sensitive = dialog.locations.any(::isSensitiveLocation),
             onConfirm = {
                 close()
                 vm.delete(dialog.tabId, dialog.locations, permanent = true)
@@ -87,6 +100,7 @@ private fun Dialogs(vm: FilesViewModel) {
         )
         is FilesDialog.Extract -> ExtractDialog(
             name = dialog.entry.name,
+            sensitive = isSensitiveLocation(dialog.entry.location),
             onHere = {
                 close()
                 vm.extract(dialog.tabId, dialog.entry.location, targetDir = null)
@@ -99,6 +113,7 @@ private fun Dialogs(vm: FilesViewModel) {
         )
         is FilesDialog.EditConflict -> EditConflictDialog(
             name = dialog.edit.name,
+            sensitive = isSensitiveLocation(dialog.edit.location),
             onOverwrite = {
                 close()
                 vm.uploadEdit(dialog.edit, mode = "overwrite", force = true)
@@ -112,6 +127,7 @@ private fun Dialogs(vm: FilesViewModel) {
         is FilesDialog.Text -> TextDialog(
             title = dialog.title,
             text = dialog.text,
+            sensitive = isSensitiveLocation(dialog.origin),
             onCopy = {
                 close()
                 vm.emit(FilesEffect.CopyText("Text", dialog.text))
@@ -163,6 +179,7 @@ private fun ReceivePicker(vm: FilesViewModel) {
     LocationPickerDialog(
         title = if (count == 1) "„${ready.files.first().name}“ speichern in…" else "$count Dateien speichern in…",
         initialLocation = vm.activeTab?.writableLocation,
+        sensitive = count == 1, // The external display name has no trusted origin locator.
         confirmLabel = "Hier speichern",
         onPick = { target -> vm.importShared(target, count) },
         onDismiss = { ShareIntentHandler.discard() },

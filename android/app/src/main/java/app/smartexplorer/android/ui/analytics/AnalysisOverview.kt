@@ -1,8 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.smartexplorer.android.ui.analytics
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -33,9 +37,14 @@ internal fun typeDetails(total: AnalyzeTypeTotal, known: Boolean): String =
 /** Tab chips "Kacheln | Größte Dateien | Nach Dateityp". */
 @Composable
 internal fun AnalysisTabs(shown: AnalysisTab, onChoose: (AnalysisTab) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         AnalysisTab.entries.forEach { tab ->
-            FilterChip(selected = shown == tab, onClick = { onChoose(tab) }, label = { Text(tab.label) })
+            FilterChip(
+                selected = shown == tab,
+                onClick = { onChoose(tab) },
+                label = { Text(tab.label) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
         }
     }
 }

@@ -1,27 +1,17 @@
-// material3 1.4.0: SegmentedButton may still be experimental (docs/refs/compose-material3.md §0, §14).
-@file:OptIn(ExperimentalMaterial3Api::class)
-
 package app.smartexplorer.android.ui.connections
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +26,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.smartexplorer.android.R
 import app.smartexplorer.android.api.ConnApi
+import app.smartexplorer.android.ui.common.AdaptiveForm
 import app.smartexplorer.android.ui.common.LoadingBar
+import app.smartexplorer.android.ui.common.MeasuredChoice
 import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.more.HintLine
 import app.smartexplorer.android.ui.more.SubPageScaffold
@@ -58,16 +50,10 @@ internal fun ConnectionFormPage(state: ConnectionFormState, onTest: () -> Unit, 
     }
 
     SubPageScaffold(title = if (state.isEdit) "Verbindung bearbeiten" else "Neue Verbindung", onBack = onClose) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-                .verticalScroll(rememberScrollState()),
-        ) {
+        AdaptiveForm(Modifier.padding(padding).consumeWindowInsets(padding)) {
             LoadingBar(state.testing || state.saving)
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceRow(
+                MeasuredChoice(
                     options = ConnApi.PROTOCOLS.map { it to ConnectionDraft.protocolLabel(it) },
                     selected = draft.protocol,
                     onSelect = { update(draft.withProtocol(it)) },
@@ -103,7 +89,7 @@ internal fun ConnectionFormPage(state: ConnectionFormState, onTest: () -> Unit, 
                 }
                 FormField("Benutzer", draft.user, { update(draft.copy(user = it)) }, keyboard = KeyboardType.Ascii)
                 if (draft.isSftp) {
-                    ChoiceRow(
+                    MeasuredChoice(
                         options = listOf("password" to "Passwort", "key" to "Schlüsseldatei"),
                         selected = if (draft.usesKey) "key" else "password",
                         onSelect = { update(draft.copy(auth = it)) },
@@ -168,22 +154,6 @@ internal fun ConnectionFormPage(state: ConnectionFormState, onTest: () -> Unit, 
             },
             onDismiss = { pickKey = false },
         )
-    }
-}
-
-/** One-of choice as segmented buttons without check marks (labels must fit a phone width). */
-@Composable
-private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        options.forEachIndexed { index, (value, label) ->
-            SegmentedButton(
-                selected = selected == value,
-                onClick = { onSelect(value) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                icon = {},
-                label = { Text(label, maxLines = 1) },
-            )
-        }
     }
 }
 

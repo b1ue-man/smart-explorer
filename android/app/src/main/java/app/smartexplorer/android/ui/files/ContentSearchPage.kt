@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,9 +51,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.smartexplorer.android.R
 import app.smartexplorer.android.api.ReplaceTargets
+import app.smartexplorer.android.ui.common.adaptiveListInsets
 import app.smartexplorer.android.ui.common.ErrorCard
 import app.smartexplorer.android.ui.common.LoadingBar
 import app.smartexplorer.android.ui.common.SeIcon
+import app.smartexplorer.android.ui.vaults.SecureWindow
 
 private val MODES = listOf(
     "normal" to "Normal",
@@ -83,6 +87,16 @@ internal fun ContentSearchPage(
     // Read so the list recomposes after every applied poll answer.
     val version = state.version
     val rows = remember(results, version, state.collapsed) { results?.rows(state.collapsed).orEmpty() }
+    if (state.location?.let(::isSensitiveLocation) == true || remember(rows) {
+            rows.any {
+                when (it) {
+                    is ResultRow.File -> isSensitiveLocation(it.file.location)
+                    is ResultRow.Line -> isSensitiveLocation(it.file.location)
+                    else -> false
+                }
+            }
+        }
+    ) SecureWindow()
     val mark = SpanStyle(background = MaterialTheme.colorScheme.tertiaryContainer, fontWeight = FontWeight.Bold)
 
     Scaffold(
@@ -134,11 +148,16 @@ internal fun ContentSearchPage(
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).imePadding()) {
+        LazyColumn(Modifier.fillMaxSize().adaptiveListInsets(padding)) {
             if (showForm) item(key = "form") { SearchForm(state) }
             item(key = "status") {
                 Column {
                     LoadingBar(state.running || state.replace.running)
+                    if (state.running && !showForm) {
+                        OutlinedButton(onClick = { state.cancel() }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Text("Abbrechen")
+                        }
+                    }
                     state.error?.let { ErrorCard(it, modifier = Modifier.padding(16.dp), title = "Suche nicht möglich") }
                     (state.replaceError ?: state.replace.message)?.let {
                         ErrorCard(it, modifier = Modifier.padding(16.dp), title = "Ersetzen nicht möglich")
@@ -210,10 +229,11 @@ internal fun ContentSearchPage(
                                     range?.getOrNull(1) ?: 0,
                                 )
                             }
+                            .heightIn(min = 48.dp)
                             .padding(start = 40.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
                     )
                     is ResultRow.SkippedHeader -> Row(
-                        Modifier.fillMaxWidth().clickable { state.toggle(SKIPPED_KEY) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                        Modifier.fillMaxWidth().clickable { state.toggle(SKIPPED_KEY) }.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SeIcon(if (row.expanded) R.drawable.ic_expand_less else R.drawable.ic_expand_more, contentDescription = null)
@@ -265,6 +285,7 @@ private fun FileHead(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchForm(state: ContentSearchState) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -368,7 +389,7 @@ private fun SearchForm(state: ContentSearchState) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
             Button(onClick = { state.start() }, enabled = state.location != null) { Text("Alle suchen") }
             OutlinedButton(onClick = { state.replaceAll() }, enabled = state.location != null && !state.replace.running) {
                 Text("In Dateien ersetzen")

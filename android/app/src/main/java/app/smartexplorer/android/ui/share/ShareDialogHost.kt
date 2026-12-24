@@ -172,8 +172,8 @@ internal fun ShareDialogHost(
             action = action,
         )
         ShareDialog.AddDirect -> CodeDialog(
-            title = "Direct-Code hinzufügen",
-            codeLabel = "Direct-Code des anderen Geräts",
+            title = DirectCodeText.ADD,
+            codeLabel = DirectCodeText.TARGET,
             nameDefault = "Gerät",
             confirmLabel = "Hinzufügen",
             onConfirm = { code, name, shareBack ->
@@ -311,12 +311,12 @@ internal fun ShareDialogHost(
             onDismiss = onDismiss,
         ) { ShareSettingsApi.resetMemberTrust(dialog.room.profileId, dialog.member.deviceId) }
         ShareDialog.RenewCode -> ShareConfirmAction(
-            title = "Direct-Code erneuern?",
-            message = "Der bisherige Direct-Code gilt danach für neue Kontakte nicht mehr. Bestehende Freigaben bleiben; " +
-                "gekoppelte Geräte übernehmen den neuen Code automatisch, Geräte, die offline sind, beim nächsten Verbinden. " +
+            title = DirectCodeText.RENEW,
+            message = "Der bisherige Direkt-Code gilt danach für neue Kontakte nicht mehr. Bestehende Freigaben bleiben; " +
+                "gekoppelte Geräte übernehmen den neuen Direkt-Code automatisch, Geräte, die offline sind, beim nächsten Verbinden. " +
                 "Der Share-Dienst startet dafür kurz neu.",
             confirm = "Erneuern",
-            failure = "Direct-Code nicht erneuert",
+            failure = "Direkt-Code nicht erneuert",
             vm = vm,
             onDismiss = onDismiss,
         ) { ShareSettingsApi.renewCode() }

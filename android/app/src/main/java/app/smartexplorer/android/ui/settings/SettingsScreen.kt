@@ -3,6 +3,7 @@
 
 package app.smartexplorer.android.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,9 +29,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.smartexplorer.android.ui.AppNav
@@ -51,14 +54,13 @@ import app.smartexplorer.android.ui.more.HintLine
 import app.smartexplorer.android.ui.more.SectionHeader
 import app.smartexplorer.android.ui.more.SubPageScaffold
 import app.smartexplorer.android.ui.more.ToggleSetting
-import app.smartexplorer.android.update.UpdateChecker
-import app.smartexplorer.android.update.UpdateState
+import kotlinx.coroutines.flow.first
 
 /** Section to scroll to when the settings open (notification targets). */
 enum class SettingsFocus { Background, Launcher, Updates }
 
 /** Sections in display order (spec F21); the index is the lazy-list item index. */
-private enum class SettingsItem { Appearance, FileList, Languages, Background, ShareServer, Drive, Documents, Storage, Launcher, Updates, ErrorLog, About }
+private enum class SettingsItem { Appearance, FileList, Languages, Background, Drive, Documents, Storage, Launcher, Updates, ErrorLog, About }
 
 private val THEMES = listOf("system" to "System", "light" to "Hell", "dark" to "Dunkel")
 
@@ -72,41 +74,57 @@ fun SettingsScreen(
     focus: SettingsFocus?,
     onFocusHandled: () -> Unit,
     onBack: () -> Unit,
-    onOpenErrorLog: () -> Unit,
-    onOpenAbout: () -> Unit,
+    onOpenErrorLog: (() -> Unit)? = null,
+    onOpenAbout: (() -> Unit)? = null,
+    focusRevision: Long = 0L,
+    receiveDeviceLinks: Boolean = true,
 ) {
-    val context = LocalContext.current
     val listState = rememberLazyListState()
-    var area by rememberSaveable { mutableStateOf(SettingsArea.ThisDevice) }
-    val pending by AppNav.pending.collectAsStateWithLifecycle()
-    LaunchedEffect(pending) {
-        deviceSettingsAreaFor(pending)?.let { area = it }
+    val window = LocalWindowInfo.current
+    val imports = rememberLanguagePackImport()
+    var destination by rememberSaveable {
+        mutableStateOf(focus?.let { SettingsDestination.forFocus(it) } ?: SettingsDestination())
     }
-    LaunchedEffect(Unit) {
-        AppNav.requests.collect { request ->
-            if (request == AppNav.pending.value) deviceSettingsAreaFor(request)?.let { area = it }
+    val select: (SettingsArea) -> Unit = { destination = SettingsDestination(it) }
+    val back: () -> Unit = { destination = destination.back() }
+    // Register before the child, so About's own licenses handler wins.
+    BackHandler(enabled = destination.detail != null, onBack = back)
+    if (receiveDeviceLinks) {
+        val pending by AppNav.pending.collectAsStateWithLifecycle()
+        LaunchedEffect(pending) {
+            if (pending == AppNav.pending.value) deviceSettingsAreaFor(pending)?.let(select)
+        }
+        LaunchedEffect(Unit) {
+            AppNav.requests.collect { request ->
+                if (request == AppNav.pending.value) deviceSettingsAreaFor(request)?.let(select)
+            }
         }
     }
-    LaunchedEffect(focus) {
-        when (focus) {
-            SettingsFocus.Background -> area = SettingsArea.Background
-            SettingsFocus.Launcher -> area = SettingsArea.Integration
-            SettingsFocus.Updates -> area = SettingsArea.Updates
-            null -> Unit
+    LaunchedEffect(focus, focusRevision) {
+        if (focus != null) destination = SettingsDestination.forFocus(focus)
+    }
+    val area = destination.area
+    when {
+        destination.languagesOpen -> {
+            LanguagePacksScreen(imports, onBack = back)
+            return
         }
-    }
-    if (area.isShare) {
-        ShareScreen(settingsArea = area, onSettingsAreaChange = { area = it }, onBack = onBack)
-        return
-    }
-    var languagesOpen by rememberSaveable { mutableStateOf(false) }
-    if (languagesOpen) {
-        LanguagePacksScreen(onBack = { languagesOpen = false })
-        return
-    }
-    if (area == SettingsArea.Vaults) {
-        VaultsHost(onBack = { area = SettingsArea.ThisDevice }, compareJob = null, onCompareOpened = {})
-        return
+        destination.detail == SettingsDetail.About -> {
+            AboutScreen(onBack = back)
+            return
+        }
+        destination.detail == SettingsDetail.ErrorLog -> {
+            ErrorLogScreen(onBack = back)
+            return
+        }
+        area.isShare -> {
+            ShareScreen(settingsArea = area, onSettingsAreaChange = select, onBack = onBack, receiveDeviceLinks = receiveDeviceLinks)
+            return
+        }
+        area == SettingsArea.Vaults -> {
+            VaultsHost(onBack = back, compareJob = null, onCompareOpened = {})
+            return
+        }
     }
     val sections = when (area) {
         SettingsArea.Appearance -> listOf(SettingsItem.Appearance, SettingsItem.FileList, SettingsItem.Languages)
@@ -118,27 +136,30 @@ fun SettingsScreen(
         SettingsArea.Diagnostics -> listOf(SettingsItem.Storage, SettingsItem.ErrorLog, SettingsItem.About)
         else -> emptyList()
     }
-    LaunchedEffect(focus, area) {
+    LaunchedEffect(focus, focusRevision, area, listState, window) {
         val target = when (focus ?: return@LaunchedEffect) {
             SettingsFocus.Background -> SettingsItem.Background
             SettingsFocus.Launcher -> SettingsItem.Launcher
-            SettingsFocus.Updates -> {
-                // Opened from the update notification after a process restart: show the current state.
-                if (UpdateChecker.state.value == UpdateState.Idle) UpdateChecker.checkNow(context)
-                SettingsItem.Updates
-            }
+            SettingsFocus.Updates -> SettingsItem.Updates
         }
         val index = sections.indexOf(target)
         if (index < 0) return@LaunchedEffect
-        listState.animateScrollToItem(index + 1)
+        listState.scrollToItem(index + 1) // selector is item zero
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            window.isWindowFocused && !listState.isScrollInProgress && layout.visibleItemsInfo.any {
+                it.key == target.name && it.size > 0 && it.offset < layout.viewportEndOffset &&
+                    it.offset + it.size > layout.viewportStartOffset
+            }
+        }.first { it }
         onFocusHandled()
     }
     SubPageScaffold(title = "Einstellungen", onBack = onBack) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).imePadding(), state = listState) {
             item(key = "settings-area") {
-                SettingsAreaSelector(area) { area = it }
+                SettingsAreaSelector(area, select)
                 if (area == SettingsArea.Connections) {
-                    LinkRow("Gespeicherte Verbindungen", "SFTP, FTP, WebDAV und Google Drive verwalten", R.drawable.ic_cloud) {
+                    LinkRow("Gespeicherte Verbindungen", CONNECTIONS_SUMMARY, R.drawable.ic_cloud) {
                         MoreRequests.open(MoreRequests.Request.Connections)
                     }
                 }
@@ -158,12 +179,11 @@ fun SettingsScreen(
                                 "Sprachpakete",
                                 "Farbige Hervorhebung der Textansicht (.sublime-syntax)",
                                 R.drawable.ic_text,
-                            ) { languagesOpen = true }
+                            ) { destination = destination.copy(detail = SettingsDetail.Languages) }
                             SettingsItem.Background -> {
                                 SectionHeader("Hintergrund")
                                 BackgroundSettingsSection(Modifier.padding(horizontal = 16.dp))
                             }
-                            SettingsItem.ShareServer -> ShareServerSettings()
                             SettingsItem.Drive -> {
                                 SectionHeader("Google Drive")
                                 GoogleDriveSection(Modifier.padding(horizontal = 16.dp))
@@ -177,8 +197,12 @@ fun SettingsScreen(
                             // DSK-M9: the se launcher (U35-13).
                             SettingsItem.Launcher -> LauncherSettings()
                             SettingsItem.Updates -> UpdateSettings()
-                            SettingsItem.ErrorLog -> LinkRow("Fehlerprotokoll", "App-Fehler und Absturzprotokoll", R.drawable.ic_warning, onOpenErrorLog)
-                            SettingsItem.About -> LinkRow("Über", "Version, Lizenz, Grenzen", R.drawable.ic_info, onOpenAbout)
+                            SettingsItem.ErrorLog -> LinkRow("Fehlerprotokoll", "App-Fehler und Absturzprotokoll", R.drawable.ic_warning) {
+                                if (onOpenErrorLog != null) onOpenErrorLog() else destination = destination.copy(detail = SettingsDetail.ErrorLog)
+                            }
+                            SettingsItem.About -> LinkRow("Über", "Version, Lizenz, Grenzen", R.drawable.ic_info) {
+                                if (onOpenAbout != null) onOpenAbout() else destination = destination.copy(detail = SettingsDetail.About)
+                            }
                         }
                     }
                 }

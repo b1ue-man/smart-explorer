@@ -1,11 +1,16 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.smartexplorer.android.ui.analytics
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -23,9 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -147,14 +153,35 @@ internal fun UsageAccessCard(appDataIncluded: Boolean, onReanalyze: () -> Unit, 
  * estimates ("laut Android") and aggregated rows do nothing.
  */
 @Composable
-internal fun ChildRow(child: AnalyzeChild, total: Long, measure: SizeMeasure, allocatedKnown: Boolean, onOpen: () -> Unit) {
+internal fun ChildRow(
+    child: AnalyzeChild,
+    total: Long,
+    measure: SizeMeasure,
+    allocatedKnown: Boolean,
+    tileNumber: Int? = null,
+    onFocus: (Boolean) -> Unit = {},
+    onOpen: () -> Unit,
+) {
     val share = shareOf(measure.of(child), total)
     val opens = child.tappable
+    var focused by remember { mutableStateOf(false) }
+    val action = if (opens) {
+        Modifier.onFocusChanged {
+            focused = it.isFocused
+            onFocus(it.isFocused)
+        }.clickable(
+            role = Role.Button,
+            onClickLabel = tileNumber?.let { tileActionLabel(it, child.name, measure.of(child), total) },
+            onClick = onOpen,
+        )
+    } else Modifier
+    val ring = if (focused && opens) Modifier.border(2.dp, MaterialTheme.colorScheme.primary) else Modifier
     ListItem(
-        headlineContent = { Text(child.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(child.name) },
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(childDetails(child, share, allocatedKnown))
+                val prefix = tileNumber?.let { "Kachel $it · " }.orEmpty()
+                Text(prefix + childDetails(child, share, allocatedKnown))
                 LinearProgressIndicator(progress = { share }, modifier = Modifier.fillMaxWidth())
             }
         },
@@ -164,7 +191,7 @@ internal fun ChildRow(child: AnalyzeChild, total: Long, measure: SizeMeasure, al
         } else {
             null
         },
-        modifier = Modifier.clickable(enabled = opens, onClick = onOpen),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(ring).then(action),
     )
 }
 
@@ -215,7 +242,7 @@ private fun entryKind(kind: TileKind): String = when (kind) {
 @Composable
 internal fun MeasureSwitch(chosen: SizeMeasure, allocatedKnown: Boolean, onChoose: (SizeMeasure) -> Unit, onExplain: () -> Unit) {
     val effective = SizeMeasure.effective(chosen, allocatedKnown)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Sortieren/Kacheln nach:", style = MaterialTheme.typography.bodySmall)
         SizeMeasure.entries.forEach { option ->
             FilterChip(

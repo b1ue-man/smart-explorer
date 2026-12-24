@@ -41,7 +41,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import app.smartexplorer.android.ui.files.isSensitiveLocation
+import app.smartexplorer.android.ui.files.secureDialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.smartexplorer.android.R
 import app.smartexplorer.android.core.Core
@@ -64,7 +65,9 @@ internal fun MediaViewer(
     onClose: () -> Unit,
     onOpenExternal: (entry: Entry, media: LocalMedia?, chooser: Boolean) -> Unit,
 ) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // The pager also draws prefetched neighbours during a swipe.
+    val sensitive = remember(set) { set.items.any { isSensitiveLocation(it.location) } }
+    Dialog(onDismissRequest = onClose, properties = secureDialogProperties(sensitive, usePlatformDefaultWidth = false)) {
         val pager = rememberPagerState(initialPage = set.start) { set.items.size }
         val loads = remember(set) { mutableStateMapOf<String, PageLoad>() }
         val retries = remember(set) { mutableStateMapOf<String, Int>() }

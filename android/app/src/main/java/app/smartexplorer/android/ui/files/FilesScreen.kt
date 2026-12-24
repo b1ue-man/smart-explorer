@@ -2,45 +2,57 @@ package app.smartexplorer.android.ui.files
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.PermanentDrawerSheet
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
+import androidx.compose.material3.adaptive.HingeInfo
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.smartexplorer.android.ui.vaults.SecureWindow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -52,15 +64,13 @@ import app.smartexplorer.android.core.TaskInfo
 import app.smartexplorer.android.prefs.AppPrefs
 import app.smartexplorer.android.system.Opener
 import app.smartexplorer.android.ui.AppNav
-import app.smartexplorer.android.ui.MainTab
 import app.smartexplorer.android.ui.NavRequest
-import app.smartexplorer.android.ui.common.AllFilesAccessBanner
+import app.smartexplorer.android.ui.common.compactHeader
 import app.smartexplorer.android.ui.common.ErrorCard
 import app.smartexplorer.android.ui.common.LoadingBar
 import app.smartexplorer.android.ui.common.Snackbars
 import app.smartexplorer.android.ui.common.rememberAllFilesAccess
 import app.smartexplorer.android.ui.more.MoreRequests
-import app.smartexplorer.android.ui.transfers.TransfersBar
 import app.smartexplorer.android.ui.trash.TrashScreen
 import app.smartexplorer.android.ui.viewer.MediaViewer
 import app.smartexplorer.android.ui.viewer.TextViewRequest
@@ -71,7 +81,7 @@ import kotlinx.coroutines.launch
 private val INTERNAL_BACKENDS = setOf("zip", "trash")
 
 /**
- * Tab "Dateien" (spec B F3–F11, C): places sidebar (drawer below 840 dp, permanent above), one
+ * Tab "Dateien" (spec B F3–F11, C): places sidebar (permanent when both panes fit), one
  * or two panes with title bar, path bar, filter row and list, bottom bars for transfers, paste and
  * changed remote copies, (+) for new items. Handles `NavRequest.OpenLocation`/`ShowTransfers`.
  */
@@ -81,7 +91,8 @@ fun FilesScreen() {
     val vm: FilesViewModel = viewModel()
     val context = LocalContext.current
     val currentContext by rememberUpdatedState(context)
-    val wide = currentWindowAdaptiveInfo().windowSizeClass
+    val adaptiveInfo = currentWindowAdaptiveInfo()
+    val wide = adaptiveInfo.windowSizeClass
         .isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND)
     val tasks by Core.tasks.collectAsStateWithLifecycle()
     val pending by AppNav.pending.collectAsStateWithLifecycle()
@@ -139,7 +150,7 @@ fun FilesScreen() {
                 },
                 onBack = { vm.page = FilesPage.Browser },
             )
-            FilesPage.Browser -> FilesBrowser(vm, wide, tasks)
+            FilesPage.Browser -> FilesBrowser(vm, wide, tasks, access, adaptiveInfo.windowPosture.hingeList)
         }
     }
     FilesOverlays(vm, tasks)
@@ -162,8 +173,15 @@ fun FilesScreen() {
     }
 }
 
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
-private fun FilesBrowser(vm: FilesViewModel, wide: Boolean, tasks: List<TaskInfo>) {
+private fun FilesBrowser(
+    vm: FilesViewModel,
+    wide: Boolean,
+    tasks: List<TaskInfo>,
+    access: Boolean,
+    hingeList: List<HingeInfo>,
+) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val closeDrawer: () -> Unit = { scope.launch { drawerState.close() } }
@@ -178,7 +196,6 @@ private fun FilesBrowser(vm: FilesViewModel, wide: Boolean, tasks: List<TaskInfo
         },
         onRemoveFavorite = { vm.toggleFavorite(it.location) },
         onManageConnections = {
-            // Connections and Google Drive are managed on "Mehr" (K3).
             MoreRequests.open(MoreRequests.Request.AddConnection)
             closeDrawer()
         },
@@ -187,28 +204,71 @@ private fun FilesBrowser(vm: FilesViewModel, wide: Boolean, tasks: List<TaskInfo
             vm.start()
         },
     )
-    val current = vm.activeTab?.listing?.location
-    // S6 (U31): cleartext names of an unlocked vault: no screenshots, blank recents preview.
-    if (current?.startsWith("vault://") == true) SecureWindow()
-    if (wide) {
-        Row(Modifier.fillMaxSize()) {
-            PermanentDrawerSheet(Modifier.width(280.dp)) { PlacesPanel(vm.roots, vm.rootsError, current, places) }
-            BrowserBody(vm, wide = true, tasks = tasks, onMenu = {}, backEnabled = true, modifier = Modifier.weight(1f))
+    val hinges = hingeList.filter { it.isSeparating }
+    val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().safeDrawingPadding().onGloballyPositioned {
+            origin = it.positionInWindow()
+        },
+    ) {
+        // Hinge coordinates are in window pixels; rail, bars and cutouts are already consumed.
+        val vertical = hinges.firstOrNull { it.isVertical }?.bounds?.let { bounds ->
+            val left = (bounds.left - origin.x) / density.density
+            val right = (bounds.right - origin.x) / density.density
+            if (rtl) FileFold(maxWidth.value - right, maxWidth.value - left) else FileFold(left, right)
         }
-    } else {
+        val horizontal = hinges.firstOrNull { !it.isVertical }?.bounds?.let { bounds ->
+            FileFold((bounds.top - origin.y) / density.density, (bounds.bottom - origin.y) / density.density)
+        }
+        val plan = filePanePlan(wide, maxWidth.value, vertical)
+        val heightPlan = fileHeightPlan(maxHeight.value, horizontal)
+        val visible = visibleFilePanes(plan.sideBySide, vm.paneTabs, vm.activePane, vm::tab)
+        val current = visible.activeTab?.listing?.location
+        val showingPlaces = plan.permanentPlaces || drawerState.isOpen ||
+            drawerState.isAnimationRunning || drawerState.targetValue == DrawerValue.Open
+        val sensitive = visible.anySensitive { it.hasSensitiveContent() } ||
+            (showingPlaces && vm.roots?.hasSensitivePlaces() == true)
+        val compactHead = compactHeader(maxHeight.value.toInt(), WindowInsets.ime.getBottom(density) > 0)
+        val drawerWidth = (plan.firstWidth?.dp ?: maxWidth).coerceAtMost(360.dp)
+        val upper = heightPlan.toolsStart?.let { (it - heightPlan.gap).dp }
+        val placesHeight = if (upper != null) Modifier.heightIn(max = upper) else Modifier
+        LaunchedEffect(plan.permanentPlaces) {
+            if (plan.permanentPlaces && drawerState.isOpen) drawerState.snapTo(DrawerValue.Closed)
+        }
         ModalNavigationDrawer(
+            modifier = Modifier.fillMaxSize().padding(
+                start = plan.startPadding.dp, end = plan.endPadding.dp,
+                top = heightPlan.top.dp, bottom = heightPlan.bottom.dp,
+            ),
             drawerState = drawerState,
-            gesturesEnabled = drawerState.isOpen,
-            drawerContent = { ModalDrawerSheet(drawerState) { PlacesPanel(vm.roots, vm.rootsError, current, places) } },
+            gesturesEnabled = !plan.permanentPlaces && drawerState.isOpen,
+            drawerContent = {
+                if (!plan.permanentPlaces) {
+                    ModalDrawerSheet(drawerState, placesHeight.width(drawerWidth)) {
+                        PlacesPanel(vm.roots, vm.rootsError, current, places)
+                    }
+                } else {
+                    // Distinct closed/open anchors even while the permanent panel is used.
+                    Spacer(Modifier.width(1.dp))
+                }
+            },
         ) {
-            // While the drawer is open, back closes it (ModalDrawerSheet) instead of changing folders.
-            BrowserBody(
-                vm,
-                wide = false,
-                tasks = tasks,
-                onMenu = { scope.launch { drawerState.open() } },
-                backEnabled = !drawerState.isOpen,
-            )
+            Row(Modifier.fillMaxSize()) {
+                if (plan.permanentPlaces) {
+                    PermanentDrawerSheet(placesHeight.width(280.dp)) {
+                        PlacesPanel(vm.roots, vm.rootsError, current, places)
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    BrowserBody(
+                        vm, visible, plan, heightPlan, tasks, access, sensitive, compactHead,
+                        onMenu = if (plan.permanentPlaces) null else ({ scope.launch { drawerState.open() }; Unit }),
+                        backEnabled = plan.permanentPlaces || !drawerState.isOpen,
+                    )
+                }
+            }
         }
     }
 }
@@ -216,50 +276,45 @@ private fun FilesBrowser(vm: FilesViewModel, wide: Boolean, tasks: List<TaskInfo
 @Composable
 private fun BrowserBody(
     vm: FilesViewModel,
-    wide: Boolean,
+    visible: VisibleFilePanes<BrowserTab>,
+    plan: FilePanePlan,
+    heightPlan: FileHeightPlan,
     tasks: List<TaskInfo>,
-    onMenu: () -> Unit,
+    access: Boolean,
+    sensitive: Boolean,
+    compactHead: Boolean,
+    onMenu: (() -> Unit)?,
     backEnabled: Boolean,
-    modifier: Modifier = Modifier,
 ) {
     val compact by AppPrefs.compact.collectAsStateWithLifecycle()
     val thumbnails by AppPrefs.thumbnails.collectAsStateWithLifecycle()
-    val active = vm.activeTab
-    Scaffold(
-        modifier = modifier.fillMaxSize().imePadding().navigationBarsPadding(),
-        floatingActionButton = {
-            if (active != null && active.writableLocation != null && active.selection.isEmpty()) {
-                NewItemFab { folder -> vm.requestCreate(active, folder) }
-            }
-        },
-        bottomBar = { BottomBars(vm, tasks) },
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-    ) { padding ->
-        val shown = if (wide) vm.paneTabs.take(2) else listOfNotNull(vm.paneTabs.getOrNull(vm.activePane))
-        if (shown.isEmpty()) {
-            StartState(vm, Modifier.padding(padding))
-        } else {
-            Row(Modifier.fillMaxSize().padding(padding)) {
-                shown.forEachIndexed { index, id ->
-                    val tab = vm.tab(id)
-                    if (tab != null) {
-                        val pane = if (wide) index else vm.activePane
-                        key(id) {
-                            PaneView(
-                                vm = vm,
-                                pane = pane,
-                                tab = tab,
-                                wide = wide,
-                                onMenu = onMenu,
-                                backEnabled = backEnabled,
-                                tasks = tasks,
-                                compact = compact,
-                                thumbnails = thumbnails,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                            )
-                        }
+    BrowserFooter(
+        vm, tasks, visible.activeTab, access, compact, sensitive, plan, heightPlan, backEnabled,
+        head = { browsing ->
+            if (plan.switchable) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    repeat(2) { index ->
+                        TextButton(
+                            onClick = { vm.activatePane(index) },
+                            enabled = vm.paneTab(index) != null,
+                            modifier = Modifier.semantics { selected = index == visible.activePane },
+                        ) { Text("Bereich ${index + 1}") }
                     }
                 }
+            }
+            PaneBand(vm, visible, plan) { pane, tab ->
+                PaneHeader(vm, pane, tab, compactHead, onMenu, backEnabled && browsing)
+            }
+        },
+        summary = {
+            PaneBand(vm, visible, plan) { _, tab -> PaneSummary(vm, tab, tasks) }
+        },
+    ) {
+        if (visible.panes.none { it.tab != null }) {
+            StartState(vm, Modifier)
+        } else {
+            PaneBand(vm, visible, plan, fill = true) { _, tab ->
+                PaneList(vm, tab, compact, thumbnails)
             }
         }
     }
@@ -279,40 +334,14 @@ private fun StartState(vm: FilesViewModel, modifier: Modifier) {
 }
 
 @Composable
-private fun BottomBars(vm: FilesViewModel, tasks: List<TaskInfo>) {
-    Column {
-        AllFilesAccessBanner()
-        vm.edits.forEach { edit ->
-            EditCard(edit, onUpload = { vm.uploadEdit(edit, mode = "overwrite") }, onDiscard = { vm.discardEdit(edit) })
-        }
-        TransfersBar(tasks, onShow = { vm.sheet = FilesSheet.Transfers })
-        vm.clip?.let { clip ->
-            val target = vm.activeTab
-            PasteBar(
-                clip = clip,
-                canPaste = target?.writableLocation != null,
-                onPaste = { target?.let { vm.paste(it) } },
-                onClear = { vm.clip = null },
-            )
-        }
-    }
-}
-
-/** One pane: title bar (or selection bar), path bar, filter row, list, footer. */
-@Composable
-private fun PaneView(
+private fun PaneHeader(
     vm: FilesViewModel,
     pane: Int,
     tab: BrowserTab,
-    wide: Boolean,
-    onMenu: () -> Unit,
+    compactHead: Boolean,
+    onMenu: (() -> Unit)?,
     backEnabled: Boolean,
-    tasks: List<TaskInfo>,
-    compact: Boolean,
-    thumbnails: Boolean,
-    modifier: Modifier,
 ) {
-    val scope = rememberCoroutineScope()
     val isActive = pane == vm.activePane
     val listing = tab.listing
     val selectionMode = tab.selection.isNotEmpty()
@@ -326,29 +355,13 @@ private fun PaneView(
         if (selectionMode) tab.selection.clear() else tab.goBack()
     }
 
-    val frame = if (wide) {
-        Modifier.border(2.dp, if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent)
-    } else {
-        Modifier
-    }
-    Column(
-        modifier
-            .then(frame)
-            // Any touch inside a pane makes it the active one (paste target, tab switcher); the
-            // event is only observed, never consumed. Restarts when the pane index changes.
-            .pointerInput(pane) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent(PointerEventPass.Initial)
-                        if (vm.activePane != pane) vm.activePane = pane
-                    }
-                }
-            },
-    ) {
+    val openPlaces: (() -> Unit)? = onMenu?.let { open -> { vm.activatePane(pane); open() } }
+    Column(Modifier.fillMaxWidth()) {
         if (selectionMode) {
             val entries = tab.selection.values.toList()
             SelectionTopBar(
                 count = entries.size,
+                onMenu = openPlaces,
                 canModify = !readOnly,
                 canCut = !readOnly && local,
                 canRename = !readOnly && entries.size == 1,
@@ -363,8 +376,9 @@ private fun PaneView(
             FilesTopBar(
                 title = titleOf(tab),
                 location = listing?.location,
-                showMenuButton = !wide,
-                onMenu = onMenu,
+                showMenuButton = openPlaces != null,
+                compactHeader = compactHead,
+                onMenu = openPlaces ?: {},
                 filterOpen = tab.filter.open,
                 onToggleFilter = { if (tab.filter.open) tab.closeFilter() else tab.filter.open = true },
                 tabCount = vm.tabs.size,
@@ -374,34 +388,46 @@ private fun PaneView(
                 onAction = { vm.onFolderAction(tab, it) },
             )
         }
+        if (listing?.readOnly == true) {
+            Text("Nur lesen", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 12.dp))
+        }
         CrumbBar(listing?.crumbs.orEmpty(), onOpen = { tab.open(it) })
         if (tab.filter.open) FilterBar(tab, onOpenSheet = { vm.sheet = FilesSheet.Filter(tab.id) })
         LoadingBar(tab.loading && !tab.refreshing)
-        val callbacks = remember(tab) {
-            ListCallbacks(
-                onOpen = { entry, isLocal -> vm.openEntry(tab, entry, isLocal) },
-                onAction = { action, entry, isLocal -> vm.onEntryAction(tab, action, listOf(entry), isLocal) },
-                onCreateFolder = { vm.requestCreate(tab, folder = true) },
-                onResetFilter = { tab.closeFilter() },
-                onPlaceSettings = { MoreRequests.open(MoreRequests.Request.Connections) },
-            )
-        }
-        FileListArea(tab, compact, thumbnails, callbacks, Modifier.weight(1f))
-        ListFooter(
-            tab,
-            tasks,
-            onStop = {
-                scope.launch {
-                    try {
-                        tab.scan?.cancelScan()
-                    } catch (e: CoreException) {
-                        Snackbars.show("Scan ließ sich nicht stoppen: ${e.message ?: e.kind}")
-                    }
-                }
-            },
-            onIssues = { vm.showScanIssues(it) },
+    }
+}
+
+@Composable
+private fun PaneList(vm: FilesViewModel, tab: BrowserTab, compact: Boolean, thumbnails: Boolean) {
+    val callbacks = remember(tab) {
+        ListCallbacks(
+            onOpen = { entry, isLocal -> vm.openEntry(tab, entry, isLocal) },
+            onAction = { action, entry, isLocal -> vm.onEntryAction(tab, action, listOf(entry), isLocal) },
+            onCreateFolder = { vm.requestCreate(tab, folder = true) },
+            onResetFilter = { tab.closeFilter() },
+            onPlaceSettings = { MoreRequests.open(MoreRequests.Request.Connections) },
         )
     }
+    FileListArea(tab, compact, thumbnails, callbacks)
+}
+
+@Composable
+private fun PaneSummary(vm: FilesViewModel, tab: BrowserTab, tasks: List<TaskInfo>) {
+    val scope = rememberCoroutineScope()
+    ListFooter(
+        tab,
+        tasks,
+        onStop = {
+            scope.launch {
+                try {
+                    tab.scan?.cancelScan()
+                } catch (e: CoreException) {
+                    Snackbars.show("Scan ließ sich nicht stoppen: ${e.message ?: e.kind}")
+                }
+            }
+        },
+        onIssues = { vm.showScanIssues(it, tab.scan?.root) },
+    )
 }
 
 /** Title = place; ZIP contents are marked read-only (spec F10). */

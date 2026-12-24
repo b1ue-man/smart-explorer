@@ -1,8 +1,10 @@
 package app.smartexplorer.android.ui.share
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -11,10 +13,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import app.smartexplorer.android.api.ConfirmedRemoteAppWindow
 import app.smartexplorer.android.api.FamilyApi
 import app.smartexplorer.android.api.TcpApi
 import app.smartexplorer.android.api.TcpTarget
+import app.smartexplorer.android.ui.common.DecisionDialog
 import app.smartexplorer.android.ui.screen.FamilyPicker
 import app.smartexplorer.android.ui.screen.ScreenTarget
 import kotlinx.coroutines.CancellationException
@@ -41,14 +45,26 @@ internal fun FamilyTargetsDialog(selector: ShareDialog.Families, onDismiss: () -
             onReplace(ShareDialog.FamilyView(target, entry, selector.name))
         }, onBack = { selected = null })
     } else {
-        AlertDialog(onDismissRequest = onDismiss, title = { Text("Fensterzugang · ${selector.name}") }, text = {
-            Column {
+        DecisionDialog(
+            onDismissRequest = onDismiss,
+            title = "Fensterzugang · ${selector.name}",
+            text = {
                 if (loading) CircularProgressIndicator()
                 error?.let { Text(it) }
                 if (!loading && error == null && targets.isEmpty()) Text("Keine gespeicherte ausgehende Beziehung zu dieser Geräteidentität.")
-                targets.forEach { target -> TextButton(onClick = { selected = target }) { Text("${target.relationLabel} · ${target.name}") } }
-            }
-        }, confirmButton = { TextButton(onClick = onDismiss) { Text("Schließen") } })
+            },
+            rows = {
+                items(targets) { target ->
+                    TextButton(onClick = { selected = target }, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text("${target.relationLabel} · ${target.name}")
+                            Text("Beziehung: ${target.relationId} · Gerät: ${target.deviceId}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Schließen") } },
+        )
     }
 }
 
@@ -72,7 +88,7 @@ internal fun ConfirmedAppWindowDialog(confirmed: ConfirmedRemoteAppWindow, onDis
         } catch (cancel: CancellationException) { throw cancel
         } catch (failure: Exception) { error = failure.message ?: "Der Fensterbeleg konnte nicht bestätigt werden." }
     }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Bestätigtes Appfenster") }, text = {
+    DecisionDialog(onDismissRequest = onDismiss, title = "Bestätigtes Appfenster", text = {
         Column { if (error == null) { CircularProgressIndicator(); Text("Geräteschlüssel und Fensterbeleg werden abgeglichen …") } else Text(error.orEmpty()) }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("Schließen") } })
 }

@@ -2,6 +2,8 @@ package app.smartexplorer.android.ui.files
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +45,8 @@ import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.core.Entry
 import app.smartexplorer.android.core.TaskInfo
 import app.smartexplorer.android.prefs.AppPrefs
+import app.smartexplorer.android.ui.common.AdaptiveForm
+import app.smartexplorer.android.ui.common.AdaptiveFrame
 import app.smartexplorer.android.ui.common.Format
 import app.smartexplorer.android.ui.common.SeIcon
 
@@ -46,12 +54,17 @@ import app.smartexplorer.android.ui.common.SeIcon
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TabsSheet(vm: FilesViewModel, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val tabs = vm.tabs.toList()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        properties = secureSheetProperties(tabs.any { it.hasSensitiveContent() }),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Text("Tabs", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         val activeId = vm.paneTabs.getOrNull(vm.activePane)
         val canClose = vm.tabs.size > vm.paneCount
         LazyColumn(Modifier.fillMaxWidth()) {
-            items(vm.tabs.toList(), key = { it.id }) { tab ->
+            items(tabs, key = { it.id }) { tab ->
                 val pane = vm.paneTabs.indexOf(tab.id).takeIf { it >= 0 && it < vm.paneCount }
                 ListItem(
                     headlineContent = {
@@ -95,7 +108,7 @@ internal fun TabsSheet(vm: FilesViewModel, onDismiss: () -> Unit) {
     }
 }
 
-private val SORT_KEYS = listOf("name" to "Name", "size" to "Größe", "mtime" to "Datum", "type" to "Typ")
+internal val SORT_KEYS = listOf("name" to "Name", "size" to "Größe", "mtime" to "Datum", "type" to "Typ")
 
 /** "Ansicht": sort key and direction, folders first, hidden files, compact rows (spec F4). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -105,12 +118,12 @@ internal fun ViewOptionsSheet(sortKey: String, sortDesc: Boolean, onSort: (Strin
     val showHidden by AppPrefs.showHidden.collectAsStateWithLifecycle()
     val compact by AppPrefs.compact.collectAsStateWithLifecycle()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
-            Text("Ansicht", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 8.dp))
+        AdaptiveForm(Modifier.padding(horizontal = 24.dp).padding(bottom = 12.dp)) {
+            Text("Ansicht", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() }.padding(bottom = 8.dp))
             Text("Sortieren nach", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             SORT_KEYS.forEach { (key, label) ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().selectable(selected = sortKey == key, onClick = { onSort(key, sortDesc) }, role = Role.RadioButton),
+                    modifier = Modifier.fillMaxWidth().selectable(selected = sortKey == key, onClick = { onSort(key, sortDesc) }, role = Role.RadioButton).heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = sortKey == key, onClick = null)
@@ -128,7 +141,7 @@ internal fun ViewOptionsSheet(sortKey: String, sortDesc: Boolean, onSort: (Strin
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().toggleable(value = checked, onValueChange = onChange, role = Role.Switch).padding(vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().toggleable(value = checked, onValueChange = onChange, role = Role.Switch).heightIn(min = 48.dp).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
@@ -149,44 +162,77 @@ internal fun PropertiesSheet(state: PropertiesState, tasks: List<TaskInfo>, onCo
     val error = state.error ?: decoded.second ?: task?.takeIf { it.state == "failed" }?.let { it.message ?: "Berechnung fehlgeschlagen" }
     val running = error == null && (state.taskId == null || task == null || task.isActive)
     val single = state.entries.singleOrNull()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(state.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Property("Ort", result?.location ?: single?.location ?: state.locations.joinToString("\n"))
-            Property("Typ", single?.let { typeLabel(it) } ?: "Mehrere Elemente")
-            val size = when {
-                result != null -> Format.size(result.bytes)
-                task != null && task.doneBytes > 0 -> "${Format.size(task.doneBytes)} …"
-                single != null && !single.isDir -> Format.size(single.size)
-                else -> "…"
+    val size = when {
+        result != null -> Format.size(result.bytes)
+        task != null && task.doneBytes > 0 -> "${Format.size(task.doneBytes)} …"
+        single != null && !single.isDir -> Format.size(single.size)
+        else -> "…"
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        properties = secureSheetProperties(
+            state.locations.isEmpty() || state.locations.any(::isSensitiveLocation) ||
+                result?.location?.let(::isSensitiveLocation) == true,
+        ),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        AdaptiveFrame(
+            modifier = Modifier.padding(horizontal = 24.dp),
+            form = false,
+            footer = {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onCopyPath, modifier = Modifier.heightIn(min = 48.dp)) { Text("Pfad kopieren") }
+                }
+            },
+        ) {
+            LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    Text(state.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+                    if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                // Task results may describe just the outermost entries. Keep the actual selection,
+                // including repeated locations and their original order, for display and copying.
+                items(state.locations) { location -> Property("Ort", location) }
+                item {
+                    result?.location?.takeIf { it.isNotBlank() && it !in state.locations }?.let {
+                        Property("Ermittelter Ort", it)
+                    }
+                    Property("Typ", single?.let { typeLabel(it) } ?: "Mehrere Elemente")
+                    Property("Größe", size)
+                    if (result != null) {
+                        Property("Anzahl", "${result.files} Dateien, ${result.dirs} Ordner")
+                    } else if (task != null && task.doneItems > 0) {
+                        Property("Anzahl", "${task.doneItems} …")
+                    }
+                    Property("Geändert", Format.dateTime(result?.mtimeMs ?: single?.mtimeMs ?: 0))
+                    Property("Erstellt", Format.dateTime(result?.btimeMs ?: 0))
+                    if (error != null) {
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
-            Property("Größe", size)
-            if (result != null) {
-                Property("Anzahl", "${result.files} Dateien, ${result.dirs} Ordner")
-            } else if (task != null && task.doneItems > 0) {
-                Property("Anzahl", "${task.doneItems} …")
-            }
-            Property("Geändert", Format.dateTime(result?.mtimeMs ?: single?.mtimeMs ?: 0))
-            Property("Erstellt", Format.dateTime(result?.btimeMs ?: 0))
-            if (error != null) {
-                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            TextButton(onClick = onCopyPath, modifier = Modifier.align(Alignment.End)) { Text("Pfad kopieren") }
         }
     }
 }
 
 @Composable
 private fun Property(label: String, value: String) {
-    Row(Modifier.fillMaxWidth()) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(96.dp),
-        )
-        Text(value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    val style = MaterialTheme.typography.bodyMedium
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val measured = rememberTextMeasurer().measure(label, style = style).size.width
+    val keyWidth = with(LocalDensity.current) { maxOf(96.dp, measured.toDp() + 12.dp) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < keyWidth + 180.dp) {
+            Column {
+                Text(label, style = style, color = color)
+                Text(value, style = style)
+            }
+        } else {
+            Row {
+                Text(label, style = style, color = color, modifier = Modifier.width(keyWidth))
+                Text(value, style = style, modifier = Modifier.weight(1f))
+            }
+        }
     }
 }
 

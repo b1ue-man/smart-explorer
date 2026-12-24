@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -31,6 +30,7 @@ import app.smartexplorer.android.api.Connection
 import app.smartexplorer.android.ui.AppNav
 import app.smartexplorer.android.ui.NavRequest
 import app.smartexplorer.android.ui.common.ConfirmDialog
+import app.smartexplorer.android.ui.common.DecisionDialog
 import app.smartexplorer.android.ui.common.EmptyState
 import app.smartexplorer.android.ui.common.ErrorCard
 import app.smartexplorer.android.ui.common.LoadingBar
@@ -230,14 +230,14 @@ internal fun RemovalReportDialog(report: RemovalReport, onDismiss: () -> Unit) {
         append("„${report.name}“ wurde entfernt.")
         if (removal.removedFavorites > 0) append("\n${removal.removedFavorites} Favoriten entfernt.")
         if (removal.orphanedJobs.isNotEmpty()) {
-            append("\n\nDiese Sync-Jobs nutzen den Ort noch und laufen nicht mehr, bis sie angepasst sind:\n")
-            removal.orphanedJobs.forEach { append("• ").append(it).append('\n') }
+            append("\n\nDiese Sync-Jobs nutzen den Ort noch und laufen nicht mehr, bis sie angepasst sind:")
         }
     }
-    AlertDialog(
+    DecisionDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Entfernt") },
-        text = { Text(text.trimEnd()) },
+        title = "Entfernt",
+        text = { Text(text) },
+        rows = { items(removal.orphanedJobs) { job -> Text("• $job") } },
         confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
     )
 }

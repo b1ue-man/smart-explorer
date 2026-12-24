@@ -10,7 +10,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,6 +46,7 @@ import app.smartexplorer.android.R
 import app.smartexplorer.android.api.FilesApi
 import app.smartexplorer.android.api.TrashItem
 import app.smartexplorer.android.core.CoreException
+import app.smartexplorer.android.ui.common.adaptiveListInsets
 import app.smartexplorer.android.ui.common.ConfirmDialog
 import app.smartexplorer.android.ui.common.EmptyState
 import app.smartexplorer.android.ui.common.ErrorCard
@@ -48,6 +54,8 @@ import app.smartexplorer.android.ui.common.Format
 import app.smartexplorer.android.ui.common.LoadingBar
 import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.common.Snackbars
+import app.smartexplorer.android.ui.files.isSensitiveLocation
+import app.smartexplorer.android.ui.vaults.SecureWindow
 import app.smartexplorer.android.ui.common.kindIcon
 import kotlinx.coroutines.launch
 
@@ -141,6 +149,7 @@ fun TrashScreen(onBack: () -> Unit) {
         }
     }
 
+    if (remember(items) { items.orEmpty().any { isSensitiveLocation(it.originalLocation) } }) SecureWindow()
     BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
     BackHandler(enabled = selected.isEmpty(), onBack = onBack)
 
@@ -184,18 +193,18 @@ fun TrashScreen(onBack: () -> Unit) {
             if (selected.isNotEmpty()) {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                            .horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         OutlinedButton(
                             onClick = { dialog = TrashDialog.DeleteForever(selected.toList()) },
                             enabled = !busy,
-                            modifier = Modifier.weight(1f),
                         ) { Text("Endgültig löschen") }
                         Button(
                             onClick = { requestRestore(selected.toList()) },
                             enabled = !busy,
-                            modifier = Modifier.weight(1f),
                         ) { Text("Wiederherstellen") }
                     }
                 }
@@ -203,7 +212,7 @@ fun TrashScreen(onBack: () -> Unit) {
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize().adaptiveListInsets(padding)) {
             LoadingBar(loading || busy)
             val list = items
             val message = error

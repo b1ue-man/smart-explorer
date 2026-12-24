@@ -8,7 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -16,10 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,15 +36,13 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.PopupProperties
 import app.smartexplorer.android.R
 import app.smartexplorer.android.api.LanguageInfoDto
 import app.smartexplorer.android.api.TextApi
@@ -57,7 +52,11 @@ import app.smartexplorer.android.ui.common.ErrorCard
 import app.smartexplorer.android.ui.common.LoadingBar
 import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.common.Snackbars
+import app.smartexplorer.android.ui.files.fileWindowPolicy
+import app.smartexplorer.android.ui.files.isSensitiveLocation
+import app.smartexplorer.android.ui.files.secureDialogProperties
 import app.smartexplorer.android.ui.theme.isAppInDarkTheme
+import app.smartexplorer.android.ui.vaults.SecureWindow
 import kotlinx.coroutines.launch
 
 /**
@@ -68,7 +67,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TextViewerHost(stack: List<TextViewRequest>, onPush: (TextViewRequest) -> Unit, onPop: () -> Unit) {
     val top = stack.lastOrNull() ?: return
-    Dialog(onDismissRequest = onPop, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    if (top.sensitive) SecureWindow()
+    Dialog(onDismissRequest = onPop, properties = secureDialogProperties(top.sensitive, usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             // One state per stack entry; a new key starts a new document.
             androidx.compose.runtime.key(stack.size, top) {
@@ -77,6 +77,8 @@ internal fun TextViewerHost(stack: List<TextViewRequest>, onPush: (TextViewReque
         }
     }
 }
+
+internal val TextViewRequest.sensitive: Boolean get() = isSensitiveLocation(location)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,7 +122,11 @@ private fun TextViewerScreen(request: TextViewRequest, onOpenFile: (TextViewRequ
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { SeIcon(R.drawable.ic_more_vert, contentDescription = "Menü") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenu(
+                        expanded = menu,
+                        onDismissRequest = { menu = false },
+                        properties = PopupProperties(focusable = true, securePolicy = fileWindowPolicy(request.sensitive)),
+                    ) {
                         if (isMarkdown) {
                             DropdownMenuItem(
                                 text = { Text(if (state.rendered) "Quelltext zeigen" else "Darstellung zeigen") },
@@ -147,7 +153,7 @@ private fun TextViewerScreen(request: TextViewRequest, onOpenFile: (TextViewRequ
             },
         )
         LoadingBar(opened == null && state.error == null || state.status?.complete == false)
-        if (finding && !showRendered) FindBar(state, onFound = { jump.value = it })
+        if (finding && !showRendered) TextFindBar(state, onFound = { jump.value = it })
         val error = state.error
         when {
             opened == null && error != null -> ErrorCard(error, modifier = Modifier.padding(16.dp), title = "Ansicht nicht möglich")
@@ -195,55 +201,12 @@ private fun subtitle(state: TextViewerState): String {
 }
 
 @Composable
-private fun FindBar(state: TextViewerState, onFound: (Long) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var pattern by remember { mutableStateOf("") }
-    var regex by remember { mutableStateOf(false) }
-    var matchCase by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("") }
-    fun run(backward: Boolean) {
-        if (pattern.isEmpty()) return
-        scope.launch {
-            val found = state.find(pattern, regex, matchCase, backward, fromTop = 0)
-            note = when {
-                found == null -> "Nicht gefunden"
-                found.wrapped -> "Zeile ${found.line + 1} (vom anderen Ende weiter)"
-                else -> "Zeile ${found.line + 1}"
-            }
-            found?.let { onFound(it.line) }
-        }
-    }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        OutlinedTextField(
-            value = pattern,
-            onValueChange = {
-                pattern = it
-                state.clearMatch()
-            },
-            placeholder = { Text("Suchen in der Datei") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { run(backward = false) }),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = regex, onCheckedChange = { regex = it; state.clearMatch() })
-            Text("Regex")
-            Checkbox(checked = matchCase, onCheckedChange = { matchCase = it; state.clearMatch() })
-            Text("Groß/Klein")
-            Text(note, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).padding(start = 8.dp), maxLines = 1)
-            TextButton(onClick = { run(backward = true) }) { Text("Zurück") }
-            TextButton(onClick = { run(backward = false) }) { Text("Weiter") }
-        }
-    }
-}
-
-@Composable
 private fun GoToDialog(state: TextViewerState, onDismiss: () -> Unit, onGo: (Long) -> Unit) {
     var input by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = secureDialogProperties(state.request.sensitive),
         title = { Text("Gehe zu Zeile") },
         text = {
             Column {
@@ -280,6 +243,7 @@ private fun LanguageDialog(state: TextViewerState, onDismiss: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = secureDialogProperties(state.request.sensitive),
         title = { Text("Sprache") },
         text = {
             val list = languages

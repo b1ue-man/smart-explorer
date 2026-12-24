@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -112,8 +113,12 @@ fun VaultCompareDetail(head: VaultCompareHead, entry: VaultItem, onBack: () -> U
             texts = null
         }
     }
-    if (merging && texts != null) {
-        VaultMergeRows(texts!!, onBack = { merging = false }, onApply = { content ->
+    val pair = texts
+    val showingMerge = merging && pair != null
+    val closeMerge = vaultBack(showingMerge, { merging = false }, onBack)
+    BackHandler(enabled = showingMerge, onBack = closeMerge)
+    if (merging && pair != null) {
+        VaultMergeRows(pair, onBack = closeMerge, onApply = { content ->
             scope.launch {
                 working = true
                 try {

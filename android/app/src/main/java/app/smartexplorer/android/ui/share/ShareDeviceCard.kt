@@ -2,6 +2,7 @@ package app.smartexplorer.android.ui.share
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,6 +30,19 @@ import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.more.ToggleSetting
 
 /** Callbacks of the "Dieses Gerät" card. */
+internal fun shareServerLabel(server: String?): String =
+    if (server.isNullOrBlank()) "Kein Share-Server – nur LAN (Einstellungen → Dieses Gerät → Share-Server)"
+    else "Share-Server: $server"
+
+internal object DirectCodeText {
+    const val COPY = "Direkt-Code kopieren"
+    const val ADD = "Direkt-Code hinzufügen"
+    const val TARGET = "Direkt-Code des Zielgeräts"
+    const val RENEW = "Direkt-Code erneuern?"
+
+    fun copy(code: String, write: (String, String) -> Unit) = write("Direkt-Code", code)
+}
+
 internal class DeviceCardActions(
     val rename: () -> Unit,
     val setOnline: (Boolean) -> Unit,
@@ -38,7 +52,7 @@ internal class DeviceCardActions(
     val copyDirectCode: (String) -> Unit,
     /** Direct code reachable (`true`) or not for new contacts until the worker restarts. */
     val setDirectOnline: (Boolean) -> Unit,
-    /** „Code erneuern…“ (asks first). */
+    /** „Direkt-Code erneuern…“ (asks first). */
     val renewCode: () -> Unit,
     val setLanPresence: (Boolean) -> Unit,
     /** The preset key the Direct code gives from now on; `null` removes the code's rights (the device waits). */
@@ -48,7 +62,7 @@ internal class DeviceCardActions(
 /**
  * Card "Dieses Gerät" (spec F18): name ✎, Online/Offline/Relay (or "Nur LAN" without server),
  * online switch, [Erneut verbinden], [Suchbar machen] or the running offer with a countdown, and
- * the Direct code for "Direct-Code hinzufügen" on other devices.
+ * the Direct code for "Direkt-Code hinzufügen" on other devices.
  */
 @Composable
 internal fun ThisDeviceCard(
@@ -76,7 +90,7 @@ internal fun ThisDeviceCard(
             val inset = Modifier.padding(horizontal = 16.dp)
             Text(onlineText(status), style = MaterialTheme.typography.titleSmall, color = onlineColor(status), modifier = inset)
             Text(
-                status.server?.let { "Share-Server: $it" } ?: "Kein Share-Server – nur LAN (Einstellungen → Share-Server)",
+                shareServerLabel(status.server),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = inset,
             )
@@ -139,21 +153,21 @@ internal fun ThisDeviceCard(
             }
             if (identity.directCode.isNotBlank()) {
                 TextButton(onClick = { actions.copyDirectCode(identity.directCode) }, modifier = Modifier.padding(start = 4.dp)) {
-                    Text("Direct-Code kopieren")
+                    Text(DirectCodeText.COPY)
                 }
             }
             Text(
-                "Direct-Code für neue Kontakte (bis zum nächsten Start des Share-Dienstes):",
+                "Direkt-Code für neue Kontakte (bis zum nächsten Start des Share-Dienstes):",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = inset,
             )
             status.codeRenewal?.let { renewal ->
                 ThisDeviceRenewal(renewal, inset)
             }
-            Row(Modifier.padding(start = 4.dp)) {
+            FlowRow(Modifier.padding(start = 4.dp)) {
                 TextButton(onClick = { actions.setDirectOnline(true) }) { Text("Erreichbar") }
                 TextButton(onClick = { actions.setDirectOnline(false) }) { Text("Nicht erreichbar") }
-                TextButton(onClick = actions.renewCode) { Text("Code erneuern…") }
+                TextButton(onClick = actions.renewCode) { Text("Direkt-Code erneuern…") }
             }
             CodeRightsLine(status.codeRights, presets, enabled = true, onSelect = actions.setCodeRights, modifier = inset)
             if (identity.fingerprint.isNotBlank()) {

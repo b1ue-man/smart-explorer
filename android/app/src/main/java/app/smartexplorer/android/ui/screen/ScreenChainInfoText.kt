@@ -38,3 +38,16 @@ internal fun chainInfoLine(codec: String?, stage: DecoderStage?, rate: RateNote,
     parts.addAll(delivery)
     return parts.joinToString(" · ")
 }
+
+internal const val NOT_REPORTED = "nicht gemeldet"
+
+internal fun ChainTiming.timingText(): String {
+    val timing = if (frameTiming == 1) "frame_timing_v1 aktiv" else NOT_REPORTED
+    val rtt = rttMs?.let { "$it ms" } ?: NOT_REPORTED
+    return "Bildzeitmessung: $timing\nUmlaufzeit (RTT): $rtt"
+}
+
+internal fun StationTiming.stationText(): String {
+    fun micros(value: String?) = value?.let { "$it µs" } ?: NOT_REPORTED
+    return "$label · p50: ${micros(p50Us)} · p95: ${micros(p95Us)}"
+}

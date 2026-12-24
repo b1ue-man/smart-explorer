@@ -3,7 +3,6 @@ package app.smartexplorer.android.ui.files
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,10 +39,12 @@ import app.smartexplorer.android.api.FolderHit
 import app.smartexplorer.android.api.IndexStatus
 import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.CoreException
+import app.smartexplorer.android.ui.common.adaptiveListInsets
 import app.smartexplorer.android.ui.common.EmptyState
 import app.smartexplorer.android.ui.common.ErrorCard
 import app.smartexplorer.android.ui.common.LoadingBar
 import app.smartexplorer.android.ui.common.SeIcon
+import app.smartexplorer.android.ui.vaults.SecureWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -141,8 +142,10 @@ internal class FolderSearchState(private val scope: CoroutineScope) {
 internal fun FolderSearchPage(state: FolderSearchState, onOpen: (String) -> Unit, onBack: () -> Unit) {
     val tasks by Core.tasks.collectAsStateWithLifecycle()
     val focus = remember { FocusRequester() }
+    var focusOnOpen by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { state.opened() }
+    if (remember(state.hits) { state.hits.any { isSensitiveLocation(it.location) } }) SecureWindow()
     BackHandler(onBack = onBack)
     val buildTask = tasks.firstOrNull { it.id == state.buildTaskId }
         ?: tasks.firstOrNull { it.kind == "index" && it.isActive }
@@ -173,60 +176,70 @@ internal fun FolderSearchPage(state: FolderSearchState, onOpen: (String) -> Unit
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        // Same (sub)composition as the field, so the requester is attached when this runs.
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = { state.onQuery(it) },
-                placeholder = { Text("Ordnername oder Teil davon") },
-                leadingIcon = { SeIcon(R.drawable.ic_search, contentDescription = null) },
-                trailingIcon = if (state.query.isNotEmpty()) {
-                    { IconButton(onClick = { state.onQuery("") }) { SeIcon(R.drawable.ic_close, contentDescription = "Leeren") } }
-                } else {
-                    null
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(focus),
-            )
-            LoadingBar(state.searching || buildTask != null)
-            if (buildTask != null) {
-                Text(
-                    "${buildTask.doneItems} Ordner indiziert – die Suche nutzt bereits gebaute Teile.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        LazyColumn(Modifier.fillMaxSize().adaptiveListInsets(padding)) {
+            item(key = "query") {
+                if (focusOnOpen) {
+                    LaunchedEffect(Unit) {
+                        focus.requestFocus()
+                        focusOnOpen = false
+                    }
+                }
+                OutlinedTextField(
+                    value = state.query,
+                    onValueChange = { state.onQuery(it) },
+                    placeholder = { Text("Ordnername oder Teil davon") },
+                    leadingIcon = { SeIcon(R.drawable.ic_search, contentDescription = null) },
+                    trailingIcon = if (state.query.isNotEmpty()) {
+                        { IconButton(onClick = { state.onQuery("") }) { SeIcon(R.drawable.ic_close, contentDescription = "Leeren") } }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(focus),
                 )
+                LoadingBar(state.searching || buildTask != null)
+                if (buildTask != null) {
+                    Text(
+                        "${buildTask.doneItems} Ordner indiziert – die Suche nutzt bereits gebaute Teile.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
             }
             val message = state.error
             when {
-                message != null && state.hits.isEmpty() -> ErrorCard(
-                    message,
-                    modifier = Modifier.padding(16.dp),
-                    title = "Ordnersuche nicht verfügbar",
-                    actionLabel = "Index neu aufbauen",
-                    onAction = { state.rebuild() },
-                )
-                state.query.isBlank() -> EmptyState(
-                    R.drawable.ic_search,
-                    "Ordner per Namensteil finden",
-                    message = state.status?.takeIf { it.state == "ready" }?.let { "${it.count} Ordner im Index" },
-                )
-                state.hits.isEmpty() && !state.searching -> EmptyState(
-                    R.drawable.ic_folder,
-                    "Kein Ordner gefunden",
-                    message = if (buildTask != null) "Der Index wird noch aufgebaut." else null,
-                )
-                else -> LazyColumn(Modifier.fillMaxSize()) {
-                    items(state.hits, key = { it.location }) { hit ->
-                        ListItem(
-                            headlineContent = { Text(hit.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(hit.path, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                            leadingContent = { SeIcon(R.drawable.ic_folder, contentDescription = null) },
-                            modifier = Modifier.clickable { onOpen(hit.location) },
-                        )
-                    }
+                message != null && state.hits.isEmpty() -> item {
+                    ErrorCard(
+                        message,
+                        modifier = Modifier.padding(16.dp),
+                        title = "Ordnersuche nicht verfügbar",
+                        actionLabel = "Index neu aufbauen",
+                        onAction = { state.rebuild() },
+                    )
+                }
+                state.query.isBlank() -> item {
+                    EmptyState(
+                        R.drawable.ic_search,
+                        "Ordner per Namensteil finden",
+                        message = state.status?.takeIf { it.state == "ready" }?.let { "${it.count} Ordner im Index" },
+                    )
+                }
+                state.hits.isEmpty() && !state.searching -> item {
+                    EmptyState(
+                        R.drawable.ic_folder,
+                        "Kein Ordner gefunden",
+                        message = if (buildTask != null) "Der Index wird noch aufgebaut." else null,
+                    )
+                }
+                else -> items(state.hits, key = { "hit:${it.location}" }) { hit ->
+                    ListItem(
+                        headlineContent = { Text(hit.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(hit.path, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        leadingContent = { SeIcon(R.drawable.ic_folder, contentDescription = null) },
+                        modifier = Modifier.clickable { onOpen(hit.location) },
+                    )
                 }
             }
         }

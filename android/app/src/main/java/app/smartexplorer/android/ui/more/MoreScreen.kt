@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -32,7 +33,9 @@ import app.smartexplorer.android.ui.connections.ConnectionsScreen
 import app.smartexplorer.android.ui.files.FilesLocation
 import app.smartexplorer.android.ui.settings.AboutScreen
 import app.smartexplorer.android.ui.settings.ErrorLogScreen
+import app.smartexplorer.android.ui.settings.SettingsDelivery
 import app.smartexplorer.android.ui.settings.SettingsFocus
+import app.smartexplorer.android.ui.settings.settingsFocusFor
 import app.smartexplorer.android.ui.settings.SettingsScreen
 import app.smartexplorer.android.ui.settings.UpdateCard
 import app.smartexplorer.android.ui.transfers.TransferTasks
@@ -45,6 +48,8 @@ import app.smartexplorer.android.update.UpdateState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
 
 /** Pages of the "Mehr" tab. */
 internal enum class MorePage { Menu, Analysis, Duplicates, Connections, Vaults, Trash, Settings, ErrorLog, About }
@@ -89,37 +94,41 @@ object MoreRequests {
 @Composable
 fun MoreScreen() {
     var page by rememberSaveable { mutableStateOf(MorePage.Menu) }
-    // ErrorLog/About open from the menu and from the settings; back returns there.
-    var origin by rememberSaveable { mutableStateOf(MorePage.Menu) }
-    var settingsFocus by rememberSaveable { mutableStateOf<SettingsFocus?>(null) }
+    val context = LocalContext.current
+    var revision by rememberSaveable { mutableStateOf(0L) }
+    var delivery by rememberSaveable { mutableStateOf<SettingsDelivery?>(null) }
     var newConnection by rememberSaveable { mutableStateOf(false) }
     var showTransfers by rememberSaveable { mutableStateOf(false) }
     var vaultCompare by rememberSaveable { mutableStateOf<String?>(null) }
     val analysis = viewModel { AnalysisViewModel() }
-    val navPending by AppNav.pending.collectAsStateWithLifecycle()
     val morePending by MoreRequests.pending.collectAsStateWithLifecycle()
 
-    LaunchedEffect(navPending) {
-        val request = navPending ?: return@LaunchedEffect
-        if (request is NavRequest.OpenVaultCompare) {
-            vaultCompare = request.jobId
-            page = MorePage.Vaults
+    LaunchedEffect(Unit) {
+        fun deliver(request: NavRequest) {
+            if (request != AppNav.pending.value) return
+            if (request is NavRequest.OpenVaultCompare) {
+                delivery = null
+                vaultCompare = request.jobId
+                page = MorePage.Vaults
+            } else {
+                val focus = settingsFocusFor(request) ?: return
+                revision++
+                delivery = SettingsDelivery(focus, revision)
+                page = MorePage.Settings
+                // Only delivery, never a resize or another scroll attempt, can request a check.
+                if (focus == SettingsFocus.Updates && UpdateChecker.state.value == UpdateState.Idle) {
+                    launch { UpdateChecker.checkNow(context) }
+                }
+            }
             AppNav.consume(request)
-            return@LaunchedEffect
         }
-        val focus = when (request) {
-            NavRequest.ShowUpdate -> SettingsFocus.Updates
-            NavRequest.ShowBackgroundSettings -> SettingsFocus.Background
-            // DSK-M9 (U35-14): the card „Startbildschirm“ of the launcher.
-            NavRequest.ShowLauncherSettings -> SettingsFocus.Launcher
-            else -> return@LaunchedEffect
-        }
-        settingsFocus = focus
-        page = MorePage.Settings
-        AppNav.consume(request)
+        // Subscribe first, then claim the pending cold-start request. A replay already
+        // claimed here fails the pending check; equal later events are fresh deliveries.
+        AppNav.requests.onSubscription { AppNav.pending.value?.let { deliver(it) } }.collect { deliver(it) }
     }
     LaunchedEffect(morePending) {
         val request = morePending ?: return@LaunchedEffect
+        delivery = null
         when (request) {
             is MoreRequests.Request.Analyze -> {
                 analysis.request(request.location, start = true)
@@ -131,7 +140,6 @@ fun MoreScreen() {
             }
             MoreRequests.Request.Connections -> page = MorePage.Connections
             MoreRequests.Request.ErrorLog -> {
-                origin = MorePage.Menu
                 page = MorePage.ErrorLog
             }
         }
@@ -139,7 +147,8 @@ fun MoreScreen() {
     }
 
     val back: () -> Unit = {
-        page = if (page == MorePage.ErrorLog || page == MorePage.About) origin else MorePage.Menu
+        delivery = null
+        page = MorePage.Menu
     }
     // Composed before the pages, so their own back handlers (drill-down, forms) take precedence.
     BackHandler(enabled = page != MorePage.Menu, onBack = back)
@@ -147,7 +156,6 @@ fun MoreScreen() {
     when (page) {
         MorePage.Menu -> MoreMenu(
             onOpen = { target ->
-                origin = MorePage.Menu
                 if (target == MorePage.Analysis) analysis.preselect(FilesLocation.current.value)
                 page = target
             },
@@ -162,19 +170,16 @@ fun MoreScreen() {
         )
         MorePage.Vaults -> VaultsHost(onBack = back, compareJob = vaultCompare, onCompareOpened = { vaultCompare = null })
         MorePage.Trash -> TrashScreen(onBack = back)
-        MorePage.Settings -> SettingsScreen(
-            focus = settingsFocus,
-            onFocusHandled = { settingsFocus = null },
-            onBack = back,
-            onOpenErrorLog = {
-                origin = MorePage.Settings
-                page = MorePage.ErrorLog
-            },
-            onOpenAbout = {
-                origin = MorePage.Settings
-                page = MorePage.About
-            },
-        )
+        MorePage.Settings -> {
+            val current = delivery
+            SettingsScreen(
+                focus = current?.focus,
+                focusRevision = current?.revision ?: 0L,
+                onFocusHandled = { if (current != null) delivery = delivery?.afterHandled(current) },
+                onBack = back,
+                receiveDeviceLinks = false,
+            )
+        }
         MorePage.ErrorLog -> ErrorLogScreen(onBack = back)
         MorePage.About -> AboutScreen(onBack = back)
     }

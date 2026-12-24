@@ -6,7 +6,6 @@ package app.smartexplorer.android.ui.sync
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -30,12 +29,22 @@ import app.smartexplorer.android.api.SyncApi.resultAs
 import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.core.TaskInfo
+import app.smartexplorer.android.ui.common.DecisionDialog
 import app.smartexplorer.android.ui.common.Format
 import app.smartexplorer.android.ui.common.Snackbars
+import app.smartexplorer.android.ui.files.isSensitiveLocation
+import app.smartexplorer.android.ui.files.secureDialogProperties
 import app.smartexplorer.android.ui.more.rememberSavedTaskId
 import app.smartexplorer.android.ui.picker.LocationPickerDialog
 import app.smartexplorer.android.ui.transfers.TransferTasks
 import kotlinx.coroutines.launch
+
+internal fun mirrorSensitive(source: String, target: String): Boolean =
+    isSensitiveLocation(source) || isSensitiveLocation(target)
+
+internal fun mirrorCanSave(finished: Boolean, state: String?): Boolean = finished && state == "done"
+
+private fun mirrorPlaces(source: String, target: String): String = "Quelle: $source\nZiel: $target"
 
 /**
  * "Spiegeln nach…" (spec F14): one-way copy of new and changed files from [source] into a chosen
@@ -74,14 +83,13 @@ fun MirrorDialog(source: String?, onDismiss: () -> Unit) {
             onPick = { to = it },
             onDismiss = onDismiss,
         )
-        runningId == null -> AlertDialog(
+        runningId == null -> DecisionDialog(
             onDismissRequest = onDismiss,
-            title = { Text("Spiegeln") },
+            properties = secureDialogProperties(mirrorSensitive(chosenFrom, chosenTo)),
+            title = "Spiegeln",
             text = {
-                Text(
-                    "Neues und Geändertes aus ${SyncLocations.label(chosenFrom, volumes)} wird nach " +
-                        "${SyncLocations.label(chosenTo, volumes)} kopiert; im Ziel wird nichts gelöscht.",
-                )
+                Text(mirrorPlaces(SyncLocations.label(chosenFrom, volumes), SyncLocations.label(chosenTo, volumes)))
+                Text("Neues und Geändertes wird kopiert; im Ziel wird nichts gelöscht.")
             },
             confirmButton = {
                 TextButton(
@@ -105,6 +113,8 @@ fun MirrorDialog(source: String?, onDismiss: () -> Unit) {
         )
         else -> MirrorProgress(
             task = tasks.firstOrNull { it.id == runningId },
+            sensitive = mirrorSensitive(chosenFrom, chosenTo),
+            places = mirrorPlaces(SyncLocations.label(chosenFrom, volumes), SyncLocations.label(chosenTo, volumes)),
             onCancel = {
                 scope.launch {
                     try {
@@ -124,11 +134,19 @@ fun MirrorDialog(source: String?, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun MirrorProgress(task: TaskInfo?, onCancel: () -> Unit, onSaveAsJob: () -> Unit, onDismiss: () -> Unit) {
+private fun MirrorProgress(
+    task: TaskInfo?,
+    sensitive: Boolean,
+    places: String,
+    onCancel: () -> Unit,
+    onSaveAsJob: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val finished = task != null && !task.isActive
-    AlertDialog(
+    DecisionDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (finished) "Spiegeln beendet" else "Spiegeln läuft") },
+        properties = secureDialogProperties(sensitive),
+        title = if (finished) "Spiegeln beendet" else "Spiegeln läuft",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (task == null || task.isActive) {
@@ -138,17 +156,20 @@ private fun MirrorProgress(task: TaskInfo?, onCancel: () -> Unit, onSaveAsJob: (
                     } else {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    Text(progressText(task), style = MaterialTheme.typography.bodyMedium)
+                    val progress = progressText(task)
+                    Text(progress, style = MaterialTheme.typography.bodyMedium)
+                    task?.message?.takeIf { it.isNotBlank() && it != progress }?.let { Text(it) }
                 } else {
                     Text(resultText(task), style = MaterialTheme.typography.bodyMedium)
                     task.resultAs<MirrorResult>()?.omitted?.takeIf { it.isNotBlank() }?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Text(places, style = MaterialTheme.typography.bodyMedium)
             }
         },
         confirmButton = {
-            if (finished && task?.state == "done") {
+            if (mirrorCanSave(finished, task?.state)) {
                 TextButton(onClick = onSaveAsJob) { Text("Als Sync-Job speichern") }
             } else if (!finished) {
                 TextButton(onClick = onCancel) { Text("Abbrechen") }

@@ -1,16 +1,18 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.smartexplorer.android.ui.login
 
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,11 +25,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -54,41 +60,74 @@ fun LoginViewScreen(target: LoginTarget, targetUser: String, onClose: () -> Unit
     var control by remember(session) { mutableStateOf(false) }
     var keyboard by remember(session) { mutableStateOf(false) }
     DisposableEffect(session) { session.start(); onDispose { session.release(); session.close() } }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { control = false; keyboard = false; session.release(); session.close() }
-    Dialog(onDismissRequest = { session.close(); onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
-            Text("Maschinenanmeldung · ${target.machineId}")
-            Text("Maschinenpin: ${target.publicKey}")
-            Text("Administrativer Zielbenutzer: $targetUser")
-            Text("Status: ${state.state}${state.reason?.let { " · $it" }.orEmpty()}")
-            state.notice?.let { Text(it) }
-            state.view?.challenge?.let { challenge ->
-                Text("Sitzung ${challenge.binding.session_id} · ${challenge.binding.desktop} · Policy ${challenge.policy_revision}")
-                Text("Boot: ${challenge.boot_generation}\nSitzungsgeneration: ${challenge.binding.session_generation}\nDesktopgeneration: ${challenge.binding.desktop_generation}", maxLines = 4)
-            }
-            val rights = state.view?.access?.rights
-            Text("Administrative Rechte: Ansicht=${rights?.screen_view == true} · Steuerung=${rights?.screen_control == true} · Anmeldung=${rights?.login == true} · Sperre=${rights?.locked == true} · UAC=${rights?.uac == true} · SAS=${rights?.sas == true}")
-            Row {
-                Checkbox(checked = control, enabled = state.state != "ended" && rights?.let { it.screen_control && it.login && it.screen_view } == true,
-                    onCheckedChange = { control = it; if (!it) { keyboard = false; session.release() } })
-                Text("Steuern")
-                TextButton(enabled = control && state.input_ready, onClick = { keyboard = !keyboard }) { Text("Tastatur") }
-                TextButton(enabled = rights?.let { it.sas && it.screen_control && it.login } == true && picture != null && state.state != "ended",
-                    onClick = { picture?.token?.let(session::sas) }) { Text("Strg+Alt+Entf") }
-            }
-            Row {
-                if (state.state == "ended") TextButton(onClick = { attempt++ }) { Text("Neuen Kontext starten") }
-                TextButton(onClick = { session.release(); session.close() }) { Text("Beenden") }
-                TextButton(onClick = { session.close(); onClose() }) { Text("Schließen") }
-            }
-            if (keyboard && control) LoginKeyboard(session, state.input_ready)
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        pauseLogin(
+            disableInput = { control = false; keyboard = false },
+            release = { session.release() },
+            close = { session.close() },
+        )
+    }
+    val rights = state.view?.access?.rights
+    val ended = state.state == "ended"
+    Dialog(
+        onDismissRequest = { session.close(); onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
+    ) {
+        LoginLayout(
+            onEnd = { session.release(); session.close() },
+            onClose = { session.close(); onClose() },
+            onHideImage = { session.release() },
+            details = {
+                Text("Maschinenanmeldung · ${target.machineId}", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                Text("Administrativer Zielbenutzer: $targetUser")
+                Text("Status: ${state.state}${state.reason?.let { " · $it" }.orEmpty()}")
+                state.notice?.let { Text(it) }
+                Text("Maschinenpin: ${target.publicKey}")
+                state.view?.challenge?.let { challenge ->
+                    Text("Sitzung ${challenge.binding.session_id} · ${challenge.binding.desktop} · Policy ${challenge.policy_revision}")
+                    Text("Boot: ${challenge.boot_generation}\nSitzungsgeneration: ${challenge.binding.session_generation}\nDesktopgeneration: ${challenge.binding.desktop_generation}")
+                }
+                Text("Administrative Rechte: Ansicht=${rights?.screen_view == true} · Steuerung=${rights?.screen_control == true} · Anmeldung=${rights?.login == true} · Sperre=${rights?.locked == true} · UAC=${rights?.uac == true} · SAS=${rights?.sas == true}")
+                FlowRow(Modifier.fillMaxWidth()) {
+                    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = control,
+                            modifier = Modifier.semantics { contentDescription = "Steuern" },
+                            enabled = !ended && rights?.let { it.screen_control && it.login && it.screen_view } == true,
+                            onCheckedChange = { control = it; if (!it) { keyboard = false; session.release() } },
+                        )
+                        Text("Steuern")
+                    }
+                    TextButton(enabled = control && state.input_ready, onClick = { keyboard = !keyboard }) { Text("Tastatur") }
+                    TextButton(
+                        enabled = loginSasEnabled(rights?.sas == true, rights?.screen_control == true, rights?.login == true, picture != null, ended),
+                        onClick = { picture?.token?.let(session::sas) },
+                    ) { Text("Strg+Alt+Entf") }
+                    if (ended) TextButton(onClick = { attempt++ }) { Text("Neuen Kontext starten") }
+                }
+            },
+        ) {
             key(session) {
-                AndroidView(factory = { LoginCanvas(it, session) }, update = { it.update(picture.takeIf { state.state != "ended" }, control && state.state != "ended") },
-                    modifier = Modifier.fillMaxWidth().weight(1f))
+                AndroidView(
+                    factory = { LoginCanvas(it, session) },
+                    update = { it.update(picture.takeIf { !ended }, control && !ended) },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
+        if (keyboard && control) LoginKeyboard(session, state.input_ready)
     }
 }
+
+/** Stop local input first; release pressed keys while the login session is still open. */
+internal fun pauseLogin(disableInput: () -> Unit, release: () -> Unit, close: () -> Unit) {
+    disableInput()
+    release()
+    close()
+}
+
+internal fun loginSasEnabled(sas: Boolean, screenControl: Boolean, login: Boolean, picture: Boolean, ended: Boolean): Boolean =
+    sas && screenControl && login && picture && !ended
 
 /** IME composition is held locally until commit; no text is persisted or logged. */
 @Composable

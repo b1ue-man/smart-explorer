@@ -3,7 +3,6 @@ package app.smartexplorer.android.launcher.se
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,11 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -25,20 +24,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.smartexplorer.android.launcher.LauncherViewModel
 import app.smartexplorer.android.launcher.model.Kinds
+import app.smartexplorer.android.launcher.ui.LauncherPanel
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -102,58 +101,63 @@ fun SeSheet(vm: LauncherViewModel, onClose: () -> Unit, modifier: Modifier = Mod
     val data = ui.data
     val present = remember(layout) { SeSeeder.present(layout) }
     val entries = remember(data) { data?.let { SeSeeder.entries(it) }.orEmpty() }
-    val chosen: SnapshotStateList<String> = remember { mutableStateListOf() }
-    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.8f
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(indication = null, interactionSource = null, onClick = onClose),
-        contentAlignment = Alignment.BottomCenter,
+    var chosen by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val selected = selectedSeEntries(entries, chosen) { entry -> entry.key.takeUnless { it in present } }
+    LauncherPanel(
+        title = "se-Elemente",
+        onClose = onClose,
+        modifier = modifier,
+        action = {
+            if (data != null) {
+                Button(
+                    enabled = selected.isNotEmpty(),
+                    onClick = {
+                        se.addEntries(selected)
+                        chosen = emptyList()
+                        onClose()
+                    },
+                ) { Text("Hinzufügen") }
+            }
+        },
     ) {
-        Surface(
-            modifier.fillMaxWidth().heightIn(max = maxHeight).clickable(indication = null, interactionSource = null) {},
-            shape = MaterialTheme.shapes.extraLarge,
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                Text("se-Elemente", style = MaterialTheme.typography.titleMedium)
-                if (data == null) {
-                    Text("Verbinde dich einmal mit Smart Explorer, um deine Geräte zu sehen.", Modifier.padding(vertical = 16.dp), style = MaterialTheme.typography.bodyLarge)
-                    Button(onClick = { se.connect() }) { Text("Verbinden") }
-                } else {
-                    LazyColumn(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        items(entries, key = { it.key }) { entry ->
-                            val already = entry.key in present
-                            val checked = already || entry.key in chosen
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !already, role = Role.Checkbox) {
-                                    if (entry.key in chosen) chosen.remove(entry.key) else chosen.add(entry.key)
-                                },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Checkbox(checked = checked, onCheckedChange = null, enabled = !already)
-                                Text(entry.name.ifEmpty { kindName(entry.kind) }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(kindName(entry.kind), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClose) { Text("Schließen") }
-                    if (data != null) {
-                        Button(
-                            enabled = chosen.isNotEmpty(),
-                            onClick = {
-                                se.addEntries(entries.filter { it.key in chosen })
-                                chosen.clear()
-                                onClose()
-                            },
-                        ) { Text("Hinzufügen") }
+        if (data == null) {
+            item {
+                Text(
+                    "Verbinde dich einmal mit Smart Explorer, um deine Geräte zu sehen.",
+                    Modifier.padding(vertical = 16.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Button(onClick = { se.connect() }) { Text("Verbinden") }
+            }
+        } else {
+            items(entries, key = { it.key }) { entry ->
+                val already = entry.key in present
+                val checked = already || entry.key in chosen
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .toggleable(value = checked, enabled = !already, role = Role.Checkbox) { check ->
+                            chosen = if (check) chosen + entry.key else chosen - entry.key
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = null, enabled = !already)
+                    Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                        Text(entry.name.ifEmpty { kindName(entry.kind) })
+                        Text(kindName(entry.kind), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
     }
+}
+
+/** A refresh can remove a checked row or seed it while the picker is open. Only
+ * current, addable rows enable the action and reach addEntries, in display order. */
+internal fun <T> selectedSeEntries(entries: List<T>, chosen: List<String>, availableKey: (T) -> String?): List<T> {
+    if (chosen.isEmpty()) return emptyList()
+    val keys = chosen.toHashSet()
+    return entries.filter { availableKey(it)?.let(keys::contains) == true }
 }
 
 private fun kindName(kind: String): String = when (kind) {

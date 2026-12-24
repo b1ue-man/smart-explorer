@@ -145,21 +145,27 @@ internal class FilesViewModel : ViewModel() {
 
     fun paneTab(pane: Int): BrowserTab? = paneTabs.getOrNull(pane)?.let { tab(it) }
 
-    /** Tabs visible right now (one pane below 840 dp, two above). */
+    /** Both logical panes stay current, including the hidden half in switchable mode. */
     fun displayedTabs(): List<BrowserTab> =
         if (paneCount > 1) paneTabs.take(paneCount).mapNotNull { tab(it) } else listOfNotNull(activeTab)
 
-    /** One pane below 840 dp, two side by side above (spec F3). */
+    /** Window preference only. Insets and folds change presentation, never these assignments. */
     fun setPanes(count: Int) {
         paneCount = count.coerceIn(1, 2)
-        if (paneCount > 1) ensureSecondPane()
+        if (paneCount > 1) {
+            ensureSecondPane()
+            displayedTabs().filter { it.stale && !it.loading }.forEach { it.reload() }
+        }
         activePane = activePane.coerceIn(0, (paneTabs.size - 1).coerceAtLeast(0))
+    }
+
+    fun activatePane(index: Int) {
+        if (index in 0..1 && paneTab(index) != null) activePane = index
     }
 
     /** Location of the pane next to [tab] in the two-pane layout ("Kopieren nach…" suggestion). */
     fun otherPaneLocation(tab: BrowserTab): String? {
-        if (paneCount < 2) return null
-        val other = paneTabs.take(2).firstOrNull { it != tab.id } ?: return null
+        val other = peerPaneId(paneCount, paneTabs, tab.id) ?: return null
         return tab(other)?.listing?.location
     }
 

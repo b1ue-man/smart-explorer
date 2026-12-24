@@ -91,7 +91,7 @@ internal sealed interface FilesDialog {
     /** The remote file changed since opening. */
     data class EditConflict(val edit: EditInfo) : FilesDialog
 
-    data class Text(val title: String, val text: String) : FilesDialog
+    data class Text(val title: String, val text: String, val origin: String? = null) : FilesDialog
 }
 
 /** What a picked target place is used for. */
@@ -127,10 +127,13 @@ internal data class PropertiesState(
     val locations: List<String>,
     val taskId: String?,
     val error: String? = null,
-)
+) {
+    /** Same selection after a close and reopen does not own our outstanding measurement. */
+    fun ownsRequest(pending: PropertiesState): Boolean = this === pending
+}
 
 /** Remote file being downloaded for "Öffnen" (spec F9: "Wird geladen…" with [Abbrechen]). */
-internal data class OpenProgress(val taskId: String, val name: String)
+internal data class OpenProgress(val taskId: String, val name: String, val origin: String? = null)
 
 /** One-shot actions that need the current Activity context. */
 internal sealed interface FilesEffect {

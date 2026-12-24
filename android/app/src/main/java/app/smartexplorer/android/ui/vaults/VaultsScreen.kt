@@ -56,6 +56,10 @@ import kotlinx.coroutines.launch
 /** Pages below „Mehr → Tresore“; [arg] is a site ID or a job ID. */
 internal enum class VaultPage { List, Create, Settings, Check, Compare }
 
+/** At each owner, the local child takes exactly one step; never also invoke the parent. */
+internal fun vaultBack(childVisible: Boolean, closeChild: () -> Unit, onBack: () -> Unit): () -> Unit =
+    if (childVisible) closeChild else onBack
+
 /**
  * „Mehr → Tresore“ (VLT-M11, U31-1): the list and its sub-pages. [compareJob] opens the comparison
  * of a vault sync job (`NavRequest.OpenVaultCompare` from the job card or the notification).
@@ -91,26 +95,26 @@ fun VaultsHost(onBack: () -> Unit, compareJob: String?, onCompareOpened: () -> U
         }
     }
     val toList = { open(VaultPage.List, "") }
-    BackHandler(enabled = page != VaultPage.List, onBack = toList)
+    val back = vaultBack(page != VaultPage.List, toList, onBack)
+    val unlockSite = unlocking?.let { vm.site(it) }
+    BackHandler(enabled = unlockSite == null && syncing == null, onBack = back)
     when (page) {
         VaultPage.List -> VaultsScreen(
             vm = vm,
-            onBack = onBack,
+            onBack = back,
             onUnlock = { unlocking = it.site },
             onOpen = { open(it.first, it.second) },
             onSync = { syncing = it },
         )
-        VaultPage.Create -> VaultCreateScreen(onBack = toList, onCreated = {
+        VaultPage.Create -> VaultCreateScreen(onBack = back, onCreated = {
             vm.reload()
             toList()
         })
-        VaultPage.Settings -> VaultSettingsScreen(vm, arg, onBack = toList, onCheck = { open(VaultPage.Check, arg) }, onSync = { syncing = arg })
-        VaultPage.Check -> VaultCheckScreen(vm, arg, onBack = toList)
-        VaultPage.Compare -> VaultCompareScreen(vm, arg, onBack = toList, onUnlock = { unlocking = it })
+        VaultPage.Settings -> VaultSettingsScreen(vm, arg, onBack = back, onCheck = { open(VaultPage.Check, arg) }, onSync = { syncing = arg })
+        VaultPage.Check -> VaultCheckScreen(vm, arg, onBack = back)
+        VaultPage.Compare -> VaultCompareScreen(vm, arg, onBack = back, onUnlock = { unlocking = it })
     }
-    unlocking?.let { site ->
-        vm.site(site)?.let { VaultUnlockSheet(it, onDismiss = { unlocking = null }, onUnlocked = { vm.reload() }) }
-    }
+    unlockSite?.let { VaultUnlockSheet(it, onDismiss = { unlocking = null }, onUnlocked = { vm.reload() }) }
     syncing?.let { site -> VaultSyncSheet(vm, site, onDismiss = { syncing = null }) }
 }
 

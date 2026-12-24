@@ -222,3 +222,47 @@ internal fun ColumnScope.DeliveryMenuItems(settings: ViewSettings, onSettings: (
         )
     }
 }
+
+/** Optional host timing. Decimal strings here are normalized numbers, never arbitrary peer text:
+ * the seven unsigned stations may exceed Long.MAX_VALUE; only the raw clock deltas are signed. */
+internal data class StationTiming(val label: String, val p50Us: String?, val p95Us: String?)
+
+internal data class ChainTiming(
+    val frameTiming: Int?,
+    val rttMs: Int?,
+    val stations: List<StationTiming>,
+) {
+    companion object {
+        private fun JsonObject?.number(key: String): String? =
+            (this?.get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.contentOrNull
+
+        fun of(stats: JsonObject?): ChainTiming {
+            val stations = stats?.get("stations") as? JsonObject
+            val rows = stations?.entries?.mapNotNull { (key, entry) ->
+                val label = when (key) {
+                    "capture" -> "Aufnahme"
+                    "convert" -> "Farbkonvertierung"
+                    "encode" -> "Kodierung"
+                    "workerHandoff" -> "Übergabe an Dienst"
+                    "send" -> "Versand"
+                    "tickJitter" -> "Taktabweichung"
+                    "inputInject" -> "Eingabeinjektion"
+                    "networkRaw" -> "Netzwerk roh"
+                    "inputRaw" -> "Eingabe roh"
+                    else -> return@mapNotNull null
+                }
+                fun micros(field: String): String? {
+                    val value = (entry as? JsonObject).number(field) ?: return null
+                    return if (key == "networkRaw" || key == "inputRaw") value.toLongOrNull()?.toString()
+                    else value.toULongOrNull()?.toString()
+                }
+                StationTiming(label, micros("p50Us"), micros("p95Us"))
+            }.orEmpty()
+            return ChainTiming(
+                frameTiming = stats.number("frameTiming")?.toIntOrNull()?.takeIf { it == 1 },
+                rttMs = stats.number("rttMs")?.toIntOrNull()?.takeIf { it >= 0 },
+                stations = rows,
+            )
+        }
+    }
+}

@@ -25,13 +25,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.smartexplorer.android.api.AnalyzeChild
@@ -80,42 +82,57 @@ internal fun tileKind(child: AnalyzeChild): TileKind = when (child.rowKind) {
     AnalyzeKind.File -> EXTENSIONS[child.name.substringAfterLast('.', "").lowercase()] ?: TileKind.Other
 }
 
-/** A drawn tile; [child] is `null` for the aggregated rest. */
-private class Tile(val child: AnalyzeChild?, val label: String, val size: Long, val color: Color)
+/** Index in the original list, never a name lookup: equal names may identify different folders. */
+internal class Tile(
+    val row: Int?,
+    val label: String,
+    val size: Long,
+    val color: Color,
+    tappable: Boolean,
+) {
+    val openRow: Int? = row?.takeIf { tappable }
+}
+
+internal fun tileActionLabel(number: Int, name: String, bytes: Long, total: Long): String =
+    "Kachel $number öffnen: $name · ${Format.size(bytes)} · ${(shareOf(bytes, total) * 100).toInt()} %"
+
+internal fun tileNumbers(tiles: List<Tile>): Map<Int, Int> =
+    tiles.mapIndexedNotNull { index, tile -> tile.row?.let { it to index + 1 } }.toMap()
+
+/** Hit testing never enlarges the cell, even when it is narrower than a touch target. */
+internal fun tileHit(tiles: List<Tile>, width: Float, height: Float, x: Float, y: Float): Int? =
+    Treemap.squarify(tiles.map { it.size }, width, height)
+        .firstOrNull { it.contains(x, y) }?.let { tiles[it.index].openRow }
 
 /**
- * Treemap of [children] (squarified, drawn on a Canvas), tile areas by [measure] ("Belegt" or
- * "Größe"). Tapping a folder, the app list or an app calls [onOpen] (estimates and aggregated rows
- * have nothing behind them). Labels are drawn only where they fit.
+ * The same [tiles] supply exact tap bounds, focus outlines and the numbered list actions.
+ * Only draw a measured, complete label. For small cells prefer the list number to a fragment.
  */
 @Composable
-internal fun TreemapView(
-    children: List<AnalyzeChild>,
-    onOpen: (AnalyzeChild) -> Unit,
-    modifier: Modifier = Modifier,
-    measure: SizeMeasure = SizeMeasure.Size,
+private fun TreemapView(
+    tiles: List<Tile>,
+    focusedNumber: Int?,
+    actions: List<CustomAccessibilityAction>,
+    onOpen: (Int) -> Unit,
 ) {
-    val tiles = remember(children, measure) { tilesOf(children, measure) }
     val currentOnOpen by rememberUpdatedState(onOpen)
-    val measurer = rememberTextMeasurer()
+    val measurer = rememberTextMeasurer(cacheSize = MAX_TILES * 2)
     val border = MaterialTheme.colorScheme.surface
     Canvas(
-        modifier
+        Modifier
             .fillMaxWidth()
             .height(240.dp)
-            .semantics { contentDescription = "Treemap der größten Einträge" }
+            .semantics {
+                contentDescription = "Treemap der größten Einträge. Nummerierte Kacheln in der Liste unter der Grafik."
+                customActions = actions
+            }
             .pointerInput(tiles) {
                 detectTapGestures(onTap = { offset ->
-                    // Same pure layout as the drawing below, so hits match the tiles.
-                    Treemap.squarify(tiles.map { it.size }, size.width.toFloat(), size.height.toFloat())
-                        .firstOrNull { it.contains(offset.x, offset.y) }
-                        ?.let { hit -> tiles[hit.index].child?.takeIf { it.tappable }?.let(currentOnOpen) }
+                    tileHit(tiles, size.width.toFloat(), size.height.toFloat(), offset.x, offset.y)?.let(currentOnOpen)
                 })
             },
     ) {
         val cells = Treemap.squarify(tiles.map { it.size }, size.width, size.height)
-        val minLabelWidth = 56.dp.toPx()
-        val minLabelHeight = 30.dp.toPx()
         val padding = 4.dp.toPx()
         val style = TextStyle(color = Color(0xDE000000), fontSize = 11.sp)
         cells.forEach { cell ->
@@ -124,16 +141,26 @@ internal fun TreemapView(
             val cellSize = Size(cell.width, cell.height)
             drawRect(color = tile.color, topLeft = topLeft, size = cellSize)
             drawRect(color = border, topLeft = topLeft, size = cellSize, style = Stroke(width = 1.dp.toPx()))
-            if (cell.width >= minLabelWidth && cell.height >= minLabelHeight) {
-                drawText(
-                    measurer,
-                    "${tile.label}\n${Format.size(tile.size)}",
-                    topLeft = Offset(cell.left + padding, cell.top + padding),
-                    style = style,
-                    overflow = TextOverflow.Ellipsis,
-                    maxLines = 2,
-                    size = Size(cell.width - 2 * padding, cell.height - 2 * padding),
-                )
+            val number = cell.index + 1
+            clipRect(cell.left, cell.top, cell.left + cell.width, cell.top + cell.height) {
+                if (number == focusedNumber) {
+                    drawRect(Color.White, topLeft, cellSize, style = Stroke(width = 8.dp.toPx()))
+                    drawRect(Color.Black, topLeft, cellSize, style = Stroke(width = 4.dp.toPx()))
+                }
+                val w = cell.width - 2 * padding
+                val h = cell.height - 2 * padding
+                if (w <= 0f || h <= 0f) return@clipRect
+                val prefix = if (tile.row == null) "" else "$number · "
+                val full = "$prefix${tile.label}\n${Format.size(tile.size)}"
+                val layout = measurer.measure(full, style, softWrap = false, maxLines = 2)
+                val label = when {
+                    !layout.hasVisualOverflow && layout.size.width <= w && layout.size.height <= h -> layout
+                    tile.row == null -> return@clipRect
+                    else -> measurer.measure(number.toString(), style)
+                }
+                if (label.size.width <= w && label.size.height <= h) {
+                    drawText(label, topLeft = Offset(cell.left + padding, cell.top + padding))
+                }
             }
         }
     }
@@ -153,13 +180,16 @@ internal fun TreemapLegend(children: List<AnalyzeChild>, modifier: Modifier = Mo
     }
 }
 
-private fun tilesOf(children: List<AnalyzeChild>, measure: SizeMeasure): List<Tile> {
-    val sorted = children.filter { measure.of(it) > 0 }.sortedByDescending { measure.of(it) }
-    val shown = sorted.take(MAX_TILES).map { Tile(it, it.name, measure.of(it), tileKind(it).color) }
+internal fun tilesOf(children: List<AnalyzeChild>, measure: SizeMeasure): List<Tile> {
+    val sorted = children.indices.filter { measure.of(children[it]) > 0 }.sortedByDescending { measure.of(children[it]) }
+    val shown = sorted.take(MAX_TILES).map { row ->
+        val child = children[row]
+        Tile(row, child.name, measure.of(child), tileKind(child).color, child.tappable)
+    }
     val rest = sorted.drop(MAX_TILES)
     if (rest.isEmpty()) return shown
     val label = "${rest.size} weitere"
-    return shown + Tile(null, label, rest.sumOf { measure.of(it) }, TileKind.Other.color.copy(alpha = 0.6f))
+    return shown + Tile(null, label, rest.sumOf { measure.of(children[it]) }, TileKind.Other.color.copy(alpha = 0.6f), false)
 }
 
 /** Bar for one list row: share of [size] in [total]. */
@@ -169,12 +199,28 @@ internal fun shareOf(size: Long, total: Long): Float = if (total <= 0) 0f else (
 @Composable
 internal fun TreemapBlock(
     children: List<AnalyzeChild>,
+    tiles: List<Tile>,
+    total: Long,
+    focusedNumber: Int?,
     onOpen: (AnalyzeChild) -> Unit,
     modifier: Modifier = Modifier,
-    measure: SizeMeasure = SizeMeasure.Size,
 ) {
+    val actions = tiles.mapIndexedNotNull { index, tile ->
+        val row = tile.openRow ?: return@mapIndexedNotNull null
+        CustomAccessibilityAction(tileActionLabel(index + 1, tile.label, tile.size, total)) {
+            onOpen(children[row])
+            true
+        }
+    }
+    // Android has only 32 custom-action IDs per node. Split the at most 60 targets
+    // between the drawing and its legend; each also has a normal, focusable list action.
+    val groupSize = MAX_TILES / 2
+    val legend = if (actions.size <= groupSize) Modifier else Modifier.semantics {
+        contentDescription = "Legende und weitere Kachelaktionen"
+        customActions = actions.drop(groupSize)
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TreemapView(children, onOpen, measure = measure)
-        TreemapLegend(children)
+        TreemapView(tiles, focusedNumber, actions.take(groupSize)) { row -> onOpen(children[row]) }
+        TreemapLegend(children, modifier = legend)
     }
 }

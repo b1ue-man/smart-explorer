@@ -1,5 +1,6 @@
 package app.smartexplorer.android.ui.vaults
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -95,8 +96,12 @@ fun VaultCompareScreen(vm: VaultViewModel, jobId: String, onBack: () -> Unit, on
         }
     }
     val open = detail
-    if (open != null && head != null) {
-        VaultCompareDetail(head!!, open, onBack = { detail = null }, onDone = {
+    val comparison = head
+    val showingDetail = open != null && comparison != null
+    val closeDetail = vaultBack(showingDetail, { detail = null }, onBack)
+    BackHandler(enabled = showingDetail, onBack = closeDetail)
+    if (open != null && comparison != null) {
+        VaultCompareDetail(comparison, open, onBack = closeDetail, onDone = {
             detail = null
             round++
         })

@@ -3,9 +3,12 @@ package app.smartexplorer.android.ui.analytics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -21,10 +24,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.smartexplorer.android.R
 import app.smartexplorer.android.core.TaskInfo
+import app.smartexplorer.android.ui.common.AdaptiveFrame
 import app.smartexplorer.android.ui.common.ErrorCard
 import app.smartexplorer.android.ui.common.Format
 import app.smartexplorer.android.ui.common.SeIcon
@@ -95,8 +103,8 @@ internal fun ScanSetupPage(
 /**
  * Running scan: place, files and bytes so far (a determinate bar once the core reports totals:
  * for a remote analysis the transfer of the finished result), the core's phase, current folder and
- * how long the other device has been silent (`message`, one line each, shortened in the middle so
- * the folder name stays visible) and [Abbrechen] ([cancelEnabled]: also before the task exists).
+ * how long the other device has been silent (full lines in the scrolling report) and [Abbrechen]
+ * ([cancelEnabled]: also before the task exists).
  * [preparing] describes the work before the task exists (instead of "Wird gestartet …").
  */
 @Composable
@@ -110,31 +118,48 @@ internal fun ScanProgressPage(
     preparing: String? = null,
 ) {
     val task = rememberTask(taskId)
+    val status = preparing?.takeIf { task == null } ?: progressLine(task)
+    val messages = remember(task?.message) { scanMessages(task?.message) }
     SubPageScaffold(title = title, onBack = onClose) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        AdaptiveFrame(
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).padding(16.dp),
+            form = false,
+            footer = {
+                val fraction = task?.let { Format.fraction(it.doneBytes, it.totalBytes) ?: Format.fraction(it.doneItems, it.totalItems) }
+                val progress = Modifier.fillMaxWidth().padding(vertical = 12.dp).semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    stateDescription = status
+                }
+                if (fraction != null) {
+                    LinearProgressIndicator(progress = { fraction }, modifier = progress)
+                } else {
+                    LinearProgressIndicator(modifier = progress)
+                }
+                OutlinedButton(
+                    onClick = onCancel,
+                    enabled = cancelEnabled,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                ) { Text("Abbrechen") }
+            },
         ) {
-            location?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            val fraction = task?.let { Format.fraction(it.doneBytes, it.totalBytes) ?: Format.fraction(it.doneItems, it.totalItems) }
-            if (fraction != null) {
-                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-            } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item { Text(status, style = MaterialTheme.typography.titleMedium) }
+                location?.let { item { Text(it, style = MaterialTheme.typography.bodyMedium) } }
+                item {
+                    Text(
+                        "Der Scan läuft weiter, wenn diese Seite verlassen wird.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                items(messages) { line -> Text(line, style = MaterialTheme.typography.bodyMedium) }
             }
-            Text(preparing?.takeIf { task == null } ?: progressLine(task), style = MaterialTheme.typography.titleMedium)
-            task?.message?.lineSequence()?.filter { it.isNotBlank() }?.forEach { line ->
-                Text(line, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            }
-            OutlinedButton(onClick = onCancel, enabled = cancelEnabled) { Text("Abbrechen") }
-            Text(
-                "Der Scan läuft weiter, wenn diese Seite verlassen wird.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
+
+internal fun scanMessages(message: String?): List<String> =
+    message.orEmpty().lineSequence().filter { it.isNotBlank() }.toList()
 
 /**
  * "1.234 Dateien · 5,6 GB"; with byte totals (a remote analysis transferring its result) the bytes

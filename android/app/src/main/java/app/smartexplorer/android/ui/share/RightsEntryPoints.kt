@@ -74,7 +74,7 @@ internal fun AcceptRequestDialog(opened: ShareRequestInfo, vm: ShareViewModel, o
             presets,
             chosen,
             onSelect = { chosen = it },
-            noneLabel = if (codeRights != null) "Wie Direct-Code" else "Danach festlegen",
+            noneLabel = if (codeRights != null) "Wie Direkt-Code" else "Danach festlegen",
             enabled = !action.saving,
         )
         Text(acceptRightsText(presets.firstOrNull { it.key == chosen }, codeRights), style = MaterialTheme.typography.bodyMedium)
@@ -143,7 +143,7 @@ internal fun CodeRightsLine(
     modifier: Modifier = Modifier,
 ) {
     androidx.compose.foundation.layout.Column(modifier, verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
-        Text("Rechte für Geräte, die mit deinem Direct-Code verbinden", style = MaterialTheme.typography.labelLarge)
+        Text("Rechte für Geräte, die mit deinem Direkt-Code verbinden", style = MaterialTheme.typography.labelLarge)
         Text(codeRightsText(codeRights), style = MaterialTheme.typography.bodySmall)
         RightsPresetChips(
             presets,
@@ -154,7 +154,7 @@ internal fun CodeRightsLine(
             noneSelected = codeRights == null,
         )
         Text(
-            "Gilt für angenommene Anfragen mit dem Direct-Code und für das automatische Annehmen. Ein PIN-Angebot und ein Raum haben eine eigene Wahl.",
+            "Gilt für angenommene Anfragen mit dem Direkt-Code und für das automatische Annehmen. Ein PIN-Angebot und ein Raum haben eine eigene Wahl.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

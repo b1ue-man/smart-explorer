@@ -6,8 +6,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -105,11 +106,16 @@ internal fun ScreenTopBar(
     onNativePixels: () -> Unit = {},
     immersive: Boolean = false,
     onFullscreen: () -> Unit = {},
+    chainExpanded: Boolean = false,
+    onChainExpanded: (Boolean) -> Unit = {},
+    scrollTogether: Boolean = false,
     /** „Neu messen“ of the settings menu: the host measures the line again (user 2026-11-25). */
     onRemeasure: () -> Unit = {},
 ) {
     Surface(color = Color.Black.copy(alpha = 0.6f), contentColor = Color.White) {
-        Column(Modifier.statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        val scroll = rememberScrollState()
+        val panel = if (scrollTogether) Modifier else Modifier.verticalScroll(scroll)
+        Column(panel.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = 8.dp))
                 if (ui.canControl) {
@@ -132,9 +138,10 @@ internal fun ScreenTopBar(
             ui.codecFallback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             if (info.isNotEmpty()) Text(info, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("screen_view_info"))
             if (status.isNotEmpty()) {
-                val modifier = if (onStatus != null) Modifier.clickable(onClick = onStatus) else Modifier
+                val modifier = if (onStatus != null) Modifier.heightIn(min = 48.dp).clickable(onClick = onStatus) else Modifier
                 Text(status, style = MaterialTheme.typography.bodySmall, modifier = modifier)
             }
+            ScreenChainDetails(ui.stats, chainExpanded, onChainExpanded)
         }
     }
 }

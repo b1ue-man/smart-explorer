@@ -5,7 +5,8 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
-    android:minHeight="40dp"
+    android:importantForAccessibility="yes"
+    android:minHeight="48dp"
     android:orientation="horizontal"
     android:paddingTop="2dp"
     android:paddingBottom="2dp">
@@ -16,25 +17,29 @@
         android:layout_height="10dp"
         android:layout_marginEnd="8dp"
         android:contentDescription="@null"
+        android:importantForAccessibility="no"
         android:src="@drawable/widget_dot_offline" />
 
-    <TextView
-        android:id="@+id/row_name"
+    <!-- The root announces both values once. Both lines have the full remaining width. -->
+    <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:textColor="@android:color/white"
-        android:textSize="14sp" />
+        android:importantForAccessibility="noHideDescendants"
+        android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/row_state"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:textColor="#CCFFFFFF"
-        android:textSize="12sp" />
+        <TextView
+            android:id="@+id/row_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="@android:color/white"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/row_state"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="#CCFFFFFF"
+            android:textSize="12sp" />
+    </LinearLayout>
 </LinearLayout>

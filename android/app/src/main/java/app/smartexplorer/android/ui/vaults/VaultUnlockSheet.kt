@@ -1,5 +1,5 @@
 // material3: ModalBottomSheet may still be experimental (docs/refs/compose-material3.md §0).
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package app.smartexplorer.android.ui.vaults
 
@@ -7,9 +7,11 @@ import android.app.ActivityManager
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,7 +22,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -28,8 +29,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,12 +43,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -54,8 +60,10 @@ import app.smartexplorer.android.api.VaultApi
 import app.smartexplorer.android.api.VaultSite
 import app.smartexplorer.android.api.VaultUnlocked
 import app.smartexplorer.android.core.CoreException
+import app.smartexplorer.android.ui.common.AdaptiveForm
 import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.common.Snackbars
+import app.smartexplorer.android.ui.files.secureSheetProperties
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +77,40 @@ internal fun memoryInfo(context: Context): Pair<Long, Long> {
     val info = ActivityManager.MemoryInfo()
     context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info)
     return info.availMem to info.threshold
+}
+
+/** One scroll owner for all three vault sheets, including the title at low heights. */
+@Composable
+internal fun VaultForm(
+    title: String,
+    onCancel: () -> Unit,
+    cancelEnabled: Boolean = true,
+    primaryAction: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    AdaptiveForm(footer = {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            primaryAction()
+            TextButton(onClick = onCancel, enabled = cancelEnabled) { Text(VaultTexts.CANCEL) }
+        }
+    }) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun VaultFormError(message: String, modifier: Modifier = Modifier) {
+    Text(message, modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
 }
 
 /**
@@ -96,14 +138,16 @@ internal fun PasswordField(state: MutableState<String>, label: String, enabled: 
     )
 }
 
+internal fun clearStoppedVaultInputs(event: Lifecycle.Event, fields: Array<out MutableState<String>>) {
+    if (event == Lifecycle.Event.ON_STOP) fields.forEach { it.value = "" }
+}
+
 /** Clears [fields] when the activity stops (U31-14). */
 @Composable
 internal fun ClearOnStop(vararg fields: MutableState<String>) {
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) fields.forEach { it.value = "" }
-        }
+        val observer = LifecycleEventObserver { _, event -> clearStoppedVaultInputs(event, fields) }
         owner.lifecycle.addObserver(observer)
         onDispose {
             owner.lifecycle.removeObserver(observer)
@@ -118,6 +162,11 @@ internal fun ClearOnStop(vararg fields: MutableState<String>) {
  */
 @Composable
 fun VaultUnlockSheet(site: VaultSite, onDismiss: () -> Unit, onUnlocked: () -> Unit) {
+    key(site.site) { SiteUnlockSheet(site, onDismiss, onUnlocked) }
+}
+
+@Composable
+private fun SiteUnlockSheet(site: VaultSite, onDismiss: () -> Unit, onUnlocked: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val password = remember { mutableStateOf("") }
@@ -137,9 +186,9 @@ fun VaultUnlockSheet(site: VaultSite, onDismiss: () -> Unit, onUnlocked: () -> U
 
     suspend fun unlockWith(secret: String, rememberAfter: Boolean) {
         val (avail, threshold) = memoryInfo(context)
-        val id = VaultApi.startUnlock(site.site, secret, avail, threshold)
-        task = id
         try {
+            val id = VaultApi.startUnlock(site.site, secret, avail, threshold)
+            task = id
             VaultApi.awaitTask(id, VaultUnlocked.serializer())
             task = null
             if (rememberAfter) rememberPassword(context, site.site, label, secret)
@@ -151,27 +200,40 @@ fun VaultUnlockSheet(site: VaultSite, onDismiss: () -> Unit, onUnlocked: () -> U
             password.value = ""
             if (e.kind == "canceled") return
             error = VaultTexts.errorText(e.kind, e.message.orEmpty(), label)
-            runCatching { focus.requestFocus() }
         }
     }
 
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        properties = secureSheetProperties(true),
     ) {
         NoAutofill()
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp).navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        val busy = task != null
+        VaultForm(
+            title = "$label entsperren",
+            onCancel = close,
+            primaryAction = {
+                Button(
+                    enabled = !busy && password.value.isNotEmpty(),
+                    onClick = {
+                        error = null
+                        val secret = password.value
+                        scope.launch { unlockWith(secret, rememberAfter = rememberChoice && deviceLock) }
+                    },
+                    modifier = Modifier.testTag("vault-unlock"),
+                ) { Text(VaultTexts.UNLOCK) }
+            },
         ) {
-            Text("$label entsperren", style = MaterialTheme.typography.titleLarge)
-            val busy = task != null
             PasswordField(password, VaultTexts.PASSWORD, enabled = !busy, modifier = Modifier.focusRequester(focus).testTag("vault-password"))
+            LaunchedEffect(error, busy) {
+                if (error != null && !busy) focus.requestFocus()
+            }
             if (site.rememberPassword) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
+                        error = null
                         scope.launch {
                             unlockSaved(context, site, label) { unlockWith(it, rememberAfter = false) }?.let { error = it }
                         }
@@ -186,22 +248,10 @@ fun VaultUnlockSheet(site: VaultSite, onDismiss: () -> Unit, onUnlocked: () -> U
                     }
                 }
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vault-unlock-error")) }
+            error?.let { VaultFormError(it, Modifier.testTag("vault-unlock-error")) }
             if (busy) {
                 Text(VaultTexts.UNLOCKING)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = !busy && password.value.isNotEmpty(),
-                    onClick = {
-                        error = null
-                        val secret = password.value
-                        scope.launch { unlockWith(secret, rememberAfter = rememberChoice && deviceLock) }
-                    },
-                    modifier = Modifier.testTag("vault-unlock"),
-                ) { Text(VaultTexts.UNLOCK) }
-                TextButton(onClick = close) { Text(VaultTexts.CANCEL) }
             }
         }
     }

@@ -1,11 +1,5 @@
 package app.smartexplorer.android.ui.settings
 
-import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
-import android.util.Base64
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -27,9 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.smartexplorer.android.R
 import app.smartexplorer.android.api.LanguagePackDto
 import app.smartexplorer.android.api.TextApi
@@ -39,13 +33,7 @@ import app.smartexplorer.android.ui.common.LoadingBar
 import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.common.Snackbars
 import app.smartexplorer.android.ui.more.SubPageScaffold
-import java.io.IOException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-/** Largest syntax file read from the picker (the core refuses more, api.md §4.16). */
-private const val MAX_PACK_BYTES = 16 * 1024 * 1024
 
 /**
  * Settings page "Sprachpakete" (api.md §4.16): the languages of the text view, added packs first.
@@ -53,40 +41,20 @@ private const val MAX_PACK_BYTES = 16 * 1024 * 1024
  * removed, a built-in language not (an added pack of the same name or extension takes over).
  */
 @Composable
-internal fun LanguagePacksScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
+internal fun LanguagePacksScreen(imports: LanguagePackPicker, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var packs by remember { mutableStateOf<List<LanguagePackDto>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var removing by remember { mutableStateOf<LanguagePackDto?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(reload) {
+    val importState by imports.state.status.collectAsStateWithLifecycle()
+    val busy = importState.busy
+    LaunchedEffect(reload, importState.revision) {
         try {
             packs = TextApi.packs()
             error = null
         } catch (e: CoreException) {
             error = e.message ?: e.kind
-        }
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        busy = true
-        scope.launch {
-            try {
-                val (name, bytes) = withContext(Dispatchers.IO) { readPick(context, uri) }
-                val added = TextApi.addPack(name, Base64.encodeToString(bytes, Base64.NO_WRAP))
-                Snackbars.show("Sprachpaket „${added.name}“ hinzugefügt")
-                reload++
-            } catch (e: CoreException) {
-                Snackbars.show("Hinzufügen fehlgeschlagen: ${e.message ?: e.kind}")
-            } catch (e: IOException) {
-                Snackbars.show("Datei nicht lesbar: ${e.message ?: "unbekannter Fehler"}")
-            } catch (e: SecurityException) {
-                Snackbars.show("Kein Zugriff auf die Datei: ${e.message ?: "verweigert"}")
-            } finally {
-                busy = false
-            }
         }
     }
     SubPageScaffold(title = "Sprachpakete", onBack = onBack) { padding ->
@@ -100,7 +68,7 @@ internal fun LanguagePacksScreen(onBack: () -> Unit) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             OutlinedButton(
-                onClick = { picker.launch(arrayOf("*/*")) },
+                onClick = imports.launch,
                 enabled = !busy,
                 modifier = Modifier.padding(horizontal = 16.dp),
             ) { Text("Sprachpaket hinzufügen…") }
@@ -155,23 +123,3 @@ private fun describe(pack: LanguagePackDto): String = buildList {
     if (extensions.isNotEmpty()) add(extensions.take(8).joinToString(", ") + if (extensions.size > 8) ", …" else "")
     if (pack.problems.isNotEmpty()) add("Probleme: " + pack.problems.joinToString("; "))
 }.joinToString(" · ")
-
-/** Display name and bytes of the picked file; more than [MAX_PACK_BYTES] is refused. */
-private fun readPick(context: Context, uri: Uri): Pair<String, ByteArray> {
-    val resolver = context.contentResolver
-    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) cursor.getString(0) else null
-    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "sprache.sublime-syntax"
-    val bytes = resolver.openInputStream(uri)?.use { input ->
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            out.write(buffer, 0, read)
-            if (out.size() > MAX_PACK_BYTES) throw IOException("größer als 16 MiB")
-        }
-        out.toByteArray()
-    } ?: throw IOException("Datei lässt sich nicht öffnen")
-    return name to bytes
-}

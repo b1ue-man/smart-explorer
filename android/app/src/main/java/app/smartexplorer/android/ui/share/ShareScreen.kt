@@ -30,15 +30,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.smartexplorer.android.R
-import app.smartexplorer.android.api.ScreenApi
 import app.smartexplorer.android.api.RightsTarget
-import app.smartexplorer.android.api.ScreenDevice
 import app.smartexplorer.android.api.ShareApi
 import app.smartexplorer.android.api.ShareSettingsApi
 import app.smartexplorer.android.api.ShareStatus
 import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.CoreEvent
-import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.service.ExecHostNotifier
 import app.smartexplorer.android.ui.AppNav
 import app.smartexplorer.android.ui.NavRequest
@@ -80,23 +77,27 @@ fun ShareScreen(
     settingsArea: SettingsArea? = null,
     onSettingsAreaChange: ((SettingsArea) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
+    receiveDeviceLinks: Boolean = true,
 ) {
     val vm = viewModel { ShareViewModel() }
     val listState = rememberLazyListState()
     var dialog by remember { mutableStateOf<ShareDialog?>(null) }
     var showTransfers by rememberSaveable { mutableStateOf(false) }
-    var screenDevices by remember { mutableStateOf<List<ScreenDevice>>(emptyList()) }
+    var screenRetry by remember { mutableStateOf(0L) }
+    val screenDevices = vm.screens.devices.orEmpty()
     var screenView by remember { mutableStateOf<Pair<ScreenTarget, String>?>(null) }
     var screenGrid by remember { mutableStateOf<ScreenGridRequest?>(null) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val status = vm.status
-    val pending by AppNav.pending.collectAsStateWithLifecycle()
+    val navRequest by AppNav.pending.collectAsStateWithLifecycle()
+    val pending = navRequest.takeIf { receiveDeviceLinks }
     val appContext = LocalContext.current.applicationContext
 
     // Runs for the whole process once started; the Share page is where commands get allowed.
     LaunchedEffect(Unit) { ExecHostNotifier.start(appContext) }
 
     DisposableEffect(vm) {
+        vm.start()
         onDispose { vm.setVisible(false) }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
@@ -106,7 +107,7 @@ fun ShareScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.setVisible(false) }
     LaunchedEffect(vm) {
         Core.events.collect { event ->
-            if (event is CoreEvent.Share || event is CoreEvent.ShareRequest) vm.reload()
+            if (event is CoreEvent.Share) vm.reload()
         }
     }
     val offer = status?.discovery?.offer
@@ -128,14 +129,9 @@ fun ShareScreen(
     }
 
     // The devices the screen entries need; their online state and last probe follow the Share status.
-    LaunchedEffect(status) {
-        try {
-            screenDevices = ScreenApi.devices()
-        } catch (e: CoreException) {
-            // The entries stay as they were; the next status loads again.
-        }
-    }
+    LaunchedEffect(status, screenRetry) { vm.loadScreens() }
     LaunchedEffect(pending, screenDevices) {
+        if (pending != AppNav.pending.value) return@LaunchedEffect
         when (val request = pending) {
             is NavRequest.OpenApps -> {
                 dialog = ShareDialog.Apps("Gerät", endpoint = request.endpoint)
@@ -172,9 +168,16 @@ fun ShareScreen(
             else -> false
         }
     }
-    LaunchedEffect(pending, status != null, settingsArea) {
+    val rightsRequest = if (vm.roomCode == null) vm.rightsSheet() else null
+    val covered = dialog != null || showTransfers || screenView != null || screenGrid != null ||
+        vm.roomCode != null || rightsRequest != null || vm.removal != null
+    val requests = vm.requests
+    ObserveRequests(vm, listState, active = ShareBlock.Requests in blocks, covered = covered)
+    LaunchedEffect(pending, status != null, settingsArea, requests.confirmed) {
         val request = pending
-        if (request != NavRequest.ShowShareRequests || status == null) return@LaunchedEffect
+        if (request != NavRequest.ShowShareRequests || request != AppNav.pending.value || status == null ||
+            !requests.confirmed
+        ) return@LaunchedEffect
         if (settingsArea != null && settingsArea != SettingsArea.Devices) {
             onSettingsAreaChange?.invoke(SettingsArea.Devices)
             return@LaunchedEffect
@@ -200,14 +203,17 @@ fun ShareScreen(
         Column(Modifier.fillMaxSize().padding(padding)) {
             // Reloads follow every share event; only the first load and actions show the bar.
             if (settingsArea != null && onSettingsAreaChange != null) SettingsAreaSelector(settingsArea, onSettingsAreaChange)
-            val incomingCount = status?.incoming.orEmpty().count { it.canAccept || it.canReject }
+            val incomingCount = requests.openCount
             if (settingsArea != null && settingsArea != SettingsArea.Devices && incomingCount > 0) {
-                TextButton(onClick = { AppNav.send(NavRequest.ShowShareRequests) }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("$incomingCount offene Anfragen beantworten …") }
+                TextButton(onClick = { AppNav.send(NavRequest.ShowShareRequests) }, modifier = Modifier.padding(horizontal = 8.dp)) { Text(if (incomingCount == 1) "1 offene Anfrage beantworten …" else "$incomingCount offene Anfragen beantworten …") }
             }
             LoadingBar(vm.busy || (vm.loading && status == null))
             LazyColumn(Modifier.fillMaxSize().testTag("share-list"), state = listState) {
-                items(blocks, key = { it.name }) { block ->
+                items(blocks, key = { if (it == ShareBlock.Requests) requests.itemKey else it.name }) { block ->
                     Column {
+                        if (block == ShareBlock.Problems && settingsArea != SettingsArea.ThisDevice) {
+                            ScreenDeviceNotice(vm.screens, retry = { screenRetry++ })
+                        }
                         ShareBlockContent(block, vm, status, nowMs, screenLinks, open = { dialog = it })
                         if (block == ShareBlock.Device && settingsArea == SettingsArea.ThisDevice) ShareServerSettings()
                     }
@@ -230,7 +236,6 @@ fun ShareScreen(
     vm.roomCode?.let { RoomCodeDialog(it, onDismiss = { vm.roomCode = null }) }
     // The compact rights menu: for every connection that waits for its rights, and for „Rechte einstellen“.
     // A new room's code is shown first; the menu follows once it is closed.
-    val rightsRequest = if (vm.roomCode == null) vm.rightsSheet() else null
     rightsRequest?.let { request ->
         key(request.key) {
             RightsSheetHost(
@@ -310,11 +315,13 @@ private fun ShareBlockContent(block: ShareBlock, vm: ShareViewModel, status: Sha
                     reconnect = { vm.act("Nicht verbunden") { ShareApi.setOnline(true) } },
                     makeDiscoverable = { open(ShareDialog.Discoverable) },
                     stopDiscoverable = { offerId -> vm.act("Nicht beendet") { ShareApi.stopDiscoverable(offerId) } },
-                    copyDirectCode = { code -> TextActions.copy(context, "Direct-Code", code) },
+                    copyDirectCode = { code ->
+                        DirectCodeText.copy(code) { label, value -> TextActions.copy(context, label, value) }
+                    },
                     setDirectOnline = { online ->
                         vm.act(
-                            "Direct-Code nicht geändert",
-                            if (online) "Direct-Code ist erreichbar" else "Direct-Code ist nicht erreichbar",
+                            "Direkt-Code nicht geändert",
+                            if (online) "Direkt-Code ist erreichbar" else "Direkt-Code ist nicht erreichbar",
                         ) { ShareSettingsApi.setDirectOnline(online) }
                     },
                     renewCode = { open(ShareDialog.RenewCode) },
@@ -407,7 +414,7 @@ private fun ShareBlockContent(block: ShareBlock, vm: ShareViewModel, status: Sha
         ShareBlock.DirectCode -> TextButton(
             onClick = { open(ShareDialog.AddDirect) },
             modifier = Modifier.padding(start = 4.dp, bottom = 24.dp),
-        ) { Text("Direct-Code hinzufügen") }
+        ) { Text(DirectCodeText.ADD) }
     }
 }
 

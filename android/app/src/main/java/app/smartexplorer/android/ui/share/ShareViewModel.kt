@@ -14,6 +14,8 @@ import app.smartexplorer.android.api.ExecJob
 import app.smartexplorer.android.api.ExecJobs
 import app.smartexplorer.android.api.ExecTarget
 import app.smartexplorer.android.api.FilesApi
+import app.smartexplorer.android.api.ScreenApi
+import app.smartexplorer.android.api.ScreenDevice
 import app.smartexplorer.android.api.ShareAccessApi
 import app.smartexplorer.android.api.ShareApi
 import app.smartexplorer.android.api.RightsPresetInfo
@@ -29,6 +31,8 @@ import app.smartexplorer.android.api.UnconfirmedPairing
 import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.ui.common.Snackbars
 import app.smartexplorer.android.ui.connections.RemovalReport
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -42,7 +46,36 @@ internal data class ShareActionFailure(val message: String, val retry: () -> Uni
  * State of the "Teilen" tab: the poller's latest `share.status`, the fast poll while the page is
  * visible (`share.watch`) and the actions of spec F18. Every action reloads the status afterwards.
  */
-internal class ShareViewModel : ViewModel() {
+internal class ShareViewModel(startImmediately: Boolean = true) : ViewModel() {
+    var requests by mutableStateOf(RequestVisibility())
+        private set
+
+    fun reportRequests(count: Int) {
+        requests = requests.report(count)
+        if (watchWanted.value) reload()
+    }
+
+    fun requestsShown(key: String) {
+        requests = requests.shown(key, visible = true)
+    }
+
+    var screens by mutableStateOf(ScreenDeviceLoad<ScreenDevice>())
+        private set
+
+    /** Owned by the page effect. A status change supersedes an unfinished read or retry. */
+    suspend fun loadScreens() {
+        screens = screens.start()
+        val generation = screens.generation
+        try {
+            val devices = ScreenApi.devices()
+            currentCoroutineContext().ensureActive()
+            screens = screens.read(generation, devices)
+        } catch (e: CoreException) {
+            currentCoroutineContext().ensureActive()
+            screens = screens.failed(generation, e.message ?: e.kind)
+        }
+    }
+
     var status by mutableStateOf<ShareStatus?>(null)
         private set
     var loadError by mutableStateOf<String?>(null)
@@ -111,7 +144,7 @@ internal class ShareViewModel : ViewModel() {
     }
 
     /** Sets the rights the Direct code (and automatic acceptance) gives; `null` removes them (the device then waits). */
-    fun setCodeRights(selection: RightsSelection?) = act("Rechte des Direct-Codes nicht gespeichert") {
+    fun setCodeRights(selection: RightsSelection?) = act("Rechte des Direkt-Codes nicht gespeichert") {
         if (selection == null) ShareRightsApi.clearCodeRights() else ShareRightsApi.setCodeRights(selection)
     }
 
@@ -120,7 +153,15 @@ internal class ShareViewModel : ViewModel() {
     private val reloadTicks = MutableStateFlow(0L)
     private val watchWanted = MutableStateFlow(false)
 
+    private var started = false
+
     init {
+        if (startImmediately) start()
+    }
+
+    fun start() {
+        if (started) return
+        started = true
         viewModelScope.launch { reloadTicks.collect { load() } }
         viewModelScope.launch {
             watchWanted.collect { active ->
@@ -263,9 +304,14 @@ internal class ShareViewModel : ViewModel() {
     private suspend fun load() {
         loading = true
         try {
+            val revision = requests.revision
             val current = ShareApi.status()
             loadPolicyAndSecurity(current)
             status = current
+            requests = requests.reconcile(
+                revision,
+                current.incoming.filter { isOpenRequest(it.canAccept, it.canReject) }.mapTo(mutableSetOf()) { it.requestId.toString() },
+            )
             val waiting = current.pendingRights.map { it.target.key }.toSet()
             if (postponed.any { it !in waiting }) postponed = postponed.filter { it in waiting }.toSet()
             loadRightsPresets()

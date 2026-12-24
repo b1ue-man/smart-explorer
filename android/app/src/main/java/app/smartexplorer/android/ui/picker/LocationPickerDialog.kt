@@ -36,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import app.smartexplorer.android.ui.files.hasSensitivePlaces
+import app.smartexplorer.android.ui.files.isSensitiveLocation
+import app.smartexplorer.android.ui.files.secureDialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.smartexplorer.android.R
 import app.smartexplorer.android.api.FilesApi
@@ -76,6 +78,18 @@ fun LocationPickerDialog(
     allowAppInternal: Boolean = false,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+) = LocationPickerDialog(title, initialLocation, confirmLabel, allowAppInternal, onPick, onDismiss, sensitive = false)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun LocationPickerDialog(
+    title: String,
+    initialLocation: String?,
+    confirmLabel: String,
+    allowAppInternal: Boolean = false,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+    sensitive: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val showHidden by AppPrefs.showHidden.collectAsStateWithLifecycle()
@@ -139,10 +153,14 @@ fun LocationPickerDialog(
     val internal = current != null && current.backend in APP_INTERNAL_BACKENDS
     val canConfirm = current != null && !loading && error == null && !showPlaces && (allowAppInternal || !internal)
 
+    // A previous listing can still supply the breadcrumb while a new location loads.
+    val secure = sensitive || location?.let(::isSensitiveLocation) == true ||
+        current?.let { it.backend == "vault" || isSensitiveLocation(it.location) } == true ||
+        (showPlaces && roots?.hasSensitivePlaces() == true)
     Dialog(
         // Back (and only back: the dialog fills the screen) walks the picker history first.
         onDismissRequest = { back() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = secureDialogProperties(secure, usePlatformDefaultWidth = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().imePadding()) {
@@ -210,6 +228,7 @@ fun LocationPickerDialog(
         NameDialog(
             kind = NameDialogKind.NewFolder,
             parent = parent,
+            sensitive = secure || isSensitiveLocation(parent),
             initialName = "Neuer Ordner",
             onDismiss = { creating = false },
             onConfirm = { name ->

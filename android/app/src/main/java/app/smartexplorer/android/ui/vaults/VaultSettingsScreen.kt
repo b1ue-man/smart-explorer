@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,14 +21,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,13 +37,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.SecureFlagPolicy
 import app.smartexplorer.android.api.VaultApi
 import app.smartexplorer.android.api.VaultSite
 import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.ui.common.ConfirmDialog
 import app.smartexplorer.android.ui.common.Snackbars
+import app.smartexplorer.android.ui.files.secureSheetProperties
 import app.smartexplorer.android.ui.more.SectionHeader
 import app.smartexplorer.android.ui.more.SubPageScaffold
 import app.smartexplorer.android.ui.more.ToggleSetting
@@ -70,7 +72,7 @@ fun VaultSettingsScreen(vm: VaultViewModel, siteId: String, onBack: () -> Unit, 
     val site = vm.site(siteId)
     val scope = rememberCoroutineScope()
     var label by rememberSaveable(siteId) { mutableStateOf(site?.label.orEmpty()) }
-    var changing by rememberSaveable { mutableStateOf(false) }
+    var changing by rememberSaveable(siteId) { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     val save: (suspend () -> Unit) -> Unit = { action ->
@@ -130,7 +132,9 @@ fun VaultSettingsScreen(vm: VaultViewModel, siteId: String, onBack: () -> Unit, 
             }
         }
     }
-    if (changing && site != null) PasswordSheet(site, onDone = { changing = false; vm.reload() })
+    if (changing && site != null) {
+        key(site.site) { PasswordSheet(site, onDone = { changing = false; vm.reload() }) }
+    }
     if (forgetting && site != null) {
         ConfirmDialog(
             title = VaultTexts.FORGET,
@@ -173,6 +177,17 @@ private fun <T> Choices(title: String, choices: List<Pair<T, String>>, current: 
     }
 }
 
+internal enum class VaultPasswordInput { Current, New, Repeat }
+
+private fun String.longEnough() = codePointCount(0, length) >= MIN_PASSWORD_CHARS
+
+internal fun firstInvalidVaultPassword(current: String, next: String, repeated: String): VaultPasswordInput? = when {
+    current.isEmpty() -> VaultPasswordInput.Current
+    !next.longEnough() -> VaultPasswordInput.New
+    next != repeated -> VaultPasswordInput.Repeat
+    else -> null
+}
+
 /** „Passwort ändern“ (U31-6, T10): `FLAG_SECURE`, no autofill, fields cleared on stop. */
 @Composable
 private fun PasswordSheet(site: VaultSite, onDone: () -> Unit) {
@@ -183,43 +198,74 @@ private fun PasswordSheet(site: VaultSite, onDone: () -> Unit) {
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     ClearOnStop(old, new, repeat)
-    val long = new.value.codePointCount(0, new.value.length) >= MIN_PASSWORD_CHARS
+    val focus = remember { VaultPasswordInput.entries.associateWith { FocusRequester() } }
+    val invalid = firstInvalidVaultPassword(old.value, new.value, repeat.value)
+    val focusFirstError: () -> Unit = {
+        if (!working && invalid != null) focus.getValue(invalid).requestFocus()
+    }
+    val close: () -> Unit = { if (!working) onDone() }
+
+    fun change() {
+        if (working || firstInvalidVaultPassword(old.value, new.value, repeat.value) != null) return
+        val (current, next) = old.value to new.value
+        working = true
+        error = null
+        scope.launch {
+            try {
+                val changed = VaultApi.changePassword(site.site, current, next)
+                Snackbars.show(if (changed.rememberCleared) VaultTexts.REMEMBER_CLEARED else VaultTexts.PASSWORD_CHANGED)
+                onDone()
+            } catch (e: CoreException) {
+                error = VaultTexts.errorText(e.kind, e.message.orEmpty(), site.label)
+            } finally {
+                old.value = ""
+                new.value = ""
+                repeat.value = ""
+                working = false
+            }
+        }
+    }
     ModalBottomSheet(
-        onDismissRequest = { if (!working) onDone() },
+        onDismissRequest = close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        properties = secureSheetProperties(true),
     ) {
         NoAutofill()
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(VaultTexts.CHANGE_PASSWORD, style = MaterialTheme.typography.titleLarge)
-            PasswordField(old, VaultTexts.CURRENT_PASSWORD, enabled = !working)
-            PasswordField(new, VaultTexts.NEW_PASSWORD, enabled = !working)
-            PasswordField(repeat, VaultTexts.NEW_PASSWORD_REPEAT, enabled = !working)
-            Text(VaultTexts.MIN_LENGTH, style = MaterialTheme.typography.bodySmall, color = if (long || new.value.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+        VaultForm(
+            title = VaultTexts.CHANGE_PASSWORD,
+            onCancel = close,
+            cancelEnabled = !working,
+            primaryAction = {
+                Button(enabled = !working && invalid == null, onClick = { change() }) { Text(VaultTexts.CHANGE) }
+            },
+        ) {
+            PasswordField(
+                old, VaultTexts.CURRENT_PASSWORD, enabled = !working,
+                modifier = Modifier.focusRequester(focus.getValue(VaultPasswordInput.Current)), onDone = focusFirstError,
+            )
+            PasswordField(
+                new, VaultTexts.NEW_PASSWORD, enabled = !working,
+                modifier = Modifier.focusRequester(focus.getValue(VaultPasswordInput.New)), onDone = focusFirstError,
+            )
+            PasswordField(
+                repeat, VaultTexts.NEW_PASSWORD_REPEAT, enabled = !working,
+                modifier = Modifier.focusRequester(focus.getValue(VaultPasswordInput.Repeat)), onDone = focusFirstError,
+            )
+            LaunchedEffect(error, working) {
+                // A failed attempt clears all fields. Wait until the inputs are re-enabled.
+                if (error != null) focusFirstError()
+            }
+            Text(
+                VaultTexts.MIN_LENGTH,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (new.value.longEnough() || new.value.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+            )
+            if (repeat.value.isNotEmpty() && repeat.value != new.value) {
+                VaultFormError("Die neuen Passwörter stimmen nicht überein.")
+            }
             Text(VaultTexts.PASSWORD_KEY_SAME, style = MaterialTheme.typography.bodySmall)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            error?.let { VaultFormError(it) }
             if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Button(
-                enabled = !working && old.value.isNotEmpty() && long && new.value == repeat.value,
-                onClick = {
-                    val (current, next) = old.value to new.value
-                    working = true
-                    scope.launch {
-                        try {
-                            val changed = VaultApi.changePassword(site.site, current, next)
-                            Snackbars.show(if (changed.rememberCleared) VaultTexts.REMEMBER_CLEARED else VaultTexts.PASSWORD_CHANGED)
-                            onDone()
-                        } catch (e: CoreException) {
-                            error = VaultTexts.errorText(e.kind, e.message.orEmpty(), site.label)
-                        } finally {
-                            old.value = ""
-                            new.value = ""
-                            repeat.value = ""
-                            working = false
-                        }
-                    }
-                },
-            ) { Text(VaultTexts.CHANGE) }
         }
     }
 }

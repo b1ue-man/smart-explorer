@@ -79,7 +79,7 @@ internal fun FilesViewModel.openFile(entry: Entry, local: Boolean, chooser: Bool
         }
     }
     val taskId = FilesApi.fetch(entry.location)
-    openProgress = OpenProgress(taskId, entry.name)
+    openProgress = OpenProgress(taskId, entry.name, entry.location)
     val task = try {
         FilesApi.awaitTask(taskId)
     } finally {
@@ -121,8 +121,10 @@ internal fun FilesViewModel.cancelOpen() {
     viewModelScope.launch { cancelQuietly(taskId) }
 }
 
+internal fun pathClipboardText(locations: List<String>): String = locations.joinToString("\n")
+
 internal fun FilesViewModel.copyPaths(locations: List<String>) {
-    emit(FilesEffect.CopyText("Pfad", locations.joinToString("\n")))
+    emit(FilesEffect.CopyText("Pfad", pathClipboardText(locations)))
 }
 
 // ---- clipboard, copy, move ----
@@ -342,7 +344,8 @@ internal fun FilesViewModel.showProperties(entries: List<Entry>, window: ScanWin
     if (entries.isEmpty()) return
     val locations = entries.map { it.location }
     val title = entries.singleOrNull()?.name ?: elements(entries.size)
-    sheet = FilesSheet.Properties(PropertiesState(title, entries, locations, taskId = null))
+    val pending = PropertiesState(title, entries, locations, taskId = null)
+    sheet = FilesSheet.Properties(pending)
     viewModelScope.launch {
         var taskId: String? = null
         var error: String? = null
@@ -352,8 +355,9 @@ internal fun FilesViewModel.showProperties(entries: List<Entry>, window: ScanWin
             error = e.message ?: e.kind
         }
         val open = sheet as? FilesSheet.Properties
-        if (open != null && open.state.locations == locations && open.state.taskId == null) {
-            sheet = FilesSheet.Properties(open.state.copy(taskId = taskId, error = error))
+        // Closing and reopening the same selection creates a different owner for the task.
+        if (open?.state?.ownsRequest(pending) == true) {
+            sheet = FilesSheet.Properties(pending.copy(taskId = taskId, error = error))
         } else if (taskId != null) {
             // The sheet was closed before the measurement started.
             cancelQuietly(taskId)
@@ -458,8 +462,8 @@ internal fun FilesViewModel.importShared(targetDir: String, count: Int) = launch
 }
 
 /** [Details] of "n Ordner nicht lesbar" in the recursive view. */
-internal fun FilesViewModel.showScanIssues(taskId: String) = launchAction("Details nicht verfügbar") {
-    dialog = FilesDialog.Text("Nicht lesbare Ordner", FilesApi.scanIssues(taskId))
+internal fun FilesViewModel.showScanIssues(taskId: String, origin: String? = null) = launchAction("Details nicht verfügbar") {
+    dialog = FilesDialog.Text("Nicht lesbare Ordner", FilesApi.scanIssues(taskId), origin)
 }
 
 // ---- selection ----

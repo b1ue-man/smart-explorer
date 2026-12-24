@@ -41,6 +41,8 @@ import app.smartexplorer.android.system.Opener
 import app.smartexplorer.android.ui.common.Format
 import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.common.Snackbars
+import app.smartexplorer.android.ui.files.secureDialogProperties
+import app.smartexplorer.android.ui.files.secureSheetProperties
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -59,6 +61,8 @@ fun TransfersSheet(onDismiss: () -> Unit) {
     var details by remember { mutableStateOf<TaskInfo?>(null) }
 
     ModalBottomSheet(
+        // TaskInfo has no origin locator. Titles, messages and per-file errors are not locators.
+        properties = secureSheetProperties(shown.isNotEmpty()),
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
@@ -171,6 +175,7 @@ internal fun TaskDetailsDialog(task: TaskInfo, onDismiss: () -> Unit) {
         task.errors.forEach { appendLine("${it.path}: ${it.message}") }
     }.trimEnd()
     AlertDialog(
+        properties = secureDialogProperties(sensitive = true),
         onDismissRequest = onDismiss,
         title = { Text(task.title) },
         text = {

@@ -2,15 +2,15 @@ package app.smartexplorer.android.ui.files
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +32,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -65,86 +69,140 @@ internal fun FileRow(
     onAction: (EntryAction) -> Unit,
 ) {
     val iconSize = if (compact) 24.dp else 40.dp
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(if (compact) 44.dp else 60.dp)
-            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
-            .combinedClickable(onLongClickLabel = "Auswählen", onLongClick = onLongClick, onClick = onClick)
-            .padding(start = 8.dp + if (tree) (entry.depth * 16).dp else 0.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (tree) {
-            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+    val labelStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+    val detailStyle = MaterialTheme.typography.bodySmall
+    val detail = if (compact) meta(entry) else subtitle(entry)
+    val density = LocalDensity.current
+    val measured = if (compact) rememberTextMeasurer().measure(detail, style = detailStyle, maxLines = 1).size.width else 0
+    val detailWidth = with(density) { measured.toDp() }
+    val minimum = fileRowHeight(compact)
+    val isSelected = selected
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val plan = fileRowPlan(
+            width = maxWidth.value,
+            depth = if (tree) entry.depth else 0,
+            tree = tree,
+            menu = !selectionMode,
+            warning = entry.problem != null,
+            icon = iconSize.value,
+            meta = if (compact) detailWidth.value else null,
+        )
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = minimum)
+                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
+                .padding(start = 8.dp + plan.indent.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (tree) {
                 if (entry.isDir && entry.hasChildren) {
-                    Box(
-                        modifier = Modifier.size(32.dp).clickable(onClick = onToggleCollapse),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    IconButton(onClick = onToggleCollapse, modifier = Modifier.size(48.dp)) {
+                        val action = if (entry.expanded) "Einklappen" else "Ausklappen"
                         SeIcon(
                             if (entry.expanded) R.drawable.ic_expand_more else R.drawable.ic_chevron_right,
-                            contentDescription = if (entry.expanded) "Einklappen" else "Ausklappen",
+                            contentDescription = "$action: ${entry.name}",
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(48.dp))
+                }
+            }
+            Row(
+                Modifier.weight(1f)
+                    .semantics {
+                        this.selected = isSelected
+                        contentDescription = if (tree) "${entry.name}, Tiefe ${entry.depth}" else entry.name
+                    }
+                    .combinedClickable(onLongClickLabel = "Auswählen", onLongClick = onLongClick, onClick = onClick)
+                    .heightIn(min = minimum),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (plan.showIcon) {
+                    Box(Modifier.padding(horizontal = 8.dp).size(iconSize), contentAlignment = Alignment.Center) {
+                        if (selected) {
+                            SeIcon(R.drawable.ic_check, contentDescription = "Ausgewählt", tint = MaterialTheme.colorScheme.primary)
+                        } else {
+                            EntryIcon(entry, iconSize, thumbnail)
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (entry.problem != null) {
+                            SeIcon(
+                                R.drawable.ic_warning,
+                                contentDescription = "Problematischer Name",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Text(
+                            entry.name,
+                            style = labelStyle,
+                            color = if (entry.problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!plan.inlineMeta) {
+                        Text(
+                            detail,
+                            style = detailStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-            }
-        }
-        Box(Modifier.padding(horizontal = 8.dp).size(iconSize), contentAlignment = Alignment.Center) {
-            if (selected) {
-                SeIcon(R.drawable.ic_check, contentDescription = "Ausgewählt", tint = MaterialTheme.colorScheme.primary)
-            } else {
-                EntryIcon(entry, iconSize, thumbnail)
-            }
-        }
-        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (entry.problem != null) {
-                    SeIcon(
-                        R.drawable.ic_warning,
-                        contentDescription = "Problematischer Name",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.error,
+                if (plan.inlineMeta) {
+                    Text(
+                        detail,
+                        style = detailStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp),
                     )
                 }
-                Text(
-                    entry.name,
-                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
-                    color = if (entry.problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
-            if (!compact) {
-                Text(
-                    subtitle(entry),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (compact) {
-            Text(
-                meta(entry),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
-        }
-        if (selectionMode) {
-            Spacer(Modifier.width(12.dp))
-        } else {
-            RowMenu(entry, permissions, onAction)
+            if (selectionMode) Spacer(Modifier.width(12.dp)) else RowMenu(entry, permissions, onAction)
         }
     }
 }
 
-/** Placeholder while a window of the recursive view is loading. */
+internal data class FileRowPlan(val indent: Float, val fixed: Float, val inlineMeta: Boolean, val showIcon: Boolean)
+
+internal fun fileRowPlan(
+    width: Float,
+    depth: Int,
+    tree: Boolean,
+    menu: Boolean,
+    warning: Boolean,
+    icon: Float,
+    meta: Float?,
+): FileRowPlan {
+    val base = 16f + (if (tree) 48f else 0f) + (if (menu) 48f else 12f) + (if (warning) 20f else 0f)
+    val desired = if (tree) depth.coerceAtLeast(0) * 16f else 0f
+    val decoration = icon + 16f
+    val detail = (meta ?: 0f) + 16f
+    val inline = meta != null && base + decoration + detail + desired + 96f <= width
+    val showIcon = base + decoration + 96f <= width
+    val fixed = base + (if (showIcon) decoration else 0f) + (if (inline) detail else 0f)
+    return FileRowPlan(minOf(desired, (width - fixed - 96f).coerceAtLeast(0f)), fixed, inline, showIcon)
+}
+
+internal fun minFileRowDp(compact: Boolean): Int = if (compact) 48 else 60
+
+/** Reserve both line boxes, even before a recursive row arrives. Use scaled sp, not fontScale multiplication. */
+@Composable
+internal fun fileRowHeight(compact: Boolean): Dp {
+    val typography = MaterialTheme.typography
+    val name = if (compact) typography.bodyMedium else typography.bodyLarge
+    val lines = with(LocalDensity.current) { name.lineHeight.toDp() + typography.bodySmall.lineHeight.toDp() }
+    return maxOf(minFileRowDp(compact).dp, lines)
+}
+
 @Composable
 internal fun PlaceholderRow(compact: Boolean) {
-    Spacer(Modifier.fillMaxWidth().height(if (compact) 44.dp else 60.dp))
+    Spacer(Modifier.fillMaxWidth().heightIn(min = fileRowHeight(compact)))
 }
 
 @Composable
@@ -177,7 +235,7 @@ private fun EntryIcon(entry: Entry, size: Dp, thumbnail: Boolean) {
 private fun RowMenu(entry: Entry, permissions: RowPermissions, onAction: (EntryAction) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { open = true }) { SeIcon(R.drawable.ic_more_vert, contentDescription = "Aktionen für ${entry.name}") }
+        IconButton(onClick = { open = true }, modifier = Modifier.size(48.dp)) { SeIcon(R.drawable.ic_more_vert, contentDescription = "Aktionen für ${entry.name}") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             fun pick(action: EntryAction): () -> Unit = {
                 open = false

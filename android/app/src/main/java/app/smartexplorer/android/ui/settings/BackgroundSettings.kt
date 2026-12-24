@@ -16,9 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,6 +42,7 @@ import app.smartexplorer.android.service.BackgroundController
 import app.smartexplorer.android.service.BackgroundText
 import app.smartexplorer.android.system.Permissions
 import app.smartexplorer.android.ui.common.ErrorCard
+import app.smartexplorer.android.ui.common.MeasuredChoice
 import app.smartexplorer.android.ui.common.Snackbars
 import app.smartexplorer.android.ui.sync.BackgroundStatusBlock
 import app.smartexplorer.android.ui.sync.CatchUpBlock
@@ -137,19 +135,10 @@ fun BackgroundSettingsSection(modifier: Modifier = Modifier) {
         BackgroundRestrictionCard(needed = backgroundSetting)
 
         SectionTitle("Modus")
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            MODES.forEachIndexed { index, value ->
-                SegmentedButton(
-                    selected = mode == value,
-                    onClick = {
-                        AppPrefs.setBgMode(value)
-                        BackgroundController.apply(context)
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = MODES.size),
-                    // No check mark: three labels must fit a phone width.
-                    icon = {},
-                    label = { Text(BackgroundText.modeLabel(value), maxLines = 1) },
-                )
+        MeasuredChoice(options = MODES.map { it to BackgroundText.modeLabel(it) }, selected = mode) { value ->
+            if (value != mode) {
+                AppPrefs.setBgMode(value)
+                BackgroundController.apply(context)
             }
         }
         HintText(modeHint(mode))

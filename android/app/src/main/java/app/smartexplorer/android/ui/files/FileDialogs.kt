@@ -1,6 +1,9 @@
 package app.smartexplorer.android.ui.files
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +21,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,6 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -41,6 +48,7 @@ import app.smartexplorer.android.core.CoreException
 import app.smartexplorer.android.core.Core
 import app.smartexplorer.android.core.TaskInfo
 import app.smartexplorer.android.core.VaultChanged
+import app.smartexplorer.android.ui.common.AdaptiveForm
 import app.smartexplorer.android.ui.common.Format
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -61,6 +69,7 @@ internal fun NameDialog(
     onConfirm: (String) -> Unit,
     isDir: Boolean = kind == NameDialogKind.NewFolder,
     siblings: Set<String> = emptySet(),
+    sensitive: Boolean = isSensitiveLocation(parent),
 ) {
     val baseEnd = initialName.lastIndexOf('.').takeIf { !isDir && kind == NameDialogKind.Rename && it > 0 } ?: initialName.length
     var value by remember { mutableStateOf(TextFieldValue(initialName, TextRange(0, baseEnd))) }
@@ -87,6 +96,7 @@ internal fun NameDialog(
     val error = localError ?: if (exists) "Existiert bereits" else null
     val canConfirm = error == null && !unchanged
     AlertDialog(
+        properties = secureDialogProperties(sensitive),
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -145,6 +155,7 @@ private const val CHECK_DEBOUNCE_MS = 250L
  * only offer permanent deletion (spec F7). [folderCount] folders selected in a filtered recursive
  * view stand for their whole content: they go only when ticked ([countWithFolders] elements then).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DeleteDialog(
     count: Int,
@@ -153,52 +164,78 @@ internal fun DeleteDialog(
     onDismiss: () -> Unit,
     folderCount: Int = 0,
     countWithFolders: Int = count,
+    sensitive: Boolean = true,
 ) {
-    var permanent by remember { mutableStateOf(!canTrash) }
-    var withFolders by remember { mutableStateOf(false) }
-    val total = if (withFolders) countWithFolders else count
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                when {
-                    total == 0 -> "Nur Ordner ausgewählt"
-                    canTrash -> "${elements(total)} in den Papierkorb?"
-                    else -> "${elements(total)} endgültig löschen?"
+    var choice by remember(canTrash, count, countWithFolders) { mutableStateOf(initialDeleteSelection(canTrash)) }
+    val total = choice.total(count, countWithFolders)
+    Dialog(onDismissRequest = onDismiss, properties = secureDialogProperties(sensitive, usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = 560.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            AdaptiveForm(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                footer = {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            elements(total),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Abbrechen") }
+                            TextButton(
+                                onClick = { if (total > 0) onConfirm(choice.permanent, choice.withFolders) },
+                                enabled = total > 0,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = if (choice.permanent) {
+                                    ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                } else {
+                                    ButtonDefaults.textButtonColors()
+                                },
+                            ) { Text("Löschen") }
+                        }
+                    }
                 },
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ) {
+                Text(
+                    when {
+                        total == 0 -> "Nur Ordner ausgewählt"
+                        choice.permanent -> "${elements(total)} endgültig löschen?"
+                        else -> "${elements(total)} in den Papierkorb?"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() }.padding(bottom = 8.dp),
+                )
                 if (folderCount > 0) {
                     Text("Ausgewählte Ordner stehen für ihren gesamten Inhalt – auch für Dateien, die nicht zum Filter passen.")
                     CheckLine(
                         if (folderCount == 1) "Auch den Ordner samt Inhalt löschen" else "Auch die $folderCount Ordner samt Inhalt löschen",
-                        withFolders,
-                    ) { withFolders = it }
+                        choice.withFolders,
+                    ) { choice = choice.copy(withFolders = it) }
                 }
                 if (canTrash) {
-                    CheckLine("Endgültig löschen", permanent) { permanent = it }
+                    CheckLine("Endgültig löschen", choice.permanent) { choice = choice.copy(permanent = it) }
                 } else {
                     Text("Dieser Ort hat keinen Papierkorb. Das Löschen lässt sich nicht rückgängig machen.")
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(permanent, withFolders) },
-                enabled = total > 0,
-                colors = if (permanent) ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error) else ButtonDefaults.textButtonColors(),
-            ) { Text("Löschen") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
-    )
+        }
+    }
 }
+
+internal data class DeleteSelection(val permanent: Boolean, val withFolders: Boolean) {
+    fun total(count: Int, countWithFolders: Int): Int = if (withFolders) countWithFolders else count
+}
+
+internal fun initialDeleteSelection(canTrash: Boolean): DeleteSelection =
+    DeleteSelection(permanent = !canTrash, withFolders = false)
 
 @Composable
 private fun CheckLine(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled, onValueChange = onChange, role = Role.Checkbox),
+        modifier = Modifier.fillMaxWidth().toggleable(value = checked, enabled = enabled, onValueChange = onChange, role = Role.Checkbox).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = checked, enabled = enabled, onCheckedChange = null)
@@ -273,6 +310,7 @@ internal fun ConflictDialog(
     val keepBothAllowed = folder == null || folder.keepBothSupported && (!all || counted.drop(index).all { it.keepBothSupported })
     val shown = names.take(MAX_NAMES).joinToString(", ") + if (names.size > MAX_NAMES) " …" else ""
     AlertDialog(
+        properties = secureDialogProperties(request.sensitive),
         onDismissRequest = onDismiss,
         title = { Text(if (folder != null) "Ordner ${index + 1} von ${folders.size}" else "Name vorhanden") },
         text = {
@@ -350,8 +388,9 @@ private fun ChoiceButton(label: String, onClick: () -> Unit) {
 
 /** "Entpacken": here (folder next to the archive) or elsewhere (spec F10). */
 @Composable
-internal fun ExtractDialog(name: String, onHere: () -> Unit, onElsewhere: () -> Unit, onDismiss: () -> Unit) {
+internal fun ExtractDialog(name: String, onHere: () -> Unit, onElsewhere: () -> Unit, onDismiss: () -> Unit, sensitive: Boolean = true) {
     AlertDialog(
+        properties = secureDialogProperties(sensitive),
         onDismissRequest = onDismiss,
         title = { Text("„$name“ entpacken") },
         text = {
@@ -371,8 +410,10 @@ internal fun EditConflictDialog(
     onOverwrite: () -> Unit,
     onCopy: () -> Unit,
     onDismiss: () -> Unit,
+    sensitive: Boolean = true,
 ) {
     AlertDialog(
+        properties = secureDialogProperties(sensitive),
         onDismissRequest = onDismiss,
         title = { Text("Konflikt") },
         text = {
@@ -395,7 +436,7 @@ internal fun EditConflictDialog(
  * offers [Abbrechen] after one second (spec F9). Back cancels too.
  */
 @Composable
-internal fun OpenProgressDialog(name: String, task: TaskInfo?, onCancel: () -> Unit) {
+internal fun OpenProgressDialog(name: String, task: TaskInfo?, onCancel: () -> Unit, sensitive: Boolean = true) {
     var visible by remember { mutableStateOf(false) }
     var cancellable by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -406,6 +447,7 @@ internal fun OpenProgressDialog(name: String, task: TaskInfo?, onCancel: () -> U
     }
     if (!visible) return
     AlertDialog(
+        properties = secureDialogProperties(sensitive),
         onDismissRequest = onCancel,
         title = { Text("Wird geladen…") },
         text = {
@@ -433,8 +475,9 @@ private const val CANCEL_DELAY_MS = 1_000L
 
 /** Read-only text (e.g. scan read problems) with [Kopieren]. */
 @Composable
-internal fun TextDialog(title: String, text: String, onCopy: () -> Unit, onDismiss: () -> Unit) {
+internal fun TextDialog(title: String, text: String, onCopy: () -> Unit, onDismiss: () -> Unit, sensitive: Boolean = true) {
     AlertDialog(
+        properties = secureDialogProperties(sensitive),
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

@@ -1,11 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.smartexplorer.android.ui.analytics
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import app.smartexplorer.android.R
 import app.smartexplorer.android.api.AnalyzeChild
 import app.smartexplorer.android.system.StorageStatsAccess
+import app.smartexplorer.android.ui.common.DecisionDialog
 import app.smartexplorer.android.ui.common.Format
 import app.smartexplorer.android.ui.common.SeIcon
 import app.smartexplorer.android.ui.common.Snackbars
@@ -32,10 +34,10 @@ import app.smartexplorer.android.ui.common.Snackbars
 internal fun AppDetailDialog(app: AnalyzeChild, remote: Boolean = false, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    AlertDialog(
+    DecisionDialog(
         onDismissRequest = onDismiss,
         icon = { SeIcon(R.drawable.ic_apk, contentDescription = null) },
-        title = { Text(app.name) },
+        title = app.name,
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 app.packageName?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
@@ -70,8 +72,8 @@ private fun FigureRow(
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
 ) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(label, style = style, modifier = Modifier.weight(1f))
+    FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = style, modifier = Modifier.padding(end = 12.dp))
         Text(Format.size(bytes), style = style)
     }
 }

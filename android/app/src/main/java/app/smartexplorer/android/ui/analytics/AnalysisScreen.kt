@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
@@ -24,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.smartexplorer.android.R
+import app.smartexplorer.android.api.AnalyzeChild
 import app.smartexplorer.android.api.AnalyzeKind
 import app.smartexplorer.android.api.AnalyzeNode
 import app.smartexplorer.android.ui.AppNav
@@ -122,7 +124,7 @@ private fun ResultPage(vm: AnalysisViewModel, onClose: () -> Unit) {
             }
         }
     }
-    vm.appDetail?.let { app -> AppDetailDialog(app, remote = vm.node?.remote == true,
+    vm.appDetail?.let { app -> AppDetailDialog(app, remote = vm.node?.remote != false,
         onDismiss = { vm.closeAppDetail() }) }
     val issues = vm.issues
     when {
@@ -211,6 +213,13 @@ private fun NodeList(node: AnalyzeNode, vm: AnalysisViewModel, onReport: (Report
     val counted = remember(node) { (node.children.sumOf { it.size } - total).coerceAtLeast(0) }
     val hasApps = remember(node) { node.children.any { it.rowKind == AnalyzeKind.Apps } }
     val entries = remember(node) { node.children.count { !it.isEstimate } }
+    val showTiles = node.isAppList || vm.tab == AnalysisTab.Treemap
+    val tiles = remember(node, measure, showTiles) {
+        if (showTiles) tilesOf(node.children, measure) else emptyList()
+    }
+    val numbers = remember(tiles) { tileNumbers(tiles) }
+    var focusedNumber by remember(tiles) { mutableStateOf<Int?>(null) }
+    val openChild: (AnalyzeChild) -> Unit = { child -> vm.open(child) }
     LazyColumn(Modifier.fillMaxSize()) {
         item(key = "header") {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -266,8 +275,7 @@ private fun NodeList(node: AnalyzeNode, vm: AnalysisViewModel, onReport: (Report
                 // The app list has no files of its own to list by size or type.
                 if (!node.isAppList) AnalysisTabs(vm.tab, onChoose = { vm.chooseTab(it) })
                 when {
-                    node.isAppList || vm.tab == AnalysisTab.Treemap ->
-                        TreemapBlock(node.children, onOpen = { vm.open(it) }, measure = measure)
+                    showTiles -> TreemapBlock(node.children, tiles, shareTotal, focusedNumber, openChild)
                     else -> OverviewHint(vm.overview)
                 }
             }
@@ -275,9 +283,20 @@ private fun NodeList(node: AnalyzeNode, vm: AnalysisViewModel, onReport: (Report
         val overview = vm.overview
         val openLocation = { location: String -> AppNav.send(NavRequest.OpenLocation(location)) }
         when {
-            node.isAppList || vm.tab == AnalysisTab.Treemap ->
+            showTiles ->
                 // Positional keys: a child named "header" or equal names (Google Drive) must not collide.
-                items(node.children) { child -> ChildRow(child, shareTotal, measure, known, onOpen = { vm.open(child) }) }
+                itemsIndexed(node.children) { index, child ->
+                    val number = numbers[index]
+                    ChildRow(
+                        child, shareTotal, measure, known,
+                        tileNumber = number,
+                        onFocus = { focused ->
+                            if (focused) focusedNumber = number
+                            else if (focusedNumber == number) focusedNumber = null
+                        },
+                        onOpen = { openChild(child) },
+                    )
+                }
             overview == null -> Unit
             vm.tab == AnalysisTab.Largest ->
                 items(overview.largest) { file -> LargestRow(file, overview.allocatedKnown, onOpen = openLocation) }
