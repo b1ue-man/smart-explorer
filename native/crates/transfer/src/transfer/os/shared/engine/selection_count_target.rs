@@ -61,7 +61,7 @@ pub(super) fn read_target(context: &Context<'_>, node: &Node) -> Target {
     match crate::vfs::list_dir_tolerant(context.target, &dir) {
         Ok(listed) => {
             let folded = if context.target_local {
-                cfg!(windows)
+                crate::transfer::os_adapter::local_target_folds_case(&dir)
             } else {
                 !context.target.case_sensitive_paths(&dir)
             };

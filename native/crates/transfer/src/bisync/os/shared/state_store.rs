@@ -24,6 +24,7 @@ impl SyncStateStore {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let store = SyncStateStore { conn };
         store.init()?;
         Ok(store)

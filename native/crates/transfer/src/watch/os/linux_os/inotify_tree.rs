@@ -257,14 +257,25 @@ impl Tree {
                 Ok(()) => {}
                 Err(AddError::Limit) => return Err(WalkError::Limit),
                 Err(AddError::Other(reason)) if is_root => return Err(WalkError::Root(reason)),
-                // A directory that vanished or cannot be read is skipped; the
-                // sync walk reports it as an omission.
-                Err(AddError::Other(UnavailableReason::RootMissing)) => continue,
+                // A child directory that vanished or cannot be opened (such as
+                // `lost+found` with 0700 root permissions) is skipped; the sync
+                // walk reports it as an omission while siblings stay watched.
+                Err(AddError::Other(
+                    UnavailableReason::RootMissing | UnavailableReason::AccessDenied,
+                )) => continue,
                 Err(AddError::Other(reason)) => return Err(WalkError::Root(reason)),
             }
             let entries = match std::fs::read_dir(&dir) {
                 Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error)
+                    if !is_root
+                        && (matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                        ) || error.raw_os_error() == Some(libc::ENOTDIR)) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(WalkError::Root(reason_of(&error))),
             };
             for entry in entries.flatten() {

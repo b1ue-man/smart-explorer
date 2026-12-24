@@ -141,6 +141,12 @@ mod ssh_agent;
 mod stage_evidence;
 #[path = "core/stage_finish.rs"]
 mod stage_finish;
+#[cfg(not(windows))]
+#[path = "os/system_known_hosts_unix.rs"]
+mod system_known_hosts;
+#[cfg(windows)]
+#[path = "os/system_known_hosts_windows.rs"]
+mod system_known_hosts;
 #[path = "core/terminal.rs"]
 mod terminal;
 #[path = "core/transfer_ops.rs"]

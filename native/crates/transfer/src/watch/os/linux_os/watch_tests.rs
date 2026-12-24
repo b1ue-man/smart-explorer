@@ -329,3 +329,34 @@ fn review_task_watch_limit_falls_back_to_polling() {
         Some(WatchEvent::Unavailable(UnavailableReason::WatchLimit))
     );
 }
+
+#[test]
+fn watch_skips_unreadable_child_directory_and_keeps_siblings_armed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let unreadable = root.join("lost+found");
+    let sibling = root.join("projects");
+    std::fs::create_dir(&unreadable).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let (handle, events) = start(root, WatchFilter::all(), 1024);
+    ready(&events, &handle);
+
+    std::fs::write(sibling.join("ok.txt"), b"live").unwrap();
+    assert!(
+        wait_for(
+            &events,
+            &handle,
+            change("projects/ok.txt", EventKind::Created),
+            WAIT
+        )
+        .is_some(),
+        "sibling folder stays live despite unreadable lost+found"
+    );
+
+    drop(handle);
+    let _ = std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o700));
+}

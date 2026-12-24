@@ -98,11 +98,6 @@ fn download_remote_dir_for_clipboard(
     local_dir: &Path,
     unfiltered: bool,
 ) -> Result<(), String> {
-    match std::fs::remove_dir_all(local_dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
     std::fs::create_dir_all(local_dir).map_err(|e| e.to_string())?;
     // A bulk tree copy cannot leave out protected omissions.
     if unfiltered && root.omitted == 0 && be.supports_bulk_tree() {

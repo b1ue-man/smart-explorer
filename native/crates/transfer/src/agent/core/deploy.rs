@@ -202,8 +202,49 @@ pub fn deploy_over_sftp(
     )
 }
 
-/// Remove a deployed agent from a server.
+pub(super) fn remove_agent_cache_dir(backend: &dyn Backend, cache_dir: &str) -> io::Result<()> {
+    let entries = match backend.list_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        if entry.is_dir || !entry.name.starts_with("se-agent-") {
+            continue;
+        }
+        let child = format!("{}/{}", cache_dir.trim_end_matches('/'), entry.name);
+        match backend.remove_file(&child) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    match backend.remove_dir(cache_dir) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Remove a deployed agent from a server. Missing cache folders return `Ok(())`
+/// while real permission or transport errors are propagated.
 pub fn remove_from_sftp(sftp: &crate::sftp::SftpBackend) -> io::Result<()> {
-    sftp.exec_capture("rm -rf \"$HOME/.cache/smart-explorer\"")?;
-    Ok(())
+    match sftp.exec_capture("printf %s \"$HOME\"") {
+        Ok(home) => {
+            let base = if home.is_empty() {
+                "."
+            } else {
+                home.trim_end_matches('/')
+            };
+            remove_agent_cache_dir(sftp, &format!("{base}/.cache/smart-explorer"))
+        }
+        Err(exec_error) => remove_agent_cache_dir(sftp, ".cache/smart-explorer").or(Err(exec_error)),
+    }
 }

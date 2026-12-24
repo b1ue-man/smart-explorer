@@ -35,10 +35,9 @@ use windows_sys::Win32::System::IO::{
     OVERLAPPED,
 };
 
-// This module is declared inside `service`; the watch modules are one up.
-use super::super::notify_records::parse;
-use super::super::types::{Change, Coverage, UnavailableReason, WatchEvent, WatchId};
-use super::{deliver_owed, emit, overflow_owed};
+use super::notify_records::parse;
+use super::service::{deliver_owed, emit, overflow_owed};
+use super::types::{Change, Coverage, UnavailableReason, WatchEvent, WatchId};
 use crate::local_access::platform::directory_watch::WatchDirectory;
 use crate::local_access::DirectoryHandle;
 

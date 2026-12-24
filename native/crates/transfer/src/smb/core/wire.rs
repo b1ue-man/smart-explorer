@@ -33,6 +33,22 @@ const FILE_ATTRIBUTE_TAG_INFORMATION: u8 = 35;
 const ATTRIBUTE_TAG_LEN: u32 = 8;
 /// One credit per QUERY_DIRECTORY (MS-SMB2 3.2.4.1.5).
 const QUERY_BUFFER_LEN: u32 = 65_536;
+/// Hard ceiling on one directory's accumulated entries and UTF-8 name bytes so
+/// a runaway or adversarial SMB server cannot exhaust client memory.
+pub(super) const MAX_DIRECTORY_ENTRIES: usize = 1_000_000;
+pub(super) const MAX_DIRECTORY_NAME_BYTES: usize = 128 * 1024 * 1024;
+
+pub(super) fn check_listing_budget(entry_count: usize, name_bytes: usize) -> smb2::Result<()> {
+    if entry_count > MAX_DIRECTORY_ENTRIES || name_bytes > MAX_DIRECTORY_NAME_BYTES {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::OutOfMemory,
+            format!(
+                "SMB-Ordnerliste überschreitet das Speicherlimit ({entry_count} Einträge, {name_bytes} Namens-Bytes)"
+            ),
+        )));
+    }
+    Ok(())
+}
 
 pub(super) fn protocol(status: NtStatus, command: Command) -> Error {
     Error::Protocol { status, command }
@@ -237,6 +253,7 @@ async fn query_all(conn: &Connection, tree: &Tree, file_id: FileId) -> smb2::Res
         .unwrap_or(QUERY_BUFFER_LEN);
     let mut entries = VfsListing::default();
     let mut names = std::collections::HashSet::new();
+    let mut total_name_bytes = 0usize;
     let mut restart = true;
     loop {
         let request = QueryDirectoryRequest {
@@ -272,6 +289,8 @@ async fn query_all(conn: &Connection, tree: &Tree, file_id: FileId) -> smb2::Res
             .map(|entry| &entry.name)
             .chain(page.omitted.iter().map(|omission| &omission.rel))
         {
+            total_name_bytes = total_name_bytes.saturating_add(name.len());
+            check_listing_budget(names.len().saturating_add(1), total_name_bytes)?;
             if !names.insert(name.clone()) {
                 return Err(Error::invalid_data(
                     "SMB listing repeated or lossily collided on a child name",

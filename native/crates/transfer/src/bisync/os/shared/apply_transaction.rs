@@ -69,6 +69,7 @@ pub(super) fn copy(
         source_expected,
         destination.backend,
         destination_path,
+        Some((destination.root, rel)),
         &destination_state,
         durability,
         throttle,

@@ -223,3 +223,117 @@ fn corrupt_incremental_state_falls_back_to_a_safe_full_rebuild() {
     let _ = std::fs::remove_dir_all(versions_dir(&sync_pair));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn state_store_busy_timeout_waits_for_concurrent_writer_and_canceled_run_skips_prune() {
+    use super::super::types::{PairSide, Versioning, VersioningScheme};
+    use super::super::versions::{list_versions, VersionSide};
+
+    // 1. `SyncStateStore::open_at` configures `busy_timeout` so a short concurrent
+    //    write lock waits and succeeds instead of immediately failing with SQLITE_BUSY.
+    let db = temp_db().with_extension("busy.sqlite");
+    let mut store1 = SyncStateStore::open_at(&db).unwrap();
+    store1.save_pair(&pair()).unwrap();
+    let blocker = rusqlite::Connection::open(&db).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let writer_db = db.clone();
+    let handle = std::thread::spawn(move || {
+        let mut store2 = SyncStateStore::open_at(&writer_db).unwrap();
+        store2.save_items("p", &[item("contended.txt")])
+    });
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    blocker.execute_batch("COMMIT;").unwrap();
+    drop(blocker);
+    handle.join().unwrap().unwrap();
+    assert!(store1
+        .load_side("p", Side::A)
+        .unwrap()
+        .contains_key("contended.txt"));
+    drop(store1);
+    let _ = std::fs::remove_file(&db);
+
+    // 2. A canceled bisync run must not prune existing versions (`R1-2-010`).
+    let root = temp_db().with_extension("cancel_noprune");
+    let a = root.join("a");
+    let b = root.join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(a.join("doc.txt"), b"v1").unwrap();
+    std::fs::write(b.join("doc.txt"), b"v1").unwrap();
+    let root_a = a.to_string_lossy().replace('\\', "/");
+    let root_b = b.to_string_lossy().replace('\\', "/");
+    let backend_a = LocalBackend::new(&root_a);
+    let backend_b = LocalBackend::new(&root_b);
+    let state_db = root.join("state.sqlite");
+    let ignore = empty_globset();
+    let filter = WalkFilter::basic(true, &ignore);
+    let endpoints = SyncEndpoints::new(&backend_a, &root_a, &backend_b, &root_b);
+
+    let first = run_with_store_path(
+        endpoints,
+        BisyncOptions::default(),
+        &AtomicBool::new(false),
+        &filter,
+        &state_db,
+    );
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+
+    // Modify `a/doc.txt` so `b/doc.txt` (`v1`) is archived as a version.
+    std::fs::write(a.join("doc.txt"), b"v2-updated").unwrap();
+    let second = run_with_store_path(
+        endpoints,
+        BisyncOptions::default(),
+        &AtomicBool::new(false),
+        &filter,
+        &state_db,
+    );
+    assert!(second.errors.is_empty(), "{:?}", second.errors);
+    let sync_pair = pair_id_for(&backend_a, &root_a, &backend_b, &root_b);
+    let sides = [
+        VersionSide {
+            side: PairSide::A,
+            backend: &backend_a,
+            root: &root_a,
+        },
+        VersionSide {
+            side: PairSide::B,
+            backend: &backend_b,
+            root: &root_b,
+        },
+    ];
+    assert_eq!(
+        list_versions(&sync_pair, &sides, &AtomicBool::new(false))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Now invoke a pre-canceled run with `VersioningScheme::Count { count: 0 }`,
+    // which would delete the archived version if `prune_after_run` ran on cancel.
+    let canceled = AtomicBool::new(true);
+    let _ = run_with_store_path(
+        endpoints,
+        BisyncOptions {
+            versioning: Versioning {
+                scheme: VersioningScheme::Count,
+                days: 0,
+                count: 0,
+            },
+            ..Default::default()
+        },
+        &canceled,
+        &filter,
+        &state_db,
+    );
+    assert_eq!(
+        list_versions(&sync_pair, &sides, &AtomicBool::new(false))
+            .unwrap()
+            .len(),
+        1,
+        "canceled run must skip prune_after_run"
+    );
+
+    let _ = std::fs::remove_file(baseline_path(&sync_pair));
+    let _ = std::fs::remove_dir_all(versions_dir(&sync_pair));
+    let _ = std::fs::remove_dir_all(root);
+}

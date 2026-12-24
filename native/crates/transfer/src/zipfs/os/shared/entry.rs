@@ -126,7 +126,7 @@ impl Read for Streamed {
             match self.pieces.recv() {
                 Ok(Piece::Data(data)) => {
                     let used = std::mem::replace(&mut self.current, data);
-                    if used.capacity() == STREAM_CHUNK {
+                    if used.capacity() >= STREAM_CHUNK {
                         let _ = self.recycle.try_send(used);
                     }
                     self.consumed = 0;
@@ -164,7 +164,15 @@ fn fill(entry: &mut impl Read, chunk: &mut [u8]) -> io::Result<usize> {
 
 /// Decompresses entry `index` on a thread of its own; dropping the reader
 /// stops the thread at its next chunk.
-pub(super) fn stream(mut archive: Archive, index: usize) -> io::Result<Streamed> {
+pub(super) fn stream(archive: Archive, index: usize) -> io::Result<Streamed> {
+    stream_bounded(archive, index, None)
+}
+
+fn stream_bounded(
+    mut archive: Archive,
+    index: usize,
+    expected_size: Option<u64>,
+) -> io::Result<Streamed> {
     let (sender, pieces) = crossbeam_channel::bounded::<Piece>(1);
     let (recycle, recycled) = crossbeam_channel::bounded::<Vec<u8>>(1);
     #[cfg(any(test, feature = "test-support"))]
@@ -181,21 +189,46 @@ pub(super) fn stream(mut archive: Archive, index: usize) -> io::Result<Streamed>
                     return;
                 }
             };
+            let max_bytes = expected_size.map_or_else(|| entry.size(), |s| s.min(entry.size()));
+            let mut total = 0u64;
             loop {
-                let mut chunk = match recycled.try_recv() {
-                    Ok(mut used) => {
-                        used.resize(STREAM_CHUNK, 0);
-                        used
+                let remaining = max_bytes.saturating_sub(total);
+                let piece = if remaining == 0 {
+                    let mut probe = [0u8; 1];
+                    match fill(&mut entry, &mut probe) {
+                        Ok(0) => Piece::End,
+                        Ok(_) => Piece::Failed(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "ZIP-Eintrag ist größer als im Verzeichnis angegeben",
+                        )),
+                        Err(error) => Piece::Failed(error),
                     }
-                    Err(_) => vec![0u8; STREAM_CHUNK],
-                };
-                let piece = match fill(&mut entry, &mut chunk) {
-                    Ok(0) => Piece::End,
-                    Ok(filled) => {
-                        chunk.truncate(filled);
-                        Piece::Data(chunk)
+                } else {
+                    let want = (remaining.min(STREAM_CHUNK as u64)) as usize;
+                    let mut chunk = match recycled.try_recv() {
+                        Ok(mut used) => {
+                            used.resize(want, 0);
+                            used
+                        }
+                        Err(_) => {
+                            let mut buf = Vec::with_capacity(STREAM_CHUNK);
+                            buf.resize(want, 0);
+                            buf
+                        }
+                    };
+                    match fill(&mut entry, &mut chunk[..want]) {
+                        Ok(0) if total == max_bytes => Piece::End,
+                        Ok(0) => Piece::Failed(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "ZIP-Eintrag ist kürzer als im Verzeichnis angegeben",
+                        )),
+                        Ok(filled) => {
+                            total = total.saturating_add(filled as u64);
+                            chunk.truncate(filled);
+                            Piece::Data(chunk)
+                        }
+                        Err(error) => Piece::Failed(error),
                     }
-                    Err(error) => Piece::Failed(error),
                 };
                 #[cfg(any(test, feature = "test-support"))]
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -238,5 +271,5 @@ pub(super) fn open(archive: &Archive, index: usize, size: u64) -> io::Result<Box
             }));
         }
     }
-    Ok(Box::new(stream(archive.clone(), index)?))
+    Ok(Box::new(stream_bounded(archive.clone(), index, Some(size))?))
 }

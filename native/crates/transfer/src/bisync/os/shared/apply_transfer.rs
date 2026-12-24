@@ -162,6 +162,7 @@ pub(super) fn copy_conflict_sibling_at(
         expected,
         backend,
         source_path,
+        Some((root, rel)),
         &missing,
         StageDurability::Now,
         throttle,

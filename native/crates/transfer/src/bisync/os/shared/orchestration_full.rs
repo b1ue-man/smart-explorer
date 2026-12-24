@@ -43,19 +43,33 @@ pub(super) fn run_full_locked(state: &RunState<'_>) -> Outcome {
         .and_then(|(source, root, _)| source.current_change_cursor(root).ok().flatten());
     // G4 MS14: new files may be copied while the scan runs (FS3 as of
     // 2026-10-28: only deletions and absence decisions wait for it).
+    let has_pending =
+        match super::orchestration_plan::pending_paths(state.lock, state.key, endpoints) {
+            Ok(paths) => !paths.is_empty(),
+            Err(error) => {
+                return Outcome {
+                    baseline: state.baseline.clone(),
+                    ..failure("Merge-Wiederanlauf", error)
+                }
+            }
+        };
     let held = state.history.map_or([false; 2], |history| {
         [history.entries_a > 0, history.entries_b > 0]
     });
-    let lane = super::early_copy::EarlyLane::new(
-        endpoints,
-        opts,
-        keys,
-        state.baseline,
-        held,
-        !names.aliases.is_empty(),
-        state.cancel,
-        state.versions,
-    );
+    let lane = if has_pending {
+        None
+    } else {
+        super::early_copy::EarlyLane::new(
+            endpoints,
+            opts,
+            keys,
+            state.baseline,
+            held,
+            !names.aliases.is_empty(),
+            state.cancel,
+            state.versions,
+        )
+    };
     let (read, early) = super::early_copy::read_pair_copying(
         endpoints,
         opts,

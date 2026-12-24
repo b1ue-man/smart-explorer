@@ -261,3 +261,105 @@ fn transfer_engine_task_control_lane_overtakes_queued_upload_data() {
         .iter()
         .all(|(id, frame)| *id == upload && matches!(frame, Frame::Data(_))));
 }
+
+#[test]
+fn agent_data_lz4_uses_data_lane_preserves_wire_order_and_credit() {
+    // 1. Outbound backpressure (`OUT_BACKLOG`) applies to `Frame::DataLz4`.
+    {
+        let (mux, _undrained) = mux_with_stall(Duration::from_millis(25));
+        let (id, waiting) = mux.register();
+        for _ in 0..OUT_BACKLOG {
+            mux.send(id, Frame::DataLz4(vec![9])).unwrap();
+        }
+        let error = mux.send(id, Frame::DataLz4(vec![9])).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(mux.is_closed());
+        assert!(waiting.recv().is_err());
+    }
+
+    // 2. Mixed `Frame::Data` and `Frame::DataLz4` chunks stay in FIFO wire order
+    //    behind a concurrent control request.
+    {
+        let (mux, receivers) = mux_with_stall(Duration::from_secs(30));
+        let (upload, _upload_rx) = mux.register();
+        mux.send(upload, Frame::Data(vec![1; 64])).unwrap();
+        mux.send(upload, Frame::DataLz4(vec![2; 64])).unwrap();
+        mux.send(upload, Frame::Data(vec![3; 64])).unwrap();
+        mux.send(upload, Frame::DataLz4(vec![4; 64])).unwrap();
+        mux.send(upload, Frame::End).unwrap();
+        let (listing, _listing_rx) = mux.register();
+        mux.send(listing, Frame::ListDir("/".into())).unwrap();
+
+        let recorder = Recorder::default();
+        let closed = mux.closed.clone();
+        let pending = mux.pending.clone();
+        let activity = mux.activity();
+        let writer_recorder = recorder.clone();
+        let writer = std::thread::spawn(move || {
+            run_writer(
+                receivers,
+                Box::new(writer_recorder),
+                closed,
+                pending,
+                activity,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let frames = loop {
+            let bytes = recorder.0.lock().unwrap().clone();
+            let mut cursor = io::Cursor::new(bytes);
+            let mut frames = Vec::new();
+            while let Ok(Some(frame)) = read_frame(&mut cursor) {
+                frames.push(frame);
+            }
+            if frames.len() == 6 || Instant::now() >= deadline {
+                break frames;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        mux.close();
+        writer.join().unwrap();
+        assert_eq!(
+            frames,
+            vec![
+                (listing, Frame::ListDir("/".into())),
+                (upload, Frame::Data(vec![1; 64])),
+                (upload, Frame::DataLz4(vec![2; 64])),
+                (upload, Frame::Data(vec![3; 64])),
+                (upload, Frame::DataLz4(vec![4; 64])),
+                (upload, Frame::End),
+            ]
+        );
+    }
+
+    // 3. Inbound `credit-v1` enforces byte credit on `Frame::DataLz4`.
+    {
+        let (mux, out_rx) = mux_with_stall(Duration::from_secs(30));
+        mux.enable_credit().unwrap();
+        let _ = out_rx.control.recv().unwrap();
+        let (id, receiver) = mux.register();
+        let activity = mux.activity();
+        let chunk = vec![5u8; 64 * 1024];
+        let cost = Frame::DataLz4(chunk.clone()).wire_len().unwrap() as u64;
+        let fitting = CREDIT_INITIAL / cost;
+        for _ in 0..fitting {
+            assert!(route_frame(
+                &mux.pending,
+                &activity,
+                &mux.out.control,
+                Ok(Some((id, Frame::DataLz4(chunk.clone()))))
+            ));
+        }
+        assert!(route_frame(
+            &mux.pending,
+            &activity,
+            &mux.out.control,
+            Ok(Some((id, Frame::DataLz4(chunk.clone()))))
+        ));
+        assert_eq!(out_rx.control.recv().unwrap(), (id, Frame::Cancel));
+        for _ in 0..fitting {
+            assert!(matches!(receiver.recv().unwrap(), Frame::DataLz4(_)));
+        }
+        assert!(matches!(receiver.recv().unwrap(), Frame::Err(_)));
+    }
+}

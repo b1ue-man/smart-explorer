@@ -35,6 +35,12 @@ pub mod apply_boundary;
 mod apply_dedupe;
 #[path = "os/shared/apply_delete.rs"]
 mod apply_delete;
+#[cfg(target_os = "android")]
+#[path = "os/android_recycle.rs"]
+mod platform_recycle;
+#[cfg(not(target_os = "android"))]
+#[path = "os/desktop_recycle.rs"]
+mod platform_recycle;
 #[path = "os/shared/apply_dir_levels.rs"]
 mod apply_dir_levels;
 #[path = "os/shared/apply_dirs.rs"]

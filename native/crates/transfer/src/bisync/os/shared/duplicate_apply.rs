@@ -292,18 +292,20 @@ fn publish(
     let source_state = CapturedFile {
         metadata: Some(source_metadata),
     };
-    let staged = super::apply_stage::stage(
+    let staged = super::apply_stage::stage_as(
         source.backend,
         &source.path,
         &source_state,
         ExpectedFile::Present(selected.signature),
         destination.backend,
         &destination.path,
+        Some((destination.root, &destination.rel)),
         &current,
         crate::vfs::StageDurability::Now,
         throttle,
         cancel,
         |_| {},
+        super::apply_stage::Digest::Needed,
     )?;
     if staged.bytes.bytes != selected.content_size || staged.bytes.hex() != selected.content_md5 {
         return Err(changed());

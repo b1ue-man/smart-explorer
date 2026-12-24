@@ -43,16 +43,25 @@ pub struct UnknownHostKey {
 const MARKER_START: &str = "[se-host-key-unknown ";
 const MARKER_END: &str = "]";
 
+fn display_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 impl UnknownHostKey {
     /// Error text with the fixed marker the UIs recognize, plus the command
     /// that confirms the key without a prompt.
     pub fn message(&self) -> String {
+        let target = display_host_port(&self.host, self.port);
         format!(
-            "SSH host key of {host}:{port} is not known yet ({algorithm} {fingerprint}); \
+            "SSH host key of {target} is not known yet ({algorithm} {fingerprint}); \
              nothing was saved. Compare the fingerprint with the server (ssh-keygen -lf on \
              the server, or the provider's documentation) and confirm it in Smart Explorer \
              (host-key prompt or dialog) or with \
-             `se connections trust-host-key {host}:{port} --fingerprint {fingerprint}`. \
+             `se connections trust-host-key {target} --fingerprint {fingerprint}`. \
              {MARKER_START}host={host} port={port} type={algorithm} fp={fingerprint}{MARKER_END}",
             host = self.host,
             port = self.port,
@@ -64,12 +73,14 @@ impl UnknownHostKey {
     /// The key named by the marker inside `message`, if there is one.
     pub fn parse(message: &str) -> Option<Self> {
         let start = message.find(MARKER_START)? + MARKER_START.len();
-        let end = start + message[start..].find(MARKER_END)?;
+        let tail = &message[start..];
+        let fp_offset = tail.find(" fp=SHA256:")?;
+        let end_in_tail = fp_offset + tail[fp_offset..].find(MARKER_END)?;
         let mut host = None;
         let mut port = None;
         let mut algorithm = None;
         let mut fingerprint = None;
-        for field in message[start..end].split(' ') {
+        for field in tail[..end_in_tail].split(' ') {
             let (name, value) = field.split_once('=')?;
             match name {
                 "host" => host = Some(value.to_string()),
@@ -88,12 +99,16 @@ impl UnknownHostKey {
     }
 }
 
-/// The name OpenSSH looks up: `host` on port 22, `[host]:port` otherwise.
+/// The name OpenSSH looks up: bare `host` on port 22, `[host]:port` otherwise.
 pub fn openssh_host_name(host: &str, port: u16) -> String {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
     if port == 22 {
-        host.to_string()
+        bare.to_string()
     } else {
-        format!("[{host}]:{port}")
+        format!("[{bare}]:{port}")
     }
 }
 
@@ -173,17 +188,34 @@ fn hashed_matches(hashed: &str, name: &str) -> bool {
     mac.verify_slice(&hash).is_ok()
 }
 
-/// `*` matches any run, `?` one character (OpenSSH `match_pattern`).
+/// `*` matches any run, `?` one character (OpenSSH `match_pattern`), evaluated
+/// iteratively in O(|pattern| * |name|) worst-case time and O(1) stack.
 fn wildcard(pattern: &[u8], name: &[u8]) -> bool {
-    match (pattern.first(), name.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => {
-            wildcard(&pattern[1..], name) || (!name.is_empty() && wildcard(pattern, &name[1..]))
+    let mut p = 0usize;
+    let mut n = 0usize;
+    let mut star: Option<usize> = None;
+    let mut retry_n = 0usize;
+
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == b'*' {
+            star = Some(p);
+            p += 1;
+            retry_n = n;
+        } else if let Some(star_pos) = star {
+            p = star_pos + 1;
+            retry_n += 1;
+            n = retry_n;
+        } else {
+            return false;
         }
-        (Some(b'?'), Some(_)) => wildcard(&pattern[1..], &name[1..]),
-        (Some(expected), Some(actual)) if expected == actual => wildcard(&pattern[1..], &name[1..]),
-        _ => false,
     }
+    while p < pattern.len() && pattern[p] == b'*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 #[cfg(test)]

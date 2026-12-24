@@ -327,6 +327,7 @@ impl TreeWalk<'_> {
                     return Ok(Listed {
                         files: Vec::new(),
                         dirs: Vec::new(),
+                        extra_names: Vec::new(),
                     });
                 }
                 return Err(error);
@@ -338,8 +339,10 @@ impl TreeWalk<'_> {
             let parts = LocalKeys::parts(&listing.entries, &listing.omitted);
             (keys, parts)
         });
+        let omitted_names: Vec<String> = listing.omitted.iter().map(|o| o.rel.clone()).collect();
         super::snapshot_dir::record_listing_omissions(self.context, dir_rel, listing.omitted)?;
-        let listed = scan_listing(self.context, dir, dir_rel, listing.entries)?;
+        let mut listed = scan_listing(self.context, dir, dir_rel, listing.entries)?;
+        listed.extra_names.extend(omitted_names);
         if let Some((keys, parts)) = keys {
             let at = (self.context.be, dir, dir_rel);
             keys.listed(at, parts, &listed, self.context.cancel);
@@ -365,7 +368,7 @@ impl TreeWalk<'_> {
     }
 
     fn merge(&self, listed: Listed, depth: usize) {
-        let Listed { files, dirs } = listed;
+        let Listed { files, dirs, .. } = listed;
         if !files.is_empty() {
             let mut out = self
                 .out

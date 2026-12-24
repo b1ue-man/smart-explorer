@@ -16,12 +16,37 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Copy block of one extracted file.
 pub(super) const BLOCK: usize = 1024 * 1024;
 
-/// One file entry to write: its archive index and target path.
+/// One file entry to write: its archive index, relative path, target path and
+/// declared uncompressed byte size.
 #[derive(Clone, Debug)]
 pub(super) struct Job {
     pub(super) index: usize,
     pub(super) name: String,
+    pub(super) relative: PathBuf,
     pub(super) target: PathBuf,
+    pub(super) size: u64,
+}
+
+/// The first existing component of `relative` below `dest` that is a link or
+/// redirecting reparse point. Components that do not exist yet end the walk:
+/// nothing below them can be a link, and they are created as plain folders.
+pub(super) fn linked_component(dest: &Path, relative: &Path) -> io::Result<Option<PathBuf>> {
+    let mut current = dest.to_path_buf();
+    for part in relative.components() {
+        current.push(part);
+        match crate::local_access::symlink_metadata(&current) {
+            Ok(meta)
+                if meta.file_type().is_symlink()
+                    || crate::local_access::metadata_is_link_like(&current, &meta) =>
+            {
+                return Ok(Some(current));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 /// The archive at `path`, parsed once; clones share the parse and open
@@ -62,11 +87,13 @@ pub(super) fn lanes(jobs: Vec<Job>) -> Vec<Vec<Job>> {
     lanes
 }
 
-/// Copies `entry` into `output` with 1 MiB blocks; `Ok(None)` when `cancel`
-/// was set. `copied` sees every block.
+/// Copies `entry` into `output` with 1 MiB blocks, strictly bounded by the
+/// header's `max_bytes` so a lying ZIP header cannot amplify disk writes.
+/// Returns `Ok(None)` when `cancel` was set. `copied` sees every block.
 pub(super) fn copy(
     entry: &mut dyn Read,
     output: &mut dyn Write,
+    max_bytes: u64,
     cancel: &AtomicBool,
     mut copied: impl FnMut(u64),
 ) -> io::Result<Option<u64>> {
@@ -76,8 +103,30 @@ pub(super) fn copy(
         if cancel.load(Ordering::Acquire) {
             return Ok(None);
         }
-        let read = match entry.read(&mut buffer) {
-            Ok(0) => return Ok(Some(written)),
+        let remaining = max_bytes.saturating_sub(written);
+        if remaining == 0 {
+            let mut probe = [0u8; 1];
+            match entry.read(&mut probe) {
+                Ok(0) => return Ok(Some(written)),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "ZIP-Eintrag ist größer als im Verzeichnis angegeben",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        let limit = (remaining.min(BLOCK as u64)) as usize;
+        let read = match entry.read(&mut buffer[..limit]) {
+            Ok(0) if written == max_bytes => return Ok(Some(written)),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ZIP-Eintrag ist kürzer als im Verzeichnis angegeben",
+                ));
+            }
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
@@ -96,7 +145,9 @@ mod tests {
         Job {
             index,
             name: target.to_string(),
+            relative: PathBuf::from(target),
             target: PathBuf::from(target),
+            size: 0,
         }
     }
 

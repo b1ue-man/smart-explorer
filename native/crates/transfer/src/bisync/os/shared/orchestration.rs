@@ -362,9 +362,12 @@ fn run_at_inner(request: RunRequest<'_>, store_path: Option<&Path>) -> Outcome {
     out.state = Some(key.clone());
     out.run_id = Some(versions.run_id().to_string());
     if !opts.dry_run && out.blocked.is_none() {
-        for result in [
-            versions.finish(),
-            super::versions::prune_after_run(
+        if let Err(error) = versions.finish() {
+            out.errors.push(("Versionen".into(), error.to_string()));
+            out.stats.errors = out.stats.errors.saturating_add(1);
+        }
+        if !cancel.load(std::sync::atomic::Ordering::Acquire) {
+            if let Err(error) = super::versions::prune_after_run(
                 &lock,
                 &key.pair_id,
                 &[
@@ -380,10 +383,8 @@ fn run_at_inner(request: RunRequest<'_>, store_path: Option<&Path>) -> Outcome {
                     },
                 ],
                 &opts.versioning,
-                &AtomicBool::new(false),
-            ),
-        ] {
-            if let Err(error) = result {
+                cancel,
+            ) {
                 out.errors.push(("Versionen".into(), error.to_string()));
                 out.stats.errors = out.stats.errors.saturating_add(1);
             }

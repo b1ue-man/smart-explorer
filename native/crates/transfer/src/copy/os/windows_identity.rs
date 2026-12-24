@@ -1,8 +1,6 @@
 //! Full Windows file identity for durable file publication receipts.
+pub use crate::host::{same_file_object, stable_handle_identity};
 use std::{io, path::Path};
-#[path = "../../../../core/src/host/os/windows_file_proof.rs"]
-mod windows_file_proof;
-pub use windows_file_proof::{same_file_object, stable_handle_identity};
 
 pub fn stable_path_identity(path: &Path) -> io::Result<String> {
     let name = path.file_name().ok_or_else(|| {

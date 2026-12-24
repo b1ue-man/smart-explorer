@@ -108,3 +108,34 @@ fn luecken_task_revoked_lines_keep_their_host_patterns() {
         None
     );
 }
+
+#[test]
+fn host_key_ipv6_round_trips_and_iterative_wildcard_resists_backtracking() {
+    for raw_host in ["2001:db8::1", "[2001:db8::1]"] {
+        let key = UnknownHostKey {
+            host: raw_host.into(),
+            port: 2222,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: "SHA256:abcDEF123+/xyz".into(),
+        };
+        let wrapped = format!("Fehler: {} [extra]", key.message());
+        assert!(wrapped.contains("[2001:db8::1]:2222"));
+        assert_eq!(UnknownHostKey::parse(&wrapped), Some(key));
+    }
+    assert_eq!(openssh_host_name("2001:db8::1", 22), "2001:db8::1");
+    assert_eq!(openssh_host_name("[2001:db8::1]", 22), "2001:db8::1");
+    assert_eq!(openssh_host_name("2001:db8::1", 2222), "[2001:db8::1]:2222");
+    assert_eq!(
+        openssh_host_name("[2001:db8::1]", 2222),
+        "[2001:db8::1]:2222"
+    );
+
+    // Adversarial `*a*a*...*b` pattern against `aaa...c` completes linearly without recursion.
+    let adversarial_pattern = format!("{}b", "*a".repeat(64));
+    let non_matching_name = format!("{}c", "a".repeat(256));
+    assert!(!patterns_match(&adversarial_pattern, &non_matching_name));
+
+    // Deeply repeated token (32 KiB) must not overflow the thread stack.
+    let long_token = "x".repeat(32 * 1024);
+    assert!(patterns_match(&format!("*{}*", &long_token[..1024]), &long_token));
+}

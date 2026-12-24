@@ -276,8 +276,10 @@ impl<'c, 'a> Stream<'c, 'a> {
             self.never_read.insert(rel);
             return Ok(());
         }
+        let omitted_names: Vec<String> = omitted.iter().map(|o| o.rel.clone()).collect();
         record_listing_omissions(ctx, &rel, omitted)?;
-        let listed = scan_listing(ctx, &expected.path, &rel, entries)?;
+        let mut listed = scan_listing(ctx, &expected.path, &rel, entries)?;
+        listed.extra_names.extend(omitted_names);
         if let Some(observer) = ctx.listed {
             if !ctx.cancel.load(Ordering::Relaxed) {
                 observer.listed(&rel, &listed);

@@ -16,6 +16,40 @@ pub enum SftpAuth {
     Agent,
 }
 
+impl std::fmt::Debug for SftpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password(_) => f.debug_tuple("Password").field(&"[REDACTED]").finish(),
+            Self::Key { path, passphrase } => f
+                .debug_struct("Key")
+                .field("path", path)
+                .field(
+                    "passphrase",
+                    &passphrase.as_ref().map(|_| "[REDACTED]"),
+                )
+                .finish(),
+            Self::Agent => f.write_str("Agent"),
+        }
+    }
+}
+
+impl Drop for SftpAuth {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        match self {
+            Self::Password(secret) => secret.zeroize(),
+            Self::Key {
+                passphrase: Some(secret),
+                ..
+            } => secret.zeroize(),
+            Self::Key {
+                passphrase: None, ..
+            }
+            | Self::Agent => {}
+        }
+    }
+}
+
 pub struct SftpConfig {
     pub host: String,
     pub port: u16,
@@ -23,6 +57,18 @@ pub struct SftpConfig {
     pub auth: SftpAuth,
     /// Remote start directory (forward-slash, e.g. `/home/user`).
     pub root: String,
+}
+
+impl std::fmt::Debug for SftpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SftpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("auth", &self.auth)
+            .field("root", &self.root)
+            .finish()
+    }
 }
 
 /// The sealed store's password for one login, read fresh each time (never
@@ -45,4 +91,32 @@ pub enum SftpLoginOrigin {
     /// `SftpAuth::Key` whose passphrase (if any) came from the sealed store
     /// without input; the backend keeps the decrypted key of the main login.
     StoredKey,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sftp_config_redacts_secrets_in_debug_output() {
+        let pw_cfg = SftpConfig {
+            host: "nas.example".into(),
+            port: 22,
+            user: "alice".into(),
+            auth: SftpAuth::Password("top-secret-pw".into()),
+            root: "/home/alice".into(),
+        };
+        let pw_dbg = format!("{pw_cfg:?}");
+        assert!(!pw_dbg.contains("top-secret-pw"));
+        assert!(pw_dbg.contains("[REDACTED]"));
+
+        let key_auth = SftpAuth::Key {
+            path: "/home/alice/.ssh/id_ed25519".into(),
+            passphrase: Some("key-passphrase-secret".into()),
+        };
+        let key_dbg = format!("{key_auth:?}");
+        assert!(!key_dbg.contains("key-passphrase-secret"));
+        assert!(key_dbg.contains("[REDACTED]"));
+        assert_eq!(format!("{:?}", SftpAuth::Agent), "Agent");
+    }
 }

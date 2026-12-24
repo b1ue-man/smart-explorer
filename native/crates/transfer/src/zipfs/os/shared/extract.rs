@@ -102,26 +102,53 @@ pub fn extract_all_controlled(
                 skipped.push((index, name, "unsicherer Pfad im Archiv".to_string()));
                 continue;
             };
-            let target = dest.join(relative);
+            let is_regular_counted = entry.is_file() && !entry.is_symlink();
+            if entry.is_symlink() {
+                skipped.push((index, name, "Links werden nicht entpackt".to_string()));
+                continue;
+            }
+            match super::extract_lanes::linked_component(dest, &relative) {
+                Ok(Some(link)) => {
+                    skipped.push((
+                        index,
+                        name,
+                        format!("Ziel liegt hinter einem Link: {}", link.display()),
+                    ));
+                    if is_regular_counted {
+                        state.files_done += 1;
+                        progress(&state);
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    skipped.push((index, name, error.to_string()));
+                    if is_regular_counted {
+                        state.files_done += 1;
+                        progress(&state);
+                    }
+                    continue;
+                }
+            }
+            let target = dest.join(&relative);
             if entry.is_dir() {
                 if let Err(error) = std::fs::create_dir_all(&target) {
                     skipped.push((index, name, error.to_string()));
                 }
                 continue;
             }
-            if entry.is_symlink() {
-                skipped.push((index, name, "Links werden nicht entpackt".to_string()));
-                continue;
-            }
+            let size = entry.size();
             jobs.push(super::extract_lanes::Job {
                 index,
                 name,
+                relative,
                 target,
+                size,
             });
         }
     }
     if !report.canceled {
-        let outcome = run_lanes(&archive, jobs, cancel, &mut state, &mut progress);
+        let outcome = run_lanes(&archive, dest, jobs, cancel, &mut state, &mut progress);
         report.files = outcome.files;
         report.bytes = outcome.bytes;
         report.canceled = outcome.canceled;
@@ -155,6 +182,7 @@ struct LaneOutcome {
 /// this thread, in the order the lanes produce it.
 fn run_lanes(
     archive: &super::entry::Archive,
+    dest: &Path,
     jobs: Vec<super::extract_lanes::Job>,
     cancel: &AtomicBool,
     state: &mut ExtractProgress,
@@ -186,7 +214,16 @@ fn run_lanes(
                     let sent = |bytes: u64| {
                         let _ = events.send(Event::Bytes(bytes));
                     };
-                    let event = match write_new(&mut entry, &job.target, cancel, sent) {
+                    let max_bytes = job.size.min(entry.size());
+                    let event = match write_new(
+                        &mut entry,
+                        dest,
+                        &job.relative,
+                        &job.target,
+                        max_bytes,
+                        cancel,
+                        sent,
+                    ) {
                         Ok(Some(bytes)) => Event::Written(bytes),
                         Ok(None) => Event::Canceled,
                         Err(error) => Event::Skipped(job.index, job.name, error.to_string()),
@@ -225,18 +262,33 @@ fn run_lanes(
 /// removed).
 fn write_new(
     entry: &mut impl Read,
+    dest: &Path,
+    relative: &Path,
     target: &Path,
+    max_bytes: u64,
     cancel: &AtomicBool,
     copied: impl FnMut(u64),
 ) -> io::Result<Option<u64>> {
+    if let Some(link) = super::extract_lanes::linked_component(dest, relative)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Ziel liegt hinter einem Link: {}", link.display()),
+        ));
+    }
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
+    }
+    if let Some(link) = super::extract_lanes::linked_component(dest, relative)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Ziel liegt hinter einem Link: {}", link.display()),
+        ));
     }
     let mut output = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)?;
-    let result = super::extract_lanes::copy(entry, &mut output, cancel, copied);
+    let result = super::extract_lanes::copy(entry, &mut output, max_bytes, cancel, copied);
     drop(output);
     if !matches!(result, Ok(Some(_))) {
         let _ = std::fs::remove_file(target);

@@ -176,15 +176,7 @@ fn drive_of(target: &Path) -> Drive {
     if let Some(forced) = extras_tests::forced_rotation(target) {
         return Drive::of(forced);
     }
-    #[cfg(not(windows))]
-    {
-        Drive::of(crate::transfer::platform::volume_is_rotational(target))
-    }
-    #[cfg(windows)]
-    {
-        let _ = target;
-        Drive::Unknown
-    }
+    Drive::of(crate::transfer::os_adapter::volume_is_rotational(target))
 }
 
 /// The device pair of a copy, when it can be measured: both sides on block
@@ -196,15 +188,7 @@ fn device_key(source: &Path, target: &Path) -> Option<DeviceKey> {
     if let Some(forced) = extras_tests::forced_key(target) {
         return forced;
     }
-    #[cfg(not(windows))]
-    {
-        crate::transfer::platform::copy_device_pair(source, target)
-    }
-    #[cfg(windows)]
-    {
-        let _ = (source, target);
-        None
-    }
+    crate::transfer::os_adapter::copy_device_pair(source, target)
 }
 
 /// Whether a move between the device pair `key` copies instead of renaming

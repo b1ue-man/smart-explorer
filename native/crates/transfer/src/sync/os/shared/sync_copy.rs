@@ -115,7 +115,13 @@ pub(super) fn copy_stream(
     let (destination_root, destination_rel) = destination_path
         .rsplit_once('/')
         .unwrap_or((destination_path, ""));
-    let run = super::sync_run::MirrorRun::begin(source, source_root, destination, destination_root)
+    let run = super::sync_run::MirrorRun::begin(
+        source,
+        source_root,
+        destination,
+        destination_root,
+        false,
+    )
         .map_err(|error| CopyError {
             error,
             publishing: false,

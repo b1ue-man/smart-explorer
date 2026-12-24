@@ -258,7 +258,8 @@ impl<'a> EarlyLane<'a> {
             .files
             .iter()
             .map(|(rel, _, _)| rel.as_str())
-            .chain(listed.dirs.iter().map(|(_, rel)| rel.as_str()));
+            .chain(listed.dirs.iter().map(|(_, rel)| rel.as_str()))
+            .chain(listed.extra_names.iter().map(String::as_str));
         for rel in children {
             let name = self.keys.key(name_of(rel)).into_owned();
             if !names.insert(name.clone()) {

@@ -21,6 +21,10 @@ fn sig(size: u64) -> Sig {
 }
 
 fn listing(files: &[&str], dirs: &[&str]) -> Listed {
+    listing_with_extra(files, dirs, &[])
+}
+
+fn listing_with_extra(files: &[&str], dirs: &[&str], extra: &[&str]) -> Listed {
     Listed {
         files: files
             .iter()
@@ -30,6 +34,7 @@ fn listing(files: &[&str], dirs: &[&str]) -> Listed {
             .iter()
             .map(|rel| (format!("/{rel}"), rel.to_string()))
             .collect(),
+        extra_names: extra.iter().map(|name| (*name).to_string()).collect(),
     }
 }
 
@@ -183,4 +188,93 @@ fn speed_task_sync_run_records_early_copies_and_still_deletes() {
         0,
         "early copies are in the baseline like normal ones"
     );
+}
+
+#[test]
+fn early_copy_skips_omitted_filtered_collisions_and_pending_merges() {
+    use super::super::keys::KeyPolicy;
+    use super::super::merge_recovery::{self, Recovery};
+    use super::super::merge_task_fixture;
+
+    // 1. Omitted/filtered names block case-folding collisions on both sides.
+    let fixture = Fixture::new();
+    let cancel = AtomicBool::new(false);
+    let versions = versions();
+    let folding = KeyPolicy::for_pair(true, false);
+    let lane = EarlyLane::new(
+        fixture.endpoints(),
+        BisyncOptions::default(),
+        folding,
+        &Baseline::new(),
+        [false; 2],
+        false,
+        &cancel,
+        &versions,
+    )
+    .expect("early lane enabled");
+    lane.listed(
+        PairSide::A,
+        "",
+        &listing_with_extra(
+            &["Report.txt", "clean.txt", "Clash.txt"],
+            &[],
+            &["clash.txt"],
+        ),
+    );
+    lane.listed(
+        PairSide::B,
+        "",
+        &listing_with_extra(&[], &[], &["report.txt"]),
+    );
+    assert_eq!(
+        queued(&lane),
+        ["clean.txt"],
+        "neither target-occupied `Report.txt` nor source-colliding `Clash.txt` may copy early"
+    );
+
+    // 2. A pending merge record disables early copies during a full sync run.
+    let a = std::path::Path::new(&fixture.a);
+    let b = std::path::Path::new(&fixture.b);
+    std::fs::write(a.join("pending.txt"), b"partial-merge").unwrap();
+    let ep = fixture.endpoints();
+    let key = merge_task_fixture::state(ep.a, ep.root_a, ep.b, ep.root_b);
+    merge_recovery::save(
+        &key,
+        &Recovery {
+            pair: key.pair_id.clone(),
+            lock: key.lock_id.clone(),
+            rel: "pending.txt".into(),
+            kind: "custom".into(),
+            original_a: None,
+            original_b: None,
+            merged: String::new(),
+            run: "r-test".into(),
+            started_ms: 1,
+            a: None,
+            b: None,
+            done_a: true,
+            done_b: false,
+            sibling: None,
+            sibling_a: None,
+            sibling_b: None,
+        },
+    )
+    .unwrap();
+
+    let ignore = empty_globset();
+    let filter = WalkFilter::basic(true, &ignore);
+    let store = fixture.root.join("pending-index.sqlite");
+    let out = orchestration::run_with_store_path(
+        fixture.endpoints(),
+        BisyncOptions::default(),
+        &cancel,
+        &filter,
+        &store,
+    );
+    assert!(
+        !b.join("pending.txt").exists(),
+        "early copy must not bypass pending-merge protection: {:?}",
+        out.errors
+    );
+    merge_task_fixture::clean(&key);
 }

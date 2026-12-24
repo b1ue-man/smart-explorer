@@ -6,10 +6,8 @@ use std::path::Path;
 pub(super) type FileIdentity = (u64, u64);
 #[path = "linux_recovery.rs"]
 mod linux_recovery;
+pub(super) use crate::host::stable_handle_identity;
 pub(super) use linux_recovery::{recover_transfer_child, recover_transfer_child_live};
-#[path = "../../../../core/src/host/os/linux_file_proof.rs"]
-mod linux_file_proof;
-pub(super) use linux_file_proof::stable_handle_identity;
 
 pub(super) fn stable_path_identity(path: &Path) -> io::Result<String> {
     let name = path.file_name().ok_or_else(|| {

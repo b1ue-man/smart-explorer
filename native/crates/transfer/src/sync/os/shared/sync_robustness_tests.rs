@@ -367,3 +367,104 @@ fn transfer_engine_task_sync_stale_listing_is_confirmed_by_stat() {
         b"identical"
     );
 }
+
+fn age_manifests_under(dir: &Path, preserved_ms: i64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            age_manifests_under(&path, preserved_ms);
+        } else if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&text) {
+                if json.get("preserved_ms").is_some() {
+                    json["preserved_ms"] = serde_json::json!(preserved_ms);
+                    std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sync_dry_run_skips_pair_lock_and_preserves_expired_versions() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    write(a.path(), "keep.txt", b"keep");
+    write(b.path(), "keep.txt", b"keep");
+    write(b.path(), "old.txt", b"archived-payload");
+
+    let src_root = forward(a.path());
+    let dst_root = forward(b.path());
+    let source: BackendHandle = Arc::new(LocalBackend::new(&src_root));
+    let destination: BackendHandle = Arc::new(LocalBackend::new(&dst_root));
+
+    // Real mirror archives `old.txt` into `.se-versions`.
+    let initial = mirror(
+        source.clone(),
+        &src_root,
+        destination.clone(),
+        &dst_root,
+        true,
+        false,
+    );
+    assert!(initial.errors.is_empty(), "{:?}", initial.errors);
+    assert_eq!(initial.stats.deleted, 1);
+
+    // Backdate the archived version beyond the 30-day default retention window.
+    age_manifests_under(&b.path().join(".se-versions"), 1_000);
+    let pair = crate::bisync::pair_id_for(&*source, &src_root, &*destination, &dst_root);
+    let cancel = AtomicBool::new(false);
+    let side = [crate::bisync::versions::VersionSide {
+        side: crate::bisync::PairSide::B,
+        backend: &*destination,
+        root: &dst_root,
+    }];
+    let before = crate::bisync::versions::list_versions(&pair, &side, &cancel).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].preserved_ms, 1_000);
+
+    // Hold the exclusive pair lock while running dry-run mirror and dry-run delete_extras.
+    let held = crate::bisync::PairLock::acquire(&crate::bisync::pair_lock_id(
+        &*source,
+        &src_root,
+        &*destination,
+        &dst_root,
+    ))
+    .unwrap();
+    write(b.path(), "extra.txt", b"preview-only");
+
+    let preview = mirror(
+        source.clone(),
+        &src_root,
+        destination.clone(),
+        &dst_root,
+        true,
+        true,
+    );
+    assert!(preview.errors.is_empty(), "{:?}", preview.errors);
+    assert_eq!(preview.stats.deleted, 1);
+    assert!(b.path().join("extra.txt").exists());
+
+    let mut stats = SyncStats::default();
+    let mut errors = Vec::new();
+    let mut omissions = crate::bisync::SyncOmissions::new(false);
+    super::sync_delete::delete_extras(
+        &*source,
+        &src_root,
+        &*destination,
+        &dst_root,
+        true,
+        &cancel,
+        &mut stats,
+        &mut errors,
+        &mut omissions,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(stats.deleted, 1);
+
+    let after_dry = crate::bisync::versions::list_versions(&pair, &side, &cancel).unwrap();
+    assert_eq!(after_dry.len(), 1, "dry-run must never prune real versions");
+    drop(held);
+}

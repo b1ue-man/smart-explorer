@@ -221,8 +221,10 @@ impl<'c, 'a> Collector<'c, 'a> {
                 record_omission(ctx, &rel, failure.reason.into(), true);
                 continue;
             }
+            let omitted_names: Vec<String> = folder.omitted.iter().map(|o| o.rel.clone()).collect();
             record_listing_omissions(ctx, &rel, folder.omitted)?;
-            let listed = scan_listing(ctx, &dir, &rel, folder.entries)?;
+            let mut listed = scan_listing(ctx, &dir, &rel, folder.entries)?;
+            listed.extra_names.extend(omitted_names);
             if let Some(observer) = ctx.listed {
                 if !ctx.cancel.load(Ordering::Relaxed) {
                     observer.listed(&rel, &listed);

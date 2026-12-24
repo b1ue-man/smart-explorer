@@ -44,6 +44,25 @@ pub struct SmbConfig {
     pub root: String,
 }
 
+impl std::fmt::Debug for SmbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmbConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &"[REDACTED]")
+            .field("root", &self.root)
+            .finish()
+    }
+}
+
+impl Drop for SmbConfig {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
+}
+
 pub(super) struct Generation {
     trees: Mutex<HashMap<String, Arc<Tree>>>,
     dead: AtomicBool,
@@ -163,8 +182,9 @@ impl SmbSession {
 
     /// The tree of `share` on `generation`, connected on first use.
     pub(super) fn tree(&self, generation: &Generation, share: &str) -> io::Result<Arc<Tree>> {
+        let share_key = share.to_ascii_lowercase();
         let mut trees = lock(&generation.trees)?;
-        if let Some(tree) = trees.get(share) {
+        if let Some(tree) = trees.get(&share_key) {
             return Ok(tree.clone());
         }
         let mut conn = generation.connection();
@@ -180,7 +200,7 @@ impl SmbSession {
         tree.server = server_addr(&self.config.host, self.config.port);
         activate_share_encryption(&mut conn, &generation.session, &tree);
         let tree = Arc::new(tree);
-        trees.insert(share.to_string(), tree.clone());
+        trees.insert(share_key, tree.clone());
         Ok(tree)
     }
 

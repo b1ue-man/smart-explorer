@@ -51,16 +51,14 @@ impl SftpBackend {
         Self::connect_with_origin(cfg, SftpLoginOrigin::Interactive)
     }
 
-    /// Like `connect`, with how the credentials of `cfg` were obtained. When
-    /// the main login needed no input (`SftpLoginOrigin`) or used the SSH
-    /// agent, transfers may add extra SSH connections of the same account,
-    /// one at a time while the throughput still rises (security answer
-    /// E13-S15, extended to the agent by G3-10).
+    /// Like `connect`, with how the credentials of `cfg` were obtained. Extra
+    /// SSH connections are added only for non-interactive or SSH-agent logins
+    /// while throughput rises (E13-S15, G3-10).
     pub fn connect_with_origin(
         cfg: SftpConfig,
         origin: SftpLoginOrigin,
     ) -> io::Result<SftpBackend> {
-        let url = format!("sftp://{}@{}:{}{}", cfg.user, cfg.host, cfg.port, cfg.root);
+        let url = super::url::format_sftp_url(&cfg.user, &cfg.host, cfg.port, &cfg.root);
         let root = cfg.root.clone();
         let (host, port, user) = (cfg.host.clone(), cfg.port, cfg.user.clone());
         let login = plan(&cfg.auth, origin);

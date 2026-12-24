@@ -93,3 +93,16 @@ fn project_sync_task_managed_setups_change_only_through_the_project() {
         assert_eq!(orphan.as_deref(), Some(PROJECT));
     }
 }
+
+#[test]
+fn syncjobs_remove_acquires_setup_guard_without_self_deadlock() {
+    let id = format!("rm-guard-{}", std::process::id());
+    let mut job = SyncJob::new("GuardRemove".into(), "/tmp/a".into(), "/tmp/b".into());
+    job.id = id.clone();
+    upsert(&job).unwrap();
+    assert!(job_file(&jobs_dir(), &id).exists());
+    remove(&id).unwrap();
+    assert!(!job_file(&jobs_dir(), &id).exists());
+    // Idempotent removal of an already absent setup succeeds cleanly.
+    remove(&id).unwrap();
+}

@@ -74,6 +74,8 @@ pub(super) struct Listed {
     pub(super) files: Vec<(String, Sig, String)>,
     /// Subfolders to walk next.
     pub(super) dirs: Vec<(String, String)>,
+    /// Child names present in the listing but omitted or filtered out.
+    pub(super) extra_names: Vec<String>,
 }
 
 /// Checks the entries of folder `dir`. Any error fails the whole walk, so a
@@ -89,6 +91,7 @@ pub(super) fn scan_listing(
     let mut listed = Listed {
         files: Vec::new(),
         dirs: Vec::new(),
+        extra_names: Vec::new(),
     };
     let mut child_names: HashMap<String, (bool, HashSet<String>)> = HashMap::new();
     let mut app_parents = super::snapshot_policy::AppParents::default();
@@ -142,9 +145,7 @@ pub(super) fn scan_listing(
         let rel = literal_child(dir_rel, &m.name);
         let excluded = (!ctx.filter.include_hidden && m.hidden)
             || ctx.filter.ignored(&rel, m.is_dir || m.is_symlink);
-        // Only an entry the filters keep needs the backend's own spelling of
-        // its path (a request per entry on a Share host); the protection
-        // checks of an excluded one look only at its parent and its depth.
+        // Only an entry the filters keep needs the backend's own spelling.
         let child = if excluded || ctx.host_listed {
             crate::vfs::literal_child_path(dir, &m.name)
         } else {
@@ -155,6 +156,7 @@ pub(super) fn scan_listing(
             Err(error) => {
                 if let Some(kind) = super::apply_boundary::omitted(&error) {
                     record_omission(ctx, &rel, kind, true);
+                    listed.extra_names.push(m.name);
                     continue;
                 }
                 return Err(error);
@@ -183,11 +185,13 @@ pub(super) fn scan_listing(
         ) {
             Ok(Some(kind)) => {
                 record_omission(ctx, &rel, kind, !excluded && kind.reported_by_default());
+                listed.extra_names.push(m.name);
                 continue;
             }
             Err(error) => {
                 if let Some(reason) = crate::vfs::omission_reason(&error) {
                     record_omission(ctx, &rel, reason.into(), !excluded);
+                    listed.extra_names.push(m.name);
                     continue;
                 }
                 return Err(error);
@@ -207,6 +211,7 @@ pub(super) fn scan_listing(
                     },
                 );
             }
+            listed.extra_names.push(m.name);
             continue;
         }
         if m.is_dir {
@@ -235,6 +240,7 @@ pub(super) fn scan_listing(
                     .map(OmissionKind::from)
                     .unwrap_or(OmissionKind::Unreadable);
                 record_omission(ctx, &rel, kind, true);
+                listed.extra_names.push(m.name);
                 continue;
             }
         };

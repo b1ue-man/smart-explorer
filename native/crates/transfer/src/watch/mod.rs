@@ -20,12 +20,21 @@ mod backend;
 #[cfg(windows)]
 #[path = "os/windows/backend.rs"]
 mod backend;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[path = "os/linux_os/confined_pin.rs"]
+mod confined_pin;
+#[cfg(windows)]
+#[path = "os/windows/confined_pin.rs"]
+mod confined_pin;
 #[cfg(windows)]
 #[path = "os/windows/device.rs"]
 mod device;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "os/linux_os/fs_kind.rs"]
 mod fs_kind;
+#[cfg(windows)]
+#[path = "os/windows_handle_watch.rs"]
+mod handle_watch;
 #[path = "os/shared/host_signal.rs"]
 mod host_signal;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -52,3 +61,6 @@ pub use types::{
 #[cfg(all(test, target_os = "linux"))]
 #[path = "os/linux_os/watch_tests.rs"]
 mod review_task_watch_tests;
+#[cfg(all(test, windows))]
+#[path = "os/windows_handle_watch_task_tests.rs"]
+mod windows_watch_task_tests;

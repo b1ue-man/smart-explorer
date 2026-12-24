@@ -4,11 +4,11 @@
 //! already passes over a link (symlink; on Windows also a junction or any
 //! other redirecting reparse point, which `FileType::is_symlink` reports) below
 //! the destination folder. The destination folder itself may be a link.
-use super::extract_lanes::Job;
+use super::extract_lanes::{linked_component, Job};
 use super::names::enclosed_name;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Result of one extraction.
 #[derive(Debug, Default)]
@@ -18,25 +18,90 @@ pub(super) struct ReplaceReport {
     pub(super) skipped: Vec<(String, String)>,
 }
 
-/// The first existing component of `relative` below `dest` that is a link.
-/// Components that do not exist yet end the walk: nothing below them can be a
-/// link, and they are created as plain folders by the extraction itself.
-fn linked_component(dest: &Path, relative: &Path) -> io::Result<Option<PathBuf>> {
-    let mut current = dest.to_path_buf();
-    for part in relative.components() {
-        current.push(part);
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => return Ok(Some(current)),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+fn zip_error<E: std::fmt::Display>(error: E) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+fn open_stage_file(parent: &Path, index: usize) -> io::Result<(PathBuf, std::fs::File)> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut rnd = [0u8; 4];
+        let salt = if getrandom::getrandom(&mut rnd).is_ok() {
+            u32::from_le_bytes(rnd)
+        } else {
+            0
+        };
+        let stage = parent.join(format!(".se-zip-stage-{pid}-{index}-{seq}-{salt:08x}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stage)
+        {
+            Ok(file) => return Ok((stage, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
-    Ok(None)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "Keine eindeutige Staging-Datei zum Entpacken verfügbar",
+    ))
 }
 
-fn zip_error<E: std::fmt::Display>(error: E) -> io::Error {
-    io::Error::other(error.to_string())
+fn stage_and_replace(
+    dest: &Path,
+    job: &Job,
+    entry: &mut dyn io::Read,
+    max_bytes: u64,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    if let Some(link) = linked_component(dest, &job.relative)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Ziel liegt hinter einem Link: {}", link.display()),
+        ));
+    }
+    match crate::local_access::symlink_metadata(&job.target) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                format!("Ziel ist bereits ein Ordner: {}", job.target.display()),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let parent = job.target.parent().unwrap_or(dest);
+    let (stage_path, mut writer) = open_stage_file(parent, job.index)?;
+    let write_outcome = (|| -> io::Result<()> {
+        match super::extract_lanes::copy(entry, &mut writer, max_bytes, cancel, |_| {})? {
+            Some(_) => writer.flush(),
+            None => Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Entpacken abgebrochen",
+            )),
+        }
+    })();
+    drop(writer);
+    if let Err(error) = write_outcome {
+        let _ = std::fs::remove_file(&stage_path);
+        return Err(error);
+    }
+    if let Some(link) = linked_component(dest, &job.relative)? {
+        let _ = std::fs::remove_file(&stage_path);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Ziel liegt hinter einem Link: {}", link.display()),
+        ));
+    }
+    if let Err(error) = crate::transfer::replace_file_atomic(&stage_path, &job.target) {
+        let _ = std::fs::remove_file(&stage_path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Extracts every entry of `zip_path` below `dest` (created if missing).
@@ -76,10 +141,13 @@ pub(super) fn extract_replacing(zip_path: &Path, dest: &Path) -> io::Result<Repl
                 if let Some(parent) = out.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
+                let size = entry.size();
                 jobs.push(Job {
                     index,
                     name,
+                    relative,
                     target: out,
+                    size,
                 });
             }
         }
@@ -100,8 +168,8 @@ pub(super) fn extract_replacing(zip_path: &Path, dest: &Path) -> io::Result<Repl
                         }
                         let written = (|| {
                             let mut entry = archive.by_index(job.index).map_err(zip_error)?;
-                            let mut writer = std::fs::File::create(&job.target)?;
-                            super::extract_lanes::copy(&mut entry, &mut writer, never, |_| {})
+                            let max_bytes = job.size.min(entry.size());
+                            stage_and_replace(dest, &job, &mut entry, max_bytes, never)
                         })();
                         if let Err(error) = written {
                             failed.store(true, Ordering::Release);
@@ -250,6 +318,87 @@ mod tests {
         assert_eq!(extract_all(&zp, &out).unwrap(), 2);
         assert_eq!(std::fs::read(out.join("sub/a.txt")).unwrap(), b"new");
         assert_eq!(std::fs::read(out.join("b.txt")).unwrap(), b"fresh");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zipfs_extract_replacing_preserves_existing_file_on_corrupt_entry_and_caps_bomb() {
+        use crate::vfs::Backend;
+        use std::io::Read;
+        use std::sync::atomic::AtomicBool;
+
+        let base = temp_base("atomic_bomb");
+
+        // 1. Corrupt CRC must never truncate or overwrite an existing target file.
+        let crc_zip = base.join("corrupt_crc.zip");
+        write_zip(&crc_zip, &[("target.txt", &vec![b'Z'; 4096])], &[]);
+        let mut crc_bytes = std::fs::read(&crc_zip).unwrap();
+        let cd_pos = crc_bytes
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .unwrap();
+        crc_bytes[14] ^= 0xFF;
+        crc_bytes[cd_pos + 16] ^= 0xFF;
+        std::fs::write(&crc_zip, &crc_bytes).unwrap();
+
+        let out = base.join("out_crc");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("target.txt"), b"PRECIOUS_ORIGINAL").unwrap();
+        assert!(super::extract_replacing(&crc_zip, &out).is_err());
+        assert_eq!(
+            std::fs::read(out.join("target.txt")).unwrap(),
+            b"PRECIOUS_ORIGINAL"
+        );
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+
+        // 2. Lying header (declared size smaller than actual deflate output) is stopped
+        //    across `entry::stream` (`> STREAM_CHUNK`), `extract_replacing` and `extract_all_controlled`.
+        let bomb_zip = base.join("lying_bomb.zip");
+        let real_len = super::super::entry::STREAM_CHUNK * 3;
+        let declared_len = (super::super::entry::STREAM_CHUNK + 64) as u32;
+        write_zip(&bomb_zip, &[("bomb.bin", &vec![b'A'; real_len])], &[]);
+        let mut bomb_bytes = std::fs::read(&bomb_zip).unwrap();
+        let bomb_cd = bomb_bytes
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .unwrap();
+        bomb_bytes[22..26].copy_from_slice(&declared_len.to_le_bytes());
+        bomb_bytes[bomb_cd + 24..bomb_cd + 28].copy_from_slice(&declared_len.to_le_bytes());
+        std::fs::write(&bomb_zip, &bomb_bytes).unwrap();
+        let bomb_str = bomb_zip.to_string_lossy().replace('\\', "/");
+
+        let backend = crate::zipfs::ZipBackend::open(&bomb_str).unwrap();
+        let mut sink = Vec::new();
+        let read_err = backend
+            .open_read("/bomb.bin")
+            .unwrap()
+            .read_to_end(&mut sink)
+            .unwrap_err();
+        assert_eq!(read_err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(sink.len() <= declared_len as usize);
+
+        let out_replace = base.join("out_bomb_replace");
+        std::fs::create_dir_all(&out_replace).unwrap();
+        std::fs::write(out_replace.join("bomb.bin"), b"KEEP_ME").unwrap();
+        assert!(super::extract_replacing(&bomb_zip, &out_replace).is_err());
+        assert_eq!(
+            std::fs::read(out_replace.join("bomb.bin")).unwrap(),
+            b"KEEP_ME"
+        );
+
+        let out_ctrl = base.join("out_bomb_ctrl");
+        std::fs::create_dir_all(&out_ctrl).unwrap();
+        let report = crate::zipfs::extract_all_controlled(
+            &bomb_str,
+            &out_ctrl,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(report.files, 0);
+        assert_eq!(report.skipped.len(), 1);
+        assert!(!out_ctrl.join("bomb.bin").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

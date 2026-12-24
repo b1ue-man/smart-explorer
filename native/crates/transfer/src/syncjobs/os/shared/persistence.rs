@@ -304,6 +304,7 @@ fn save_in(directory: &Path, job: &SyncJob) -> io::Result<()> {
 /// separately (`bisync::forget_job_state`, `bisync::versions::remove_versions`).
 /// A setup managed by a project of this device is refused (`remove_managed`).
 pub fn remove(id: &str) -> io::Result<()> {
+    let _guard = setup_guard()?;
     if id != san_id(id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -311,7 +312,7 @@ pub fn remove(id: &str) -> io::Result<()> {
         ));
     }
     let orphan = refuse_managed(&jobs_dir(), &projects_dir(), None, id)?;
-    remove_managed(id)?;
+    remove_managed_locked(id)?;
     note_orphan(orphan, id, "entfernt");
     Ok(())
 }
@@ -324,6 +325,10 @@ pub(super) use counterpart_persistence::setup_guard;
 /// `remove` for the project that manages the setup: no managed check.
 pub fn remove_managed(id: &str) -> io::Result<()> {
     let _guard = setup_guard()?;
+    remove_managed_locked(id)
+}
+
+fn remove_managed_locked(id: &str) -> io::Result<()> {
     if id != san_id(id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

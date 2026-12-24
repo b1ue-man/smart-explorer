@@ -46,6 +46,14 @@ fn name_of(path: &str) -> String {
         .to_string()
 }
 
+pub(super) fn smb_namespace(user: &str, host: &str, port: u16) -> String {
+    format!("smb://{user}@{}", super::url::server_addr(host, port))
+}
+
+pub(super) fn same_smb_share(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
 impl SmbBackend {
     /// Connects, signs in and connects the share of `config.root` (a wrong
     /// share name fails the connect with `NotFound`).
@@ -59,7 +67,7 @@ impl SmbBackend {
                 ))
             }
         };
-        let namespace = format!("smb://{}@{}:{}", config.user, config.host, config.port);
+        let namespace = smb_namespace(&config.user, &config.host, config.port);
         let url = format!("{namespace}{}", config.root);
         let root = config.root.clone();
         let session = SmbSession::connect(config, &share)?;
@@ -128,7 +136,7 @@ impl SmbBackend {
         let (Ok(source), Ok(target)) = (entry_path(src), entry_path(stage)) else {
             return Ok(None);
         };
-        if source.share != target.share {
+        if !same_smb_share(&source.share, &target.share) {
             return Ok(None);
         }
         let Ok((generation, tree)) = self.session.target(&target.share) else {

@@ -61,6 +61,12 @@ mod lane;
 pub mod limiter;
 #[path = "os/shared/local_stage.rs"]
 mod local_stage;
+#[cfg(not(windows))]
+#[path = "os/linux_os.rs"]
+mod os_adapter;
+#[cfg(windows)]
+#[path = "os/windows.rs"]
+mod os_adapter;
 #[path = "core/ports.rs"]
 pub mod ports;
 #[path = "os/shared/progress.rs"]

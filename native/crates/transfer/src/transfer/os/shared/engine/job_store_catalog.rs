@@ -9,8 +9,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{
-    path, read_record, record_context, record_io, root, valid_id, Endpoint, JobRecord, Mutex,
-    RecordContext, RecordKind, TransferJob,
+    path, record_context, record_io, root, valid_id, Endpoint, JobRecord, Mutex, RecordContext,
+    RecordKind, TransferJob, MAX_JOB_RECORD_BYTES,
 };
 
 /// A completed job's record and crash log stay this long after its end.
@@ -35,12 +35,9 @@ fn prune_completed(id: &str) {
         return;
     }
     let lock_path = root().join(format!("{id}.lock"));
-    let Ok(lock) = crate::support_dirs::open_private_lock(&lock_path) else {
+    let Ok(lock) = crate::transfer::os_adapter::try_lock_job_file(&lock_path) else {
         return;
     };
-    if lock.try_lock().is_err() {
-        return;
-    }
     if std::fs::remove_file(&record).is_err() {
         return;
     }
@@ -96,24 +93,56 @@ pub fn unconfirmed_jobs() -> io::Result<Vec<JobRecord>> {
         else {
             continue;
         };
-        let record: JobRecord = read_record(&path(id)?, RecordKind::Job, id, u64::MAX, false)?;
-        if record.version == 1 && record.id == id && !record.complete {
-            records.push(record);
+        let Ok((record, sealed)) = record_io::read_record_state::<JobRecord>(
+            &path(id)?,
+            RecordKind::Job,
+            id,
+            MAX_JOB_RECORD_BYTES,
+            false,
+        ) else {
+            continue;
+        };
+        if record.version != 1 || record.id != id || record.complete {
+            continue;
         }
+        let Ok(context) = record_context(&record.vault_locations) else {
+            continue;
+        };
+        if sealed != context.is_some() {
+            continue;
+        }
+        if let Some(context) = &context {
+            if crate::transfer::ports::vault().check_live(context).is_err() {
+                continue;
+            }
+        }
+        records.push(record);
     }
     records.sort_by(|one, two| one.id.cmp(&two.id));
     Ok(records)
 }
 
 pub fn reopen_job(id: &str, source: Endpoint, target: Endpoint) -> Result<TransferJob, String> {
-    let record: JobRecord = read_record(
+    let (record, sealed): (JobRecord, bool) = record_io::read_record_state(
         &path(id).map_err(|error| error.to_string())?,
         RecordKind::Job,
         id,
-        u64::MAX,
+        MAX_JOB_RECORD_BYTES,
         false,
     )
     .map_err(|error| error.to_string())?;
+    if record.version != 1 || record.id != id {
+        return Err("Ungültiger Jobdatensatz".to_string());
+    }
+    let context = record_context(&record.vault_locations).map_err(|error| error.to_string())?;
+    if sealed != context.is_some() {
+        return Err("Vaultbindung des Jobdatensatzes ist unbestätigt".to_string());
+    }
+    if let Some(context) = &context {
+        crate::transfer::ports::vault()
+            .check_live(context)
+            .map_err(|error| error.to_string())?;
+    }
     record.bind(source, target)
 }
 
@@ -155,8 +184,13 @@ fn load_catalog() -> io::Result<(CatalogState, Vec<(String, RecordContext)>)> {
             continue;
         };
         let loaded = (|| {
-            let (record, sealed): (JobRecord, bool) =
-                record_io::read_record_state(&path(id)?, RecordKind::Job, id, u64::MAX, false)?;
+            let (record, sealed): (JobRecord, bool) = record_io::read_record_state(
+                &path(id)?,
+                RecordKind::Job,
+                id,
+                MAX_JOB_RECORD_BYTES,
+                false,
+            )?;
             if record.version != 1 || record.id != id {
                 return Err(io::Error::other("Ungültiger Jobdatensatz"));
             }
@@ -277,6 +311,100 @@ mod tests {
         ];
         for leftover in leftovers {
             assert!(!leftover.exists(), "{}", leftover.display());
+        }
+    }
+
+    fn random_job_id() -> String {
+        let mut bytes = [0u8; 32];
+        getrandom::getrandom(&mut bytes).expect("random job id");
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn sample_plain_record(id: &str, version: u32) -> JobRecord {
+        let (file_policy, file_update, file_choice) =
+            crate::transfer::file_rule(crate::types::Conflict::Skip, false);
+        JobRecord {
+            version,
+            id: id.to_string(),
+            source: crate::transfer::StoredEndpoint::of(&Endpoint::Local),
+            target: crate::transfer::StoredEndpoint::of(&Endpoint::Local),
+            target_dir: "/tmp/se-target".into(),
+            target_object: None,
+            vault_locations: vec!["/tmp/se-src".into(), "/tmp/se-target".into()],
+            items: crate::transfer::JobItems::Roots {
+                paths: vec!["/tmp/se-src".into()],
+                base: None,
+            },
+            layout: crate::transfer::Layout::Tree,
+            filter: None,
+            file_policy,
+            file_update,
+            file_choice,
+            folders: crate::transfer::FolderConflictPolicy::default(),
+            moving: false,
+            guards: Vec::new(),
+            complete: false,
+            mutation_started: false,
+            file_journal: true,
+        }
+    }
+
+    #[test]
+    fn unconfirmed_jobs_skips_locked_sealed_records_and_reopen_validates_contract() {
+        crate::support_dirs::ensure_private_dir(&root()).expect("job folder");
+        let valid_id = random_job_id();
+        let sealed_id = random_job_id();
+        let mismatched_file_id = random_job_id();
+        let bad_version_id = random_job_id();
+
+        let valid_path = path(&valid_id).unwrap();
+        let sealed_path = path(&sealed_id).unwrap();
+        let mismatch_path = path(&mismatched_file_id).unwrap();
+        let bad_version_path = path(&bad_version_id).unwrap();
+
+        record_io::write_record(
+            &valid_path,
+            RecordKind::Job,
+            &valid_id,
+            None,
+            &sample_plain_record(&valid_id, 1),
+        )
+        .unwrap();
+        crate::support_dirs::write_private_atomic(
+            &sealed_path,
+            b"SE_SEALED_RECORD_V1\x00locked-vault-payload",
+        )
+        .unwrap();
+        record_io::write_record(
+            &mismatch_path,
+            RecordKind::Job,
+            &mismatched_file_id,
+            None,
+            &sample_plain_record(&valid_id, 1),
+        )
+        .unwrap();
+        record_io::write_record(
+            &bad_version_path,
+            RecordKind::Job,
+            &bad_version_id,
+            None,
+            &sample_plain_record(&bad_version_id, 99),
+        )
+        .unwrap();
+
+        let listed = unconfirmed_jobs().expect("locked vault record must not abort listing");
+        assert!(listed.iter().any(|r| r.id == valid_id));
+        assert!(!listed.iter().any(|r| r.id == sealed_id));
+        assert!(!listed.iter().any(|r| r.id == mismatched_file_id));
+        assert!(!listed.iter().any(|r| r.id == bad_version_id));
+
+        assert!(reopen_job(&valid_id, Endpoint::Local, Endpoint::Local).is_ok());
+        assert!(reopen_job(&mismatched_file_id, Endpoint::Local, Endpoint::Local).is_err());
+        assert!(reopen_job(&bad_version_id, Endpoint::Local, Endpoint::Local).is_err());
+        assert!(reopen_job(&sealed_id, Endpoint::Local, Endpoint::Local).is_err());
+
+        for p in [valid_path, sealed_path, mismatch_path, bad_version_path] {
+            let _ = std::fs::remove_file(p);
         }
     }
 }

@@ -20,9 +20,13 @@ pub(super) fn delete_extras(
     errors: &mut Vec<(String, String)>,
     omissions: &mut SyncOmissions,
 ) {
-    let run =
-        match super::sync_run::MirrorRun::begin(source, source_root, destination, destination_root)
-        {
+    let run = match super::sync_run::MirrorRun::begin(
+        source,
+        source_root,
+        destination,
+        destination_root,
+        dry_run,
+    ) {
             Ok(run) => run,
             Err(error) => {
                 record_error(stats, errors, destination_root, error.to_string());

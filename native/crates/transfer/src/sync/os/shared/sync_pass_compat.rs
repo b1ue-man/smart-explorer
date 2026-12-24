@@ -20,7 +20,7 @@ pub(super) fn copy_pass(
     tx: &Sender<SyncMsg>,
     start: Instant,
 ) -> Report {
-    let run = match super::sync_run::MirrorRun::begin(src, src_root, dst, dst_root) {
+    let run = match super::sync_run::MirrorRun::begin(src, src_root, dst, dst_root, dry_run) {
         Ok(run) => run,
         Err(error) => {
             record_error(

@@ -370,3 +370,54 @@ fn luecken_task_openssh_files_are_read_only_up_to_the_size_limit() {
         HostKeyVerdict::Unknown
     );
 }
+
+#[test]
+fn revoked_openssh_entry_past_one_mib_still_refuses_pinned_key_and_ipv6_pins_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let fp = fingerprint(&key(KEY_ONE));
+    pin_in(directory.path(), "box", 22, &fp, false).unwrap();
+
+    // 1.25 MiB of comment padding, followed by `@revoked`: must still defeat the pin!
+    let mut comment = "#".repeat(1023);
+    comment.push('\n');
+    let mut padded = comment.repeat(1280);
+    padded.push_str(&format!("@revoked box ssh-ed25519 {KEY_ONE}\n"));
+    let revoking = openssh_file(directory.path(), "large_known_hosts", &padded);
+    assert_eq!(
+        verify_in(directory.path(), &[revoking], "box", 22, &key(KEY_ONE)).unwrap(),
+        HostKeyVerdict::Revoked {
+            source: directory
+                .path()
+                .join("large_known_hosts")
+                .display()
+                .to_string()
+        }
+    );
+
+    // Oversized OpenSSH file (> 64 MiB) fails closed so `@revoked` cannot be hidden.
+    let huge = directory.path().join("huge_known_hosts");
+    std::fs::File::create(&huge)
+        .unwrap()
+        .set_len(MAX_OPENSSH_REVOKED_SCAN_BYTES + 1)
+        .unwrap();
+    assert!(verify_in(directory.path(), &[huge], "box", 22, &key(KEY_ONE)).is_err());
+
+    // IPv6 host pins match both bare and bracketed representations.
+    pin_in(directory.path(), "2001:db8::1", 2222, &fp, false).unwrap();
+    assert!(has_pin_in(directory.path(), "[2001:db8::1]", 2222));
+    assert_eq!(
+        verify_in(directory.path(), &[], "[2001:db8::1]", 2222, &key(KEY_ONE)).unwrap(),
+        HostKeyVerdict::Trusted
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(directory.path().join(STORE_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}

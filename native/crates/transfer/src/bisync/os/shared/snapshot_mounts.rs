@@ -71,8 +71,14 @@ pub(super) fn missing(
     {
         return Ok(false);
     }
-    // A busy cross-process writer protects this boundary for this walk.
-    let _lock = super::pair_lock::PairLock::acquire(&token("nested-mount-memory/v1"))?;
+    // Wait boundedly for any concurrent writer instead of failing immediately with WouldBlock.
+    let sync_dir = crate::support_dirs::sync_data_dir();
+    crate::support_dirs::ensure_private_dir(&sync_dir)?;
+    let lock_path = sync_dir.join("nested-mounts.lock");
+    let _lock = crate::syncjobs::RuntimeFileLock::acquire(
+        &lock_path,
+        std::time::Duration::from_secs(5),
+    )?;
     let mut entries = load()?;
     entries.entry(key).or_default().insert(rel.to_string());
     let text = serde_json::to_vec(&entries).map_err(io::Error::other)?;

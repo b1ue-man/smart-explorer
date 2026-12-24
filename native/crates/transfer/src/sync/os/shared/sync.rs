@@ -233,8 +233,9 @@ fn run(
         return;
     }
 
-    let run = match super::sync_run::MirrorRun::begin(&*src, &src_root, &*dst, &dst_root) {
-        Ok(run) => run,
+    let run =
+        match super::sync_run::MirrorRun::begin(&*src, &src_root, &*dst, &dst_root, opts.dry_run) {
+            Ok(run) => run,
         Err(error) => {
             record_error(&mut stats, &mut errors, "Sync-Sperre", error.to_string());
             let _ = tx.send(SyncMsg::Done(SyncResult {

@@ -4,12 +4,14 @@
 //! wire format is smb2's own (tested in its copy.rs against a mock
 //! transport; its connection test hooks are not public).
 use super::errors::map;
+use super::listing::{Attributes, FILE_ATTRIBUTE_REPARSE_POINT};
 use super::server_copy::{
-    as_new_file, copy_to_stage, declined, end_of_file, length_request, refused, CopyOps,
-    ServerCopy, SOURCE_ACCESS, STAGE_ACCESS,
+    as_new_file, copy_to_stage, declined, end_of_file, length_request, refused,
+    source_attributes_allow_copy, CopyOps, ServerCopy, SOURCE_ACCESS, SOURCE_OPEN_OPTIONS,
+    STAGE_ACCESS,
 };
 use super::streams::unsynced_commit;
-use super::wire::FILE_NON_DIRECTORY_FILE;
+use super::wire::{FILE_NON_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT};
 use smb2::msg::create::{CreateDisposition, CreateRequest, ImpersonationLevel, ShareAccess};
 use smb2::msg::query_info::InfoType;
 use smb2::types::flags::FileAccessMask;
@@ -292,4 +294,42 @@ fn transfer_engine_task_smb_unsynced_commit_needs_every_byte_confirmed() {
     assert!(unsynced_commit(10, 10).is_ok());
     assert!(unsynced_commit(0, 0).is_ok());
     assert!(unsynced_commit(10, 9).is_err());
+}
+
+#[test]
+fn smb_server_copy_opens_reparse_point_without_following_symlinks() {
+    assert_eq!(
+        SOURCE_OPEN_OPTIONS,
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT
+    );
+    let plain = Attributes {
+        attributes: 0x20,
+        size: 100,
+        ..Attributes::default()
+    };
+    assert!(source_attributes_allow_copy(&plain));
+
+    let dedup = Attributes {
+        attributes: 0x20 | FILE_ATTRIBUTE_REPARSE_POINT,
+        size: 100,
+        reparse_tag: Some(0x8000_0013),
+        ..Attributes::default()
+    };
+    assert!(source_attributes_allow_copy(&dedup));
+
+    let symlink = Attributes {
+        attributes: 0x20 | FILE_ATTRIBUTE_REPARSE_POINT,
+        size: 100,
+        reparse_tag: Some(0xA000_000C),
+        ..Attributes::default()
+    };
+    assert!(!source_attributes_allow_copy(&symlink));
+
+    let unknown_reparse = Attributes {
+        attributes: 0x20 | FILE_ATTRIBUTE_REPARSE_POINT,
+        size: 100,
+        reparse_tag: None,
+        ..Attributes::default()
+    };
+    assert!(!source_attributes_allow_copy(&unknown_reparse));
 }

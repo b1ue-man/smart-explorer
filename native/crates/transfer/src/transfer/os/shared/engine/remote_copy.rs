@@ -237,6 +237,13 @@ fn read_ahead(
     }
 }
 
+fn local_spool_error(error: io::Error) -> OpError {
+    OpError::at(
+        At::Source,
+        io::Error::other(format!("Lokaler Zwischenspeicher (Temp): {error}")),
+    )
+}
+
 /// One connection that cannot read and write at once: the whole file goes
 /// to a local temporary file first (checked before the writer opens), then
 /// up to the target.
@@ -248,8 +255,10 @@ fn bridge(
     meter: &Meter<'_>,
     expected: Option<u64>,
 ) -> OpResult {
-    let mut spool =
-        tempfile::tempfile_in(crate::support_dirs::temp_dir()).map_err(OpError::target)?;
+    let temp_dir = crate::support_dirs::temp_dir();
+    super::super::local_stage::ensure_local_space(&temp_dir, expected.unwrap_or(file.size))
+        .map_err(|msg| local_spool_error(io::Error::other(msg)))?;
+    let mut spool = tempfile::tempfile_in(&temp_dir).map_err(local_spool_error)?;
     let mut buffer = vec![0u8; COPY_BUFFER];
     let mut check = RemoteCheck::new(file, expected);
     let mut reader = pair
@@ -271,13 +280,15 @@ fn bridge(
             break;
         }
         meter.timed_cpu(|| check.update(file, spooled, &buffer[..read]))?;
-        spool.write_all(&buffer[..read]).map_err(OpError::target)?;
+        spool
+            .write_all(&buffer[..read])
+            .map_err(local_spool_error)?;
         spooled += read as u64;
         meter.add_hidden(read as u64);
     }
     drop(reader);
     check.finish(pair.source, file, spooled)?;
-    spool.seek(SeekFrom::Start(0)).map_err(OpError::target)?;
+    spool.seek(SeekFrom::Start(0)).map_err(local_spool_error)?;
     let mut destination = publish::open(
         engine,
         pair.target,
@@ -308,7 +319,7 @@ fn upload_spool(
         let read = match spool.read(buffer) {
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(OpError::at(At::Target, error)),
+            Err(error) => return Err(local_spool_error(error)),
         };
         if read == 0 {
             return Ok(());
@@ -317,5 +328,22 @@ fn upload_spool(
             .timed_target(|| destination.writer().write_all(&buffer[..read]))
             .map_err(OpError::target)?;
         meter.add(read as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_copy_local_spool_errors_do_not_implicate_remote_target_capacity() {
+        let full = io::Error::new(io::ErrorKind::StorageFull, "No space left on device");
+        let mapped = local_spool_error(full);
+        assert!(matches!(mapped.at, At::Source));
+        assert_ne!(mapped.error.kind(), io::ErrorKind::StorageFull);
+        assert!(mapped
+            .error
+            .to_string()
+            .contains("Lokaler Zwischenspeicher (Temp):"));
     }
 }

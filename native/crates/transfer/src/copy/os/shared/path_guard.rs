@@ -1,24 +1,29 @@
+use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
 /// Refuses to copy or move the folder `src` to `target` when `target` is
-/// `src` itself or lies below it, compared on canonical paths (links and case
-/// variants resolved as far as the paths exist).
+/// `src` itself or lies below it, compared by real directory object identity
+/// (resolving links and respecting per-directory filesystem case sensitivity).
 pub fn validate_directory_target(src: &Path, target: &Path) -> io::Result<()> {
-    let source = comparable_path(src)?;
-    let target = comparable_path(target)?;
-    let prefix = if source.ends_with('/') {
-        source.clone()
+    let (src_base, src_missing) = split_existing_base(src)?;
+    let (target_base, target_missing) = split_existing_base(target)?;
+    let overlaps = if src_missing.is_empty() {
+        target_base
+            .ancestors()
+            .any(|ancestor| same_existing_object(&src_base, ancestor))
     } else {
-        format!("{source}/")
+        same_existing_object(&src_base, &target_base)
+            && target_missing.len() >= src_missing.len()
+            && target_missing[..src_missing.len()] == src_missing[..]
     };
-    if source == target || target.starts_with(&prefix) {
+    if overlaps {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
                 "cannot copy or move a directory into itself or its descendant: {} -> {}",
                 src.display(),
-                target
+                target.display()
             ),
         ));
     }
@@ -177,9 +182,8 @@ fn absolute_normalized(path: &Path) -> io::Result<PathBuf> {
     Ok(normalized)
 }
 
-fn comparable_path(path: &Path) -> io::Result<String> {
-    let absolute = absolute_normalized(path)?;
-    let mut probe = absolute;
+fn split_existing_base(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
+    let mut probe = absolute_normalized(path)?;
     let mut missing = Vec::new();
     while !probe.try_exists()? {
         let name = probe.file_name().ok_or_else(|| {
@@ -191,25 +195,56 @@ fn comparable_path(path: &Path) -> io::Result<String> {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "path has no parent"))?
             .to_path_buf();
     }
-    let mut resolved = std::fs::canonicalize(probe)?;
-    for component in missing.into_iter().rev() {
-        resolved.push(component);
-    }
-    let normalized = resolved.to_string_lossy().replace('\\', "/");
-    Ok(if cfg!(windows) {
-        normalized.to_lowercase()
-    } else {
-        normalized
-    })
+    missing.reverse();
+    let canonical = std::fs::canonicalize(probe)?;
+    Ok((canonical, missing))
 }
 
-#[cfg(all(test, unix))]
+fn same_existing_object(left: &Path, right: &Path) -> bool {
+    match (
+        super::super::platform::path_identity(left),
+        super::super::platform::path_identity(right),
+    ) {
+        (Ok(left_id), Ok(right_id))
+            if left_id != Default::default() && right_id != Default::default() =>
+        {
+            left_id == right_id
+        }
+        _ => left == right,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     #[test]
+    fn validate_directory_target_compares_object_identity_and_preserves_distinct_cases() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("Build");
+        std::fs::create_dir_all(&src).unwrap();
+
+        assert!(validate_directory_target(&src, &src).is_err());
+        assert!(validate_directory_target(&src, &src.join("nested/out")).is_err());
+        assert!(validate_directory_target(&src, &temp.path().join("Build_other")).is_ok());
+
+        // On case-sensitive filesystems (`Build` and `build` coexist as two
+        // distinct directory objects), copying `Build` into `build` is valid.
+        let lower = temp.path().join("build");
+        if std::fs::create_dir(&lower).is_ok()
+            && super::super::platform::path_identity(&src).ok()
+                != super::super::platform::path_identity(&lower).ok()
+        {
+            assert!(validate_directory_target(&src, &lower).is_ok());
+            assert!(validate_directory_target(&src, &lower.join("sub")).is_ok());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn selected_link_root_is_rejected_before_writing_outside() {
+        use std::os::unix::fs::symlink;
+
         let base = std::env::temp_dir().join(format!(
             "se-copy-root-link-{}-{}",
             std::process::id(),

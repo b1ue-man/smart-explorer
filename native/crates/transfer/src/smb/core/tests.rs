@@ -454,3 +454,42 @@ fn android_task_smb_empty_first_query_is_an_empty_folder() {
     assert!(!ends_listing(NtStatus::SUCCESS, true));
     assert!(!ends_listing(NtStatus::ACCESS_DENIED, true));
 }
+
+#[test]
+fn smb_listing_budget_ipv6_namespace_case_insensitive_share_and_redacted_debug() {
+    use super::backend::{same_smb_share, smb_namespace};
+    use super::session::SmbConfig;
+    use super::wire::{check_listing_budget, MAX_DIRECTORY_ENTRIES, MAX_DIRECTORY_NAME_BYTES};
+
+    assert!(check_listing_budget(MAX_DIRECTORY_ENTRIES, MAX_DIRECTORY_NAME_BYTES).is_ok());
+    assert!(check_listing_budget(MAX_DIRECTORY_ENTRIES + 1, 1024).is_err());
+    assert!(check_listing_budget(10, MAX_DIRECTORY_NAME_BYTES + 1).is_err());
+
+    // IPv4/DNS namespace stays byte-identical (P1.1); IPv6 gets RFC 3986 brackets.
+    assert_eq!(smb_namespace("anna", "nas", 445), "smb://anna@nas:445");
+    assert_eq!(
+        smb_namespace("anna", "2001:db8::1", 445),
+        "smb://anna@[2001:db8::1]:445"
+    );
+    let parsed = parse_smb_url(&format!(
+        "{}/daten",
+        smb_namespace("anna", "2001:db8::1", 445)
+    ))
+    .unwrap();
+    assert_eq!(parsed.host, "2001:db8::1");
+    assert_eq!(parsed.port, 445);
+
+    assert!(same_smb_share("Daten", "daten"));
+    assert!(!same_smb_share("Daten", "archiv"));
+
+    let cfg = SmbConfig {
+        host: "nas".into(),
+        port: 445,
+        user: "anna".into(),
+        password: "super-secret-password".into(),
+        root: "/daten".into(),
+    };
+    let debug_text = format!("{cfg:?}");
+    assert!(!debug_text.contains("super-secret-password"));
+    assert!(debug_text.contains("[REDACTED]"));
+}

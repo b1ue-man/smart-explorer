@@ -99,9 +99,21 @@ pub(super) const STAGE_ACCESS: u32 = FileAccessMask::FILE_READ_DATA
     | FileAccessMask::FILE_WRITE_ATTRIBUTES
     | FileAccessMask::SYNCHRONIZE;
 
-/// The source: an existing file, never a folder.
-fn source_request(tree: &Tree, rel: &str) -> CreateRequest {
-    open_request(tree, rel, SOURCE_ACCESS, FILE_NON_DIRECTORY_FILE)
+/// Create options for a COPYCHUNK source: an existing non-directory entry,
+/// opened without following symbolic links or redirecting reparse points.
+pub(super) const SOURCE_OPEN_OPTIONS: u32 =
+    FILE_NON_DIRECTORY_FILE | wire::FILE_OPEN_REPARSE_POINT;
+
+/// Whether the opened source's attributes permit server-side COPYCHUNK.
+/// Data reparse points (deduplication, WOF, cloud placeholders) remain
+/// copyable; symlinks, mount points and unknown reparse tags fall back.
+pub(super) fn source_attributes_allow_copy(attributes: &super::listing::Attributes) -> bool {
+    !attributes.is_link()
+}
+
+/// The source: an existing file, never a folder and never a traversed link.
+pub(super) fn source_request(tree: &Tree, rel: &str) -> CreateRequest {
+    open_request(tree, rel, SOURCE_ACCESS, SOURCE_OPEN_OPTIONS)
 }
 
 /// The stage: a new file, readable and writable for COPYCHUNK.
@@ -241,6 +253,21 @@ impl CopyOps for TreeOps<'_> {
 
     async fn open_source(&mut self, rel: &str) -> smb2::Result<(FileId, u64)> {
         let opened = self.create(&source_request(self.tree, rel)).await?;
+        let mut attributes = wire::attributes_of(&opened);
+        if attributes.is_reparse_point() {
+            let query = wire::attribute_tag_request(opened.file_id);
+            let answer = self
+                .conn
+                .execute(Command::QueryInfo, &query, Some(self.tree.tree_id))
+                .await;
+            attributes.reparse_tag = answer.ok().as_ref().and_then(wire::reparse_tag_of);
+        }
+        if !source_attributes_allow_copy(&attributes) {
+            let _ = self.close(opened.file_id).await;
+            return Err(Error::invalid_data(
+                "SMB server copy refuses link-like reparse source",
+            ));
+        }
         Ok((opened.file_id, opened.end_of_file))
     }
 

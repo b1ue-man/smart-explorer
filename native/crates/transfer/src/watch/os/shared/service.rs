@@ -27,13 +27,6 @@ static SERVICE: Mutex<Service> = Mutex::new(Service {
 /// Directory verdicts remembered per watch before the cache starts over.
 const DIR_CACHE_LIMIT: usize = 4_096;
 
-#[cfg(windows)]
-#[path = "../windows_handle_watch.rs"]
-mod handle_watch;
-#[cfg(all(test, windows))]
-#[path = "../windows_handle_watch_task_tests.rs"]
-mod windows_watch_task_tests;
-
 /// What the backend needs to arm one root.
 #[derive(Clone)]
 pub struct RootSpec {
@@ -42,11 +35,11 @@ pub struct RootSpec {
     pub root: PathBuf,
     /// An already authorized root. Never reopen `root` when this is present.
     pub anchor: Option<crate::local_access::DirectoryHandle>,
-    /// Used where directories are watched one by one (inotify); Windows
-    /// watches whole subtrees and filters in `emit`.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// Used where directories are watched one by one (inotify); subtree
+    /// backends filter in `emit`.
+    #[allow(dead_code)]
     pub options: WatchOptions,
-    #[cfg_attr(windows, allow(dead_code))]
+    #[allow(dead_code)]
     pub filter: WatchFilter,
 }
 
@@ -111,8 +104,7 @@ impl Drop for WatchHandle {
         if let Some(backend) = &service.backend {
             backend.remove(self.id);
         }
-        #[cfg(windows)]
-        handle_watch::remove(self.id);
+        super::confined_pin::remove_anchor(self.id);
     }
 }
 
@@ -159,13 +151,7 @@ pub fn watch_confined(
             "watch root must be absolute",
         ));
     }
-    #[cfg(not(windows))]
-    if anchor.watch_path().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "directory pin has no safe watch capability",
-        ));
-    }
+    super::confined_pin::validate_anchor(anchor)?;
     register(
         literal_root,
         literal_root.to_path_buf(),
@@ -204,11 +190,10 @@ fn register(
             dir_verdicts: HashMap::new(),
         },
     );
-    // A confined Windows watch never reaches the path-based backend.
-    #[cfg(windows)]
-    if let Some(anchor) = spec.anchor.clone() {
+    // A confined handle-backed watch never reaches the path-based backend.
+    if let Some(outcome) = super::confined_pin::try_add_anchor(id, spec.anchor.clone()) {
         drop(service);
-        if let Err(error) = handle_watch::add(id, anchor) {
+        if let Err(error) = outcome {
             emit(
                 id,
                 vec![WatchEvent::Unavailable(UnavailableReason::Failed(format!(
@@ -332,8 +317,7 @@ pub fn emit(id: WatchId, events: Vec<WatchEvent>) {
                 if let Some(backend) = &service.backend {
                     backend.remove(id);
                 }
-                #[cfg(windows)]
-                handle_watch::remove(id);
+                super::confined_pin::remove_anchor(id);
                 return;
             }
         }

@@ -34,6 +34,8 @@ pub(super) struct JobRun {
     files: Vec<crate::transfer::ResolvedRoot>,
 }
 
+pub(super) const MAX_JOB_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+
 fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -92,8 +94,7 @@ pub(super) fn begin(
     };
     let path = path(id)?;
     crate::support_dirs::ensure_private_dir(&root())?;
-    let lock = crate::support_dirs::open_private_lock(&root().join(format!("{id}.lock")))?;
-    lock.try_lock()
+    let lock = crate::transfer::os_adapter::try_lock_job_file(&root().join(format!("{id}.lock")))
         .map_err(|error| io::Error::other(format!("Job {id} wird bereits ausgeführt: {error}")))?;
     let expected = contract(view, target_root, id)?;
     let context = record_context(&expected.vault_locations)?;
@@ -101,7 +102,7 @@ pub(super) fn begin(
         &path,
         RecordKind::Job,
         id,
-        u64::MAX,
+        MAX_JOB_RECORD_BYTES,
         context.is_some(),
     ) {
         Ok(data) => {
@@ -232,7 +233,7 @@ pub(super) fn preflight(view: &JobView<'_>) -> io::Result<Option<String>> {
         &path(id)?,
         RecordKind::Job,
         id,
-        u64::MAX,
+        MAX_JOB_RECORD_BYTES,
         context.is_some(),
     ) {
         Ok(record) => record,

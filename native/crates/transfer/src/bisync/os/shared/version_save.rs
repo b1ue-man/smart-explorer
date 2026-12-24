@@ -235,19 +235,22 @@ fn copy_private(
         replica,
     );
     record::write(&backend, &join(&dir, "intent.json"), &manifest)?;
+    let data_rel = join(&relative, "data");
     let missing = CapturedFile { metadata: None };
-    let staged = super::apply_stage::stage(
+    let staged = super::apply_stage::stage_as(
         side.backend,
         path,
         captured,
         expected,
         &backend,
         &data,
+        Some((root, &data_rel)),
         &missing,
         crate::vfs::StageDurability::Now,
         &Throttle::new(0),
         cancel,
         |_| {},
+        super::apply_stage::Digest::Needed,
     )?;
     let outcome = staged.publish(&data, &missing, true, cancel)?;
     super::apply_stage::require_durable(outcome.durable)?;

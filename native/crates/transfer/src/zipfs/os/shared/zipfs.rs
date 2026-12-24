@@ -60,6 +60,8 @@ pub struct ZipBackend {
     display: String,
     /// Zip-internal dir path (no leading/trailing slash; "" = root) → children.
     dirs: HashMap<String, Vec<VfsMeta>>,
+    /// Normalized archive key → central-directory index for regular files.
+    files: HashMap<String, usize>,
 }
 
 fn join(parent: &str, name: &str) -> String {
@@ -75,17 +77,23 @@ fn add_child(
     parent: &str,
     name: &str,
     is_dir: bool,
+    is_symlink: bool,
     size: u64,
     mtime_ms: i64,
 ) {
     let v = dirs.entry(parent.to_string()).or_default();
-    if v.iter().any(|m| m.name == name && m.is_dir == is_dir) {
-        return; // already registered (e.g. a dir seen via an explicit entry + a child)
+    if let Some(existing) = v.iter_mut().find(|m| m.name == name && m.is_dir == is_dir) {
+        if !is_dir {
+            existing.is_symlink = is_symlink;
+            existing.size = size;
+            existing.mtime_ms = mtime_ms;
+        }
+        return;
     }
     v.push(VfsMeta {
         name: name.to_string(),
         is_dir,
-        is_symlink: false,
+        is_symlink,
         special: false,
         size,
         mtime_ms,
@@ -102,6 +110,7 @@ fn register(
     dirs: &mut HashMap<String, Vec<VfsMeta>>,
     path: &str,
     is_dir: bool,
+    is_symlink: bool,
     size: u64,
     mtime_ms: i64,
 ) {
@@ -111,12 +120,12 @@ fn register(
     }
     let mut cur = String::new();
     for seg in &segs[..segs.len() - 1] {
-        add_child(dirs, &cur, seg, true, 0, 0);
+        add_child(dirs, &cur, seg, true, false, 0, 0);
         cur = join(&cur, seg);
         dirs.entry(cur.clone()).or_default();
     }
     let leaf = segs[segs.len() - 1];
-    add_child(dirs, &cur, leaf, is_dir, size, mtime_ms);
+    add_child(dirs, &cur, leaf, is_dir, is_symlink, size, mtime_ms);
     if is_dir {
         dirs.entry(join(&cur, leaf)).or_default();
     }
@@ -128,9 +137,10 @@ impl ZipBackend {
         let mut ar =
             zip::ZipArchive::new(ArchiveFile::opened(native(zip_path), file)).map_err(zip_err)?;
         let mut dirs: HashMap<String, Vec<VfsMeta>> = HashMap::new();
+        let mut files: HashMap<String, usize> = HashMap::new();
         dirs.entry(String::new()).or_default(); // root always exists
         for i in 0..ar.len() {
-            let e = ar.by_index(i).map_err(zip_err)?;
+            let e = ar.by_index_raw(i).map_err(zip_err)?;
             let Some(enclosed) = enclosed_name(&e) else {
                 continue;
             };
@@ -140,8 +150,15 @@ impl ZipBackend {
             if raw.is_empty() {
                 continue;
             }
+            let is_dir = e.is_dir();
+            let is_symlink = e.is_symlink();
             let mtime = e.last_modified().map(dt_ms).unwrap_or(0);
-            register(&mut dirs, &raw, e.is_dir(), e.size(), mtime);
+            register(&mut dirs, &raw, is_dir, is_symlink, e.size(), mtime);
+            if !is_dir && !is_symlink {
+                files.insert(raw, i);
+            } else if is_symlink {
+                files.remove(&raw);
+            }
         }
         for v in dirs.values_mut() {
             v.sort_by(|a, b| {
@@ -156,6 +173,7 @@ impl ZipBackend {
             archive: ar.clone(),
             display: zip_path.to_string(),
             dirs,
+            files,
         })
     }
 
@@ -219,9 +237,17 @@ impl Backend for ZipBackend {
                 "Ordner kann nicht als Datei geoeffnet werden",
             ));
         }
+        if meta.is_symlink {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Link im Archiv kann nicht als Datei geoeffnet werden",
+            ));
+        }
         let index = self
-            .archive
-            .index_for_name(&name)
+            .files
+            .get(&name)
+            .copied()
+            .or_else(|| self.archive.index_for_name(&name))
             .ok_or_else(|| zip_err(zip::result::ZipError::FileNotFound))?;
         entry::open(&self.archive, index, meta.size)
     }
@@ -379,6 +405,59 @@ mod tests {
         assert!(!base.join("evil.txt").exists());
         assert!(!out.join("abs.txt").exists() && !out.join("drive.txt").exists());
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zipfs_normalizes_noncanonical_entry_names_and_marks_symlinks() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "se_zip_noncanonical_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let zip_path = base.join("mixed.zip");
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            let opt = zip::write::SimpleFileOptions::default();
+            w.start_file("sub\\win.txt", opt).unwrap();
+            w.write_all(b"backslash").unwrap();
+            w.start_file("./dotrel.txt", opt).unwrap();
+            w.write_all(b"dotrel").unwrap();
+            w.start_file("nested//double.txt", opt).unwrap();
+            w.write_all(b"double").unwrap();
+            w.add_symlink("sub/escape_link", "/etc/passwd", opt)
+                .unwrap();
+            w.finish().unwrap();
+        }
+        let zp = zip_path.to_string_lossy().replace('\\', "/");
+        let be = ZipBackend::open(&zp).unwrap();
+
+        for (vfs_path, expected) in [
+            ("/sub/win.txt", &b"backslash"[..]),
+            ("/dotrel.txt", &b"dotrel"[..]),
+            ("/nested/double.txt", &b"double"[..]),
+        ] {
+            let mut data = Vec::new();
+            be.open_read(vfs_path)
+                .unwrap()
+                .read_to_end(&mut data)
+                .unwrap();
+            assert_eq!(data, expected, "{vfs_path}");
+        }
+
+        let link_meta = be.stat("/sub/escape_link").unwrap();
+        assert!(link_meta.is_symlink);
+        let sub_list = be.list_dir("/sub").unwrap();
+        assert!(sub_list
+            .iter()
+            .any(|m| m.name == "escape_link" && m.is_symlink));
+        assert!(be.open_read("/sub/escape_link").is_err());
+
+        drop(be);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

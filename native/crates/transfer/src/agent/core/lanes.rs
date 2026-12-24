@@ -22,7 +22,11 @@ const WRITER_POLL: Duration = Duration::from_millis(100);
 pub(super) fn is_data_frame(frame: &Frame) -> bool {
     matches!(
         frame,
-        Frame::Data(_) | Frame::TreeEntry { .. } | Frame::End | Frame::ItemEnd { .. }
+        Frame::Data(_)
+            | Frame::DataLz4(_)
+            | Frame::TreeEntry { .. }
+            | Frame::End
+            | Frame::ItemEnd { .. }
     )
 }
 

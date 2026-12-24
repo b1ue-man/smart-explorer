@@ -88,6 +88,7 @@ pub(super) fn stage<'a>(
         expected,
         destination,
         destination_path,
+        None,
         destination_state,
         durability,
         throttle,
@@ -115,6 +116,7 @@ pub(super) fn stage_as<'a>(
     expected: ExpectedFile,
     destination: &'a dyn Backend,
     destination_path: &str,
+    target_scope: Option<(&str, &str)>,
     destination_state: &CapturedFile,
     durability: StageDurability,
     throttle: &Throttle,
@@ -135,6 +137,7 @@ pub(super) fn stage_as<'a>(
         expected,
         destination,
         destination_path,
+        target_scope,
         destination_state,
         durability,
         throttle,
@@ -159,6 +162,7 @@ fn stage_body<'a>(
     expected: ExpectedFile,
     destination: &'a dyn Backend,
     destination_path: &str,
+    target_scope: Option<(&str, &str)>,
     destination_state: &CapturedFile,
     durability: StageDurability,
     throttle: &Throttle,
@@ -253,7 +257,22 @@ fn stage_body<'a>(
         spool_file.flush()?;
         revalidate(source, source_path, captured, "copy source")?;
         spool_file.seek(SeekFrom::Start(0))?;
-        super::apply_boundary::target(destination, destination_path, "data", Some(result.bytes))?;
+        if let Some((destination_root, rel)) = target_scope {
+            super::apply_boundary::target(destination, destination_root, rel, Some(result.bytes))?;
+        } else {
+            let root_hint =
+                parent_of(destination_path).unwrap_or_else(|| destination_path.to_string());
+            let limits = crate::vfs::target_limits(destination, &root_hint);
+            if !limits.fits_size(result.bytes) {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    format!(
+                        "file exceeds target size limit ({} > {:?})",
+                        result.bytes, limits.max_file_size
+                    ),
+                ));
+            }
+        }
         let mut writer = crate::vfs::open_write_copy_stage_timed(
             destination,
             &staged.path,

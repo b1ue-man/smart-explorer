@@ -10,6 +10,15 @@ use crate::vfs::{Backend, LocalBackend, StageDurability};
 use std::io;
 use std::sync::atomic::AtomicBool;
 
+fn restore_cross_mounts(entry: &VersionEntry) -> bool {
+    match entry.job_id.as_deref() {
+        Some(job_id) => {
+            crate::syncjobs::recorded_options(job_id).map_or(true, |opts| opts.cross_mounts)
+        }
+        None => true,
+    }
+}
+
 pub(super) fn restore(
     lock: &PairLock,
     pair: &str,
@@ -46,7 +55,8 @@ pub(super) fn restore(
     } else {
         None
     };
-    super::apply_boundary::guard(side.backend, side.root, &entry.rel, false)?;
+    let cross_mounts = restore_cross_mounts(entry);
+    super::apply_boundary::guard(side.backend, side.root, &entry.rel, cross_mounts)?;
     super::apply_boundary::target(side.backend, side.root, &entry.rel, Some(entry.size))?;
     let destination = crate::vfs::sync_path(side.backend, side.root, &entry.rel)?;
     let current = capture(
@@ -92,6 +102,7 @@ pub(super) fn restore(
             &current,
             preserved.as_ref(),
             &entry.rel,
+            cross_mounts,
             &versions,
             cancel,
         )
@@ -113,6 +124,7 @@ pub(super) fn restore(
             &current,
             preserved.as_ref(),
             &entry.rel,
+            cross_mounts,
             &versions,
             cancel,
         )
@@ -139,6 +151,7 @@ fn transfer(
     current: &super::apply_guard::CapturedFile,
     preserved: Option<&super::version_save::Preserved>,
     rel: &str,
+    cross_mounts: bool,
     versions: &RunVersions,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
@@ -167,6 +180,7 @@ fn transfer(
         destination_expected,
         rel,
         BisyncOptions {
+            cross_mounts,
             reversible: false,
             verify: true,
             ..Default::default()
@@ -181,4 +195,43 @@ fn transfer(
     )
     .map_err(AttemptError::into_io)?;
     super::apply_stage::require_durable(outcome.durable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_restore_honors_recorded_job_cross_mounts_and_adhoc_defaults() {
+        let mut entry = VersionEntry {
+            side: Some(super::super::PairSide::B),
+            rel: "submount/report.txt".into(),
+            run_id: "20261224T000000Z-00000001".into(),
+            preserved_ms: 1_700_000_000_000,
+            reason: Some(VersionReason::Replaced),
+            size: 5,
+            mtime_ms: 1_700_000_000_000,
+            store: VersionStore::SyncRoot,
+            stored_path: "/tmp/.se-versions/data".into(),
+            job_id: None,
+        };
+        assert!(restore_cross_mounts(&entry));
+
+        let id = format!("test_restore_cm_{}", std::process::id());
+        let mut job = crate::syncjobs::SyncJob::new(
+            "RestoreCrossMounts".into(),
+            "/tmp/a".into(),
+            "/tmp/b".into(),
+        );
+        job.id = id.clone();
+        job.cross_mounts = false;
+        crate::syncjobs::upsert(&job).unwrap();
+        entry.job_id = Some(id.clone());
+        assert!(!restore_cross_mounts(&entry));
+
+        job.cross_mounts = true;
+        crate::syncjobs::upsert(&job).unwrap();
+        assert!(restore_cross_mounts(&entry));
+        let _ = crate::syncjobs::remove_managed(&id);
+    }
 }

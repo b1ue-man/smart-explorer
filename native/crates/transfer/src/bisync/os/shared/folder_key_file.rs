@@ -3,7 +3,7 @@
 //! `Part`) and its walked subfolders with their keys, all big-endian with
 //! length-prefixed texts. Every record is checked against its key when it
 //! is read.
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::folder_key_cache::{invalid, FolderCache, Part, Record};
@@ -16,6 +16,7 @@ const MAX_RECORDS: u32 = 4_000_000;
 /// Items of one folder (as the sync's walk budget for one folder).
 const MAX_PARTS: u32 = 10_000_000;
 const MAX_TEXT: u32 = 64 * 1024;
+const MAX_SEFK_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The file of one side: its state identity, root and digest algorithm.
 pub(super) fn side_path(identity: &str, root: &str, algorithm: Option<&str>) -> PathBuf {
@@ -28,11 +29,26 @@ pub(super) fn side_path(identity: &str, root: &str, algorithm: Option<&str>) -> 
         .join(format!("{side}.sefk"))
 }
 
-/// The stored folders of `path`; an absent or unreadable file is empty.
+/// The stored folders of `path`; an absent, link-like, oversized or unreadable file is empty.
 pub(super) fn load(path: &Path) -> FolderCache {
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(file) = crate::support_dirs::open_private_file(path) else {
         return FolderCache::default();
     };
+    let Ok(meta) = file.metadata() else {
+        return FolderCache::default();
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_SEFK_BYTES {
+        return FolderCache::default();
+    }
+    let Ok(cap) = usize::try_from(meta.len()) else {
+        return FolderCache::default();
+    };
+    let mut bytes = Vec::with_capacity(cap);
+    if file.take(MAX_SEFK_BYTES + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > MAX_SEFK_BYTES
+    {
+        return FolderCache::default();
+    }
     parse(&bytes).unwrap_or_default()
 }
 
@@ -151,9 +167,13 @@ fn read_str(input: &mut &[u8]) -> io::Result<String> {
 }
 
 fn put_str(out: &mut Vec<u8>, text: &str) {
-    let text = &text.as_bytes()[..text.len().min(MAX_TEXT as usize)];
-    out.extend_from_slice(&(text.len() as u32).to_be_bytes());
-    out.extend_from_slice(text);
+    let mut end = text.len().min(MAX_TEXT as usize);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let bytes = &text.as_bytes()[..end];
+    out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(bytes);
 }
 
 fn encode(cache: &FolderCache) -> Vec<u8> {
@@ -216,24 +236,12 @@ fn encode(cache: &FolderCache) -> Vec<u8> {
     out
 }
 
-/// Replaces the file of a side with `cache` (written aside, then renamed).
+/// Replaces the file of a side atomically with private `0600` permissions.
 pub(super) fn save(path: &Path, cache: &FolderCache) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid("folder key file without folder"))?;
-    std::fs::create_dir_all(parent)?;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staged = path.with_extension(format!("sefk-{}-{unique}.tmp", std::process::id()));
-    let written = std::fs::File::create(&staged).and_then(|mut file| {
-        file.write_all(&encode(cache))?;
-        file.sync_all()
-    });
-    if let Err(error) = written.and_then(|()| std::fs::rename(&staged, path)) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(error);
+    if path.parent().is_none() {
+        return Err(invalid("folder key file without folder"));
     }
-    Ok(())
+    crate::support_dirs::write_private_atomic(path, &encode(cache))
 }
 
 /// Reads a whole side file through `reader` (tests of damaged files).
@@ -247,4 +255,61 @@ pub(super) fn parse_from(mut reader: impl std::io::Read) -> io::Result<FolderCac
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn encode_for_test(cache: &FolderCache) -> Vec<u8> {
     encode(cache)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_key_file_truncates_utf8_on_char_boundary_and_writes_privately() {
+        let dir = tempfile::tempdir().unwrap();
+        let sefk = dir.path().join("keys").join("side.sefk");
+
+        // Multi-byte UTF-8 character ('ä', 2 bytes) straddling byte 65_536 (`MAX_TEXT`),
+        // alongside a second clean record that must survive loading the `.sefk` file.
+        let mut long_detail = "x".repeat(MAX_TEXT as usize - 1);
+        long_detail.push_str("äöü-tail");
+        let rec_long = Record {
+            parts: vec![Part::Failed {
+                reason: OmissionReason::Unreadable,
+                detail: long_detail,
+            }],
+            children: Vec::new(),
+        };
+        let rec_clean = Record {
+            parts: vec![Part::Entry {
+                name: "ok.txt".into(),
+                kind: EntryKind::File,
+                size: 42,
+                mtime_ms: 1_700_000_000_000,
+                digest: None,
+                hidden: false,
+            }],
+            children: Vec::new(),
+        };
+        let clean_key = rec_clean.key();
+        let mut cache = FolderCache::default();
+        cache.insert(rec_long.key(), rec_long);
+        cache.insert(clean_key, rec_clean);
+
+        save(&sefk, &cache).unwrap();
+        let loaded = load(&sefk);
+        assert!(
+            FolderCache::known(&[&loaded, &FolderCache::default()])
+                .iter()
+                .any(|prefix| prefix == &clean_key[..16]),
+            "valid records must remain readable even after UTF-8 boundary truncation"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let mode = std::fs::metadata(&sefk).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            let link = dir.path().join("symlink.sefk");
+            symlink(&sefk, &link).unwrap();
+            assert_eq!(load(&link).len(), 0, "symlink .sefk must be refused");
+        }
+    }
 }
