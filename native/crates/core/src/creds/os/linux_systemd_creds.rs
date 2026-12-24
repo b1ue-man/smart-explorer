@@ -5,10 +5,12 @@
 //! secret `/var/lib/systemd/credential.secret` belongs to root, the user
 //! scope also binds UID, user name and machine-id. A protector is used only
 //! after a full encrypt/decrypt round trip on this machine succeeded.
-use std::io::{Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::fs::OpenOptions;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
@@ -47,8 +49,7 @@ pub(super) fn protect(directory: &Path, key: &DataKey) -> Option<Protected> {
     let scope = usable_scope(directory)?;
     let plain = Zeroizing::new(hex(&key.expose()[..]));
     let wrapped = run(scope, "encrypt", plain.as_bytes()).ok()?;
-    let wrapped = String::from_utf8(wrapped.to_vec()).ok()?;
-    let wrapped = wrapped.trim().to_string();
+    let wrapped = std::str::from_utf8(&wrapped).ok()?.trim().to_string();
     let reopened = run(scope, "decrypt", wrapped.as_bytes()).ok()?;
     let reopened = key_from_hex(std::str::from_utf8(&reopened).ok()?).ok()?;
     (reopened.id() == key.id()).then(|| Protected {
@@ -76,12 +77,17 @@ pub(super) fn recover(descriptor: &KeyringDescriptor) -> Result<DataKey, String>
 /// Root: system scope, but only while `/var/lib/systemd` lives on the same
 /// file system as the store, so a container whose state volume outlives an
 /// ephemeral `/var/lib` never seals its keys to a secret it will lose.
+/// Opens the store directory with `O_DIRECTORY | O_NOFOLLOW` so a path swap
+/// cannot redirect the `st_dev` check (`R1-1-SEC-009`).
 /// Others: user scope where systemd runs as the system manager.
 fn usable_scope(directory: &Path) -> Option<Scope> {
     binary()?;
     if unsafe { libc::geteuid() } == 0 {
-        let store = std::fs::metadata(directory).ok()?;
-        let state = std::fs::metadata("/var/lib/systemd").ok()?;
+        let store = open_nofollow_directory(directory).ok()?.metadata().ok()?;
+        let state = open_nofollow_directory(Path::new("/var/lib/systemd"))
+            .ok()?
+            .metadata()
+            .ok()?;
         (store.dev() == state.dev()).then_some(Scope::System)
     } else {
         Path::new("/run/systemd/system")
@@ -90,10 +96,56 @@ fn usable_scope(directory: &Path) -> Option<Scope> {
     }
 }
 
+fn open_nofollow_directory(path: &Path) -> io::Result<std::fs::File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+}
+
 fn binary() -> Option<&'static str> {
     BINARIES.into_iter().find(|path| {
         std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.uid() == 0)
     })
+}
+
+/// RAII cleanup guard ensuring every spawned `systemd-creds` child process is
+/// killed/reaped and its stdout reader thread is joined on early errors and
+/// timeouts (`R1-1-018`).
+struct ChildGuard {
+    child: Child,
+    reader: Option<JoinHandle<io::Result<Zeroizing<Vec<u8>>>>>,
+    reaped: bool,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self {
+            child,
+            reader: None,
+            reaped: false,
+        }
+    }
+
+    fn kill_and_reap(&mut self) {
+        let _ = self.child.stdin.take();
+        if !self.reaped {
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.kill_and_reap();
+    }
 }
 
 fn run(scope: Scope, verb: &str, input: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
@@ -106,20 +158,26 @@ fn run(scope: Scope, verb: &str, input: &[u8]) -> Result<Zeroizing<Vec<u8>>, Str
     if verb == "encrypt" {
         command.arg(WITH_KEY);
     }
+    command.args(["-", "-"]);
+    run_command(command, verb, input, TIMEOUT)
+}
+
+fn run_command(
+    mut command: Command,
+    verb: &str,
+    input: &[u8],
+    timeout: Duration,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     command
-        .args(["-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command
+    let child = command
         .spawn()
         .map_err(|error| format!("systemd-creds starten: {error}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input)
-            .map_err(|error| format!("systemd-creds Eingabe: {error}"))?;
-    }
-    let mut stdout = child
+    let mut guard = ChildGuard::new(child);
+    let mut stdout = guard
+        .child
         .stdout
         .take()
         .ok_or_else(|| "systemd-creds ohne Ausgabe".to_string())?;
@@ -133,26 +191,38 @@ fn run(scope: Scope, verb: &str, input: &[u8]) -> Result<Zeroizing<Vec<u8>>, Str
             result.map(|_| output)
         })
         .map_err(|error| format!("systemd-creds lesen: {error}"))?;
-    let deadline = Instant::now() + TIMEOUT;
+    guard.reader = Some(reader);
+    if let Some(mut stdin) = guard.child.stdin.take() {
+        stdin
+            .write_all(input)
+            .map_err(|error| format!("systemd-creds Eingabe: {error}"))?;
+    }
+    let deadline = Instant::now() + timeout;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
+        match guard.child.try_wait() {
+            Ok(Some(status)) => {
+                guard.reaped = true;
+                break status;
+            }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                guard.kill_and_reap();
                 return Err("systemd-creds antwortet nicht".into());
             }
             Err(error) => return Err(format!("systemd-creds warten: {error}")),
         }
     };
+    let reader = guard
+        .reader
+        .take()
+        .ok_or_else(|| "systemd-creds Leser fehlt".to_string())?;
     let output = reader
         .join()
         .map_err(|_| "systemd-creds lesen abgebrochen".to_string())?
         .map_err(|error| format!("systemd-creds lesen: {error}"))?;
     if !status.success() {
         let mut detail = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
+        if let Some(mut stderr) = guard.child.stderr.take() {
             let _ = (&mut stderr).take(4096).read_to_string(&mut detail);
         }
         return Err(format!(
@@ -169,4 +239,37 @@ fn key_from_hex(text: &str) -> Result<DataKey, String> {
             .ok_or_else(|| "Geheimnisspeicher: Schlüssel ist kein Hex".to_string())?,
     );
     DataKey::from_slice(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systemd_creds_runner_reaps_child_on_broken_pipe_and_timeout() {
+        // Normal round trip through stdin/stdout reader thread.
+        let echo_cmd = Command::new("/bin/cat");
+        let echoed = run_command(echo_cmd, "encrypt", b"payload-hex", Duration::from_secs(5)).unwrap();
+        assert_eq!(&echoed[..], b"payload-hex");
+
+        // Early child exit closing stdin (`EPIPE` / non-zero status): must return
+        // an error and reap the child without panicking or leaving zombies.
+        let mut early_close = Command::new("/bin/sh");
+        early_close.args(["-c", "exec 0<&-; echo early-fail >&2; exit 1"]);
+        let large_input = vec![b'a'; 256 * 1024];
+        let err = run_command(early_close, "encrypt", &large_input, Duration::from_secs(5))
+            .unwrap_err();
+        assert!(
+            err.contains("Eingabe") || err.contains("early-fail") || err.contains("endete"),
+            "unexpected error: {err}"
+        );
+
+        // Hung child exceeding deadline: must kill, reap and join reader thread.
+        let mut hung = Command::new("/bin/sh");
+        hung.args(["-c", "sleep 30"]);
+        let start = Instant::now();
+        let err = run_command(hung, "decrypt", b"wrapped", Duration::from_millis(40)).unwrap_err();
+        assert_eq!(err, "systemd-creds antwortet nicht");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 }

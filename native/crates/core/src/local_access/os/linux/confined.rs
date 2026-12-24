@@ -174,6 +174,7 @@ impl ConfinedDirectory {
         if !meta.is_file() || (writable && meta.nlink() != 1) {
             return Err(boundary());
         }
+        super::clear_nonblock(&selected)?;
         if truncate {
             selected.set_len(0)?;
         }

@@ -55,6 +55,8 @@ pub use memory::{memory_budget, reserve_memory, try_reserve_memory, MemoryReserv
 pub use platform::{available_memory, physical_memory};
 pub use process_window::{hide_console, windows_gui_sibling};
 #[cfg(windows)]
+pub(crate) use process_window::ComApartment;
+#[cfg(windows)]
 pub use process_window::{
     detached_no_window_flags, run_elevated_hidden, windows_command_line, windows_quote_arg,
 };

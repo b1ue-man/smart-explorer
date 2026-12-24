@@ -143,6 +143,7 @@ impl DirectoryHandle {
                 _ => error,
             })?;
         super::regular_or_refusal(file.metadata()?.file_type())?;
+        super::clear_nonblock(&file)?;
         Ok(file)
     }
 

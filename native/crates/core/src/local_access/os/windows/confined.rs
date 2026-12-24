@@ -161,6 +161,9 @@ impl ConfinedDirectory {
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                 )?;
                 regular::validate_file(&guard, true)?;
+                if information(&guard)?.nNumberOfLinks != 1 {
+                    return Err(boundary());
+                }
                 let original = guard.metadata()?.permissions();
                 if !original.readonly() {
                     return Err(error);
@@ -414,4 +417,62 @@ fn boundary() -> io::Error {
         io::ErrorKind::PermissionDenied,
         "local root boundary or regular-file identity changed",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn clear_readonly(path: &Path) {
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+    }
+
+    #[test]
+    fn confined_readonly_hardlink_is_refused_without_clearing_readonly() {
+        let temp = tempfile::tempdir().unwrap();
+        let sandbox = temp.path().join("sandbox");
+        std::fs::create_dir(&sandbox).unwrap();
+
+        let outside = temp.path().join("outside.txt");
+        std::fs::write(&outside, b"immutable").unwrap();
+        let mut ro = std::fs::metadata(&outside).unwrap().permissions();
+        ro.set_readonly(true);
+        std::fs::set_permissions(&outside, ro).unwrap();
+        let linked = sandbox.join("linked.txt");
+        std::fs::hard_link(&outside, &linked).unwrap();
+
+        let confined = ConfinedDirectory::open_root(&sandbox).unwrap();
+        let err = confined
+            .open_file(OsStr::new("linked.txt"), true, false, false, false)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(std::fs::metadata(&outside).unwrap().permissions().readonly());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"immutable");
+
+        // Single-link read-only file inside the confined root keeps working
+        // and restores its read-only attribute.
+        let single = sandbox.join("single.txt");
+        std::fs::write(&single, b"old").unwrap();
+        let mut single_ro = std::fs::metadata(&single).unwrap().permissions();
+        single_ro.set_readonly(true);
+        std::fs::set_permissions(&single, single_ro).unwrap();
+
+        let mut writable = confined
+            .open_file(OsStr::new("single.txt"), true, false, false, false)
+            .unwrap();
+        writable.write_all(b"new").unwrap();
+        drop(writable);
+        assert!(std::fs::metadata(&single).unwrap().permissions().readonly());
+        assert_eq!(std::fs::read(&single).unwrap(), b"new");
+
+        clear_readonly(&outside);
+        clear_readonly(&single);
+    }
 }

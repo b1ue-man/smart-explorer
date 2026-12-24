@@ -79,6 +79,8 @@ pub struct MetadataClass {
     pub special: bool,
 }
 
+#[cfg(not(windows))]
+pub(crate) use platform::clear_nonblock;
 pub use platform::{
     begin_scan, can_request_access, device_of, display_path, is_volume_mount_point, metadata_class,
     metadata_is_link_like, normalize_scan_root, parallel_scan_allowed, read_directory,

@@ -22,19 +22,25 @@ pub(super) enum StoreKey {
 }
 
 /// Loads the data key of `directory`; the caller holds the store lock.
+/// Re-checks `keyring-v2` on the held directory descriptor so a store reset or
+/// backup restore invalidates any stale per-process cache entry (`R1-1-SEC-002`).
 pub(super) fn load(
     directory: &File,
     path: &Path,
     protector: &dyn KeyProtector,
 ) -> Result<StoreKey, String> {
-    if let Some(key) = cached(path) {
-        return Ok(StoreKey::Ready(key));
-    }
     let Some(file) = open_entry(directory, DESCRIPTOR_NAME, false)? else {
+        evict(path);
         return Ok(StoreKey::Missing);
     };
     let bytes = read_entry(&file, "key descriptor", MAX_DESCRIPTOR_BYTES)?;
     let descriptor = KeyringDescriptor::parse(&bytes)?;
+    if let Some(key) = cached(path) {
+        if key.id_hex() == descriptor.key_id {
+            return Ok(StoreKey::Ready(key));
+        }
+        evict(path);
+    }
     let key = protector.recover(path, &descriptor)?;
     remember(path, &key);
     Ok(StoreKey::Ready(key))
@@ -85,10 +91,7 @@ fn cached(path: &Path) -> Option<DataKey> {
         .and_then(|keys| keys.get(path).cloned())
 }
 
-/// Tests: drops the cached key of `path`, as a new process would start
-/// without it.
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn forget(path: &Path) {
+fn evict(path: &Path) {
     if let Some(keys) = KEYS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -96,6 +99,13 @@ pub(super) fn forget(path: &Path) {
     {
         keys.remove(path);
     }
+}
+
+/// Tests: drops the cached key of `path`, as a new process would start
+/// without it.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn forget(path: &Path) {
+    evict(path);
 }
 
 fn remember(path: &Path, key: &DataKey) {

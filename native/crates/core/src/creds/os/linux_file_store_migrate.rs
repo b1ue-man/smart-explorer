@@ -8,32 +8,49 @@
 //! they need no data key, so even a locked store loses them.
 use std::collections::HashSet;
 use std::fs::File;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::fs::{open_entry, read_entry, scrub, unlink_in, write_entry, STAGE_PREFIX};
+use super::fs::{
+    list_entry_names, open_entry, read_entry, scrub, unlink_in, write_entry, STAGE_PREFIX,
+};
 use crate::creds::sealed_record::{
     digest_from_record_name, open_legacy, open_sealed, record_kind, seal, DataKey, RecordKind,
     ACCOUNT_DIGEST_BYTES, MAX_RECORD_BYTES,
 };
 
-/// Directories this process has already ported once.
-static PORTED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+type PortedKey = (PathBuf, u64, u64);
 
-pub(super) fn already_ported(path: &Path) -> bool {
+/// `(path, st_dev, st_ino)` of store directories this process has already ported.
+static PORTED: Mutex<Option<HashSet<PortedKey>>> = Mutex::new(None);
+
+fn directory_key(directory: &File, path: &Path) -> Option<PortedKey> {
+    let meta = directory.metadata().ok()?;
+    Some((path.to_path_buf(), meta.dev(), meta.ino()))
+}
+
+pub(super) fn already_ported(directory: &File, path: &Path) -> bool {
+    let Some(key) = directory_key(directory, path) else {
+        return false;
+    };
     PORTED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .is_some_and(|ported| ported.contains(path))
+        .is_some_and(|ported| ported.contains(&key))
 }
 
-pub(super) fn mark_ported(path: &Path) {
-    PORTED
+pub(super) fn mark_ported(directory: &File, path: &Path) {
+    let Some(key) = directory_key(directory, path) else {
+        return;
+    };
+    let mut guard = PORTED
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashSet::new)
-        .insert(path.to_path_buf());
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let set = guard.get_or_insert_with(HashSet::new);
+    set.retain(|(existing, _, _)| existing != path);
+    set.insert(key);
 }
 
 /// Tests: makes the next access port again, as a new process would.
@@ -44,7 +61,7 @@ pub(super) fn forget_ported(path: &Path) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
     {
-        ported.remove(path);
+        ported.retain(|(existing, _, _)| existing != path);
     }
 }
 
@@ -61,23 +78,15 @@ pub(super) struct Pending {
     pub(super) unreadable: usize,
 }
 
-/// Lists what still needs porting. Only exact record names and stage names
-/// are considered; every other entry is left alone.
-pub(super) fn scan(directory: &File, path: &Path) -> Result<Pending, String> {
+/// Lists what still needs porting from the held `directory` descriptor. Only
+/// exact record names and stage names are considered; every other entry is left alone.
+pub(super) fn scan(directory: &File) -> Result<Pending, String> {
     let mut pending = Pending {
         legacy: Vec::new(),
         stages: Vec::new(),
         unreadable: 0,
     };
-    let entries = std::fs::read_dir(path)
-        .map_err(|error| format!("Linux credential store: list credential directory: {error}"))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            format!("Linux credential store: list credential directory: {error}")
-        })?;
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
-        };
+    for name in list_entry_names(directory)? {
         if name.starts_with(STAGE_PREFIX) {
             pending.stages.push(name);
             continue;

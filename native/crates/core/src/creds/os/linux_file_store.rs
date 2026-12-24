@@ -21,13 +21,14 @@ mod migrate;
 
 use self::fs::{
     acquire_lock, open_directory, open_entry, open_existing_directory, read_entry, unlink_in,
-    write_entry,
+    write_entry, write_entry_outcome,
 };
 use crate::creds::key_protector::{KeyProtector, PlatformProtector};
 use crate::creds::sealed_record::{
     account_digest, open_legacy, open_sealed, record_kind, record_name_for_digest, seal,
     RecordKind, MAX_RECORD_BYTES, MAX_SECRET_BYTES,
 };
+use crate::creds::transaction::CommitOutcome;
 
 pub(super) struct FileStore {
     directory: PathBuf,
@@ -62,6 +63,17 @@ impl FileStore {
     }
 
     pub(super) fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+        match self.set_outcome(account, secret)? {
+            CommitOutcome::Confirmed => Ok(()),
+            CommitOutcome::CommittedDurabilityUnconfirmed(error) => Err(error),
+        }
+    }
+
+    pub(super) fn set_outcome(
+        &self,
+        account: &str,
+        secret: &str,
+    ) -> Result<CommitOutcome, String> {
         validate_account(account)?;
         if secret.len() > MAX_SECRET_BYTES {
             return Err(format!(
@@ -86,11 +98,52 @@ impl FileStore {
         };
         let key = keys::load_or_create(&directory, &self.directory, self.protector.as_ref())?;
         let record = seal(&digest, secret.as_bytes(), &key)?;
-        write_entry(&directory, &name, &record)?;
+        let outcome = write_entry_outcome(&directory, &name, &record)?;
         if let Some(old) = replaced_plaintext {
             fs::scrub(&old);
         }
-        Ok(())
+        Ok(outcome)
+    }
+
+    /// Atomically creates `account` under `store.lock` only when no valid
+    /// non-empty record exists yet (`R1-1-001`). Returns `Ok(true)` when created
+    /// and `Ok(false)` when an existing record was preserved.
+    pub(super) fn set_if_absent(&self, account: &str, secret: &str) -> Result<bool, String> {
+        validate_account(account)?;
+        if secret.len() > MAX_SECRET_BYTES {
+            return Err(format!(
+                "Linux credential store: secret exceeds {MAX_SECRET_BYTES} bytes"
+            ));
+        }
+        let directory = open_directory(&self.directory)?;
+        let _lock = acquire_lock(&directory)?;
+        let _ = self.port_once(&directory);
+        let digest = account_digest(account);
+        let name = record_name_for_digest(&digest);
+        if let Some(existing) = open_entry(&directory, &name, false)? {
+            let bytes = read_entry(&existing, "existing credential record", MAX_RECORD_BYTES)?;
+            let existing_non_empty = match record_kind(&bytes)? {
+                RecordKind::Sealed(_) => {
+                    let keys::StoreKey::Ready(key) =
+                        keys::load(&directory, &self.directory, self.protector.as_ref())?
+                    else {
+                        return Err(
+                            "Geheimnisspeicher gesperrt: verschlüsselter Eintrag ohne Schlüsselbeschreibung"
+                                .into(),
+                        );
+                    };
+                    !open_sealed(&digest, &bytes, &key)?.is_empty()
+                }
+                RecordKind::Legacy => !open_legacy(&digest, &bytes)?.is_empty(),
+            };
+            if existing_non_empty {
+                return Ok(false);
+            }
+        }
+        let key = keys::load_or_create(&directory, &self.directory, self.protector.as_ref())?;
+        let record = seal(&digest, secret.as_bytes(), &key)?;
+        write_entry(&directory, &name, &record)?;
+        Ok(true)
     }
 
     pub(super) fn get(&self, account: &str) -> Result<Option<String>, String> {
@@ -130,25 +183,36 @@ impl FileStore {
                 secret
             }
         };
-        String::from_utf8(secret.to_vec())
-            .map(Some)
-            .map_err(|_| "Linux credential store: secret is not valid UTF-8".into())
+        let text = std::str::from_utf8(&secret)
+            .map_err(|_| "Linux credential store: secret is not valid UTF-8".to_string())?;
+        Ok(Some(text.to_owned()))
     }
 
     pub(super) fn delete(&self, account: &str) -> Result<(), String> {
+        match self.delete_outcome(account)? {
+            CommitOutcome::Confirmed => Ok(()),
+            CommitOutcome::CommittedDurabilityUnconfirmed(error) => Err(error),
+        }
+    }
+
+    pub(super) fn delete_outcome(&self, account: &str) -> Result<CommitOutcome, String> {
         validate_account(account)?;
         let directory = open_directory(&self.directory)?;
         let _lock = acquire_lock(&directory)?;
         let name = record_name_for_digest(&account_digest(account));
         let Some(file) = open_entry(&directory, &name, true)? else {
-            return Ok(());
+            return Ok(CommitOutcome::Confirmed);
         };
         fs::validate_record_file(&file, "credential record")?;
         unlink_in(&directory, &name)?;
         fs::scrub(&file);
-        directory
-            .sync_all()
-            .map_err(|error| fs::io_error("sync credential directory", error))
+        match directory.sync_all() {
+            Ok(()) => Ok(CommitOutcome::Confirmed),
+            Err(error) => Ok(CommitOutcome::CommittedDurabilityUnconfirmed(fs::io_error(
+                "sync credential directory",
+                error,
+            ))),
+        }
     }
 
     /// Protector in use, what still waits for the port, and whether the data
@@ -158,7 +222,7 @@ impl FileStore {
             return Ok(StoreStatus::default());
         };
         let _lock = acquire_lock(&directory)?;
-        let pending = migrate::scan(&directory, &self.directory)?;
+        let pending = migrate::scan(&directory)?;
         let protector = keys::protector_name(&directory)?;
         let locked = if protector.is_some() {
             keys::load(&directory, &self.directory, self.protector.as_ref()).err()
@@ -191,10 +255,10 @@ impl FileStore {
     /// next access. Leftover stage files go first and need no key; the data
     /// key is created only when there is a plaintext record to seal.
     fn port_once(&self, directory: &std::fs::File) -> Result<(), String> {
-        if migrate::already_ported(&self.directory) {
+        if migrate::already_ported(directory, &self.directory) {
             return Ok(());
         }
-        let pending = migrate::scan(directory, &self.directory)?;
+        let pending = migrate::scan(directory)?;
         let mut failed = migrate::clear_stages(directory, &pending)?;
         if !pending.legacy.is_empty() {
             let key = keys::load_or_create(directory, &self.directory, self.protector.as_ref())?;
@@ -205,7 +269,7 @@ impl FileStore {
                 "Linux credential store: {failed} plaintext record(s) or stage file(s) could not be ported yet"
             ));
         }
-        migrate::mark_ported(&self.directory);
+        migrate::mark_ported(directory, &self.directory);
         Ok(())
     }
 

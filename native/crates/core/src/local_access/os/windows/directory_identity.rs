@@ -118,7 +118,7 @@ fn root_name(length: u32, units: &[u16]) -> bool {
     length == 2 && units.first() == Some(&u16::from(b'\\'))
 }
 
-pub(super) fn same_object(left: &File, right: &File) -> io::Result<bool> {
+pub(crate) fn same_object(left: &File, right: &File) -> io::Result<bool> {
     Ok(identity(left)? == identity(right)?)
 }
 

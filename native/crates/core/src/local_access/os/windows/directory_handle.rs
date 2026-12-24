@@ -275,15 +275,18 @@ impl DirectoryHandle {
         parent: Option<Arc<PinnedDirectory>>,
         logical: PathBuf,
     ) -> io::Result<Self> {
-        for file in &pins.files {
-            validate_directory(file)?;
-        }
         let file = pins
             .files
             .pop()
             .ok_or_else(|| io::Error::other("Fehlender Ordner-Pin"))?;
         if parent.is_some() && !pins.files.is_empty() {
             return Err(io::Error::other("Ungültige Child-Pins"));
+        }
+        validate_directory(&file)?;
+        for ancestor in &pins.files {
+            if super::volume_mount::mounted_volume(ancestor).is_none() {
+                validate_directory(ancestor)?;
+            }
         }
         Ok(Self(Arc::new(PinnedDirectory {
             file,
@@ -303,7 +306,10 @@ impl DirectoryHandle {
             .components()
             .filter(|component| !matches!(component, Component::Prefix(_)))
             .count();
-        if pins.files.len() != expected {
+        let penultimate_is_mount = expected >= 1
+            && pins.files.len() == expected + 1
+            && super::volume_mount::mounted_volume(&pins.files[expected - 1]).is_some();
+        if !valid_root_pin_count(expected, pins.files.len(), penultimate_is_mount) {
             return Err(io::Error::other(
                 "Lesehelfer lieferte unvollständige Root-Pins",
             ));
@@ -380,6 +386,15 @@ fn validate_name(name: &OsStr) -> io::Result<()> {
     }
 }
 
+fn valid_root_pin_count(
+    expected: usize,
+    actual: usize,
+    penultimate_is_volume_mount: bool,
+) -> bool {
+    actual == expected
+        || (expected >= 1 && actual == expected + 1 && penultimate_is_volume_mount)
+}
+
 fn validate_directory(file: &File) -> io::Result<()> {
     let class = super::directory::classify_open_file(file)?;
     if class.link_like {
@@ -404,5 +419,75 @@ impl Iterator for DirectoryEntries {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.inner.next()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_pins_accept_volume_mount_counts_and_reject_mismatches() {
+        assert!(valid_root_pin_count(3, 3, false));
+        assert!(valid_root_pin_count(3, 4, true));
+        assert!(!valid_root_pin_count(3, 4, false));
+        assert!(!valid_root_pin_count(3, 2, true));
+        assert!(!valid_root_pin_count(3, 5, true));
+        assert!(!valid_root_pin_count(0, 1, true));
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("sub");
+        std::fs::create_dir(&target).unwrap();
+        let opened = DirectoryHandle::open_root(&target).unwrap();
+        let cloned: Vec<File> = opened
+            .pin_files()
+            .into_iter()
+            .map(|f| f.try_clone().unwrap())
+            .collect();
+        let ok_pins = super::super::broker::DirectoryPins {
+            path: opened.path().to_path_buf(),
+            files: cloned,
+        };
+        assert!(DirectoryHandle::from_root_pins(ok_pins, target.clone()).is_ok());
+
+        // An extra handle whose penultimate pin is an ordinary folder (not a
+        // volume mount point) must be rejected.
+        let mut extra: Vec<File> = opened
+            .pin_files()
+            .into_iter()
+            .map(|f| f.try_clone().unwrap())
+            .collect();
+        extra.push(opened.file().try_clone().unwrap());
+        let bad_pins = super::super::broker::DirectoryPins {
+            path: opened.path().to_path_buf(),
+            files: extra,
+        };
+        assert!(DirectoryHandle::from_root_pins(bad_pins, target.clone()).is_err());
+
+        // A junction passed as a child pin must be rejected as a link boundary.
+        let junction = temp.path().join("junc");
+        let mklink = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(mklink.status.success());
+        let junc_handle = super::super::read::open_direct(
+            &junction,
+            ReadKind::PinChild,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        )
+        .unwrap();
+        let child_pins = super::super::broker::DirectoryPins {
+            path: junction.clone(),
+            files: vec![junc_handle],
+        };
+        let err = DirectoryHandle::from_pins(child_pins, Some(opened.0.clone()), junction.clone())
+            .err()
+            .expect("junction child pin must be refused");
+        assert_eq!(NotRegular::of(&err), Some(NotRegular::Link));
+        drop(opened);
+        let _ = std::fs::remove_dir(&junction);
     }
 }

@@ -191,3 +191,32 @@ fn vault_task_size_formulas_boundaries() {
         );
     }
 }
+
+#[test]
+fn encrypting_writer_flush_zeroizes_vacated_pending_capacity() {
+    use super::content_stream::consume_and_zeroize_prefix;
+
+    let total = CHUNK_PAYLOAD + 1234;
+    let mut raw = vec![0x5Au8; total];
+    consume_and_zeroize_prefix(&mut raw, CHUNK_PAYLOAD);
+    assert_eq!(raw.len(), 1234);
+    assert!(raw.iter().all(|&b| b == 0x5A));
+    let ptr = raw.as_ptr();
+    // SAFETY: `0..total` was initialized by `vec![0x5Au8; total]` and `truncate`
+    // kept the same allocation without shrinking capacity.
+    assert!((1234..total).all(|idx| unsafe { *ptr.add(idx) } == 0));
+
+    for combo in COMBOS {
+        let cryptor = cryptor(combo);
+        let payload = vec![0xA7u8; CHUNK_PAYLOAD + 517];
+        let mut writer = EncryptingWriter::new(Vec::new(), cryptor.clone()).unwrap();
+        writer.write_all(&payload).unwrap();
+        writer.flush().unwrap();
+        assert!(
+            writer.pending_tail_is_zeroed(payload.len()),
+            "spare capacity after flush retained non-zero cleartext ({combo:?})"
+        );
+        let encrypted = writer.finish().unwrap();
+        assert_eq!(read_all(&encrypted, &cryptor).unwrap(), payload);
+    }
+}

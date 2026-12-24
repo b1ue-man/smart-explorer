@@ -281,8 +281,7 @@ impl<W: Write> EncryptingWriter<W> {
                 .encrypt_chunks(&self.header, self.index, &self.pending[..length])?;
         self.sink()?.write_all(&chunks)?;
         self.index += length.div_ceil(CHUNK_PAYLOAD) as u64;
-        self.pending[..length].zeroize();
-        self.pending.drain(..length);
+        consume_and_zeroize_prefix(&mut self.pending, length);
         Ok(())
     }
 
@@ -354,6 +353,32 @@ impl<W: Write> Drop for EncryptingWriter<W> {
             let _ = self.finish_inner();
         }
         self.pending.zeroize();
+    }
+}
+
+/// Shifts any unemitted trailing bytes `[length..old_len]` to `[0..rem]` and
+/// zeroizes the vacated tail `[rem..old_len]` before truncating so spare `Vec`
+/// capacity never retains cleartext bytes.
+pub(super) fn consume_and_zeroize_prefix(pending: &mut Vec<u8>, length: usize) {
+    let old_len = pending.len();
+    let length = length.min(old_len);
+    let rem = old_len - length;
+    if rem > 0 {
+        pending.copy_within(length..old_len, 0);
+    }
+    pending[rem..old_len].zeroize();
+    pending.truncate(rem);
+}
+
+#[cfg(test)]
+impl<W: Write> EncryptingWriter<W> {
+    pub(super) fn pending_tail_is_zeroed(&self, initialized_up_to: usize) -> bool {
+        let len = self.pending.len();
+        let end = initialized_up_to.min(self.pending.capacity());
+        // SAFETY: caller guarantees `0..end` was initialized by prior writes
+        // into `self.pending` without reallocation.
+        let ptr = self.pending.as_ptr();
+        (len..end).all(|idx| unsafe { *ptr.add(idx) } == 0)
     }
 }
 

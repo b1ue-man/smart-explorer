@@ -71,6 +71,7 @@ impl DirectoryHandle {
         let metadata = file.metadata()?;
         super::super::regular_or_refusal(metadata.file_type())?;
         verify_private(&metadata)?;
+        super::super::clear_nonblock(&file)?;
         Ok(file)
     }
 }

@@ -65,6 +65,7 @@ fn review_task_directory_handles_create_private_children_without_replacement() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::io::AsRawFd;
         assert_eq!(
             private.metadata().unwrap().permissions().mode() & 0o777,
             0o700
@@ -72,6 +73,11 @@ fn review_task_directory_handles_create_private_children_without_replacement() {
         assert_eq!(
             record.metadata().unwrap().permissions().mode() & 0o777,
             0o600
+        );
+        assert_eq!(
+            unsafe { libc::fcntl(record.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,
+            0,
+            "create_file_new must clear O_NONBLOCK"
         );
     }
     record.write_all(b"private record").unwrap();
@@ -168,18 +174,29 @@ fn review_task_recycle_quarantine_restore_never_replaces_a_new_child() {
     std::fs::remove_file(&original).unwrap();
     captured.restore().unwrap();
     assert_eq!(std::fs::read(&original).unwrap(), b"expected");
+    let remaining: Vec<_> = std::fs::read_dir(fixture.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        remaining,
+        vec![std::ffi::OsString::from("file")],
+        "restore must remove empty .held.se-recycle-* folder"
+    );
 }
 
 #[test]
 fn review_task_recycle_quarantine_moves_only_to_a_free_anchored_name() {
     let fixture = tempfile::tempdir().unwrap();
+    std::fs::create_dir(fixture.path().join("source")).unwrap();
     std::fs::create_dir(fixture.path().join("destination")).unwrap();
-    std::fs::write(fixture.path().join("file"), b"expected").unwrap();
+    std::fs::write(fixture.path().join("source/file"), b"expected").unwrap();
     std::fs::write(fixture.path().join("destination/taken"), b"keep").unwrap();
     let root = DirectoryHandle::open_root(fixture.path()).unwrap();
+    let source = root.open_child(OsStr::new("source")).unwrap();
     let destination = root.open_child(OsStr::new("destination")).unwrap();
-    let expected = root.open_regular_child(OsStr::new("file")).unwrap();
-    let mut captured = root
+    let expected = source.open_regular_child(OsStr::new("file")).unwrap();
+    let mut captured = source
         .quarantine_regular_child(OsStr::new("file"), &expected)
         .unwrap();
     assert_eq!(
@@ -198,6 +215,12 @@ fn review_task_recycle_quarantine_moves_only_to_a_free_anchored_name() {
         std::fs::read(fixture.path().join("destination/free")).unwrap(),
         b"expected"
     );
+    drop(captured);
+    drop(expected);
+    drop(source);
+    let source_for_delete = root.open_child_for_delete(OsStr::new("source")).unwrap();
+    root.remove_empty_child(OsStr::new("source"), source_for_delete)
+        .expect("emptied source folder must not fail with ENOTEMPTY from leftover capture dir");
 }
 
 #[test]
@@ -310,7 +333,39 @@ mod unix {
             std::fs::read(fixture.path().join("moved/file")).unwrap(),
             b"expected"
         );
+        let moved_entries: Vec<_> = std::fs::read_dir(fixture.path().join("moved"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(moved_entries, vec![std::ffi::OsString::from("file")]);
         assert_eq!(std::fs::read(outside.join("file")).unwrap(), b"outside");
+
+        // R1-1-SEC-007: DirectoryHandle::open_regular_child and ConfinedDirectory::open_file
+        // return blocking descriptors (O_NONBLOCK cleared).
+        use std::os::unix::io::AsRawFd;
+        let regular = root.open_regular_child(OsStr::new("file")).unwrap();
+        assert_eq!(
+            unsafe { libc::fcntl(regular.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,
+            0
+        );
+        let confined = crate::local_access::ConfinedDirectory::open_root(
+            &fixture.path().join("moved"),
+        )
+        .unwrap();
+        let reopened = confined
+            .open_file(OsStr::new("file"), false, false, false, false)
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::fcntl(reopened.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,
+            0
+        );
+        let created = confined
+            .open_file(OsStr::new("fresh"), true, true, false, true)
+            .unwrap();
+        assert_eq!(
+            unsafe { libc::fcntl(created.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,
+            0
+        );
     }
 }
 

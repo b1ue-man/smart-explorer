@@ -315,3 +315,126 @@ fn empty_accounts_are_rejected_without_touching_the_store() {
     assert!(store.delete("").unwrap_err().contains("must not be empty"));
     assert!(!store.directory.exists());
 }
+
+#[test]
+fn key_cache_revalidates_after_store_reset_and_backup_restore() {
+    // Part 1 (R1-1-SEC-002): store reset while process keeps KEYS & PORTED caches.
+    let (root, store) = fixture();
+    store.set("acct1", "sec1").unwrap();
+    let kek_path = root.path().join("secrets-v1.kek");
+    fs::remove_dir_all(&store.directory).unwrap();
+    fs::remove_file(&kek_path).unwrap();
+
+    // Without clearing KEYS, writing a new secret must recreate `keyring-v2`
+    // and `.kek` so a separate process (simulated via `keys::forget`) can open it.
+    store.set("acct2", "sec2").unwrap();
+    assert!(store.directory.join("keyring-v2").is_file());
+    assert!(kek_path.is_file());
+    super::keys::forget(&store.directory);
+    assert_eq!(
+        store_at(store.directory.clone())
+            .get("acct2")
+            .unwrap()
+            .as_deref(),
+        Some("sec2")
+    );
+
+    // Part 2 (R1-1-SEC-002): backup restore with a different DataKey and a
+    // legacy Format-1 record at the same directory path (new inode).
+    let (backup_root, backup_store) = fixture();
+    backup_store.set("restored_sealed", "from-backup").unwrap();
+    write_private(
+        &backup_store.record_path("restored_legacy"),
+        &encode_legacy("restored_legacy", "legacy-from-backup"),
+    );
+
+    // Prime `KEYS` and `PORTED` on `store.directory` again, then swap in backup.
+    assert_eq!(store.get("acct2").unwrap().as_deref(), Some("sec2"));
+    fs::remove_dir_all(&store.directory).unwrap();
+    fs::remove_file(&kek_path).unwrap();
+    fs::rename(&backup_store.directory, &store.directory).unwrap();
+    fs::rename(backup_root.path().join("secrets-v1.kek"), &kek_path).unwrap();
+
+    assert_eq!(
+        store.get("restored_sealed").unwrap().as_deref(),
+        Some("from-backup")
+    );
+    assert_eq!(
+        store.get("restored_legacy").unwrap().as_deref(),
+        Some("legacy-from-backup")
+    );
+    assert!(fs::read(store.record_path("restored_legacy"))
+        .unwrap()
+        .starts_with(b"SESEC02\0"));
+    store.set("after_restore", "fresh-under-backup-key").unwrap();
+    super::keys::forget(&store.directory);
+    assert_eq!(
+        store.get("after_restore").unwrap().as_deref(),
+        Some("fresh-under-backup-key")
+    );
+}
+
+#[test]
+fn concurrent_set_if_absent_and_flock_eintr_retry_keep_store_consistent() {
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    // R1-1-SEC-006: EINTR retry loop around flock.
+    let attempts = AtomicUsize::new(0);
+    super::fs::retry_interrupted(|| {
+        if attempts.fetch_add(1, Ordering::SeqCst) < 2 {
+            Err(io::Error::from_raw_os_error(libc::EINTR))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+    let err_attempts = AtomicUsize::new(0);
+    let err = super::fs::retry_interrupted(|| {
+        if err_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            Err(io::Error::from_raw_os_error(libc::EINTR))
+        } else {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        }
+    })
+    .unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::EIO));
+    assert_eq!(err_attempts.load(Ordering::SeqCst), 2);
+
+    // R1-1-001: concurrent `get -> set_if_absent -> get` on `replace:journal:key`.
+    let (_root, store) = fixture();
+    let dir = store.directory.clone();
+    let barrier = Arc::new(Barrier::new(6));
+    let created_count = Arc::new(AtomicUsize::new(0));
+    let workers: Vec<_> = (0..6usize)
+        .map(|idx| {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            let created_count = created_count.clone();
+            std::thread::spawn(move || {
+                let s = store_at(dir);
+                barrier.wait();
+                if s.get("replace:journal:key").unwrap().is_none() {
+                    let candidate = format!("key-candidate-{idx:02}");
+                    if s.set_if_absent("replace:journal:key", &candidate).unwrap() {
+                        created_count.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                s.get("replace:journal:key").unwrap().unwrap()
+            })
+        })
+        .collect();
+    let results: Vec<String> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    assert_eq!(created_count.load(Ordering::SeqCst), 1);
+    for r in &results {
+        assert_eq!(r, &results[0]);
+    }
+    super::keys::forget(&store.directory);
+    assert_eq!(
+        store.get("replace:journal:key").unwrap().as_deref(),
+        Some(results[0].as_str())
+    );
+}

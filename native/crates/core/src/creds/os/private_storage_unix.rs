@@ -1,27 +1,28 @@
 //! Private application objects. Creation sets restrictive mode bits before
 //! publication; validation and migration operate on the opened object.
-use std::fs::File;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{DirBuilder, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Component, Path};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 
-fn component(name: &std::ffi::OsStr) -> io::Result<std::ffi::CString> {
-    std::ffi::CString::new(name.as_bytes())
+fn component(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in private path"))
 }
 
-fn directory(path: &Path, create: bool) -> io::Result<File> {
+fn normalize_lexical(path: &Path) -> io::Result<PathBuf> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir()?.join(path)
     };
-    let mut names = Vec::new();
+    let mut names: Vec<OsString> = Vec::new();
     for part in absolute.components() {
         match part {
-            Component::Normal(name) => names.push(name),
+            Component::Normal(name) => names.push(name.to_os_string()),
             Component::ParentDir => {
                 names.pop();
             }
@@ -34,14 +35,68 @@ fn directory(path: &Path, create: bool) -> io::Result<File> {
             }
         }
     }
-    if names.is_empty() {
+    let mut out = PathBuf::from("/");
+    for name in names {
+        out.push(name);
+    }
+    Ok(out)
+}
+
+/// Resolves only the host/OS base root (such as Android's `/data/data` alias or
+/// a symlinked `$HOME`/`$XDG_DATA_HOME`), keeping every application subdirectory
+/// in the returned suffix so `openat(..., O_NOFOLLOW)` refuses intermediate links.
+fn split_os_anchor(logical: &Path, create: bool) -> io::Result<(PathBuf, Vec<OsString>)> {
+    let mut candidates = vec![crate::support_dirs::data_home_path()];
+    if let Some(host) = crate::support_dirs::host() {
+        candidates.push(host.cache_dir.clone());
+    }
+    candidates.push(std::env::temp_dir());
+    if let Some(home) = crate::support_dirs::home_dir() {
+        candidates.push(home);
+    }
+    for raw_anchor in candidates {
+        let Ok(anchor) = normalize_lexical(&raw_anchor) else {
+            continue;
+        };
+        if anchor == Path::new("/") || logical == anchor {
+            continue;
+        }
+        if let Ok(relative) = logical.strip_prefix(&anchor) {
+            let suffix: Vec<OsString> = relative
+                .components()
+                .filter_map(|part| match part {
+                    Component::Normal(name) => Some(name.to_os_string()),
+                    _ => None,
+                })
+                .collect();
+            if !suffix.is_empty() {
+                if create && !anchor.exists() {
+                    DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(&anchor)?;
+                }
+                let canonical = std::fs::canonicalize(&anchor)?;
+                return Ok((canonical, suffix));
+            }
+        }
+    }
+    let suffix: Vec<OsString> = logical
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    Ok((PathBuf::from("/"), suffix))
+}
+
+fn directory(path: &Path, create: bool) -> io::Result<File> {
+    let logical = normalize_lexical(path)?;
+    if logical == Path::new("/") {
         return Err(io::Error::other(
             "Filesystem root is not private application storage",
         ));
-    }
-    let mut logical = std::path::PathBuf::from("/");
-    for name in &names {
-        logical.push(name);
     }
     if std::fs::symlink_metadata(&logical).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(io::Error::new(
@@ -49,56 +104,80 @@ fn directory(path: &Path, create: bool) -> io::Result<File> {
             "Private directory must not be a link",
         ));
     }
-    let parent = logical
-        .parent()
-        .ok_or_else(|| io::Error::other("Private directory needs a parent"))?;
-    if create && !parent.exists() {
-        ensure_directory(parent)?;
-    }
-    // Select the physical parent once (including OS data-root aliases, e.g.
-    // Android filesDir), then pin it without following child redirects.
-    let selected = std::fs::canonicalize(parent)?.join(
-        names
-            .last()
-            .ok_or_else(|| io::Error::other("Missing private name"))?,
-    );
-    let names: Vec<_> = selected
+    let (canonical_anchor, suffix) = split_os_anchor(&logical, create)?;
+    let anchor_names: Vec<OsString> = canonical_anchor
         .components()
         .filter_map(|part| match part {
-            Component::Normal(name) => Some(name),
+            Component::Normal(name) => Some(name.to_os_string()),
             _ => None,
         })
         .collect();
     let traversal = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let readable = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // System ancestors may grant search but no listing (Android's data root).
-    // Only the final private directory needs a readable fchmod/fsync handle.
+    // Only created private directories and the final private directory need a
+    // readable fchmod/fsync handle.
     let fd = unsafe { libc::open(c"/".as_ptr(), traversal) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let mut parent = unsafe { File::from_raw_fd(fd) };
-    for (index, name) in names.iter().enumerate() {
-        let flags = if index + 1 == names.len() {
-            readable
-        } else {
-            traversal
-        };
+    for name in &anchor_names {
         let name = component(name)?;
-        let mut fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 && create && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
-            let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) };
-            if made < 0 && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists {
-                return Err(io::Error::last_os_error());
-            }
-            fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
-        }
+        let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), traversal) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         parent = unsafe { File::from_raw_fd(fd) };
     }
-    secure(&parent, true)?;
+    for (index, name) in suffix.iter().enumerate() {
+        let is_final = index + 1 == suffix.len();
+        let flags = if is_final { readable } else { traversal };
+        let c_name = component(name)?;
+        let mut created_here = false;
+        let mut fd = unsafe { libc::openat(parent.as_raw_fd(), c_name.as_ptr(), flags) };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            if create && error.kind() == io::ErrorKind::NotFound {
+                let made = unsafe { libc::mkdirat(parent.as_raw_fd(), c_name.as_ptr(), 0o700) };
+                if made == 0 {
+                    created_here = true;
+                } else if io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists {
+                    return Err(io::Error::last_os_error());
+                }
+                let reopen_flags = if created_here { readable } else { flags };
+                fd = unsafe { libc::openat(parent.as_raw_fd(), c_name.as_ptr(), reopen_flags) };
+            } else if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Private directory must not traverse a link",
+                ));
+            } else {
+                return Err(error);
+            }
+        }
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Private directory must not traverse a link",
+                ));
+            }
+            return Err(error);
+        }
+        let next = unsafe { File::from_raw_fd(fd) };
+        if !next.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Private directory must not traverse a link",
+            ));
+        }
+        if created_here || is_final {
+            secure(&next, true)?;
+        }
+        parent = next;
+    }
     Ok(parent)
 }
 
@@ -107,20 +186,25 @@ pub fn ensure_directory(path: &Path) -> io::Result<()> {
 }
 
 pub fn create_file(path: &Path) -> io::Result<File> {
-    open(path, true, true)
-}
-pub fn open_file(path: &Path, writable: bool) -> io::Result<File> {
-    open(path, writable, false)
+    open_inner(path, true, true, true)
 }
 
-fn open(path: &Path, writable: bool, create: bool) -> io::Result<File> {
+pub fn open_file(path: &Path, writable: bool) -> io::Result<File> {
+    open_inner(path, writable, false, false)
+}
+
+pub fn open_or_create_lock_file(path: &Path) -> io::Result<File> {
+    open_inner(path, true, true, false)
+}
+
+fn open_inner(path: &Path, writable: bool, create: bool, exclusive: bool) -> io::Result<File> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Private file needs a parent"))?;
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("Private file needs a name"))?;
-    let parent = directory(parent, false)?;
+    let parent = directory(parent, create)?;
     let name = component(name)?;
     let flags = (if writable {
         libc::O_RDWR
@@ -129,17 +213,15 @@ fn open(path: &Path, writable: bool, create: bool) -> io::Result<File> {
     }) | libc::O_NOFOLLOW
         | libc::O_CLOEXEC
         | libc::O_NONBLOCK
-        | if create {
-            libc::O_CREAT | libc::O_EXCL
-        } else {
-            0
-        };
+        | if create { libc::O_CREAT } else { 0 }
+        | if exclusive { libc::O_EXCL } else { 0 };
     let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags, 0o600) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let file = unsafe { File::from_raw_fd(fd) };
     secure(&file, false)?;
+    crate::local_access::clear_nonblock(&file)?;
     Ok(file)
 }
 

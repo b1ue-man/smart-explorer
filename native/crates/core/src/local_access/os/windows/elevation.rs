@@ -4,17 +4,17 @@ use std::{
     ffi::OsString,
     io,
     mem::{size_of, zeroed},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    ptr::{null, null_mut},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    ptr::null_mut,
     time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_CANCELLED},
     Storage::FileSystem::GetDriveTypeW,
-    System::{
-        Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
-        Threading::GetProcessId,
-    },
+    System::Threading::GetProcessId,
     UI::{
         Shell::{
             ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -40,15 +40,6 @@ pub fn run_helper_if_requested(args: &[OsString]) -> Option<Result<(), String>> 
     protocol::parse(args).map(|request| request.and_then(broker::serve))
 }
 
-struct Com;
-impl Drop for Com {
-    fn drop(&mut self) {
-        unsafe {
-            CoUninitialize();
-        }
-    }
-}
-
 pub fn request_access(root: &str) -> Result<bool, String> {
     protocol::validate_root(root)?;
     if !local_drive(root) {
@@ -57,16 +48,8 @@ pub fn request_access(root: &str) -> Result<bool, String> {
     if broker::granted(root) || BackupRead::enable().is_ok() {
         return Ok(true);
     }
-    let initialized = unsafe {
-        CoInitializeEx(
-            null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        )
-    };
-    if initialized < 0 {
-        return Err(format!("UAC-Initialisierung: {initialized:#x}"));
-    }
-    let _com = Com;
+    let _com = crate::host::ComApartment::initialize()
+        .map_err(|error| format!("UAC-Initialisierung: {error}"))?;
     let image = LockedImage::current().map_err(|error| format!("Programm absichern: {error}"))?;
     let mut random = [0u8; 16];
     getrandom::getrandom(&mut random).map_err(|error| error.to_string())?;
@@ -85,7 +68,12 @@ pub fn request_access(root: &str) -> Result<bool, String> {
     .collect::<Vec<_>>()
     .join(" ");
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    let application = wide(&image.path.to_string_lossy());
+    let application: Vec<u16> = image
+        .path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
     let arguments = wide(&arguments);
     let verb = wide("runas");
     let mut execute: SHELLEXECUTEINFOW = unsafe { zeroed() };

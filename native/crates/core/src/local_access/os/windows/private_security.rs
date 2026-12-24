@@ -4,7 +4,6 @@ use std::fs::File;
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
@@ -27,9 +26,9 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_NORMAL,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+        CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_ALWAYS, READ_CONTROL, WRITE_DAC,
     },
     System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
 };
@@ -171,6 +170,37 @@ pub(super) fn create_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Atomically opens or creates a private lock file with compatible read/write
+/// sharing (`FILE_SHARE_READ | FILE_SHARE_WRITE`) so concurrent lock openers
+/// never fail with `ERROR_SHARING_VIOLATION` or race across a drop-and-reopen.
+pub(super) fn open_or_create_lock_file(path: &Path) -> io::Result<File> {
+    let mut security = PrivateSecurity::new(false)?;
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let attributes = security.attributes();
+    // SAFETY: path, attributes and descriptor remain live; OPEN_ALWAYS creates
+    // with the protected DACL or opens the existing entry without following a
+    // final reparse link.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE | READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &attributes,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: owns this new handle once and closes it on every failure.
+    let file = unsafe { File::from_raw_handle(handle) };
+    super::super::super::regular::validate_file(&file, true)?;
+    secure_private_handle(&file, false)?;
+    Ok(file)
+}
+
 /// Validate ownership and kind before installing the owner-only DACL.
 /// No owner takeover, named-path ACL mutation or privilege activation.
 pub fn secure_private_handle(file: &File, is_directory: bool) -> io::Result<()> {
@@ -221,7 +251,9 @@ pub fn secure_private_handle(file: &File, is_directory: bool) -> io::Result<()> 
 
 fn validate_object(file: &File, is_directory: bool) -> io::Result<()> {
     let metadata = file.metadata()?;
-    if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
+    let class = crate::local_access::classify_open_file(file)?;
+    if class.link_like
+        || class.special
         || (is_directory && !metadata.is_dir())
         || (!is_directory && !metadata.is_file())
     {

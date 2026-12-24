@@ -18,6 +18,10 @@ use std::sync::{Mutex, MutexGuard};
 use super::core::{parse, serialize, SavedConnection};
 use super::{secure_store, transaction};
 
+#[path = "secret_init.rs"]
+mod secret_init;
+pub use secret_init::{get_or_init_secret_untracked, set_secret_if_absent_untracked};
+
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 const MAX_CONNECTION_BYTES: u64 = 1024 * 1024;
 const STORE_LOCK_FILE: &str = "connections.lock";
@@ -38,9 +42,14 @@ fn connections_path() -> PathBuf {
 // ── secrets (platform credential backend) ───────────────────────────────────
 
 /// Atomically persist metadata in a credential record without announcing a new
-/// usable credential. Callers must use `set_secret` for changed grants, tokens,
-/// client binding, disconnects and successful authentication evidence.
+/// usable credential. Write-once accounts (`replace:journal:key`) are guarded
+/// against concurrent first-time initialization overwrites (`R1-1-001`).
+/// Callers must use `set_secret` for changed grants, tokens, client binding,
+/// disconnects and successful authentication evidence.
 pub fn set_secret_untracked(account: &str, secret: &str) -> Result<(), String> {
+    if secret_init::is_write_once_account(account) {
+        return secret_init::set_secret_if_absent_untracked(account, secret).map(|_| ());
+    }
     secure_store::set_secret(account, secret)
 }
 
@@ -48,6 +57,12 @@ pub fn set_secret(account: &str, secret: &str) -> Result<(), String> {
     secure_store::set_secret(account, secret)?;
     mark_credentials_changed();
     Ok(())
+}
+
+fn set_secret_outcome(account: &str, secret: &str) -> Result<transaction::CommitOutcome, String> {
+    let outcome = secure_store::set_secret_outcome(account, secret)?;
+    mark_credentials_changed();
+    Ok(outcome)
 }
 
 fn credentials_revision_path() -> PathBuf {
@@ -87,6 +102,10 @@ pub fn delete_secret_checked(account: &str) -> Result<(), String> {
     secure_store::delete_secret(account)
 }
 
+fn delete_secret_outcome(account: &str) -> Result<transaction::CommitOutcome, String> {
+    secure_store::delete_secret_outcome(account)
+}
+
 /// Compatibility helper for non-critical cleanup. Removal and disconnect
 /// flows use `delete_secret_checked` so they cannot report false success.
 pub fn delete_secret(account: &str) {
@@ -115,16 +134,10 @@ pub fn port_secret_store() -> Result<(), String> {
 }
 
 /// Android: the data key the app unwrapped from the Android Keystore. Must be
-/// installed before the first credential access of the process.
-#[cfg(not(windows))]
+/// installed before the first credential access of the process. Windows has no
+/// host data key because Credential Manager protects secrets directly.
 pub fn install_host_data_key(bytes: &[u8]) -> Result<(), String> {
-    super::key_protector::install_host_data_key(bytes)
-}
-
-/// Windows has no host data key: the Credential Manager protects the secrets.
-#[cfg(windows)]
-pub fn install_host_data_key(_bytes: &[u8]) -> Result<(), String> {
-    Ok(())
+    secure_store::install_host_data_key(bytes)
 }
 
 /// Verify that the selected backend can be opened without creating a secret.
@@ -203,6 +216,27 @@ fn read_connections_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn save_connections_to(path: &Path, conns: &[SavedConnection]) -> std::io::Result<()> {
+    match save_connections_to_with_sync(path, conns, crate::creds::private_storage::sync_directory)?
+    {
+        transaction::CommitOutcome::Confirmed => Ok(()),
+        transaction::CommitOutcome::CommittedDurabilityUnconfirmed(message) => {
+            Err(std::io::Error::other(message))
+        }
+    }
+}
+
+fn save_connections_to_outcome(
+    path: &Path,
+    conns: &[SavedConnection],
+) -> Result<transaction::CommitOutcome, std::io::Error> {
+    save_connections_to_with_sync(path, conns, crate::creds::private_storage::sync_directory)
+}
+
+fn save_connections_to_with_sync(
+    path: &Path,
+    conns: &[SavedConnection],
+    sync_dir: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<transaction::CommitOutcome, std::io::Error> {
     let body: String = conns.iter().map(serialize).collect::<Vec<_>>().join("\n");
     if body.len() as u64 > MAX_CONNECTION_BYTES {
         return Err(std::io::Error::new(
@@ -212,7 +246,13 @@ fn save_connections_to(path: &Path, conns: &[SavedConnection]) -> std::io::Resul
     }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     crate::support_dirs::ensure_private_dir(parent)?;
-    crate::support_dirs::write_private_atomic(path, body.as_bytes())
+    match crate::support_dirs::write_private_atomic_with_sync(path, body.as_bytes(), sync_dir) {
+        Ok(()) => Ok(transaction::CommitOutcome::Confirmed),
+        Err(crate::support_dirs::AtomicWriteError::CommittedDurabilityUnconfirmed(error)) => Ok(
+            transaction::CommitOutcome::CommittedDurabilityUnconfirmed(error.to_string()),
+        ),
+        Err(crate::support_dirs::AtomicWriteError::NotCommitted(error)) => Err(error),
+    }
 }
 
 fn store_write_guard() -> std::io::Result<StoreWriteGuard> {
@@ -239,10 +279,13 @@ fn store_write_guard() -> std::io::Result<StoreWriteGuard> {
     })
 }
 
-fn restore_secret(account: &str, previous: Option<&str>) -> Result<(), String> {
+fn restore_secret_outcome(
+    account: &str,
+    previous: Option<&str>,
+) -> Result<transaction::CommitOutcome, String> {
     match previous {
-        Some(secret) => set_secret(account, secret),
-        None => delete_secret_checked(account),
+        Some(secret) => set_secret_outcome(account, secret),
+        None => delete_secret_outcome(account),
     }
 }
 
@@ -292,12 +335,12 @@ pub fn save_connection_with_secret(
 
     transaction::commit_secret_and_metadata(
         "Verbindung speichern",
-        || set_secret(&account, secret),
+        || set_secret_outcome(&account, secret),
         || {
-            save_connections_to(&path, &conns)
+            save_connections_to_outcome(&path, &conns)
                 .map_err(|error| format!("Verbindungsmetadaten speichern: {error}"))
         },
-        || restore_secret(&account, previous.as_deref()),
+        || restore_secret_outcome(&account, previous.as_deref()),
     )
 }
 
@@ -334,12 +377,12 @@ pub fn remove_connection(account: &str) -> Result<(), String> {
 
     transaction::commit_secret_and_metadata(
         "Verbindung entfernen",
-        || delete_secret_checked(account),
+        || delete_secret_outcome(account),
         || {
-            save_connections_to(&path, &conns)
+            save_connections_to_outcome(&path, &conns)
                 .map_err(|error| format!("Verbindungsmetadaten speichern: {error}"))
         },
-        || restore_secret(account, previous.as_deref()),
+        || restore_secret_outcome(account, previous.as_deref()),
     )
 }
 

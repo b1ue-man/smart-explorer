@@ -45,8 +45,23 @@ pub(super) fn port_store() -> Result<(), String> {
     store().port_existing()
 }
 
+pub(super) fn install_host_data_key(bytes: &[u8]) -> Result<(), String> {
+    crate::creds::key_protector::install_host_data_key(bytes)
+}
+
 pub(super) fn set_secret(account: &str, secret: &str) -> Result<(), String> {
     store().set(account, secret)
+}
+
+pub(super) fn set_secret_outcome(
+    account: &str,
+    secret: &str,
+) -> Result<crate::creds::transaction::CommitOutcome, String> {
+    store().set_outcome(account, secret)
+}
+
+pub(super) fn set_secret_if_absent(account: &str, secret: &str) -> Result<bool, String> {
+    store().set_if_absent(account, secret)
 }
 
 pub(super) fn get_secret(account: &str) -> Result<Option<String>, String> {
@@ -55,6 +70,12 @@ pub(super) fn get_secret(account: &str) -> Result<Option<String>, String> {
 
 pub(super) fn delete_secret(account: &str) -> Result<(), String> {
     store().delete(account)
+}
+
+pub(super) fn delete_secret_outcome(
+    account: &str,
+) -> Result<crate::creds::transaction::CommitOutcome, String> {
+    store().delete_outcome(account)
 }
 
 #[cfg(test)]

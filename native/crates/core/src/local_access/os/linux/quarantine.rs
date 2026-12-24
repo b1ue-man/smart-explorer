@@ -137,6 +137,7 @@ impl QuarantinedChild {
             &self.original,
         )?;
         self.active = false;
+        self.remove_empty_capture_directory();
         Ok(())
     }
 
@@ -166,7 +167,16 @@ impl QuarantinedChild {
         self.verify()?;
         rename_no_replace(&self.directory, OsStr::new(HELD_NAME), target, name)?;
         self.active = false;
+        self.remove_empty_capture_directory();
         Ok(())
+    }
+
+    fn remove_empty_capture_directory(&self) {
+        if let Some(folder_name) = self.directory.path.file_name() {
+            let _ = self
+                .parent
+                .remove_empty_child(folder_name, self.directory.clone());
+        }
     }
 
     fn verify(&self) -> io::Result<()> {

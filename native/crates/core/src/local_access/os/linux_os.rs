@@ -132,7 +132,6 @@ pub fn open_read(path: &Path) -> io::Result<std::fs::File> {
 /// refused), re-checks the opened file and clears `O_NONBLOCK` again.
 pub fn open_regular(path: &Path, final_link: FinalLink) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::AsRawFd;
     let refuse_links = final_link == FinalLink::Refuse;
     let before = if refuse_links {
         std::fs::symlink_metadata(path)?
@@ -154,6 +153,15 @@ pub fn open_regular(path: &Path, final_link: FinalLink) -> io::Result<std::fs::F
             _ => error,
         })?;
     regular_or_refusal(file.metadata()?.file_type())?;
+    clear_nonblock(&file)?;
+    Ok(file)
+}
+
+/// Clears `O_NONBLOCK` after a nonblocking open has verified the target is a
+/// regular file, so synchronous `Read`/`Write` callers never receive `EAGAIN`
+/// on FUSE or network filesystems.
+pub(crate) fn clear_nonblock(file: &std::fs::File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
     let descriptor = file.as_raw_fd();
     // SAFETY: `descriptor` belongs to `file`, which stays open for both calls.
     let status = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
@@ -165,7 +173,7 @@ pub fn open_regular(path: &Path, final_link: FinalLink) -> io::Result<std::fs::F
     if blocking != status && unsafe { libc::fcntl(descriptor, libc::F_SETFL, blocking) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(file)
+    Ok(())
 }
 
 fn regular_or_refusal(kind: std::fs::FileType) -> io::Result<()> {

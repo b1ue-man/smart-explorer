@@ -67,9 +67,10 @@ pub fn windows_gui_sibling(exe: &Path) -> Option<PathBuf> {
 }
 
 /// Quotes one Win32 command-line argument according to Microsoft's C runtime
-/// `CommandLineToArgvW` rules.
+/// `CommandLineToArgvW` rules, including `\r` so downstream line/token splitters
+/// cannot split unquoted carriage returns.
 pub fn windows_quote_arg(arg: &str) -> String {
-    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\u{b}', '"']) {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\r', '\u{b}', '"']) {
         return arg.to_string();
     }
     let mut out = String::from("\"");
@@ -102,12 +103,12 @@ pub fn windows_command_line(args: &[String]) -> String {
         .join(" ")
 }
 
-struct ComApartment {
+pub(crate) struct ComApartment {
     uninitialize: bool,
 }
 
 impl ComApartment {
-    fn initialize() -> io::Result<Self> {
+    pub(crate) fn initialize() -> io::Result<Self> {
         // SAFETY: STA COM initialization for ShellExecuteExW on this thread.
         let hr = unsafe {
             CoInitializeEx(
@@ -140,11 +141,41 @@ fn wide_nul(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Launches `program` elevated via `ShellExecuteExW` (`"runas"`, `SW_HIDE`),
-/// waits for it to finish, and returns its exit code (or `1223` when the user
-/// declines the UAC prompt). No intermediate PowerShell wrapper is spawned.
-pub fn run_elevated_hidden(program: &Path, args: &[String]) -> io::Result<i32> {
-    let _com = ComApartment::initialize()?;
+fn encode_wide_no_nul(
+    value: &std::ffi::OsStr,
+    allow_empty: bool,
+    label: &str,
+) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut units = Vec::new();
+    for unit in value.encode_wide() {
+        if unit == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{label} contains NUL"),
+            ));
+        }
+        units.push(unit);
+    }
+    if !allow_empty && units.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{label} is empty"),
+        ));
+    }
+    units.push(0);
+    Ok(units)
+}
+
+fn encode_elevated_parameters(args: &[String]) -> io::Result<Vec<u16>> {
+    for arg in args {
+        if arg.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "elevated argument contains NUL",
+            ));
+        }
+    }
     let parameters = windows_command_line(args);
     if parameters.encode_utf16().count() > MAX_SHELL_EXECUTE_PARAMETERS {
         return Err(io::Error::new(
@@ -152,8 +183,16 @@ pub fn run_elevated_hidden(program: &Path, args: &[String]) -> io::Result<i32> {
             "elevated command exceeds the Windows command-line limit",
         ));
     }
-    let file = wide_nul(&program.to_string_lossy());
-    let parameters = wide_nul(&parameters);
+    Ok(wide_nul(&parameters))
+}
+
+/// Launches `program` elevated via `ShellExecuteExW` (`"runas"`, `SW_HIDE`),
+/// waits for it to finish, and returns its exit code (or `1223` when the user
+/// declines the UAC prompt). No intermediate PowerShell wrapper is spawned.
+pub fn run_elevated_hidden(program: &Path, args: &[String]) -> io::Result<i32> {
+    let file = encode_wide_no_nul(program.as_os_str(), false, "elevated program path")?;
+    let parameters = encode_elevated_parameters(args)?;
+    let _com = ComApartment::initialize()?;
     let verb = wide_nul("runas");
     // SAFETY: zeroed Win32 struct whose wide-string pointers outlive the call.
     let mut execute: SHELLEXECUTEINFOW = unsafe { zeroed() };
@@ -185,4 +224,67 @@ pub fn run_elevated_hidden(program: &Path, args: &[String]) -> io::Result<i32> {
         return Err(io::Error::other("elevated process exit code unavailable"));
     }
     Ok(exit_code as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::COINIT_MULTITHREADED;
+
+    #[test]
+    fn windows_process_quotes_cr_preserves_wide_units_and_rejects_nul() {
+        assert_eq!(windows_quote_arg("plain-arg"), "plain-arg");
+        assert_eq!(windows_quote_arg(""), "\"\"");
+        assert_eq!(windows_quote_arg("line1\rline2"), "\"line1\rline2\"");
+        assert_eq!(windows_quote_arg("a b"), "\"a b\"");
+        assert_eq!(windows_quote_arg("a\\\""), "\"a\\\\\\\"\"");
+        assert_eq!(windows_quote_arg("C:\\dir with space\\"), "\"C:\\dir with space\\\\\"");
+
+        // Unpaired UTF-16 surrogate must survive intact instead of U+FFFD replacement.
+        let surrogate_units = [0x0043u16, 0x003A, 0x005C, 0xD800, 0x0061];
+        let os_path = OsString::from_wide(&surrogate_units);
+        let encoded = encode_wide_no_nul(&os_path, false, "program").unwrap();
+        assert_eq!(encoded, [0x0043u16, 0x003A, 0x005C, 0xD800, 0x0061, 0]);
+
+        let with_nul = OsString::from_wide(&[0x0043u16, 0x0000, 0x0061]);
+        assert_eq!(
+            encode_wide_no_nul(&with_nul, false, "program")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            run_elevated_hidden(Path::new(""), &[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            run_elevated_hidden(&PathBuf::from(with_nul), &[])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            run_elevated_hidden(
+                Path::new(r"C:\Windows\System32\cmd.exe"),
+                &["/c\0ignored".to_string()]
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // MTA thread must not cause ComApartment::initialize to fail (RPC_E_CHANGED_MODE).
+        std::thread::spawn(|| {
+            let hr = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) };
+            assert!(hr >= 0, "MTA init failed: {hr:#x}");
+            let apartment = ComApartment::initialize().expect("RPC_E_CHANGED_MODE is accepted");
+            assert!(!apartment.uninitialize);
+            drop(apartment);
+            unsafe { CoUninitialize() };
+        })
+        .join()
+        .unwrap();
+    }
 }

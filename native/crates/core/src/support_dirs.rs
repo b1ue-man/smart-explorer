@@ -36,16 +36,10 @@ pub fn sync_private_dir(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 pub fn open_private_lock(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    match create_private_file(path) {
-        Ok(file) => {
-            drop(file);
-            crate::creds::private_storage::open_file(path, true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            crate::creds::private_storage::open_file(path, true)
-        }
-        Err(error) => Err(error),
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent)?;
     }
+    crate::creds::private_storage::open_or_create_lock_file(path)
 }
 
 pub fn secure_private_file(file: &std::fs::File) -> std::io::Result<()> {
@@ -78,38 +72,70 @@ pub fn read_private_text(path: &std::path::Path, max_bytes: u64) -> std::io::Res
     })
 }
 
+#[derive(Debug)]
+pub(crate) enum AtomicWriteError {
+    /// Target file was not replaced; prior state remains intact.
+    NotCommitted(std::io::Error),
+    /// Target file was atomically replaced, but post-replace directory sync failed.
+    CommittedDurabilityUnconfirmed(std::io::Error),
+}
+
+impl AtomicWriteError {
+    pub(crate) fn into_io_error(self) -> std::io::Error {
+        match self {
+            Self::NotCommitted(error) | Self::CommittedDurabilityUnconfirmed(error) => error,
+        }
+    }
+}
+
 /// Atomic, private, durable application metadata. An existing unsafe target
 /// is rejected before staging; failed promotion preserves its contents.
 pub fn write_private_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_private_atomic_detailed(path, bytes).map_err(AtomicWriteError::into_io_error)
+}
+
+pub(crate) fn write_private_atomic_detailed(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<(), AtomicWriteError> {
+    write_private_atomic_with_sync(path, bytes, crate::creds::private_storage::sync_directory)
+}
+
+pub(crate) fn write_private_atomic_with_sync(
+    path: &std::path::Path,
+    bytes: &[u8],
+    sync_dir: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> Result<(), AtomicWriteError> {
     use std::io::Write;
     let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(
+        AtomicWriteError::NotCommitted(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "private file needs a parent",
-        )
+        ))
     })?;
-    ensure_private_dir(parent)?;
+    ensure_private_dir(parent).map_err(AtomicWriteError::NotCommitted)?;
     match open_private_file(path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(AtomicWriteError::NotCommitted(error)),
     }
     let mut nonce = [0u8; 16];
-    getrandom::getrandom(&mut nonce).map_err(|error| std::io::Error::other(error.to_string()))?;
+    getrandom::getrandom(&mut nonce)
+        .map_err(|error| AtomicWriteError::NotCommitted(std::io::Error::other(error.to_string())))?;
     let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
     let stage = parent.join(format!(".se-private-{nonce}.tmp"));
-    let result = (|| {
+    let promoted = (|| -> std::io::Result<()> {
         let mut file = create_private_file(&stage)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        crate::host::replace_local_file(&stage, path)?;
-        crate::creds::private_storage::sync_directory(parent)
+        crate::host::replace_local_file(&stage, path)
     })();
-    if result.is_err() {
+    if let Err(error) = promoted {
         let _ = std::fs::remove_file(&stage);
+        return Err(AtomicWriteError::NotCommitted(error));
     }
-    result
+    sync_dir(parent).map_err(AtomicWriteError::CommittedDurabilityUnconfirmed)
 }
 
 /// Directories and device facts an embedding host (the Android app) hands in,
@@ -171,6 +197,10 @@ fn temp_dir_for(host: Option<&HostConfig>) -> PathBuf {
         Some(host) => host.cache_dir.join(HOST_TEMP_SUBDIR),
         None => std::env::temp_dir(),
     }
+}
+
+pub(crate) fn data_home_path() -> PathBuf {
+    data_home()
 }
 
 fn data_home() -> PathBuf {
@@ -261,5 +291,61 @@ mod tests {
             assert_eq!(data_home_for(host.as_ref()), data_root, "{case}");
             assert_eq!(temp_dir_for(host.as_ref()), temp_root, "{case}");
         }
+    }
+
+    #[test]
+    fn private_atomic_write_and_lock_sharing_preserve_consistency() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("connections.txt");
+
+        // Post-promote directory sync failure reports CommittedDurabilityUnconfirmed
+        // while keeping the newly promoted payload and leaving no stage files behind.
+        let err = write_private_atomic_with_sync(&target, b"v1", |_| {
+            Err(std::io::Error::other("simulated dir fsync error"))
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AtomicWriteError::CommittedDurabilityUnconfirmed(_)
+        ));
+        assert_eq!(read_private_text(&target, 1024).unwrap(), "v1");
+        let stages = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".se-private-"))
+            .count();
+        assert_eq!(stages, 0);
+
+        // Pre-promote refusal (target is a directory) reports NotCommitted.
+        let dir_target = dir.path().join("a_dir");
+        ensure_private_dir(&dir_target).unwrap();
+        let err = write_private_atomic_detailed(&dir_target, b"bad").unwrap_err();
+        assert!(matches!(err, AtomicWriteError::NotCommitted(_)));
+
+        // R1-1-SEC-004: two concurrent lock handles open without sharing violation.
+        let lock_path = dir.path().join("store.lock");
+        let lock_a = open_private_lock(&lock_path).unwrap();
+        let lock_b = open_private_lock(&lock_path).unwrap();
+        lock_a.lock().unwrap();
+        assert!(lock_b.try_lock().is_err());
+        lock_a.unlock().unwrap();
+        lock_b.lock().unwrap();
+        lock_b.unlock().unwrap();
+
+        // R1-1-SEC-004: open_private_file_rw coexists with read_private_text,
+        // and an open reader coexists with write_private_atomic replacement.
+        let log_path = dir.path().join("crash.log");
+        drop(create_private_file(&log_path).unwrap());
+        let mut rw = open_private_file_rw(&log_path).unwrap();
+        rw.write_all(b"line1\n").unwrap();
+        rw.flush().unwrap();
+        assert_eq!(read_private_text(&log_path, 1024).unwrap(), "line1\n");
+        drop(rw);
+
+        let reader = open_private_file(&target).unwrap();
+        write_private_atomic(&target, b"v2").unwrap();
+        drop(reader);
+        assert_eq!(read_private_text(&target, 1024).unwrap(), "v2");
     }
 }

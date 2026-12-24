@@ -2,12 +2,17 @@
 //! store opens its directory once and reaches every entry through `openat`,
 //! `renameat` and `unlinkat` with `O_NOFOLLOW`, so a swapped path component
 //! can never redirect a read, a write or a deletion.
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::ptr::NonNull;
+
+use zeroize::Zeroizing;
+
+use crate::creds::transaction::CommitOutcome;
 
 pub(super) const DIRECTORY_MODE: u32 = 0o700;
 pub(super) const FILE_MODE: u32 = 0o600;
@@ -146,14 +151,31 @@ pub(super) fn acquire_lock(directory: &File) -> Result<StoreLock, String> {
             .map_err(|error| io_error("set credential lock permissions", error))?;
     }
     validate_secure_file(&file, "credential lock")?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io_error(
-            "lock credential store",
-            io::Error::last_os_error(),
-        ));
-    }
+    flock_exclusive(file.as_raw_fd()).map_err(|error| io_error("lock credential store", error))?;
     validate_secure_file(&file, "credential lock")?;
+    crate::local_access::clear_nonblock(&file)
+        .map_err(|error| io_error("configure credential lock", error))?;
     Ok(StoreLock { _file: file })
+}
+
+fn flock_exclusive(fd: RawFd) -> io::Result<()> {
+    retry_interrupted(|| {
+        if unsafe { libc::flock(fd, libc::LOCK_EX) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    })
+}
+
+pub(super) fn retry_interrupted(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        match operation() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Opens an existing entry read-only, or read-write when `writable`.
@@ -174,7 +196,17 @@ pub(super) fn open_entry(
         access | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         0,
     ) {
-        Ok(fd) => Ok(Some(unsafe { File::from_raw_fd(fd) })),
+        Ok(fd) => {
+            let file = unsafe { File::from_raw_fd(fd) };
+            if file
+                .metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_file())
+            {
+                crate::local_access::clear_nonblock(&file)
+                    .map_err(|error| io_error("configure credential record", error))?;
+            }
+            Ok(Some(file))
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io_error("open credential record", error)),
     }
@@ -206,15 +238,22 @@ pub(super) fn validate_secure_file(file: &File, label: &str) -> Result<(), Strin
     Ok(())
 }
 
-/// Reads a validated entry completely, refusing more than `max_bytes`.
-pub(super) fn read_entry(file: &File, label: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+/// Reads a validated entry completely into a zeroizing buffer, refusing more
+/// than `max_bytes`.
+pub(super) fn read_entry(
+    file: &File,
+    label: &str,
+    max_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let size = validate_record_file(file, label)?;
     if size > max_bytes {
         return Err(format!(
             "Linux credential store: record exceeds {max_bytes} bytes"
         ));
     }
-    let mut bytes = Vec::with_capacity(size);
+    crate::local_access::clear_nonblock(file)
+        .map_err(|error| io_error(&format!("configure {label}"), error))?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(size));
     file.take((max_bytes + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| io_error(&format!("read {label}"), error))?;
@@ -226,13 +265,79 @@ pub(super) fn read_entry(file: &File, label: &str, max_bytes: usize) -> Result<V
     Ok(bytes)
 }
 
+/// Lists UTF-8 entry names directly from the held store directory descriptor,
+/// never re-traversing the filesystem path (`R1-1-SEC-009`).
+pub(super) fn list_entry_names(directory: &File) -> Result<Vec<String>, String> {
+    struct DirStream(NonNull<libc::DIR>);
+    impl Drop for DirStream {
+        fn drop(&mut self) {
+            unsafe {
+                libc::closedir(self.0.as_ptr());
+            }
+        }
+    }
+    let dot = c_name(".")?;
+    let fd = openat(
+        directory.as_raw_fd(),
+        &dot,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0,
+    )
+    .map_err(|error| io_error("list credential directory", error))?;
+    let dup_file = unsafe { File::from_raw_fd(fd) };
+    let stream_ptr = unsafe { libc::fdopendir(dup_file.as_raw_fd()) };
+    let stream = NonNull::new(stream_ptr)
+        .ok_or_else(|| io_error("list credential directory", io::Error::last_os_error()))?;
+    let _ = dup_file.into_raw_fd();
+    let stream = DirStream(stream);
+    let mut names = Vec::new();
+    loop {
+        #[cfg(target_os = "android")]
+        let errno_ptr = unsafe { libc::__errno() };
+        #[cfg(not(target_os = "android"))]
+        let errno_ptr = unsafe { libc::__errno_location() };
+        unsafe {
+            *errno_ptr = 0;
+        }
+        let entry = unsafe { libc::readdir(stream.0.as_ptr()) };
+        if entry.is_null() {
+            let code = unsafe { *errno_ptr };
+            if code != 0 {
+                return Err(io_error(
+                    "list credential directory",
+                    io::Error::from_raw_os_error(code),
+                ));
+            }
+            break;
+        }
+        let bytes = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        if let Ok(name) = std::str::from_utf8(bytes) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// Writes `bytes` to a fresh private stage file, syncs it and promotes it
 /// over `final_name`. A failed write removes the stage; the old entry stays.
 pub(super) fn write_entry(directory: &File, final_name: &str, bytes: &[u8]) -> Result<(), String> {
+    match write_entry_outcome(directory, final_name, bytes)? {
+        CommitOutcome::Confirmed => Ok(()),
+        CommitOutcome::CommittedDurabilityUnconfirmed(error) => Err(error),
+    }
+}
+
+pub(super) fn write_entry_outcome(
+    directory: &File,
+    final_name: &str,
+    bytes: &[u8],
+) -> Result<CommitOutcome, String> {
     use std::io::Write;
     let (stage_name, mut stage) = create_stage(directory)?;
-    let mut promoted = false;
-    let result = (|| {
+    let before_promote = (|| -> Result<(), String> {
         stage
             .write_all(bytes)
             .map_err(|error| io_error("write staged record", error))?;
@@ -241,16 +346,19 @@ pub(super) fn write_entry(directory: &File, final_name: &str, bytes: &[u8]) -> R
             .map_err(|error| io_error("sync staged record", error))?;
         validate_secure_file(&stage, "staged record")?;
         drop(stage);
-        rename_in(directory, &stage_name, final_name)?;
-        promoted = true;
-        directory
-            .sync_all()
-            .map_err(|error| io_error("sync credential directory", error))
+        rename_in(directory, &stage_name, final_name)
     })();
-    if result.is_err() && !promoted {
+    if let Err(error) = before_promote {
         let _ = unlink_in(directory, &stage_name);
+        return Err(error);
     }
-    result
+    match directory.sync_all() {
+        Ok(()) => Ok(CommitOutcome::Confirmed),
+        Err(error) => Ok(CommitOutcome::CommittedDurabilityUnconfirmed(io_error(
+            "sync credential directory",
+            error,
+        ))),
+    }
 }
 
 /// Best effort: overwrites the content of an already replaced or unlinked
