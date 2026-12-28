@@ -36,6 +36,9 @@ pub(super) fn print(
             "signature": signature,
             "previous_update_error": report.failure.as_ref().and_then(|f| f.error.as_ref()),
             "update_failure": report.failure,
+            "can_apply": report.can_apply,
+            "active_blocker": report.active_blocker,
+            "deferred_update": report.deferred,
             // The app's "Auto-Update pausiert (zurückgerollt auf v…)".
             "auto_update_paused_at": crate::updater::pinned_version(),
             "startup_check": crate::updater::startup_check_enabled(),
@@ -79,6 +82,26 @@ pub(super) fn print(
     }
     for line in failure::lines(report.failure.as_ref()) {
         println!("{line}");
+    }
+    if !report.can_apply {
+        println!("can_apply\tfalse\tinstallation is not writable by this account");
+    }
+    if let Some(blocker) = &report.active_blocker {
+        println!("active_blocker\t{}\t{}", blocker.code, clean(blocker.reason));
+    }
+    if let Some(deferred) = &report.deferred {
+        let warn = if deferred.long_deferred {
+            "\tWARNING: deferred >24h"
+        } else {
+            ""
+        };
+        println!(
+            "deferred_update\t{}\t{}\t{}s\tattempts={}{warn}",
+            clean(&deferred.version),
+            clean(&deferred.code),
+            deferred.deferred_seconds,
+            deferred.attempts
+        );
     }
     if let Some(line) = paused_line(crate::updater::pinned_version().as_deref()) {
         println!("{line}");

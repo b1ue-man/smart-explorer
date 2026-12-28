@@ -129,6 +129,7 @@ pub(super) fn mount(
     state: Arc<Mutex<Option<State>>>,
     home: &Path,
     cancel: &AtomicBool,
+    update_lease: crate::mcp_launcher::GhostViewLease,
 ) -> Result<Runtime> {
     let driver = DokanyRuntime::preflight().map_err(|e| {
         io::Error::other(format!(
@@ -214,6 +215,7 @@ pub(super) fn mount(
         identity,
         state,
         session: Some(session),
+        update_lease: Some(update_lease),
     })
 }
 

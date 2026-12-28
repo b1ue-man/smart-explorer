@@ -20,9 +20,14 @@ pub fn run_guardian() {
         super::state::log(&error.to_string());
         return;
     }
-    let Some(_guard) = lock_guardian(&directory.join("daemon.guardian.lock")) else {
+    let Some(guard) = lock_guardian(&directory.join("daemon.guardian.lock")) else {
         return;
     };
+    let update_watch = super::handoff::UpdateStopWatch::arm();
+    if crate::mcp_launcher::installation_update_running() {
+        hand_off_to_update_restart(guard);
+        return;
+    }
     let executable = match std::env::current_exe() {
         Ok(executable) => executable,
         Err(error) => {
@@ -48,12 +53,20 @@ pub fn run_guardian() {
         let started = Instant::now();
         match command.spawn().and_then(|mut child| child.wait()) {
             Ok(status) if status.success() => return,
+            Ok(status) if status.code() == Some(super::run_loop::EXIT_UPDATE_STOP) => {
+                hand_off_to_update_restart(guard);
+                return;
+            }
             Ok(status) => super::state::log(&format!(
                 "daemon exited abnormally ({status}); restarting in {retry}s"
             )),
             Err(error) => super::state::log(&format!(
                 "daemon launch failed ({error}); retrying in {retry}s"
             )),
+        }
+        if update_watch.triggered() || crate::mcp_launcher::installation_update_running() {
+            hand_off_to_update_restart(guard);
+            return;
         }
         if super::state::stop_path().exists() {
             return;
@@ -62,12 +75,24 @@ pub fn run_guardian() {
             retry = 1;
         }
         for _ in 0..retry {
+            if update_watch.triggered() || crate::mcp_launcher::installation_update_running() {
+                hand_off_to_update_restart(guard);
+                return;
+            }
             if super::state::stop_path().exists() {
                 return;
             }
             std::thread::sleep(Duration::from_secs(1));
         }
         retry = (retry * 2).min(60);
+    }
+}
+
+fn hand_off_to_update_restart(guard: crate::syncjobs::RuntimeFileLock) {
+    super::state::log("daemon stopped for Smart Explorer update; scheduling automatic restart");
+    drop(guard);
+    if let Err(error) = crate::mcp_launcher::schedule_daemon_restart_after_update() {
+        super::state::log(&format!("daemon restart scheduler failed: {error}"));
     }
 }
 

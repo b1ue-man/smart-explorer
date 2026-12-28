@@ -7,6 +7,63 @@ use super::file_ops::{replace_file_with_staged, verify_sha256};
 
 pub(super) const AUTO_UPDATE_SUPPORTED: bool = true;
 
+/// Whether the running Windows account may modify `root` and its managed update
+/// directories (`mcp/`, `versions/` if present), without mutating anything.
+pub fn can_update_installation(root: &Path) -> bool {
+    dir_writable_by_account(root)
+        && sub_writable_if_present(&root.join("mcp"))
+        && sub_writable_if_present(&root.join("versions"))
+}
+
+fn sub_writable_if_present(dir: &Path) -> bool {
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => dir_writable_by_account(dir),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+fn dir_writable_by_account(dir: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() || (meta.file_attributes() & 0x400 != 0) {
+        return false;
+    }
+    let wide = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    unsafe {
+        CloseHandle(handle);
+    }
+    true
+}
+
 const INSTALLED_UPDATER_EXE: &str = "Smart Explorer Updater.exe";
 const INSTALLED_CLI_EXE: &str = "se.exe";
 

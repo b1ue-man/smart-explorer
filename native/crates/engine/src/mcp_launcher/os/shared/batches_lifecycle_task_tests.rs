@@ -369,3 +369,40 @@ fn batches_p13_historical_terminal_entry_does_not_downgrade_existing_managed_sta
         );
     }
 }
+
+#[test]
+fn update_ghost_safety_task_mcp_start_wait_times_out_when_update_stays_active() {
+    use crate::mcp_launcher::core::update_gate::{MCP_START_UPDATE_RUNNING, UPDATE_RECOVERY};
+    use crate::mcp_launcher::launcher::await_mcp_start_gate;
+
+    let fixture = Fixture::new();
+    let root = &fixture.installation.root;
+    // Active update: bounded wait times out with MCP_START_UPDATE_RUNNING.
+    let mut tx = fixture.prepare();
+    let started = Instant::now();
+    let err = await_mcp_start_gate(root, Duration::from_millis(300))
+        .expect_err("active update exceeding limit must refuse start");
+    assert_eq!(err, MCP_START_UPDATE_RUNNING);
+    assert!(
+        started.elapsed() >= Duration::from_millis(250),
+        "must wait until limit elapsed, got {:?}",
+        started.elapsed()
+    );
+    tx.rollback().unwrap();
+    drop(tx);
+    await_mcp_start_gate(root, Duration::from_millis(300))
+        .expect("after rollback MCP start gate must be open");
+
+    // Abandoned transaction (dead owner): fails immediately without waiting.
+    let tx_abandoned = fixture.prepare();
+    drop(tx_abandoned);
+    let started = Instant::now();
+    let err = await_mcp_start_gate(root, Duration::from_secs(5))
+        .expect_err("abandoned transaction must refuse start immediately");
+    assert_eq!(err, UPDATE_RECOVERY);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "abandoned transaction waited unnecessarily: {:?}",
+        started.elapsed()
+    );
+}

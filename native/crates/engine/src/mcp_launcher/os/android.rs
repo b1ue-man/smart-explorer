@@ -101,6 +101,12 @@ pub(in crate::mcp_launcher) fn spawn_current_daemon(
 ) -> Result<(), String> {
     unsupported()
 }
+pub(in crate::mcp_launcher) fn spawn_detached_verified(
+    _command: Command,
+    _image: File,
+) -> Result<(), String> {
+    unsupported()
+}
 pub(in crate::mcp_launcher) fn spawn_relayed(
     _command: Command,
     _image: File,

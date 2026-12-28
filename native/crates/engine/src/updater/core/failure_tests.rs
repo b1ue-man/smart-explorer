@@ -40,6 +40,8 @@ fn update_sha_task_reason_follows_the_most_specific_code() {
     let source = "Pruefsumme passt nicht fuer C:\\x: erwartet a, erhalten b";
     assert!(reason(source).contains("Update-Quelle"));
     assert!(reason("lock_busy: control.lock").contains("länger als 5 Sekunden"));
+    assert!(reason("update_deferred_ghost_view: lock_busy: ghost-views.lock").contains("Ghost-Sicht"));
+    assert!(reason("installation_not_writable: /usr/libexec/smart-explorer/se").contains("Schreibrechte"));
     assert!(reason("etwas Neues").contains("Meldung des Updaters steht unverändert dabei"));
 }
 

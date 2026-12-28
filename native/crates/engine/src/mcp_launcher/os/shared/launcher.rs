@@ -1,6 +1,6 @@
 //! A launcher supervises exactly one immutable runtime without interpreting MCP.
 use crate::mcp_launcher::core::update_gate::{
-    worker_start, StartGate, WorkerStart, UPDATE_RECOVERY, UPDATE_RUNNING,
+    mcp_start, worker_start, StartGate, WorkerStart, UPDATE_RECOVERY, UPDATE_RUNNING,
 };
 use crate::mcp_launcher::{os, GenerationChild, Installation, RuntimeIdentity};
 use std::io::Read;
@@ -10,6 +10,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::time::{Duration, Instant};
+
+/// Bounded wait for an interactive `se mcp` start while an update transaction
+/// is actively running.
+pub const MCP_START_UPDATE_WAIT: Duration = Duration::from_secs(45);
+const MCP_START_POLL: Duration = Duration::from_millis(250);
+const DAEMON_RESTART_UPDATE_WAIT: Duration = Duration::from_secs(300);
 
 pub fn run_launcher() -> Result<i32, String> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -32,8 +39,9 @@ pub fn run_launcher() -> Result<i32, String> {
         );
         return Ok(0);
     }
-    if args.len() > 1 || args.first().is_some_and(|a| a != "mcp") {
-        return Err("launcher accepts only mcp or --version".into());
+    let restart_daemon = args.as_slice() == [std::ffi::OsString::from("--restart-daemon")];
+    if !restart_daemon && (args.len() > 1 || args.first().is_some_and(|a| a != "mcp")) {
+        return Err("launcher accepts only mcp, --restart-daemon or --version".into());
     }
     let image = std::fs::canonicalize(std::env::current_exe().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -57,6 +65,10 @@ pub fn run_launcher() -> Result<i32, String> {
         .iter()
         .any(|allowed| allowed == hash);
     let _own_image = os::open_verified(&installation.root, &image, hash)?;
+    if restart_daemon {
+        drop(_own_image);
+        return restart_daemon_after_update(&installation.root);
+    }
     // The relay's child and the one-time migration entry start their runtime
     // themselves; only an admitted launcher may do that.
     if crate::mcp_launcher::relay::relayed() || std::env::var_os("SE_MCP_MIGRATION_ENTRY").is_some()
@@ -74,8 +86,14 @@ pub fn run_launcher() -> Result<i32, String> {
 }
 
 pub fn launch(installation: &Installation) -> Result<i32, String> {
+    let installation = if !crate::mcp_launcher::relay::relayed() {
+        await_mcp_start_gate(&installation.root, MCP_START_UPDATE_WAIT)?;
+        Installation::load(&installation.root)?
+    } else {
+        installation.clone()
+    };
     let control = installation.lock("control.lock", false)?;
-    crate::mcp_launcher::admission::check_state(installation)?;
+    crate::mcp_launcher::admission::check_state(&installation)?;
     let runtime = RuntimeIdentity {
         installation: installation.clone(),
         contract: crate::mcp_launcher::RuntimeContract {
@@ -222,6 +240,8 @@ pub fn launch_from_installed() -> Result<Option<i32>, String> {
         }
         Err(error) => return Err(error),
     };
+    await_mcp_start_gate(&installation.root, MCP_START_UPDATE_WAIT)?;
+    let installation = Installation::load(&installation.root)?;
     let path = installation.launcher_path();
     let image = os::open_verified(
         &installation.root,
@@ -316,8 +336,107 @@ pub fn start_current_daemon(runtime: &RuntimeIdentity) -> Result<(), String> {
     os::spawn_current_daemon(command, image)
 }
 
-fn await_update_end(root: &Path, limit: std::time::Duration) -> Result<(), String> {
-    let deadline = std::time::Instant::now() + limit;
+/// Spawns the verified `se-mcp-launcher --restart-daemon` detached in this
+/// account's environment so this account's sync daemon restarts automatically
+/// once an installation-wide update transaction completes.
+pub fn schedule_daemon_restart_after_update() -> Result<(), String> {
+    let Some(installation) = Installation::current()? else {
+        return Ok(());
+    };
+    let path = installation.launcher_path();
+    let image = os::open_verified(
+        &installation.root,
+        &path,
+        &installation.manifest.launcher_sha256,
+    )?;
+    let mut command = Command::new(&path);
+    command.arg("--restart-daemon");
+    os::spawn_detached_verified(command, image)
+}
+
+fn restart_daemon_after_update(root: &Path) -> Result<i32, String> {
+    let deadline = Instant::now() + DAEMON_RESTART_UPDATE_WAIT;
+    loop {
+        if root.join("mcp/uninstall.v1.json").exists() {
+            crate::daemon::log_worker("daemon auto-restart skipped: installation is being removed");
+            return Ok(0);
+        }
+        if !root.join("mcp/current.v1.json").exists() && root.join("mcp/legacy.v1.json").exists() {
+            crate::daemon::log_worker("daemon auto-restart skipped: managed installation retired");
+            return Ok(0);
+        }
+        let gate = match Installation::load(root) {
+            Ok(installation) => match installation.lock("control.lock", false) {
+                Ok(_control) => crate::mcp_launcher::admission::start_gate(&installation)?,
+                Err(error) if error.starts_with("lock_busy:") => StartGate::UpdateRunning,
+                Err(error) => return Err(error),
+            },
+            Err(_) if Instant::now() < deadline => StartGate::UpdateRunning,
+            Err(error) => return Err(error),
+        };
+        match gate {
+            StartGate::Open => break,
+            StartGate::RecoveryRequired => {
+                crate::daemon::log_worker("daemon auto-restart skipped: update recovery required");
+                return Ok(0);
+            }
+            StartGate::UpdateRunning if Instant::now() >= deadline => {
+                crate::daemon::log_worker("daemon auto-restart timed out waiting for update");
+                return Ok(0);
+            }
+            StartGate::UpdateRunning => std::thread::sleep(MCP_START_POLL),
+        }
+    }
+    let installation = Installation::load(root)?;
+    let cli = installation.installed_cli();
+    let image = os::open_verified(
+        &installation.root,
+        &cli,
+        &installation.manifest.runtime_sha256,
+    )?;
+    let mut command = Command::new(&cli);
+    command.arg("--sync-daemon");
+    os::spawn_detached_verified(command, image)?;
+    crate::daemon::log_worker("daemon restarted automatically after Smart Explorer update");
+    Ok(0)
+}
+
+pub(in crate::mcp_launcher) fn await_mcp_start_gate(
+    root: &Path,
+    limit: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + limit;
+    let mut announced = false;
+    loop {
+        if root.join("mcp/uninstall.v1.json").exists() {
+            return Err("installation_uninstall_in_progress".into());
+        }
+        let installation = Installation::load(root)?;
+        let gate = match installation.lock("control.lock", false) {
+            Ok(_control) => crate::mcp_launcher::admission::start_gate(&installation)?,
+            Err(error) if error.starts_with("lock_busy:") => StartGate::UpdateRunning,
+            Err(error) => return Err(error),
+        };
+        match mcp_start(gate, Instant::now() >= deadline) {
+            WorkerStart::Start => return Ok(()),
+            WorkerStart::Refuse(message) => return Err(message.into()),
+            WorkerStart::WaitAgain => {
+                if !announced {
+                    eprintln!(
+                        "se mcp: Smart Explorer update in progress; waiting up to {}s for the transaction to finish",
+                        limit.as_secs()
+                    );
+                    announced = true;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(remaining.min(MCP_START_POLL));
+            }
+        }
+    }
+}
+
+fn await_update_end(root: &Path, limit: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + limit;
     loop {
         let installation = Installation::load(root)?;
         let gate = match installation.lock("control.lock", false) {
@@ -326,10 +445,10 @@ fn await_update_end(root: &Path, limit: std::time::Duration) -> Result<(), Strin
             Err(error) if error.starts_with("lock_busy:") => StartGate::UpdateRunning,
             Err(error) => return Err(error),
         };
-        match worker_start(gate, std::time::Instant::now() >= deadline) {
+        match worker_start(gate, Instant::now() >= deadline) {
             WorkerStart::Start => return Ok(()),
             WorkerStart::Refuse(message) => return Err(message.into()),
-            WorkerStart::WaitAgain => std::thread::sleep(std::time::Duration::from_millis(500)),
+            WorkerStart::WaitAgain => std::thread::sleep(Duration::from_millis(500)),
         }
     }
 }

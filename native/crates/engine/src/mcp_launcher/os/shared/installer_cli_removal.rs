@@ -85,6 +85,11 @@ pub(super) fn retire_mcp(root: &Path, record: Option<RemovalRecord>) -> Result<(
     let owner = lock("update-owner.lock")?;
     let control = lock("control.lock")?;
     let operations = lock("operations.lock")?;
+    let ghost_views = if exists(&root.join("mcp").join(crate::mcp_launcher::GHOST_VIEWS_LOCK))? {
+        Some(installation.lock(crate::mcp_launcher::GHOST_VIEWS_LOCK, true)?)
+    } else {
+        None
+    };
     if record.is_none() && Installation::load(root)?.manifest != installation.manifest {
         return Err("uninstall_installation_changed".into());
     }
@@ -152,6 +157,7 @@ pub(super) fn retire_mcp(root: &Path, record: Option<RemovalRecord>) -> Result<(
     }
     drop(image_guards);
     drop(lifetimes);
+    drop(ghost_views);
     drop(operations);
     drop(control);
     drop(owner);

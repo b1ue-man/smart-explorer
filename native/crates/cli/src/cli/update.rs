@@ -149,6 +149,9 @@ struct Report<'a> {
     check: &'a FeedCheck,
     installation: &'a Installation,
     failure: Option<crate::updater::UpdateFailure>,
+    can_apply: bool,
+    active_blocker: Option<background::InstallBlocker>,
+    deferred: Option<crate::updater::DeferredUpdateReport>,
 }
 
 /// Errors carry the German reason of a known code (field failure 2026-11-17).
@@ -177,10 +180,17 @@ fn run_update(args: UpdateArgs) -> Result<i32, String> {
     }
     let installation = crate::updater::detect_installation()?;
     let check = crate::updater::check_feed()?.ok_or_else(|| NO_FEED.to_string())?;
+    let can_apply = installation
+        .cli()
+        .parent()
+        .is_some_and(crate::updater::can_update_installation);
     let report = Report {
         check: &check,
         installation: &installation,
         failure: failure::current(&installation),
+        can_apply,
+        active_blocker: background::active_blocker(&installation),
+        deferred: crate::updater::load_deferred_update(),
     };
     if args.check {
         let status = if check.update_available {
@@ -194,6 +204,12 @@ fn run_update(args: UpdateArgs) -> Result<i32, String> {
     if !check.update_available && !args.reinstall {
         print(&report, "up_to_date", None, None, None, args.json)?;
         return Ok(0);
+    }
+    if !report.can_apply {
+        return Err(format!(
+            "installation_not_writable: {} cannot be modified by this account; run se update as the account that owns the installation",
+            installation.cli().display()
+        ));
     }
     if crate::updater::is_newer(&check.current_version, &check.feed_version) {
         let (offered, running) = (&check.feed_version, &check.current_version);

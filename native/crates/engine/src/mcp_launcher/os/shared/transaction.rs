@@ -20,6 +20,7 @@ pub struct UpdateTransaction {
     state: UpdateState,
     _owner: File,
     operations: Option<File>,
+    ghost_views: Option<File>,
     completed: bool,
 }
 impl UpdateTransaction {
@@ -119,16 +120,39 @@ impl UpdateTransaction {
             state,
             _owner: owner,
             operations: None,
+            ghost_views: None,
             completed: false,
         })
     }
     pub fn drain(&mut self, timeout: Duration) -> Result<(), String> {
+        let ghost_lock = self
+            .installation
+            .root
+            .join("mcp")
+            .join(crate::mcp_launcher::GHOST_VIEWS_LOCK);
+        let has_ghost_lock = std::fs::symlink_metadata(&ghost_lock).is_ok();
+        if has_ghost_lock {
+            if let Err(error) = self
+                .installation
+                .lock(crate::mcp_launcher::GHOST_VIEWS_LOCK, true)
+            {
+                self.rollback()?;
+                return Err(format!(
+                    "{}: {error}",
+                    if error.starts_with("lock_busy:") {
+                        "update_deferred_ghost_view"
+                    } else {
+                        "update_ghost_views_lock_failed"
+                    }
+                ));
+            }
+        }
         let deadline = Instant::now() + timeout.min(Duration::from_secs(30));
         loop {
             match self.installation.lock("operations.lock", true) {
                 Ok(lock) => {
                     self.operations = Some(lock);
-                    return Ok(());
+                    break;
                 }
                 Err(error) if error.starts_with("lock_busy:") && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(50))
@@ -146,6 +170,26 @@ impl UpdateTransaction {
                 }
             }
         }
+        if has_ghost_lock {
+            match self
+                .installation
+                .lock(crate::mcp_launcher::GHOST_VIEWS_LOCK, true)
+            {
+                Ok(lock) => self.ghost_views = Some(lock),
+                Err(error) => {
+                    self.rollback()?;
+                    return Err(format!(
+                        "{}: {error}",
+                        if error.starts_with("lock_busy:") {
+                            "update_deferred_ghost_view"
+                        } else {
+                            "update_ghost_views_lock_failed"
+                        }
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
     /// `drain`, then `publish_stop`. A failed stop rolls the prepared
     /// transaction back at once instead of leaving it for the next update run.
@@ -251,6 +295,7 @@ impl UpdateTransaction {
             &self.state,
         )?;
         self.completed = true;
+        self.ghost_views.take();
         self.operations.take();
         Ok(())
     }

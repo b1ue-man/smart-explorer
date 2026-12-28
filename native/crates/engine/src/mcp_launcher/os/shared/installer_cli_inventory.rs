@@ -293,6 +293,7 @@ fn removal_top_file(name: &str) -> bool {
             | "update-owner.lock"
             | "control.lock"
             | "operations.lock"
+            | "ghost-views.lock"
     ) || name
         .strip_prefix("retired-current-")
         .and_then(|name| name.strip_suffix(".json"))

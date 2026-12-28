@@ -296,6 +296,61 @@ pub(in crate::mcp_launcher) fn spawn_current_daemon(
     Ok(())
 }
 
+/// Starts a verified binary completely detached from the caller's stdio and
+/// session (`setsid`), used to hand daemon restarts to `se-mcp-launcher` and
+/// relaunch `<root>/se --sync-daemon` across OS accounts after an update.
+pub(in crate::mcp_launcher) fn spawn_detached_verified(
+    mut command: Command,
+    image: File,
+) -> Result<(), String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("SE_MCP_ADMISSION_CHANNEL")
+        .env_remove("SE_MCP_LIFECYCLE")
+        .env_remove("SE_MCP_LIFECYCLE_HANDLE")
+        .env_remove("SE_MCP_MAINTENANCE")
+        .env_remove("SE_MCP_MIGRATION_ENTRY")
+        .env_remove("SE_SYNC_GUARDIAN_CHILD");
+    let image_fd = image.as_raw_fd();
+    let mut argv =
+        vec![CString::new(command.get_program().as_encoded_bytes()).map_err(|e| e.to_string())?];
+    for argument in command.get_args() {
+        argv.push(CString::new(argument.as_encoded_bytes()).map_err(|e| e.to_string())?);
+    }
+    let mut environment = std::env::vars_os().collect::<std::collections::BTreeMap<_, _>>();
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            environment.insert(key.into(), value.into());
+        } else {
+            environment.remove(key);
+        }
+    }
+    let environment = environment
+        .into_iter()
+        .map(|(key, value)| {
+            let mut item = key.as_encoded_bytes().to_vec();
+            item.push(b'=');
+            item.extend_from_slice(value.as_encoded_bytes());
+            CString::new(item).map_err(|e| e.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let exec = FrozenExec::new(image_fd, argv, environment);
+    unsafe {
+        command.pre_exec(move || {
+            let _ = libc::setsid();
+            exec.execute();
+            Err(std::io::Error::last_os_error())
+        });
+    }
+    let _child = command
+        .spawn()
+        .map_err(|e| format!("runtime_detached_fexecve_failed: {e}"))?;
+    drop(image);
+    Ok(())
+}
+
 /// The relay's child launcher: verified image, piped stdin, stdout and stderr,
 /// no admission channel (the child launcher admits its runtime itself).
 pub(in crate::mcp_launcher) fn spawn_relayed(

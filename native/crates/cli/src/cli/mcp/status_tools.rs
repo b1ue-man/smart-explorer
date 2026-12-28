@@ -11,7 +11,7 @@ pub(super) fn status(session: &Session) -> Result<CallToolResult, String> {
     let runtime = crate::mcp_launcher::status_value();
     if runtime["state"] == "update_in_progress" || runtime["state"] == "update_recovery_required" {
         return Ok(response::ok(
-            json!({"mcp":{"runtime":runtime,"update_failure":update_failure(),"session_directory":session.directory,"jobs":session.jobs.list().iter().map(|job|job.summary_value()).collect::<Vec<_>>()}}),
+            json!({"mcp":{"runtime":runtime,"update_failure":update_failure(),"update_deferred":update_deferred(),"session_directory":session.directory,"jobs":session.jobs.list().iter().map(|job|job.summary_value()).collect::<Vec<_>>()}}),
         ));
     }
     let _operation = crate::mcp_launcher::operation()?;
@@ -39,6 +39,7 @@ pub(super) fn status(session: &Session) -> Result<CallToolResult, String> {
             "running_jobs": running,
             "runtime": crate::mcp_launcher::status_value(),
             "update_failure": update_failure(),
+            "update_deferred": update_deferred(),
         },
         "plugins": crate::cli::plugin::status_value(),
         "background": crate::cli::background::status_value(),
@@ -55,6 +56,12 @@ pub(super) fn status(session: &Session) -> Result<CallToolResult, String> {
 fn update_failure() -> Value {
     crate::updater::last_update_failure()
         .and_then(|failure| serde_json::to_value(failure).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn update_deferred() -> Value {
+    crate::updater::load_deferred_update()
+        .and_then(|deferred| serde_json::to_value(deferred).ok())
         .unwrap_or(Value::Null)
 }
 

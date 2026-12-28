@@ -74,7 +74,12 @@ pub fn stage_generation(root: &Path, input: &GenerationInput) -> Result<Manifest
     } else {
         create_once(&identity, input.installation_id.as_bytes())?;
     }
-    for name in ["update-owner.lock", "control.lock", "operations.lock"] {
+    for name in [
+        "update-owner.lock",
+        "control.lock",
+        "operations.lock",
+        crate::mcp_launcher::GHOST_VIEWS_LOCK,
+    ] {
         let path = mcp.join(name);
         if !path.exists() {
             create_once(&path, b"")?;

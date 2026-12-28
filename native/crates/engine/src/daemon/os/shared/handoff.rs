@@ -80,15 +80,43 @@ pub fn claim_handoff_after_singleton(generation: &str) -> io::Result<bool> {
     Ok(accepted)
 }
 
-/// An ordinary start discards an earlier stop request, except the one an
-/// update transaction published and still waits on: that start would run the
-/// image being replaced and end the update's stop (field failure 2026-11-18).
+/// Watches the installation-wide `mcp/update.stop` marker armed at startup so
+/// sync daemons of every OS account stop cleanly when an update transaction
+/// begins on a shared installation.
+pub(super) struct UpdateStopWatch {
+    marker: Option<PathBuf>,
+    initial: Option<crate::mcp_launcher::core::lifecycle::StopIdentity>,
+}
+
+impl UpdateStopWatch {
+    pub(super) fn arm() -> Self {
+        let marker = crate::mcp_launcher::installation_stop_marker();
+        let initial = marker
+            .as_deref()
+            .and_then(crate::mcp_launcher::stop_marker_identity);
+        Self { marker, initial }
+    }
+
+    pub(super) fn triggered(&self) -> bool {
+        let Some(marker) = self.marker.as_deref() else {
+            return false;
+        };
+        let current = crate::mcp_launcher::stop_marker_identity(marker);
+        current.is_some() && current != self.initial
+    }
+}
+
+/// An ordinary start discards an earlier stop request, except while an update
+/// transaction holds the installation: that start would run the image being
+/// replaced and block the update (field failures 2026-11-18 and 2026-12-28).
 /// The worker then refuses to start (`run_loop` logs the reason).
 pub fn discard_stop_after_singleton() -> io::Result<()> {
     let manual = matches!(stop_control_checked(), Ok(Some(StopControl::Manual)));
-    if !crate::mcp_launcher::core::update_gate::ordinary_start_allowed(manual, || {
-        crate::mcp_launcher::update_holds_stop(&state::stop_path())
-    }) {
+    if crate::mcp_launcher::installation_update_running()
+        || !crate::mcp_launcher::core::update_gate::ordinary_start_allowed(manual, || {
+            crate::mcp_launcher::update_holds_stop(&state::stop_path())
+        })
+    {
         return Err(io::Error::other(
             "Smart Explorer wird gerade aktualisiert; der Dienst startet erst nach dem Update",
         ));

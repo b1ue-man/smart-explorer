@@ -102,6 +102,20 @@ fn quoted(value: &std::ffi::OsStr) -> Vec<u16> {
     out.push(b'"' as u16);
     out
 }
+fn command_spec(command: &Command) -> Result<(Vec<u16>, Vec<u16>, Vec<u16>), String> {
+    let application = command
+        .get_program()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut line = quoted(command.get_program());
+    for arg in command.get_args() {
+        line.push(b' ' as u16);
+        line.extend(quoted(arg));
+    }
+    line.push(0);
+    Ok((application, line, super::environment::block(command)?))
+}
 pub(in crate::mcp_launcher) fn spawn_verified(
     command: Command,
     image: File,
@@ -219,18 +233,7 @@ fn spawn_impl(
     {
         return Err(std::io::Error::last_os_error().to_string());
     }
-    let application = command
-        .get_program()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let mut line = quoted(command.get_program());
-    for arg in command.get_args() {
-        line.push(b' ' as u16);
-        line.extend(quoted(arg));
-    }
-    line.push(0);
-    let env = super::environment::block(&command)?;
+    let (application, mut line, env) = command_spec(&command)?;
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = std::mem::size_of_val(&startup) as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -428,6 +431,48 @@ pub(in crate::mcp_launcher) fn spawn_current_daemon(
     image: File,
 ) -> Result<(), String> {
     let _child = spawn_impl(command, image, false, true, false, false)?;
+    Ok(())
+}
+
+/// Detached verified start (no console, no inherited handles, breaks away from
+/// parent job when permitted) used for post-update daemon restarts.
+pub(in crate::mcp_launcher) fn spawn_detached_verified(
+    mut command: Command,
+    image: File,
+) -> Result<(), String> {
+    for key in [
+        "SE_MCP_ADMISSION_CHANNEL",
+        "SE_MCP_LIFECYCLE",
+        "SE_MCP_LIFECYCLE_HANDLE",
+        "SE_MCP_MAINTENANCE",
+        "SE_MCP_MIGRATION_ENTRY",
+        "SE_SYNC_GUARDIAN_CHILD",
+    ] {
+        command.env_remove(key);
+    }
+    let (application, mut line, env) = command_spec(&command)?;
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of_val(&startup) as u32;
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut launch = |breakaway: bool| unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_UNICODE_ENVIRONMENT | crate::host::detached_no_window_flags(breakaway),
+            env.as_ptr() as _,
+            std::ptr::null(),
+            &startup,
+            &mut info,
+        ) != 0
+    };
+    if !launch(true) && !launch(false) {
+        return Err(format!("runtime_detached_CreateProcessW_failed: {}", std::io::Error::last_os_error()));
+    }
+    unsafe { CloseHandle(info.hThread); CloseHandle(info.hProcess); }
+    drop(image);
     Ok(())
 }
 

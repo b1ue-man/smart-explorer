@@ -11,6 +11,10 @@ use super::manifest::Manifest;
 /// For an MCP client whose call needs the worker during an update.
 pub const UPDATE_RUNNING: &str = "update_in_progress: Smart Explorer wird gerade aktualisiert; \
      der Hintergrunddienst startet erst nach dem Update wieder. Den Aufruf danach wiederholen.";
+/// For an MCP host whose `se mcp` start waited for a running update until the
+/// bounded wait elapsed.
+pub const MCP_START_UPDATE_RUNNING: &str = "update_in_progress: Smart Explorer wird gerade \
+     aktualisiert; der MCP-Start wartete bis zum Zeitlimit. Danach erneut verbinden.";
 /// For an MCP client while an interrupted update waits for its recovery.
 pub const UPDATE_RECOVERY: &str = "update_recovery_required: ein unterbrochenes Update von \
      Smart Explorer ist offen; der naechste Update-Lauf schliesst es ab oder setzt es zurueck.";
@@ -59,6 +63,19 @@ pub fn worker_start(gate: StartGate, limit_reached: bool) -> WorkerStart {
         StartGate::Open => WorkerStart::Start,
         StartGate::RecoveryRequired => WorkerStart::Refuse(UPDATE_RECOVERY),
         StartGate::UpdateRunning if limit_reached => WorkerStart::Refuse(UPDATE_RUNNING),
+        StartGate::UpdateRunning => WorkerStart::WaitAgain,
+    }
+}
+
+/// Same bounded wait decision for an interactive `se mcp` start during an
+/// active update transaction; orphaned updates still fail immediately.
+pub fn mcp_start(gate: StartGate, limit_reached: bool) -> WorkerStart {
+    match gate {
+        StartGate::Open => WorkerStart::Start,
+        StartGate::RecoveryRequired => WorkerStart::Refuse(UPDATE_RECOVERY),
+        StartGate::UpdateRunning if limit_reached => {
+            WorkerStart::Refuse(MCP_START_UPDATE_RUNNING)
+        }
         StartGate::UpdateRunning => WorkerStart::WaitAgain,
     }
 }

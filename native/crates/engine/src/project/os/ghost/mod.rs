@@ -182,6 +182,7 @@ pub(in crate::project::os) struct Runtime {
     session: Option<fuser::BackgroundSession>,
     #[cfg(unix)]
     backend: Option<crate::vfs::BackendHandle>,
+    update_lease: Option<crate::mcp_launcher::GhostViewLease>,
 }
 
 type Result<T> = io::Result<T>;
@@ -232,8 +233,10 @@ impl Runtime {
             state.freeze()?;
         }
         let state = Arc::new(Mutex::new(Some(state)));
+        let update_lease =
+            crate::mcp_launcher::acquire_ghost_view_lease().map_err(io::Error::other)?;
         #[cfg(windows)]
-        return volume::mount(state, home, cancel).map(|runtime| (runtime, key));
+        return volume::mount(state, home, cancel, update_lease).map(|runtime| (runtime, key));
         #[cfg(unix)]
         {
             let (probe, lookup) = crate::vfs::GhostMountProbe::pair()?;
@@ -253,6 +256,7 @@ impl Runtime {
                 state,
                 session: Some(session),
                 backend: None,
+                update_lease: Some(update_lease),
             };
             let mounted = Dir::open_root(&runtime.path)?;
             runtime.identity = mounted.identity()?;
@@ -414,11 +418,18 @@ impl Runtime {
         // Revoke authority under the same mutex as every request. An
         // outstanding dirfd or O_PATH pin must not reach a resumed delta.
         let Some(session) = self.session.take() else {
+            self.update_lease.take();
             return Ok(());
         };
         self.state.lock().unwrap_or_else(|e| e.into_inner()).take();
         #[cfg(windows)]
-        return session.finish();
+        {
+            let result = session.finish();
+            if result.is_ok() {
+                self.update_lease.take();
+            }
+            return result;
+        }
         #[cfg(unix)]
         {
             self.backend.take();
@@ -429,7 +440,9 @@ impl Runtime {
                 ));
             }
             std::fs::remove_dir(&self.path)?;
-            std::fs::remove_file(&self.receipt)
+            std::fs::remove_file(&self.receipt)?;
+            self.update_lease.take();
+            Ok(())
         }
     }
 }

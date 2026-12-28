@@ -89,10 +89,10 @@ pub fn wildcard_ci(pat: &str, s: &str) -> bool {
 
 /// Process entry (`--sync-daemon`): a replacement launched for a
 /// version-upgrade handoff finds its generations in the environment.
-pub fn run_daemon() {
+pub fn run_daemon() -> i32 {
     if !super::guardian::is_child() {
         super::guardian::run_guardian();
-        return;
+        return 0;
     }
     let handoff_generation = std::env::var_os(crate::autostart::DAEMON_HANDOFF_ENV);
     let retiring_generation = std::env::var_os(crate::autostart::DAEMON_RETIRING_GENERATION_ENV);
@@ -102,7 +102,7 @@ pub fn run_daemon() {
         Some(value) => {
             let Some(value) = value.to_str().filter(|value| valid_generation(value)) else {
                 log("daemon refused invalid handoff generation");
-                return;
+                return 0;
             };
             Some(value.to_string())
         }
@@ -112,7 +112,7 @@ pub fn run_daemon() {
         Some(value) => {
             let Some(value) = value.to_str().filter(|value| valid_generation(value)) else {
                 log("daemon refused invalid retiring generation");
-                return;
+                return 0;
             };
             Some(value.to_string())
         }
@@ -121,7 +121,7 @@ pub fn run_daemon() {
     run_daemon_with(handoff_generation.map(|generation| Handoff {
         generation,
         retiring_generation,
-    }));
+    }))
 }
 
 fn valid_generation(value: &str) -> bool {

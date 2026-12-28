@@ -63,7 +63,9 @@ fn start_if_needed() -> Result<(), String> {
     live::mark_embedded();
     let handle = std::thread::Builder::new()
         .name("background-worker".into())
-        .spawn(|| run_daemon_with(None))
+        .spawn(|| {
+            let _ = run_daemon_with(None);
+        })
         .map_err(|error| {
             let message = format!("Background-Worker starten: {error}");
             log(&message);

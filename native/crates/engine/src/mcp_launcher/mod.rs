@@ -17,6 +17,12 @@ mod installer_cli;
 pub use installer_cli::retire_current_installation;
 #[path = "os/shared/admission.rs"]
 mod admission;
+#[path = "os/shared/ghost_lease.rs"]
+mod ghost_lease;
+pub use ghost_lease::{
+    acquire_ghost_view_lease, acquire_ghost_view_lease_at, ghost_view_active_at,
+    ghost_view_active_in_current_installation, GhostViewLease, GHOST_VIEWS_LOCK,
+};
 #[path = "os/shared/installation.rs"]
 mod installation;
 #[path = "os/shared/launcher.rs"]
@@ -43,8 +49,9 @@ pub use child::GenerationChild;
 
 pub use admission::continuation_operation;
 pub use admission::{
-    admit_cli_process, current_runtime, current_starter, generator_operation, migration_entry,
-    operation, operation_for_contract, OperationGuard, ProcessAdmission,
+    admit_cli_process, current_runtime, current_starter, generator_operation,
+    installation_update_running, installation_update_running_at, migration_entry, operation,
+    operation_for_contract, OperationGuard, ProcessAdmission,
 };
 pub use core::lifecycle::{RuntimeHello, RuntimeHelloReply, DAEMON_OUTSIDE_INSTALLATION};
 pub use core::manifest::{Manifest, RuntimeContract, IPC_CONTRACT, STATE_CONTRACT};
@@ -52,7 +59,8 @@ pub use core::relay::literal_ghost;
 pub use installation::{profile_refresh_deferred, Installation, RuntimeIdentity};
 pub use launcher::{
     is_maintenance, launch, launch_from_installed, refresh_current_profile, run_launcher,
-    spawn_generation_child, start_current_daemon, LifecycleWatch,
+    schedule_daemon_restart_after_update, spawn_generation_child, start_current_daemon,
+    LifecycleWatch, MCP_START_UPDATE_WAIT,
 };
 pub use provision::{
     commit_initial_generation, disable_legacy_generation, install_generation, new_installation_id,

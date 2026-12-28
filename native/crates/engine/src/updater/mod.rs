@@ -10,6 +10,8 @@ mod cli_swap;
 mod config;
 #[path = "core/core.rs"]
 mod core;
+#[path = "os/shared/deferred.rs"]
+mod deferred;
 #[path = "os/shared/download_bound.rs"]
 mod download_bound;
 #[path = "core/failure.rs"]
@@ -58,6 +60,10 @@ pub use config::{
     take_updater_error, update_source_str,
 };
 pub use core::is_newer;
+pub use deferred::{
+    clear_deferred_update, load_deferred_update, record_deferred_update, DeferredUpdate,
+    DeferredUpdateReport, LONG_DEFERRAL_WARN,
+};
 pub use failure::{
     known_reason as known_update_failure_reason, next_action as update_next_action, PendingUpdate,
     UpdateFailure,
@@ -74,6 +80,7 @@ pub use feed_trust::{UnsignedConsent, UnsignedFeed};
 pub use flow::{check_async, check_feed, stage_confirmed_async, update_to_latest_async, FeedCheck};
 /// The `se` installed next to the running app (the desktop GUI runs it for
 /// `se plugin`).
+pub use os::can_update_installation;
 pub use os::installed_cli_path;
 pub use os::revert_to;
 #[cfg(any(test, feature = "test-support"))]

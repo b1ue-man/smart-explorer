@@ -25,7 +25,10 @@ pub(super) fn take_rollback_note() -> Option<String> {
 /// another update runs: that one stops the app itself.
 pub(super) fn prepare_or_restart(args: &ApplyArgs) -> Result<McpUpdate, super::ApplyFailure> {
     McpUpdate::prepare(args).map_err(|message| {
+        let deferred_bg = args.install_mode == super::args::InstallMode::Background
+            && message.starts_with("update_deferred_ghost_view");
         let restart = args.install_mode.starts_app()
+            && !deferred_bg
             && !message.starts_with("update_in_progress")
             && super::hash::verify_sha256(&args.target, &args.target_sha256).is_ok();
         if restart {

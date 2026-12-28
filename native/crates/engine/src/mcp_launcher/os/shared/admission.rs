@@ -141,6 +141,33 @@ pub(in crate::mcp_launcher) fn start_gate(
             .is_some_and(|state| installation.owner_alive(state))
     }))
 }
+
+/// Whether an update transaction currently holds `root` (owner alive).
+pub fn installation_update_running_at(root: &std::path::Path) -> bool {
+    let Ok(installation) = Installation::load(root) else {
+        return false;
+    };
+    for _ in 0..10 {
+        match installation.lock("control.lock", false) {
+            Ok(_control) => {
+                return matches!(start_gate(&installation), Ok(StartGate::UpdateRunning));
+            }
+            Err(error) if error.starts_with("lock_busy:") => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Whether an update transaction currently holds this process's installation.
+pub fn installation_update_running() -> bool {
+    match Installation::current() {
+        Ok(Some(installation)) => installation_update_running_at(&installation.root),
+        _ => false,
+    }
+}
 fn acquire(runtime: &RuntimeIdentity) -> Result<OperationGuard, String> {
     acquire_with(runtime, false)
 }

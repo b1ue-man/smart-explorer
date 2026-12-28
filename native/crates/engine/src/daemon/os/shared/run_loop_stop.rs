@@ -1,10 +1,63 @@
 //! Ordered stop of the background worker. Every step is logged, so a stop that
 //! hangs shows where it stopped in the worker log. Included by `run_loop.rs`.
+use super::super::handoff::UpdateStopWatch;
 use super::super::ipc::ShareHost;
 use super::super::ipc_listener::IpcListener;
 use super::super::job_supervisor::JobSupervisor;
 use super::super::login_shutdown;
-use super::super::state::{clear_heartbeat, log};
+use super::super::state::{clear_heartbeat, log, stop_path};
+
+/// Exit code signaling to `guardian` that this worker stopped because an
+/// installation-wide Smart Explorer update began (not a manual stop or crash).
+pub(in crate::daemon) const EXIT_UPDATE_STOP: i32 = 75;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopKind {
+    None,
+    ManualOrHandoff,
+    InstallationUpdate,
+}
+
+impl StopKind {
+    pub(super) fn exit_code(self) -> i32 {
+        match self {
+            Self::InstallationUpdate => EXIT_UPDATE_STOP,
+            Self::None | Self::ManualOrHandoff => 0,
+        }
+    }
+}
+
+pub(super) fn stop_kind(generation: &str, update_watch: &UpdateStopWatch) -> StopKind {
+    if update_watch.triggered() {
+        return StopKind::InstallationUpdate;
+    }
+    if super::stop_requested(generation) {
+        return if crate::mcp_launcher::update_holds_stop(&stop_path()) {
+            StopKind::InstallationUpdate
+        } else {
+            StopKind::ManualOrHandoff
+        };
+    }
+    StopKind::None
+}
+
+pub(super) fn maybe_stop(
+    generation: &str,
+    update_watch: &UpdateStopWatch,
+    supervisor: &mut JobSupervisor,
+    share_host: &ShareHost,
+    listener: &IpcListener,
+) -> Option<i32> {
+    let stop = stop_kind(generation, update_watch);
+    if stop == StopKind::None {
+        return None;
+    }
+    if stop == StopKind::InstallationUpdate {
+        log("daemon stopping for Smart Explorer installation update");
+    }
+    stop_daemon(supervisor, share_host, listener);
+    Some(stop.exit_code())
+}
 
 pub(super) fn stop_daemon(
     supervisor: &mut JobSupervisor,

@@ -10,7 +10,7 @@ use super::boot_marker;
 use super::catch_up::CatchUpGate;
 use super::handoff::{
     acquire_instance_guard, claim_handoff_after_singleton, discard_stop_after_singleton,
-    stop_requested_checked_for, wait_for_handoff_activation,
+    stop_requested_checked_for, wait_for_handoff_activation, UpdateStopWatch,
 };
 use super::ipc::{start_listener, ShareHost};
 use super::job_supervisor::JobSupervisor;
@@ -22,6 +22,8 @@ use super::state::{
 
 #[path = "run_loop_stop.rs"]
 mod stop;
+pub(super) use stop::EXIT_UPDATE_STOP;
+use stop::{maybe_stop, stop_kind, StopKind};
 
 const HANDOFF_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(2);
 const DAEMON_HANDOFF_TIMEOUT: Duration = Duration::from_secs(300);
@@ -38,7 +40,8 @@ pub struct Handoff {
 
 /// The headless loop. `None` starts a fresh generation; `Some` first waits for
 /// the retiring instance to activate and release the singleton.
-pub fn run_daemon_with(handoff: Option<Handoff>) {
+pub fn run_daemon_with(handoff: Option<Handoff>) -> i32 {
+    let update_watch = UpdateStopWatch::arm();
     let (generation, retiring_generation, handoff) = match handoff {
         Some(Handoff {
             generation,
@@ -48,12 +51,12 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
             Ok(generation) => (generation, None, false),
             Err(error) => {
                 log(&format!("daemon generation failed: {error}"));
-                return;
+                return 0;
             }
         },
     };
     if handoff && !wait_for_handoff_activation(&generation, HANDOFF_ACTIVATION_TIMEOUT) {
-        return;
+        return 0;
     }
     let Some(_instance_guard) = acquire_instance_guard(
         handoff,
@@ -61,27 +64,31 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
         retiring_generation.as_deref(),
         DAEMON_HANDOFF_TIMEOUT,
     ) else {
-        return;
+        return 0;
     };
     if handoff {
         match claim_handoff_after_singleton(&generation) {
             Ok(true) => {}
             Ok(false) => {
                 log("daemon handoff was superseded before singleton acquisition");
-                return;
+                return 0;
             }
             Err(error) => {
                 log(&format!(
                     "daemon handoff control could not be verified: {error}"
                 ));
-                return;
+                return 0;
             }
         }
     } else if let Err(error) = discard_stop_after_singleton() {
         log(&format!(
             "daemon refused to start: stop control could not be cleared: {error}"
         ));
-        return;
+        return if update_watch.triggered() || crate::mcp_launcher::installation_update_running() {
+            EXIT_UPDATE_STOP
+        } else {
+            0
+        };
     }
     log("daemon started");
     write_heartbeat();
@@ -92,7 +99,7 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
         Err(e) => {
             log(&format!("background worker IPC failed: {e}"));
             clear_heartbeat();
-            return;
+            return 0;
         }
     };
     crate::screen::os::codec_runtime_install::start_at_daemon();
@@ -130,9 +137,14 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
 
     loop {
         let controls = scheduling_controls();
-        if stop_requested(share_host.generation()) {
-            stop::stop_daemon(&mut job_supervisor, &share_host, &listener);
-            return;
+        if let Some(code) = maybe_stop(
+            share_host.generation(),
+            &update_watch,
+            &mut job_supervisor,
+            &share_host,
+            &listener,
+        ) {
+            return code;
         }
         let enabled_now = super::run_start_reason::sync_enabled();
         if enabled_now != sync_enabled {
@@ -154,9 +166,14 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
             }
         }
         super::run_start_reason::tick(&share_host);
-        if stop_requested(share_host.generation()) {
-            stop::stop_daemon(&mut job_supervisor, &share_host, &listener);
-            return;
+        if let Some(code) = maybe_stop(
+            share_host.generation(),
+            &update_watch,
+            &mut job_supervisor,
+            &share_host,
+            &listener,
+        ) {
+            return code;
         }
         let now = now_secs();
         let configured_jobs = load_configured_jobs(&mut broken);
@@ -178,9 +195,14 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
             poll_jobs(&mut job_supervisor);
         }
         super::auto_update::tick(&job_supervisor, &share_host);
-        if stop_requested(share_host.generation()) {
-            stop::stop_daemon(&mut job_supervisor, &share_host, &listener);
-            return;
+        if let Some(code) = maybe_stop(
+            share_host.generation(),
+            &update_watch,
+            &mut job_supervisor,
+            &share_host,
+            &listener,
+        ) {
+            return code;
         }
         realtime.refresh(&runnable, sync_enabled);
         if sync_enabled {
@@ -197,7 +219,7 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
             sync_enabled,
             controls,
             now,
-            || !stop_requested(share_host.generation()),
+            || stop_kind(share_host.generation(), &update_watch) == StopKind::None,
         );
         let events = realtime.ready(&runnable);
         if controls.may_schedule(sync_enabled) {
@@ -227,14 +249,14 @@ pub fn run_daemon_with(handoff: Option<Handoff>) {
         };
         let mut slept = 0;
         while slept < tick {
-            if stop_requested(share_host.generation()) {
+            if stop_kind(share_host.generation(), &update_watch) != StopKind::None {
                 break;
             }
             if super::run_start_reason::sync_enabled() != sync_enabled {
                 break;
             }
             std::thread::sleep(Duration::from_secs(2));
-            if stop_requested(share_host.generation()) {
+            if stop_kind(share_host.generation(), &update_watch) != StopKind::None {
                 break;
             }
             // A toggle during the sleep is applied by the outer loop first, so

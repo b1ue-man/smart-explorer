@@ -134,6 +134,20 @@ fn update_mcp_task_a_worker_start_waits_for_the_update_then_names_it() {
     assert!(UPDATE_RUNNING.starts_with("update_in_progress"));
     assert!(UPDATE_RUNNING.contains("Smart Explorer wird gerade aktualisiert"));
     assert!(UPDATE_RECOVERY.starts_with("update_recovery_required"));
+    assert_eq!(mcp_start(StartGate::Open, false), WorkerStart::Start);
+    assert_eq!(
+        mcp_start(StartGate::UpdateRunning, false),
+        WorkerStart::WaitAgain
+    );
+    assert_eq!(
+        mcp_start(StartGate::UpdateRunning, true),
+        WorkerStart::Refuse(MCP_START_UPDATE_RUNNING)
+    );
+    assert_eq!(
+        mcp_start(StartGate::RecoveryRequired, false),
+        WorkerStart::Refuse(UPDATE_RECOVERY)
+    );
+    assert!(MCP_START_UPDATE_RUNNING.starts_with("update_in_progress"));
 }
 
 #[test]

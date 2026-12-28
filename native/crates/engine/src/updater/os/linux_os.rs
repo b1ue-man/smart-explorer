@@ -6,6 +6,10 @@ use super::core::{normalize_version, staged_sha256_from_path};
 use super::feed::PayloadSpec;
 use super::file_ops::{replace_file_with_staged, verify_sha256};
 
+#[path = "linux_access.rs"]
+mod access;
+pub use access::can_update_installation;
+
 #[cfg(target_os = "android")]
 pub(super) const AUTO_UPDATE_SUPPORTED: bool = false;
 #[cfg(not(target_os = "android"))]

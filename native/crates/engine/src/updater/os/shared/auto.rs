@@ -61,12 +61,14 @@ pub fn spawn_if_due(trigger: AutoTrigger) {
     if !due(now, last, RETRY_STAGED) || !automatic_updates_on() {
         return;
     }
-    // A staged update waits for an idle worker; without a worker any se
-    // process tries again (`se update --background` checks MCP calls itself).
+    // A staged or deferred update waits for an idle worker and no open window
+    // or mounted Ghost view; without a worker any se process retries.
     let staged_waiting = || {
         (trigger == AutoTrigger::IdleWorker || !crate::daemon::is_running())
-            && matches!(super::staging::load_staged_update(), Ok(Some(_)))
+            && (matches!(super::staging::load_staged_update(), Ok(Some(_)))
+                || super::deferred::load_deferred_update().is_some())
             && !main_window_open()
+            && !crate::mcp_launcher::ghost_view_active_in_current_installation()
     };
     if !due(now, last, CHECK_INTERVAL) && !staged_waiting() {
         return;
@@ -76,6 +78,12 @@ pub fn spawn_if_due(trigger: AutoTrigger) {
         append_log("auto: no se next to this program; automatic updates skipped");
         return;
     };
+    if cli
+        .parent()
+        .is_some_and(|root| !os::can_update_installation(root))
+    {
+        return;
+    }
     if let Err(error) = os::spawn_background(&cli, background_args(trigger)) {
         append_log(&format!("auto: {error}"));
     }

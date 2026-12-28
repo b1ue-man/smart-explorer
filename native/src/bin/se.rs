@@ -68,12 +68,10 @@ fn main() {
     }
     if smart_explorer::daemon::is_drive_restore_invocation(&arguments) {
         smart_explorer::daemon::note_daemon_start_args(&arguments);
-        smart_explorer::daemon::run_daemon();
-        return;
+        std::process::exit(smart_explorer::daemon::run_daemon());
     }
     if is_internal_invocation(&arguments, "--sync-daemon") {
-        smart_explorer::daemon::run_daemon();
-        return;
+        std::process::exit(smart_explorer::daemon::run_daemon());
     }
     #[cfg(windows)]
     if is_internal_invocation(&arguments, "--install-cli-path") {
