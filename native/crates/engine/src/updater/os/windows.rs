@@ -26,11 +26,21 @@ fn sub_writable_if_present(dir: &Path) -> bool {
 fn dir_writable_by_account(dir: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_NO_TOKEN};
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        AccessCheck, DuplicateToken, SecurityImpersonation, DACL_SECURITY_INFORMATION,
+        GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, TOKEN_DUPLICATE, TOKEN_QUERY,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        OPEN_EXISTING,
+        GetVolumeInformationW, GetVolumePathNameW, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
+        FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    };
+    const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
     };
 
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
@@ -44,24 +54,145 @@ fn dir_writable_by_account(dir: &Path) -> bool {
         .encode_wide()
         .chain(Some(0))
         .collect::<Vec<_>>();
-    let handle = unsafe {
-        CreateFileW(
+    let mut vol_path = vec![0u16; 32768];
+    if unsafe { GetVolumePathNameW(wide.as_ptr(), vol_path.as_mut_ptr(), vol_path.len() as u32) }
+        != 0
+    {
+        let mut fs_flags = 0u32;
+        if unsafe {
+            GetVolumeInformationW(
+                vol_path.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut fs_flags,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            && (fs_flags & FILE_READ_ONLY_VOLUME) != 0
+        {
+            return false;
+        }
+    }
+
+    // Evaluate the real DACL + mandatory integrity label with AccessCheck
+    // rather than CreateFileW(FILE_FLAG_BACKUP_SEMANTICS), because an elevated
+    // token with SeRestorePrivilege enabled bypasses directory DENY ACEs on
+    // backup-semantics handles while ordinary file creation still fails.
+    let mut sd = std::ptr::null_mut();
+    let full_info = OWNER_SECURITY_INFORMATION
+        | GROUP_SECURITY_INFORMATION
+        | DACL_SECURITY_INFORMATION
+        | LABEL_SECURITY_INFORMATION;
+    let basic_info =
+        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let status = unsafe {
+        let rc = GetNamedSecurityInfoW(
             wide.as_ptr(),
-            FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            SE_FILE_OBJECT,
+            full_info,
             std::ptr::null_mut(),
-        )
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        );
+        if rc == 0 && !sd.is_null() {
+            0
+        } else {
+            sd = std::ptr::null_mut();
+            GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                basic_info,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        }
     };
-    if handle == INVALID_HANDLE_VALUE {
+    if status != 0 || sd.is_null() {
         return false;
     }
-    unsafe {
-        CloseHandle(handle);
+    struct FreeSd(*mut std::ffi::c_void);
+    impl Drop for FreeSd {
+        fn drop(&mut self) {
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
     }
-    true
+    let _sd_guard = FreeSd(sd);
+
+    let mut raw_token = std::ptr::null_mut();
+    let opened_thread = unsafe {
+        OpenThreadToken(
+            GetCurrentThread(),
+            TOKEN_QUERY | TOKEN_DUPLICATE,
+            1,
+            &mut raw_token,
+        ) != 0
+    };
+    let source_token = if opened_thread {
+        unsafe { OwnedHandle::from_raw_handle(raw_token as _) }
+    } else {
+        if std::io::Error::last_os_error().raw_os_error() != Some(ERROR_NO_TOKEN as i32) {
+            return false;
+        }
+        let mut proc_token = std::ptr::null_mut();
+        if unsafe {
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY | TOKEN_DUPLICATE,
+                &mut proc_token,
+            )
+        } == 0
+        {
+            return false;
+        }
+        unsafe { OwnedHandle::from_raw_handle(proc_token as _) }
+    };
+    let mut imp = std::ptr::null_mut();
+    if unsafe {
+        DuplicateToken(
+            source_token.as_raw_handle() as _,
+            SecurityImpersonation,
+            &mut imp,
+        )
+    } == 0
+    {
+        return false;
+    }
+    let imp_token = unsafe { OwnedHandle::from_raw_handle(imp as _) };
+
+    let required = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+    let mapping = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+    let mut priv_buf = [0u64; 32];
+    let mut priv_len = std::mem::size_of_val(&priv_buf) as u32;
+    let mut granted = 0u32;
+    let mut access_status = 0i32;
+    let ok = unsafe {
+        AccessCheck(
+            sd,
+            imp_token.as_raw_handle() as _,
+            required,
+            &mapping,
+            priv_buf.as_mut_ptr() as *mut PRIVILEGE_SET,
+            &mut priv_len,
+            &mut granted,
+            &mut access_status,
+        )
+    };
+    ok != 0 && access_status != 0 && (granted & required) == required
 }
 
 const INSTALLED_UPDATER_EXE: &str = "Smart Explorer Updater.exe";

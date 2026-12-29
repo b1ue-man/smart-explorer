@@ -270,8 +270,7 @@ fn update_ghost_safety_task_mounted_ghost_view_defers_update_until_released() {
     // 3) Once the Ghost view closes, drain_and_stop succeeds cleanly.
     drop(held_view);
     let mut tx2 = install.prepare_tx();
-    tx2.drain_and_stop(Duration::from_secs(2), &marker)
-        .expect("after Ghost view closes, update drain_and_stop must succeed");
+    tx2.drain_and_stop(Duration::from_secs(2), &marker).expect("after Ghost view closes, drain_and_stop must succeed");
     assert!(install.root.join("mcp/update.stop").is_file());
     tx2.rollback().unwrap();
 }
@@ -404,10 +403,7 @@ fn update_ghost_safety_task_mcp_start_waits_boundedly_during_update_transaction(
 
     let mut line = String::new();
     BufReader::new(stdout).read_line(&mut line).unwrap();
-    assert!(
-        line.contains("\"result\"") && line.contains("smart-explorer"),
-        "expected initialize response after waiting for update, got: {line:?}"
-    );
+    assert!(line.contains("\"result\"") && line.contains("smart-explorer"), "expected initialize response, got: {line:?}");
     drop(stdin);
     assert!(child.wait().unwrap().success());
     let _ = stderr_reader.join();
@@ -416,23 +412,11 @@ fn update_ghost_safety_task_mcp_start_waits_boundedly_during_update_transaction(
     let tx_abandoned = install.prepare_tx();
     drop(tx_abandoned);
     let started = Instant::now();
-    let out = client
-        .command_for(&install.cli)
-        .arg("mcp")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = client.command_for(&install.cli).arg("mcp").stdin(Stdio::null()).output().unwrap();
     assert!(!out.status.success(), "abandoned transaction must refuse se mcp");
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "abandoned transaction should fail immediately, took {:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() < Duration::from_secs(10), "abandoned transaction took {:?}", started.elapsed());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("update_recovery_required"),
-        "expected update_recovery_required on stderr, got: {stderr}"
-    );
+    assert!(stderr.contains("update_recovery_required"), "expected update_recovery_required, got: {stderr}");
 }
 
 #[test]
@@ -450,6 +434,7 @@ fn update_ghost_safety_task_unwritable_installation_skips_auto_update() {
     fs::write(install.root.join(APP_NAME), b"app-stub").unwrap();
     fs::write(install.root.join(UPDATER_NAME), b"updater-stub").unwrap();
 
+    assert!(smart_explorer::updater::can_update_installation(&install.root));
     struct RestorePerm(PathBuf);
     #[cfg(unix)]
     let _restore = {
@@ -471,14 +456,23 @@ fn update_ghost_safety_task_unwritable_installation_skips_auto_update() {
         }
         RestorePerm(install.root.clone())
     };
+    assert!(
+        !smart_explorer::updater::can_update_installation(&install.root),
+        "unwritable installation root must be rejected by can_update_installation"
+    );
 
-    let status = account
+    let out = account
         .command_for(&install.cli)
         .args(["update", "--background", "--apply"])
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "unwritable account must skip cleanly with exit 0");
     let log = fs::read_to_string(account.app_data("updater.log")).unwrap_or_default();
+    assert!(
+        out.status.success(),
+        "unwritable account must skip cleanly with exit 0, got {} (stderr={:?}, log={log:?})",
+        out.status,
+        String::from_utf8_lossy(&out.stderr),
+    );
     assert!(
         log.contains("not writable"),
         "updater.log must report skipped unwritable installation, got: {log}"
