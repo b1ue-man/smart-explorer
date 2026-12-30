@@ -77,6 +77,7 @@ fn batches_task_p14_partial_file_move_reopens_after_the_source_was_removed() {
         run.completed_roots(),
         run.saved_file_roots(),
         false,
+        run.plain_files(),
     )
     .unwrap();
     assert_eq!(plan.walk_roots.len(), 1);
@@ -463,6 +464,7 @@ fn batches_task_p14_explicit_pair_move_retains_completed_results_during_reopen()
         run.completed_roots(),
         run.saved_file_roots(),
         false,
+        run.plain_files(),
     )
     .unwrap();
     assert_eq!(plan.pairs.len(), 1);

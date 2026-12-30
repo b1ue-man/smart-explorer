@@ -1,5 +1,8 @@
 //! One ordered preflight, job binding and selected-root planning boundary.
-use super::{folders, job_store, roots, side_flow, AtomicBool, FolderRegister, JobView, Side};
+use super::super::job::JobItems;
+use super::{
+    folders, job_store, roots, side_flow, source_looks, AtomicBool, FolderRegister, JobView, Side,
+};
 
 type Prepared<'a> = (
     FolderRegister<'a>,
@@ -35,6 +38,16 @@ pub(super) fn prepare<'a>(view: &JobView<'a>, cancel: &AtomicBool) -> Result<Pre
         .transpose()
         .map_err(|error| error.to_string())?
         .unwrap_or(false);
+    // What is known to be a file needs no look at its own while planning.
+    let plain_files = match (&record, view.items) {
+        (Some(record), _) => record.plain_files(),
+        (None, JobItems::Roots { paths, .. }) => source_looks::listed_files(
+            view.source,
+            &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+            cancel,
+        ),
+        (None, JobItems::Pairs(_)) => Default::default(),
+    };
     let plan = roots::plan(
         view,
         &folders,
@@ -46,6 +59,7 @@ pub(super) fn prepare<'a>(view: &JobView<'a>, cancel: &AtomicBool) -> Result<Pre
             .as_ref()
             .map_or(&[][..], |record| record.saved_file_roots()),
         alias_required,
+        plain_files,
     )?;
     roots::check_local_targets(view, &plan)?;
     if let Some(record) = &record {

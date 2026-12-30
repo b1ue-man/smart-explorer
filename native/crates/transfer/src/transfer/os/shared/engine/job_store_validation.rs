@@ -33,16 +33,7 @@ pub(in crate::transfer::engine) fn with_backend<T>(
 }
 
 pub(in crate::transfer::engine) fn snapshot(side: Side<'_>, path: &str) -> SourceGuard {
-    snapshot_checked(side, path).unwrap_or_else(|_| SourceGuard {
-        path: path.to_string(),
-        directory: false,
-        link: false,
-        id: None,
-        object: None,
-        size: 0,
-        mtime_ms: 0,
-        verified: false,
-    })
+    snapshot_checked(side, path).unwrap_or_else(|_| SourceGuard::unverified(path))
 }
 
 /// `snapshot` that hands back the failed `stat` itself, so its caller can
@@ -103,6 +94,7 @@ pub(super) fn verify_sources(
     view: &JobView<'_>,
     record: &JobRecord,
     files: &crate::transfer::engine::file_recovery::FileRoots,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> io::Result<Vec<crate::transfer::ResolvedRoot>> {
     let mut completed = Vec::new();
     let paths = source_paths(view.items);
@@ -118,14 +110,14 @@ pub(super) fn verify_sources(
             "Gespeicherte Quellbelege decken die Auswahl nicht vollständig ab",
         ));
     }
-    for (index, before) in record.guards.iter().enumerate() {
-        if !before.verified {
-            return Err(io::Error::other(format!(
-                "Quellbeleg von Auftrag {} ist unbestätigt",
-                record.id
-            )));
-        }
-        let after = snapshot(view.source, &before.path);
+    if record.guards.iter().any(|guard| !guard.verified) {
+        return Err(io::Error::other(format!(
+            "Quellbeleg von Auftrag {} ist unbestätigt",
+            record.id
+        )));
+    }
+    let now = crate::transfer::engine::source_looks::snapshots(view.source, &paths, cancel)?;
+    for (index, (before, after)) in record.guards.iter().zip(now).enumerate() {
         if record.moving && !after.verified {
             if !before.directory {
                 let selected = match &record.items {

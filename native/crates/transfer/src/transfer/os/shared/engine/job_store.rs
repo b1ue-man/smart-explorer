@@ -2,6 +2,7 @@
 use super::record_io::{
     self, read_record, record_context, write_record, RecordContext, RecordKind,
 };
+use super::source_looks::snapshots;
 use super::view::{JobView, Side};
 use crate::transfer::job_record::{JobRecord, SourceGuard, StoredEndpoint, StoredFilter};
 use crate::transfer::{Endpoint, JobItems, TransferJob};
@@ -136,10 +137,7 @@ pub(super) fn begin(
             if super::file_recovery::missing_retry::live(view) {
                 data.complete = false;
                 if !data.mutation_started {
-                    data.guards = source_paths(view.items)
-                        .into_iter()
-                        .map(|path| snapshot(view.source, path))
-                        .collect();
+                    data.guards = snapshots(view.source, &source_paths(view.items), cancel)?;
                     data.target_object = with_backend(view.target, |backend| {
                         crate::vfs::directory_identity(backend, target_root)
                     })
@@ -166,7 +164,7 @@ pub(super) fn begin(
                 }
                 write_record(&path, RecordKind::Job, id, context.as_ref(), &data)?;
             }
-            let completed = verify_sources(view, &data, &receipts)?;
+            let completed = verify_sources(view, &data, &receipts, cancel)?;
             let files = receipts.into_values().map(|(_, root)| root).collect();
             (data, completed, files, journal)
         }
@@ -184,11 +182,7 @@ pub(super) fn begin(
             })
             .ok()
             .flatten();
-            let sources = source_paths(view.items);
-            data.guards = sources
-                .into_iter()
-                .map(|path| snapshot(view.source, path))
-                .collect();
+            data.guards = snapshots(view.source, &source_paths(view.items), cancel)?;
             write_record(&path, RecordKind::Job, id, context.as_ref(), &data)?;
             let journal = super::file_recovery::Journal::open(&path, &data, context.clone(), true)?;
             (data, Vec::new(), Vec::new(), journal)
@@ -276,6 +270,18 @@ impl JobRun {
     }
     pub fn saved_file_roots(&self) -> &[crate::transfer::ResolvedRoot] {
         &self.files
+    }
+    /// The selected entries the job's own source evidence shows as files, so
+    /// planning need not look at each of them again.
+    pub fn plain_files(&self) -> std::collections::HashSet<String> {
+        self.data
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .guards
+            .iter()
+            .filter(|guard| guard.verified && !guard.directory && !guard.link)
+            .map(|guard| guard.path.clone())
+            .collect()
     }
     pub fn prepare_apply(&self) -> io::Result<bool> {
         let mut data = self

@@ -15,7 +15,7 @@ use super::super::walk_listers::native;
 use super::folders::FolderRegister;
 use super::queue::FileWork;
 use super::view::{inside_source_message, JobView, Side};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -41,6 +41,8 @@ pub struct RootPlan {
     pub roots: Vec<PlannedRoot>,
     /// Pair destinations left out as protected omissions.
     pub omitted: u64,
+    /// Selected entries already known to be files: never inspected again.
+    pub plain_files: HashSet<String>,
 }
 
 /// The names below a remote target folder, from one listing (K14). A folder
@@ -95,6 +97,7 @@ pub fn plan(
     completed: &[ResolvedRoot],
     files: &[ResolvedRoot],
     alias_required: bool,
+    plain_files: HashSet<String>,
 ) -> Result<RootPlan, String> {
     let resumed: HashMap<&str, &str> = view
         .resume
@@ -114,6 +117,7 @@ pub fn plan(
             cancel,
             completed,
             alias_required,
+            plain_files,
         ),
         JobItems::Pairs(pairs) => plan_pairs(view, register, pairs, &resumed, completed),
     }
@@ -128,9 +132,14 @@ fn plan_roots(
     cancel: &AtomicBool,
     completed: &[ResolvedRoot],
     alias_required: bool,
+    plain_files: HashSet<String>,
 ) -> Result<RootPlan, String> {
     let allow_backslash = view.allow_backslash();
-    let mut plan = RootPlan::default();
+    let mut plan = RootPlan {
+        plain_files,
+        ..RootPlan::default()
+    };
+    let done: HashSet<&str> = completed.iter().map(|root| root.source.as_str()).collect();
     for path in paths {
         let wanted = match view.layout {
             Layout::Tree => root_rel(path, base),
@@ -151,7 +160,7 @@ fn plan_roots(
             source: path.clone(),
             planned: rel.clone(),
         });
-        if completed.iter().any(|root| root.source == *path) {
+        if done.contains(path.as_str()) {
             continue;
         }
         plan.walk_roots.push(WalkRoot {
@@ -201,6 +210,10 @@ fn plan_roots(
         None
     };
     let mut kept = Vec::new();
+    // Applied to `plan.roots` once, after the loop: a search of the list per
+    // selected entry took quadratic time.
+    let mut planned: HashMap<String, String> = HashMap::new();
+    let mut left_out: HashSet<String> = HashSet::new();
     let gate = view
         .source
         .is_local()
@@ -222,7 +235,7 @@ fn plan_roots(
                 && selected_directory(view.source, &root.path, gate.as_ref())?
             {
                 plan.omitted += 1;
-                plan.roots.retain(|entry| entry.source != root.path);
+                left_out.insert(root.path);
                 continue;
             }
             if let Some(reservations) = &reservations {
@@ -241,13 +254,7 @@ fn plan_roots(
                         cancel,
                     )
                     .map_err(|error| format!("Wiederaufnahmealias bestätigen: {error}"))?;
-                if let Some(entry) = plan
-                    .roots
-                    .iter_mut()
-                    .find(|entry| entry.source == root.path)
-                {
-                    entry.planned = root.rel.clone();
-                }
+                planned.insert(root.path.clone(), root.rel.clone());
                 if moved == Some(true) && !target_exists(view.source, &root.path)? {
                     continue;
                 }
@@ -258,12 +265,15 @@ fn plan_roots(
         let saved_move = reservations
             .as_ref()
             .is_some_and(|reservations| reservations.saved_move(&root.path));
-        if saved_move || selected_directory(view.source, &root.path, gate.as_ref())? {
+        let folder = saved_move
+            || !plan.plain_files.contains(&root.path)
+                && selected_directory(view.source, &root.path, gate.as_ref())?;
+        if folder {
             let policy = view.folders.for_root(&root.path);
             if policy != crate::transfer::FolderConflict::Merge {
                 if policy == crate::transfer::FolderConflict::Skip {
                     plan.omitted += 1;
-                    plan.roots.retain(|entry| entry.source != root.path);
+                    left_out.insert(root.path);
                     continue;
                 }
                 if let Some(parent) = super::super::engine_names::parent_rel(&root.rel) {
@@ -299,7 +309,7 @@ fn plan_roots(
                                     && error.kind() == std::io::ErrorKind::AlreadyExists =>
                             {
                                 plan.omitted += 1;
-                                plan.roots.retain(|entry| entry.source != root.path);
+                                left_out.insert(root.path);
                                 continue;
                             }
                             Err(error) => {
@@ -312,28 +322,22 @@ fn plan_roots(
                     }
                 }
             }
-            if let Some(entry) = plan
-                .roots
-                .iter_mut()
-                .find(|entry| entry.source == root.path)
-            {
-                entry.planned = root.rel.clone();
-            }
+            planned.insert(root.path.clone(), root.rel.clone());
         } else if !view.target.is_local()
             && !root.rel.contains('/')
             && view.resume.is_none()
             && view.conflict != crate::types::Conflict::Update
         {
             root.rel = claim(register, &root.rel)?;
-            if let Some(entry) = plan
-                .roots
-                .iter_mut()
-                .find(|entry| entry.source == root.path)
-            {
-                entry.planned = root.rel.clone();
-            }
+            planned.insert(root.path.clone(), root.rel.clone());
         }
         kept.push(root);
+    }
+    plan.roots.retain(|root| !left_out.contains(&root.source));
+    for root in &mut plan.roots {
+        if let Some(rel) = planned.remove(&root.source) {
+            root.planned = rel;
+        }
     }
     plan.walk_roots = kept;
     plan._reservations = reservations;
@@ -424,6 +428,9 @@ pub fn check_local_targets(view: &JobView<'_>, plan: &RootPlan) -> Result<(), St
         return Ok(());
     }
     for root in &plan.walk_roots {
+        if plan.plain_files.contains(&root.path) {
+            continue;
+        }
         let source = native(&root.path);
         let is_dir = crate::local_access::symlink_metadata(&source)
             .map(|metadata| {

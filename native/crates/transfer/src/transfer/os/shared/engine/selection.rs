@@ -33,7 +33,17 @@ pub fn folder_conflicts(
         .source
         .is_local()
         .then(|| crate::transfer::AccessGate::new(&super::JobView::of(job).gate_root()));
+    // Files never raise a folder decision: those one listing shows need no
+    // look of their own.
+    let files = super::source_looks::listed_files(
+        super::Side::of(&job.source),
+        &paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        cancel,
+    );
     for path in paths {
+        if files.contains(path) {
+            continue;
+        }
         if cancel.load(Ordering::Acquire) {
             break;
         }

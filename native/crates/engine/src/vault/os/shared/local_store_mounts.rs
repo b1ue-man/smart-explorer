@@ -35,7 +35,7 @@ pub fn withdraw_vault_mount(site: &str, path: &Path) {
         .retain(|(known_site, known_path)| !(known_site == site && known_path == path));
 }
 
-pub(super) fn daemon_vault_mount_roots(
+pub(in crate::vault::os) fn daemon_vault_mount_roots(
     snapshots: &[crate::mount::MountSnapshot],
 ) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
@@ -96,11 +96,20 @@ pub fn vault_mount_roots() -> Vec<(Option<String>, PathBuf)> {
 /// `Some(site)` when `path` lies in a vault drive (`Some(None)`: a vault
 /// drive whose site is not known here).
 pub fn vault_mount_of(path: &Path) -> Option<Option<String>> {
-    vault_mount_roots()
-        .into_iter()
+    vault_mount_in(&vault_mount_roots(), path)
+}
+
+/// `vault_mount_of` against one reading of `vault_mount_roots`, for callers
+/// that look at many paths: outside the worker a reading asks it over IPC.
+pub(in crate::vault::os) fn vault_mount_in(
+    roots: &[(Option<String>, PathBuf)],
+    path: &Path,
+) -> Option<Option<String>> {
+    roots
+        .iter()
         .filter(|(_, root)| within(path, root))
         .max_by_key(|(site, _)| site.is_some())
-        .map(|(site, _)| site)
+        .map(|(site, _)| site.clone())
 }
 
 /// Whether a path or location shows vault cleartext: a `vault://` or

@@ -25,6 +25,7 @@ use super::session::{hosts_register, register};
 
 #[path = "local_store_mounts.rs"]
 mod mounts;
+pub(in crate::vault::os) use mounts::{daemon_vault_mount_roots, vault_mount_in};
 pub use mounts::{
     note_vault_backend, publish_vault_mount, seal_log_fields, shows_vault, vault_mount_of,
     vault_mount_roots, vault_site_of, withdraw_vault_mount, VaultPlaces,

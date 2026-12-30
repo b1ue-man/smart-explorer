@@ -54,6 +54,12 @@ App/Android ── TransferRequest::Job(TransferJob) ──► Lane (ein Worker 
   `stat` geprüft; liegen in einem Ordner mehr ausgewählte Einträge, als gleichzeitig laufen
   dürfen, beantwortet eine Auflistung des Ordners alle. Links, Spezialdateien und ungültige
   Namen sind gemeldete Auslassungen, der App-Papierkorb eine stille Auslassung.
+- `native/crates/transfer/src/transfer/os/shared/engine/source_looks.rs`: Quellprüfung vor dem ersten Byte bei
+  vielen ausgewählten Einträgen. Ab 16 Einträgen desselben Ordners beantwortet eine Auflistung, welche davon
+  einfache Dateien sind; für sie entfallen Ordnerentscheidung und Ordnerprüfung am Ziel. Die Quellbelege
+  (`SourceGuard`) entstehen mit bis zu 8 Fäden, auf optischen Laufwerken mit einem.
+- `native/crates/engine/src/vault/os/shared/transfer_blob_context.rs`: liest die Tresorlaufwerke höchstens einmal je
+  Kontext. Außerhalb des Workers ist jede Lesung eine IPC-Anfrage, darum nie je Pfad fragen.
 - `native/crates/transfer/src/transfer/os/shared/flow.rs` + `core/flow_control.rs`: Flows (siehe unten).
 - `native/crates/transfer/src/transfer/os/shared/{access,memory}.rs`: eine Rechteanfrage je Übertragung für
   geschützte lokale Ordner; prozessweites Speicherbudget für gepufferte Bytes.

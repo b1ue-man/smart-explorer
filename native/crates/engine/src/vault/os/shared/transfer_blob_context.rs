@@ -1,8 +1,11 @@
 //! Scope and live-session authority for persisted transfer names.
-use super::{hosts_register, mount_policy, register, vault_mount_of, RegistryStore};
+use super::local_store::{daemon_vault_mount_roots, vault_mount_in};
+use super::{hosts_register, mount_policy, register, vault_mount_roots, RegistryStore};
 use crate::transfer::ports::RecordContext;
 use crate::vault::{vault_locked, RootBinding, VaultLocator, VaultStoreLocator};
 use std::{
+    cell::OnceCell,
+    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
 };
@@ -32,7 +35,8 @@ pub(super) fn scope_of(context: &TransferBlobContext) -> io::Result<&BlobScope> 
 }
 
 pub fn transfer_blob_context(locations: &[&str]) -> io::Result<Option<TransferBlobContext>> {
-    let mut sites = Vec::new();
+    let drives = VaultDrives::default();
+    let mut named = BTreeSet::new();
     for location in locations {
         let site = if let Ok(locator) = VaultLocator::parse(location) {
             Some(locator.site)
@@ -41,16 +45,18 @@ pub fn transfer_blob_context(locations: &[&str]) -> io::Result<Option<TransferBl
         } else if crate::vault::is_vault_locator(location) {
             return Err(invalid());
         } else if !location.contains("://") {
-            local_site(Path::new(location))?
+            drives.site_of(Path::new(location))?
         } else {
             None
         };
-        if let Some(site) = site {
-            let record = RegistryStore::open_default()
-                .resolve(&site)
-                .map_err(|_| invalid())?;
-            sites.push(record.id);
-        }
+        named.extend(site);
+    }
+    let mut sites = Vec::with_capacity(named.len());
+    for site in named {
+        let record = RegistryStore::open_default()
+            .resolve(&site)
+            .map_err(|_| invalid())?;
+        sites.push(record.id);
     }
     sites.sort();
     sites.dedup();
@@ -164,59 +170,103 @@ fn session_epoch(site: &str) -> io::Result<u64> {
         .and_then(|entry| entry.epoch)
         .ok_or_else(|| vault_locked(site))
 }
-fn local_site(path: &Path) -> io::Result<Option<String>> {
-    let known = vault_mount_of(path);
-    if let Some(Some(site)) = &known {
-        return Ok(Some(site.clone()));
-    }
-    // Desktop clients need the worker's active mappings too. Do not start a
-    // worker merely to classify an ordinary local transfer. A process that
-    // hosts the register itself (the worker, the Android app) already knows
-    // its mappings; asking a worker IPC there fails on Android (no drive
-    // mounts) and refused every local transfer target.
-    if !hosts_register()
-        && crate::daemon::vault_status()
-            .map_err(|_| invalid())?
-            .is_some()
-    {
-        let mounts = crate::daemon::list_mounts_if_running()
-            .map_err(|_| invalid())?
-            .unwrap_or_default();
-        let mut candidates = Vec::new();
-        for mount in mounts {
-            let crate::mount::MountSource::Vault { site_id } = mount.config.source else {
-                continue;
-            };
-            let root = match mount.status {
-                crate::mount::MountStatus::MountedAt { path } => path,
-                crate::mount::MountStatus::Mounted { drive }
-                | crate::mount::MountStatus::Conflict { drive, .. } => {
-                    PathBuf::from(format!("{}:\\", drive.get()))
-                }
-                _ => continue,
-            };
-            if crate::vault::core::klartext_policy::within(path, &root) {
-                candidates.push(site_id);
-            }
-        }
-        candidates.sort();
-        candidates.dedup();
-        if candidates.len() > 1 {
-            return Err(invalid());
-        }
-        if let Some(site) = candidates.pop() {
+
+/// The vault drives while one scope is built, read at most once however many
+/// local paths the scope names. A reading outside the register's process asks
+/// the worker over IPC; one reading per path held up a transfer of many
+/// single files before its first byte (2026-12-30).
+#[derive(Default)]
+struct VaultDrives {
+    known: OnceCell<Vec<(Option<String>, PathBuf)>>,
+    worker: OnceCell<Vec<(String, PathBuf)>>,
+}
+
+impl VaultDrives {
+    /// The site whose drive holds `path`; refused when it cannot be told.
+    fn site_of(&self, path: &Path) -> io::Result<Option<String>> {
+        let known = vault_mount_in(self.known.get_or_init(vault_mount_roots), path);
+        if let Some(Some(site)) = known {
             return Ok(Some(site));
         }
+        let mut candidates: Vec<&String> = self
+            .worker()?
+            .iter()
+            .filter(|(_, root)| crate::vault::core::klartext_policy::within(path, root))
+            .map(|(site, _)| site)
+            .collect();
+        candidates.sort();
+        candidates.dedup();
+        match candidates.as_slice() {
+            [] if known.is_none() => Ok(None),
+            [site] => Ok(Some((*site).clone())),
+            _ => Err(invalid()),
+        }
     }
-    if known.is_some() {
-        Err(invalid())
-    } else {
-        Ok(None)
+
+    /// Desktop clients need the worker's active mappings too. Do not start a
+    /// worker merely to classify an ordinary local transfer. A process that
+    /// hosts the register itself (the worker, the Android app) already knows
+    /// its mappings; asking a worker IPC there fails on Android (no drive
+    /// mounts) and refused every local transfer target.
+    fn worker(&self) -> io::Result<&[(String, PathBuf)]> {
+        if let Some(roots) = self.worker.get() {
+            return Ok(roots);
+        }
+        let running = !hosts_register()
+            && crate::daemon::vault_status()
+                .map_err(|_| invalid())?
+                .is_some();
+        let roots = if running {
+            let mounts = crate::daemon::list_mounts_if_running()
+                .map_err(|_| invalid())?
+                .unwrap_or_default();
+            daemon_vault_mount_roots(&mounts)
+        } else {
+            Vec::new()
+        };
+        Ok(self.worker.get_or_init(|| roots))
     }
 }
+
 pub(super) fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         "Tresorbindung der Transfermetadaten ist nicht bestätigt",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_file_paths_share_one_reading_of_the_vault_drives() {
+        let site = |digit: &str| digit.repeat(32);
+        let root = |name: &str| std::env::temp_dir().join(format!("se-drives-{name}"));
+        // Both readings are there already: a path that asked again would see
+        // the real drives of this process, which hold none of these folders.
+        let drives = VaultDrives::default();
+        drives
+            .known
+            .set(vec![(Some(site("a")), root("a")), (None, root("unknown"))])
+            .unwrap();
+        drives
+            .worker
+            .set(vec![
+                (site("b"), root("b")),
+                (site("c"), root("both")),
+                (site("d"), root("both")),
+            ])
+            .unwrap();
+        for index in 0..3 {
+            let file = format!("IMG_{index}.JPG");
+            let of = |name: &str| drives.site_of(&root(name).join(&file));
+            assert_eq!(of("a").unwrap(), Some(site("a")));
+            assert_eq!(of("b").unwrap(), Some(site("b")));
+            assert_eq!(of("plain").unwrap(), None);
+            // A vault drive of unknown or ambiguous site is refused.
+            assert!(of("unknown").is_err());
+            assert!(of("both").is_err());
+        }
+    }
 }

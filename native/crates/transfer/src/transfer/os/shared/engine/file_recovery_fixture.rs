@@ -14,7 +14,7 @@ pub(super) fn fixture<'a>(
         verify_target(&view, &data)?;
         let journal = file_recovery::Journal::open(&path, &data, None, !data.mutation_started)?;
         let files = file_recovery::verify_saved(&view, &data, &journal, cancel)?;
-        let completed = verify_sources(&view, &data, &files)?;
+        let completed = verify_sources(&view, &data, &files, cancel)?;
         (
             data,
             completed,

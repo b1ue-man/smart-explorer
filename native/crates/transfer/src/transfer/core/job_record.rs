@@ -118,6 +118,22 @@ pub struct SourceGuard {
     pub verified: bool,
 }
 
+impl SourceGuard {
+    /// A selected entry that could not be looked at: evidence of nothing.
+    pub fn unverified(path: &str) -> Self {
+        Self {
+            path: path.to_string(),
+            directory: false,
+            link: false,
+            id: None,
+            object: None,
+            size: 0,
+            mtime_ms: 0,
+            verified: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobRecord {
     pub version: u32,

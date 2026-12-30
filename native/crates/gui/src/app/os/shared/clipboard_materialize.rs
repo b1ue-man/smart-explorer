@@ -58,9 +58,9 @@ impl App {
 /// Whether a long-path clipboard of `files` may not be materialized
 /// (K05 (3)): one of them lies in a vault drive or is a vault location.
 pub(in crate::app) fn materialize_refused(files: &[ClipboardVirtualFile]) -> bool {
-    files
-        .iter()
-        .any(|file| crate::vault::shows_vault(&file.abs))
+    // One reading of the vault drives for all files, not one per file.
+    let places = crate::vault::VaultPlaces::now();
+    files.iter().any(|file| places.shows_vault(&file.abs))
 }
 
 #[cfg(test)]
